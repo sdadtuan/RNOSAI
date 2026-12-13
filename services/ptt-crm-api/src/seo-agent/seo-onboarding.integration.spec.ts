@@ -47,6 +47,7 @@ function bundle(domain: string, pattern: string | null, prompts: SeoImportBundle
   let repo: SeoAgentRepository;
   let service: SeoAgentService;
   let query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }>;
+  let execSql: (sql: string) => Promise<unknown>;
 
   beforeAll(async () => {
     const { PGlite } = await import('@electric-sql/pglite');
@@ -164,6 +165,7 @@ function bundle(domain: string, pattern: string | null, prompts: SeoImportBundle
       return { rows: result.rows, rowCount: result.affectedRows ?? result.rows.length };
     };
     query = run;
+    execSql = (sql) => pg.exec(sql);
     const executor = { query: run, connect: async () => ({ query: run, release() {} }) };
     repo = new SeoAgentRepository({ databaseUrl: 'postgres://unused' } as AppConfigService);
     repo.useQueryExecutor(executor as never);
@@ -316,5 +318,70 @@ function bundle(domain: string, pattern: string | null, prompts: SeoImportBundle
     expect(Number(caps.rows[0].n)).toBe(1.5);
     const dfs = await query(`SELECT COUNT(*)::int AS n FROM automation_budget_caps WHERE provider = 'dataforseo'`);
     expect(Number(dfs.rows[0].n)).toBe(0);
+  });
+
+  it('lets an approver see customers without a site and keeps the list at 30', async () => {
+    const scopeLimited = { restricted: true, allowedClientIds: [CLIENT] };
+    const asCeo = await service.searchCustomers('', scopeLimited, 'ceo');
+    expect(asCeo?.some((row) => row.id === '99')).toBe(true);
+    const asSales = await service.searchCustomers('', scopeLimited, 'sales');
+    expect(asSales?.map((row) => row.id)).toEqual(['42']);
+    for (let index = 0; index < 40; index += 1) {
+      await query(`INSERT INTO crm_customers (id, name) VALUES (${200 + index}, 'Khach ${index}')`);
+    }
+    const page = await repo.searchCustomers('', null, 'all');
+    expect(page).toHaveLength(30);
+  });
+
+  it('does not keep a cap when a later statement in the same transaction fails', async () => {
+    const template = findSeoTemplate('WF02');
+    if (!template) throw new Error('missing WF02');
+    const workflow = instantiateSeoTemplate(template, {
+      customerId: '42', customerName: 'PTT Store', projectId: null, clientId: CLIENT, siteId: null,
+    });
+    const broken = { ...workflow, status: 'active' as 'draft' };
+    await expect(repo.saveOnboarding(
+      bundle('pttstore.com', null, []),
+      [broken],
+      'mkl@example.test',
+      [{ provider: 'dataforseo', dailyCapUsd: 9 }],
+    )).rejects.toThrow('template_must_stay_draft');
+    const caps = await query(`SELECT COUNT(*)::int AS n FROM automation_budget_caps WHERE provider = 'dataforseo'`);
+    expect(Number(caps.rows[0].n)).toBe(0);
+  });
+
+  it('does not reactivate a cap when only the amount changes', async () => {
+    await query(`UPDATE automation_budget_caps SET active = FALSE WHERE provider = 'all'`);
+    await service.onboard(
+      { ...bundle('quiet.pttstore.com', null, []), instantiateWorkflows: false, aiDailyCapUsd: 4, workflows: [] },
+      scope,
+      'mkl@example.test',
+      'mkl',
+    );
+    const row = await query(`SELECT active, daily_cap_usd::float AS n FROM automation_budget_caps WHERE provider = 'all'`);
+    expect(row.rows[0].active).toBe(false);
+    expect(Number(row.rows[0].n)).toBe(4);
+  });
+
+  it('rejects a duplicate seo project name', async () => {
+    await query(`CREATE SCHEMA IF NOT EXISTS seo_aeo`);
+    await query(`CREATE TABLE IF NOT EXISTS seo_aeo.seo_projects (id SERIAL PRIMARY KEY, customer_id INT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active')`);
+    const first = await repo.insertCustomerProject('42', 'pSEO');
+    expect(first.name).toBe('pSEO');
+    await expect(repo.insertCustomerProject('42', 'pseo')).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('aborts the migration on www and case duplicates without deleting rows', async () => {
+    await query(
+      `INSERT INTO seo_agent_sites (customer_id, client_id, domain, base_url, project_name)
+       VALUES (42, $1::uuid, 'WWW.Example.com', 'https://example.com', 'A'),
+              (42, $1::uuid, 'example.com', 'https://example.com', 'B')`,
+      [CLIENT],
+    );
+    const sql = readFileSync(join(__dirname, '../../../../deploy/sql/seo-agent-batch2.sql'), 'utf8');
+    await expect(execSql(sql)).rejects.toThrow(/duplicate/);
+    await query('ROLLBACK');
+    const left = await query(`SELECT COUNT(*)::int AS n FROM seo_agent_sites WHERE lower(domain) IN ('www.example.com', 'example.com')`);
+    expect(Number(left.rows[0].n)).toBe(2);
   });
 });

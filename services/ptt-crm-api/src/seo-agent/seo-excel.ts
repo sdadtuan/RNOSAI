@@ -46,7 +46,8 @@ export interface SeoImportBundle {
   }>;
   prompts: Array<{ industry: string | null; intent: string | null; promptText: string; priority: number }>;
   workflows: string[];
-  /** crm or pdf. Email is not stored. Approver text in the workbook is ignored. */
+  /** SERIAL id from seo_aeo.seo_projects. Not the spend-scope project_id UUID. */
+  seoProjectId?: string | null;
   channel?: 'crm' | 'pdf' | null;
   instantiateWorkflows?: boolean;
   aiDailyCapUsd?: number | null;
@@ -90,14 +91,6 @@ function sheetRows(workbook: ExcelJS.Workbook, name: string): { headers: string[
     rows.push({ row: rowNumber, values });
   });
   return { headers, rows };
-}
-
-function readReceiveChannel(raw: string): 'crm' | 'pdf' | null {
-  const value = raw.trim().toLowerCase();
-  if (!value) return null;
-  if (value.includes('email') || value.includes('mail')) return null;
-  if (value.includes('pdf')) return 'pdf';
-  return 'crm';
 }
 
 function isUrl(value: string): boolean {
@@ -214,7 +207,6 @@ export async function parseSeoWorkbook(buffer: Buffer): Promise<{ errors: Import
       sitemapUrl: site.sitemap_url || null,
       gscProperty: site.gsc_property || null,
       industry: site.industry || null,
-      urlPattern: site.url_pattern || null,
       language: site.ngon_ngu || 'vi',
       market: site.thi_truong || 'VN',
       competitors,
@@ -233,8 +225,6 @@ export async function parseSeoWorkbook(buffer: Buffer): Promise<{ errors: Import
       tracked,
       prompts,
       workflows,
-      // nguoi_duyet in the workbook is not an approver. Approval stays CEO / MKL.
-      channel: readReceiveChannel(site.kenh_nhan || ''),
     },
   };
 }

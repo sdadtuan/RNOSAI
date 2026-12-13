@@ -184,22 +184,50 @@ export class SeoAgentRepository implements OnModuleDestroy {
     return result.rows.map((row) => ({ id: String(row.id), code: String(row.code), name: String(row.name) }));
   }
 
-  async searchCustomers(query: string, clientIds: string[] | null): Promise<Array<{ id: string; name: string }>> {
+  /**
+   * Approvers and unscoped staff pass clientIds = null and see every match, capped at 30.
+   * Scoped staff use a CRM customer-client column when one exists
+   * (crm_customers.client_id, or clients.crm_customer_id / clients.customer_id).
+   * Without that column they only see customers that already have a site for an allowed client,
+   * so a brand-new customer stays visible to approvers and to anyone unrestricted.
+   */
+  async customerLinkMode(): Promise<'crm_client' | 'clients.crm_customer_id' | 'clients.customer_id' | 'sites'> {
+    const columns = await this.db.query(
+      `SELECT table_name, column_name
+         FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND (
+            (table_name = 'crm_customers' AND column_name = 'client_id')
+            OR (table_name = 'clients' AND column_name IN ('crm_customer_id', 'customer_id'))
+          )`,
+    );
+    const names = columns.rows.map((row) => `${row.table_name}.${row.column_name}`);
+    if (names.includes('crm_customers.client_id')) return 'crm_client';
+    if (names.includes('clients.crm_customer_id')) return 'clients.crm_customer_id';
+    if (names.includes('clients.customer_id')) return 'clients.customer_id';
+    return 'sites';
+  }
+
+  async searchCustomers(query: string, clientIds: string[] | null, via: 'all' | 'sites' | 'crm_client' | 'clients.crm_customer_id' | 'clients.customer_id' = 'all'): Promise<Array<{ id: string; name: string }>> {
     const q = query.trim().replace(/[%_]/g, '');
+    const params: unknown[] = [q, `%${q}%`];
+    let link = '';
+    if (clientIds) {
+      params.push(clientIds);
+      if (via === 'crm_client') link = `AND c.client_id = ANY($3::uuid[])`;
+      else if (via === 'clients.crm_customer_id' || via === 'clients.customer_id') {
+        const column = via === 'clients.crm_customer_id' ? 'crm_customer_id' : 'customer_id';
+        link = `AND EXISTS (SELECT 1 FROM clients cl WHERE cl.id = ANY($3::uuid[]) AND cl.${column}::text = c.id::text)`;
+      } else link = `AND EXISTS (SELECT 1 FROM seo_agent_sites s WHERE s.customer_id = c.id AND s.client_id = ANY($3::uuid[]))`;
+    }
     const result = await this.db.query(
       `SELECT c.id::text, c.name
          FROM crm_customers c
         WHERE ($1 = '' OR c.name ILIKE $2 OR c.id::text = $1)
-          AND (
-            $3::uuid[] IS NULL
-            OR EXISTS (
-              SELECT 1 FROM seo_agent_sites s
-               WHERE s.customer_id = c.id
-                 AND s.client_id = ANY($3::uuid[])
-            )
-          )
-        ORDER BY c.name`,
-      [q, `%${q}%`, clientIds],
+          ${link}
+        ORDER BY c.name
+        LIMIT 30`,
+      params,
     );
     return result.rows.map((row) => ({ id: String(row.id), name: String(row.name ?? '') }));
   }
@@ -229,6 +257,13 @@ export class SeoAgentRepository implements OnModuleDestroy {
   }
 
   async insertCustomerProject(customerId: string, name: string): Promise<{ id: string; name: string }> {
+    const existing = await this.db.query(
+      `SELECT id::text FROM seo_aeo.seo_projects WHERE customer_id = $1::int AND lower(name) = lower($2) LIMIT 1`,
+      [customerId, name],
+    );
+    if (existing.rows[0]) {
+      throw new ConflictException({ error: 'project_name_taken', message: 'Dự án này đã có cho khách hàng.' });
+    }
     const result = await this.db.query(
       `INSERT INTO seo_aeo.seo_projects (customer_id, name) VALUES ($1::int, $2) RETURNING id::text, name`,
       [customerId, name],
@@ -305,12 +340,13 @@ export class SeoAgentRepository implements OnModuleDestroy {
     return result.rows;
   }
 
-  async upsertGlobalDailyCap(provider: string, dailyCapUsd: number, actor: string | null): Promise<void> {
-    await this.db.query(
+  /** Updates the daily amount only. A deactivated cap stays inactive. */
+  async upsertGlobalDailyCap(client: { query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> }, provider: string, dailyCapUsd: number, actor: string | null): Promise<void> {
+    await client.query(
       `INSERT INTO automation_budget_caps (scope, scope_id, provider, daily_cap_usd, monthly_cap_usd, active, updated_by)
        VALUES ('global', '', $1, $2, NULL, TRUE, $3)
        ON CONFLICT (scope, scope_id, provider)
-       DO UPDATE SET daily_cap_usd = EXCLUDED.daily_cap_usd, active = TRUE, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+       DO UPDATE SET daily_cap_usd = EXCLUDED.daily_cap_usd, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
       [provider, dailyCapUsd, actor],
     );
   }
@@ -348,13 +384,14 @@ export class SeoAgentRepository implements OnModuleDestroy {
     return result.rows;
   }
 
-  async saveOnboarding(bundle: SeoImportBundle, workflows: InstantiatedSeoWorkflow[], actor: string | null): Promise<{ siteId: string; projectId: string; workflowIds: string[] }> {
+  async saveOnboarding(bundle: SeoImportBundle, workflows: InstantiatedSeoWorkflow[], actor: string | null, caps: Array<{ provider: string; dailyCapUsd: number }> = []): Promise<{ siteId: string; projectId: string; workflowIds: string[] }> {
     const domain = normalizeSiteDomain(bundle.domain);
     const pattern = bundle.urlPattern?.trim() || null;
     const channel = bundle.channel === 'pdf' ? 'pdf' : bundle.channel === 'crm' ? 'crm' : null;
-    // A supplied UUID is the seo_projects / Excel project link and the spend scope.
-    // When it is absent, the site id is the project id so runner spend() still has a project.
+    // project_id is the spend scope (UUID). Excel may supply one. Otherwise it becomes the site id.
+    // seo_project_id is the SERIAL seo_aeo.seo_projects id from the picker. It is not the spend scope.
     const linkedProjectId = bundle.projectId?.trim() || null;
+    const seoProjectId = bundle.seoProjectId && /^[1-9]\d*$/.test(bundle.seoProjectId) ? bundle.seoProjectId : null;
     const client = await this.db.connect();
     try {
       await client.query('BEGIN');
@@ -362,9 +399,9 @@ export class SeoAgentRepository implements OnModuleDestroy {
         `INSERT INTO seo_agent_sites (
            customer_id, client_id, project_id, project_name, domain, base_url, sitemap_url, gsc_property,
            industry, language_code, market_code, brand_names, brand_domains, competitors, owner_authorized,
-           url_pattern, receive_channel
+           url_pattern, receive_channel, seo_project_id
          ) VALUES (
-           $1::bigint, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, FALSE, $15, $16
+           $1::bigint, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, FALSE, $15, $16, $17::bigint
          )
          ON CONFLICT (client_id, domain) WHERE client_id IS NOT NULL
          DO UPDATE SET
@@ -380,6 +417,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
            competitors = EXCLUDED.competitors,
            url_pattern = COALESCE(EXCLUDED.url_pattern, seo_agent_sites.url_pattern),
            receive_channel = COALESCE(EXCLUDED.receive_channel, seo_agent_sites.receive_channel),
+           seo_project_id = COALESCE(EXCLUDED.seo_project_id, seo_agent_sites.seo_project_id),
            project_id = CASE
              WHEN EXCLUDED.project_id IS NOT NULL THEN EXCLUDED.project_id
              ELSE COALESCE(seo_agent_sites.project_id, seo_agent_sites.id)
@@ -388,7 +426,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
         [
           bundle.customerId, bundle.clientId, linkedProjectId, bundle.projectName, domain, bundle.baseUrl, bundle.sitemapUrl,
           bundle.gscProperty, bundle.industry, bundle.language, bundle.market, bundle.brandNames, [domain],
-          JSON.stringify(bundle.competitors), pattern, channel,
+          JSON.stringify(bundle.competitors), pattern, channel, seoProjectId,
         ],
       );
       const siteId = String(inserted.rows[0].id);
@@ -428,6 +466,9 @@ export class SeoAgentRepository implements OnModuleDestroy {
              SET industry = EXCLUDED.industry, intent = EXCLUDED.intent, priority = EXCLUDED.priority, active = TRUE`,
           [siteId, prompt.industry, prompt.intent, prompt.promptText, prompt.priority],
         );
+      }
+      for (const cap of caps) {
+        await this.upsertGlobalDailyCap(client, cap.provider, cap.dailyCapUsd, actor);
       }
       const workflowIds: string[] = [];
       for (const workflow of workflows) {
@@ -578,11 +619,16 @@ async function insertDraftWorkflow(
 }
 
 function mapSiteUnique(err: unknown): unknown {
-  if ((err as { code?: string }).code !== '23505') return err;
-  throw new ConflictException({
-    error: 'site_domain_taken',
-    message: 'Domain này đã gắn với khách hàng CRM này hoặc một client khác. Không tạo thêm site.',
-  });
+  const code = (err as { code?: string }).code;
+  const constraint = String((err as { constraint?: string }).constraint ?? '');
+  const siteConstraint = constraint.startsWith('seo_agent_sites') || constraint === 'uq_seo_agent_sites_client_domain';
+  if (code === '23505' && siteConstraint) {
+    throw new ConflictException({
+      error: 'site_domain_taken',
+      message: 'Domain này đã gắn với khách hàng CRM này hoặc một client khác. Không tạo thêm site.',
+    });
+  }
+  return err;
 }
 
 function mapPromptUnique(err: unknown): unknown {

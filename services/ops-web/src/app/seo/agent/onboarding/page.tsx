@@ -78,6 +78,7 @@ export default function SeoOnboardingPage() {
   const { user, token, loading, error, logout } = useAdminCrmAuth((staff) => canViewSeoHub(staff));
   const fileRef = useRef<HTMLInputElement>(null);
   const [customerQuery, setCustomerQuery] = useState('');
+  const [customerOpen, setCustomerOpen] = useState(false);
   const [customerId, setCustomerId] = useState('');
   const [customerLabel, setCustomerLabel] = useState('');
   const [customerHits, setCustomerHits] = useState<Array<{ id: string; name: string }>>([]);
@@ -94,6 +95,7 @@ export default function SeoOnboardingPage() {
   const [templatesError, setTemplatesError] = useState('');
   const [templatesLoading, setTemplatesLoading] = useState(false);
   const [clientQuery, setClientQuery] = useState('');
+  const [clientOpen, setClientOpen] = useState(false);
   const [clientId, setClientId] = useState('');
   const [clientLabel, setClientLabel] = useState('');
   const [clientHits, setClientHits] = useState<Array<{ id: string; code: string; name: string }>>([]);
@@ -118,6 +120,10 @@ export default function SeoOnboardingPage() {
   const [selected, setSelected] = useState<string[]>([]);
   const [aiCap, setAiCap] = useState('');
   const [dfsCap, setDfsCap] = useState('');
+  const [loadedAi, setLoadedAi] = useState('');
+  const [loadedDfs, setLoadedDfs] = useState('');
+  const [budgetError, setBudgetError] = useState('');
+  const [warning, setWarning] = useState('');
   const [channel, setChannel] = useState<'crm' | 'pdf'>('crm');
   const [siteId, setSiteId] = useState('');
   const [testCode, setTestCode] = useState('');
@@ -144,35 +150,38 @@ export default function SeoOnboardingPage() {
       .finally(() => setTemplatesLoading(false));
     void fetchSeoBudgetPreview(token)
       .then((out) => {
-        if (out.data.ai_daily_cap_usd != null) setAiCap(String(out.data.ai_daily_cap_usd));
-        if (out.data.dataforseo_daily_cap_usd != null) setDfsCap(String(out.data.dataforseo_daily_cap_usd));
+        const ai = out.data.ai_daily_cap_usd == null ? '' : String(out.data.ai_daily_cap_usd);
+        const dfs = out.data.dataforseo_daily_cap_usd == null ? '' : String(out.data.dataforseo_daily_cap_usd);
+        setAiCap(ai);
+        setDfsCap(dfs);
+        setLoadedAi(ai);
+        setLoadedDfs(dfs);
+        setBudgetError('');
       })
-      .catch(() => undefined);
+      .catch((err: unknown) => setBudgetError(err instanceof Error ? err.message : 'Không tải được trần ngân sách.'));
   }, [token]);
 
   useEffect(() => {
-    if (!token) return;
-    const term = customerLabel ? '' : customerQuery.trim();
-    if (customerLabel) { setCustomerHits([]); setCustomersLoading(false); return; }
+    if (!token || !customerOpen) return;
     setCustomersLoading(true);
     const timer = window.setTimeout(() => {
-      void searchSeoCustomers(token, term)
+      void searchSeoCustomers(token, customerQuery.trim())
         .then((out) => { setCustomerHits(out.data); setCustomersError(''); })
         .catch((err: unknown) => { setCustomerHits([]); setCustomersError(err instanceof Error ? err.message : 'Không tải được khách hàng CRM.'); })
         .finally(() => setCustomersLoading(false));
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [token, customerQuery, customerLabel]);
+  }, [token, customerQuery, customerOpen]);
 
   useEffect(() => {
-    if (!token || clientLabel) { setClientHits([]); return; }
+    if (!token || !clientOpen) { setClientHits([]); return; }
     const term = clientQuery.trim();
     if (!term) { setClientHits([]); return; }
     const timer = window.setTimeout(() => {
       void searchSeoClients(token, term).then((out) => setClientHits(out.data)).catch(() => setClientHits([]));
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [token, clientQuery, clientLabel]);
+  }, [token, clientQuery, clientOpen]);
 
   useEffect(() => {
     if (!token || !customerId) { setProjects([]); return; }
@@ -230,6 +239,7 @@ export default function SeoOnboardingPage() {
     customerName: customerLabel,
     clientId: clientId || clientQuery.trim() || null,
     projectId: null,
+    seoProjectId: projectPick || null,
     projectName: projectName || domain,
     domain,
     baseUrl: baseUrl || (domain ? `https://${domain}` : ''),
@@ -241,8 +251,8 @@ export default function SeoOnboardingPage() {
     market,
     channel,
     instantiateWorkflows,
-    aiDailyCapUsd: approver && aiCap.trim() ? capNumber : null,
-    dataforseoDailyCapUsd: approver && dfsCap.trim() ? dfsNumber : null,
+    aiDailyCapUsd: approver && aiCap.trim() !== loadedAi && aiCap.trim() !== '' ? capNumber : null,
+    dataforseoDailyCapUsd: approver && dfsCap.trim() !== loadedDfs && dfsCap.trim() !== '' ? dfsNumber : null,
     competitors: competitors.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => ({ name: line, domain: line, aliases: [] as string[] })),
     seeds: keywordLines.map((keyword) => ({ industry, keyword, source: 'manual', active: true })),
     brandNames: brand.split(',').map((item) => item.trim()).filter(Boolean),
@@ -274,13 +284,19 @@ export default function SeoOnboardingPage() {
     try {
       const out = await saveSeoOnboarding(token, body(instantiateWorkflows));
       setSiteId(out.data.siteId);
-      await reloadPrompts(out.data.siteId);
-      const words = await fetchSeoKeywords(token, out.data.siteId);
-      if (words.data.length) {
-        setTracked(words.data.map((row) => ({ keyword: row.keyword, targetUrl: row.target_url || '', device: row.device === 'mobile' ? 'mobile' : 'desktop', depth: row.depth, priority: row.priority })));
-      }
-      const listed = await fetchSeoTestRuns(token, out.data.siteId);
-      setRuns(listed.data);
+      const notes: string[] = [];
+      try { await reloadPrompts(out.data.siteId); } catch { notes.push('Không tải lại được prompt.'); }
+      try {
+        const words = await fetchSeoKeywords(token, out.data.siteId);
+        if (words.data.length) {
+          setTracked(words.data.map((row) => ({ keyword: row.keyword, targetUrl: row.target_url || '', device: row.device === 'mobile' ? 'mobile' : 'desktop', depth: row.depth, priority: row.priority })));
+        }
+      } catch { notes.push('Không tải lại được từ khoá theo dõi.'); }
+      try {
+        const listed = await fetchSeoTestRuns(token, out.data.siteId);
+        setRuns(listed.data);
+      } catch { notes.push('Không tải lại được lần kiểm tra.'); }
+      setWarning(notes.join(' '));
       setMessage(instantiateWorkflows
         ? `Đã gửi khởi tạo cho site ${out.data.siteId}. Workflow ở trạng thái nháp và vẫn tắt.`
         : `Đã lưu nháp cho site ${out.data.siteId}. Chưa tạo workflow.`);
@@ -362,7 +378,9 @@ export default function SeoOnboardingPage() {
         {loading ? <p className={styles.hint}>Đang tải phiên đăng nhập…</p> : null}
         {error ? <p className={styles.errors}>{error}</p> : null}
         {message ? <p className={styles.note}>{message}</p> : null}
+        {warning ? <p className={styles.hint}>{warning}</p> : null}
         {formError ? <p className={styles.errors}>{formError}</p> : null}
+        {budgetError ? <p className={styles.errors}>{budgetError}</p> : null}
         <div className={styles.stepper}>
           <div className={styles.stp}><span className={`${styles.num} ${step1 ? styles.numDone : styles.numOn}`}>1</span><div><b>Khách hàng & dự án</b><small>{customerLabel || 'Chọn khách hàng'}</small></div></div>
           <div className={styles.stpline} />
@@ -376,26 +394,44 @@ export default function SeoOnboardingPage() {
         <section className={styles.card}>
           <div className={styles.cardHead}><h2><span className={`${styles.num} ${step1 ? styles.numDone : styles.numOn}`}>1</span> Khách hàng & dự án</h2></div>
           <div className={styles.s1grid}>
-            <label className={styles.field}>Khách hàng *
-              <input value={customerLabel || customerQuery} placeholder="Tìm khách hàng CRM" onChange={(event) => { setCustomerLabel(''); setCustomerId(''); setCustomerQuery(event.target.value); }} />
-              {customersLoading ? <span className={styles.hint}>Đang tải khách hàng…</span> : null}
-              {customersError ? <span className={styles.errors}>{customersError}</span> : null}
-              {!customersLoading && !customersError && !customerLabel && customerQuery.trim() && customerHits.length === 0 ? <span className={styles.hint}>Không có khách hàng khớp tìm kiếm.</span> : null}
-              {customerHits.length ? (
-                <ul className={styles.clientHits}>{customerHits.map((hit) => (
-                  <li key={hit.id}><button type="button" className="btn" onClick={() => { setCustomerId(hit.id); setCustomerLabel(hit.name); setCustomerQuery(''); setCustomerHits([]); }}>{hit.name}</button></li>
-                ))}</ul>
-              ) : null}
-            </label>
-            <label className={styles.field}>Client *
-              <input value={clientLabel || clientQuery} placeholder="Gõ mã hoặc tên, ví dụ ptt" onChange={(event) => { setClientLabel(''); setClientId(''); setClientQuery(event.target.value); }} />
-              {clientLabel ? <span className={styles.hint}>Đã chọn {clientLabel}. Form gửi UUID của client này.</span> : null}
-              {clientHits.length ? (
-                <ul className={styles.clientHits}>{clientHits.map((hit) => (
-                  <li key={hit.id}><button type="button" className="btn" onClick={() => { setClientId(hit.id); setClientLabel(`${hit.code} · ${hit.name}`); setClientQuery(''); setClientHits([]); }}>{hit.code} · {hit.name}</button></li>
-                ))}</ul>
-              ) : null}
-            </label>
+            <div className={styles.field}>Khách hàng *
+              <div className={styles.comboPop}>
+                {customerOpen ? (
+                  <input autoFocus value={customerQuery} placeholder="Tìm khách hàng" onChange={(event) => setCustomerQuery(event.target.value)} onBlur={() => window.setTimeout(() => setCustomerOpen(false), 180)} />
+                ) : (
+                  <button type="button" className={styles.comboClosed} onClick={() => { setCustomerOpen(true); setCustomerQuery(''); }}>
+                    <span className={styles.avatar}>{(customerLabel || 'KH').slice(0, 3).toUpperCase()}</span>
+                    <span>{customerLabel || 'Chọn khách hàng'}</span>
+                  </button>
+                )}
+                {customerOpen ? (
+                  customersLoading ? <p className={styles.hint}>Đang tải…</p>
+                    : customersError ? <p className={styles.errors}>{customersError}</p>
+                      : customerHits.length === 0 ? <p className={styles.hint}>Không có khách hàng khớp.</p>
+                        : <ul className={styles.comboList}>{customerHits.map((hit) => (
+                          <li key={hit.id}><button type="button" className={styles.comboClosed} onMouseDown={() => { setCustomerId(hit.id); setCustomerLabel(hit.name); setCustomerOpen(false); setCustomerQuery(''); }}><span className={styles.avatar}>{hit.name.slice(0, 3).toUpperCase()}</span>{hit.name}</button></li>
+                        ))}</ul>
+                ) : null}
+              </div>
+              <label className={styles.field}>Client *
+                <div className={styles.comboPop}>
+                  {clientOpen ? (
+                    <input autoFocus value={clientQuery} placeholder="Gõ mã, ví dụ ptt" onChange={(event) => { setClientQuery(event.target.value); setClientId(''); setClientLabel(''); }} onBlur={() => window.setTimeout(() => setClientOpen(false), 180)} />
+                  ) : (
+                    <button type="button" className={styles.comboClosed} onClick={() => setClientOpen(true)}>
+                      <span className={styles.avatar}>{(clientLabel || 'CL').slice(0, 3).toUpperCase()}</span>
+                      <span>{clientLabel || 'Chọn client'}</span>
+                    </button>
+                  )}
+                  {clientOpen && clientHits.length ? (
+                    <ul className={styles.comboList}>{clientHits.map((hit) => (
+                      <li key={hit.id}><button type="button" className={styles.comboClosed} onMouseDown={() => { setClientId(hit.id); setClientLabel(`${hit.code} · ${hit.name}`); setClientOpen(false); setClientQuery(''); }}><span className={styles.avatar}>{hit.code.slice(0, 3).toUpperCase()}</span>{hit.code} · {hit.name}</button></li>
+                    ))}</ul>
+                  ) : null}
+                </div>
+              </label>
+              {clientLabel ? <span className={styles.hint}>Form gửi UUID của client này.</span> : null}
+            </div>
             <label className={styles.field}>Dự án *
               {projectsLoading ? <span className={styles.hint}>Đang tải dự án…</span> : null}
               {projectsError ? <span className={styles.errors}>{projectsError}</span> : null}
@@ -410,19 +446,15 @@ export default function SeoOnboardingPage() {
                   <button type="button" className="btn" onClick={() => void addProject()}>Tạo</button>
                 </span>
               ) : null}
-              {projectMeta.projectCount || projectMeta.tier ? <span className={styles.hint}>{projectMeta.projectCount} dự án SEO{projectMeta.tier ? ` · tier ${projectMeta.tier}` : ''}</span> : <span className={styles.hint}>Chưa có số dự án hoặc tier.</span>}
+              {customerId && (projectMeta.projectCount || projectMeta.tier) ? <span className={styles.hint}>{projectMeta.projectCount} dự án SEO{projectMeta.tier ? ` · tier ${projectMeta.tier}` : ''}</span> : customerId ? <span className={styles.hint}>Chưa có số dự án hoặc tier.</span> : null}
             </label>
-          </div>
-          <div className={styles.g3}>
             <label className={styles.field}>Website / domain *<input value={domain} placeholder="pttstore.com" onChange={(event) => setDomain(event.target.value)} /></label>
             <label className={styles.field}>Ngành<input value={industry} placeholder="spa" onChange={(event) => setIndustry(event.target.value)} /></label>
             <label className={styles.field}>Ngôn ngữ<select value={language} onChange={(event) => setLanguage(event.target.value)}><option value="vi">Tiếng Việt (vi)</option><option value="en">English (en)</option></select></label>
             <label className={styles.field}>Thị trường<select value={market} onChange={(event) => setMarket(event.target.value)}><option value="VN">Việt Nam (VN)</option></select></label>
           </div>
-          <div className={styles.g3}>
+          <div className={styles.pair}>
             <label className={styles.field}>base_url<input value={baseUrl} placeholder="https://pttstore.com" onChange={(event) => setBaseUrl(event.target.value)} /></label>
-            <label className={styles.field}>sitemap_url<input value={sitemapUrl} onChange={(event) => setSitemapUrl(event.target.value)} /></label>
-            <label className={styles.field}>gsc_property<input value={gscProperty} placeholder="sc-domain:pttstore.com" onChange={(event) => setGscProperty(event.target.value)} /></label>
             <label className={styles.field}>URL pattern<input value={urlPattern} placeholder="Để trống nếu site chưa có mẫu URL" onChange={(event) => setUrlPattern(event.target.value)} /></label>
           </div>
         </section>
@@ -438,25 +470,39 @@ export default function SeoOnboardingPage() {
                 <input ref={fileRef} type="file" accept=".xlsx" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) void onFile(file); }} />
               </div>
             </div>
-            <label className={styles.field}>Đối thủ (mỗi dòng một domain)<textarea rows={3} value={competitors} onChange={(event) => setCompetitors(event.target.value)} /></label>
+            <div className={styles.g3}>
+              <label className={styles.field}>GSC property<input value={gscProperty} placeholder="sc-domain:pttstore.com" onChange={(event) => setGscProperty(event.target.value)} /></label>
+              <label className={styles.field}>Sitemap URL<input value={sitemapUrl} onChange={(event) => setSitemapUrl(event.target.value)} /></label>
+              <label className={styles.field}>Đối thủ (mỗi dòng một domain)<textarea rows={3} value={competitors} onChange={(event) => setCompetitors(event.target.value)} /></label>
+            </div>
+            <div className={styles.data3}>
             <label className={styles.field}>Từ khoá gốc
               <textarea rows={4} value={keywords} onChange={(event) => setKeywords(event.target.value)} />
               <span className={styles.hint}>{keywordLines.length} từ khoá · {industry.trim() && keywordLines.length ? 1 : 0} ngành</span>
             </label>
-            <label className={styles.field}>Thương hiệu<input value={brand} onChange={(event) => setBrand(event.target.value)} /></label>
-            <label className={styles.field}>sameAs
+            <div>
+            <label className={styles.field}>Thương hiệu & sameAs<input value={brand} onChange={(event) => setBrand(event.target.value)} /></label>
+            <div className={styles.chips}>
+              {['Facebook', 'Zalo OA', 'Google Business', 'YouTube'].map((label) => (
+                <button type="button" key={label} className={styles.chip} onClick={() => setSameAsInput(label)}>{label}</button>
+              ))}
+            </div>
+            <label className={styles.field}>URL hồ sơ
               <span className={styles.actions}>
                 <input value={sameAsInput} placeholder="https://..." onChange={(event) => setSameAsInput(event.target.value)} />
                 <button type="button" className="btn" onClick={() => { if (sameAsInput.startsWith('http')) { setSameAs((current) => [...current, sameAsInput.trim()]); setSameAsInput(''); } }}>Thêm</button>
               </span>
+              <span className={styles.hint}>Chỉ hồ sơ chính thức. Thiếu URL thì không lưu nhãn.</span>
               {sameAs.length === 0 ? <span className={styles.hint}>Chưa có hồ sơ sameAs.</span> : (
                 <span className={styles.chips}>{sameAs.map((item) => <button type="button" key={item} className={styles.chip} onClick={() => setSameAs((current) => current.filter((url) => url !== item))}>{item} ×</button>)}</span>
               )}
             </label>
+            </div>
             <label className={styles.field}>FAQ (mỗi dòng: câu hỏi | câu trả lời)
               <textarea rows={3} value={faq} onChange={(event) => setFaq(event.target.value)} />
               <span className={styles.hint}>{faqCount} câu hỏi</span>
             </label>
+            </div>
             <div className={styles.cardHead}><h3>Từ khoá theo dõi thứ hạng</h3><button type="button" className="btn" onClick={() => setTracked((current) => [...current, { keyword: '', targetUrl: '', device: 'mobile', depth: 30, priority: 2 }])}>Thêm dòng</button></div>
             {tracked.length === 0 ? <p className={styles.hint}>Chưa có từ khoá theo dõi.</p> : (
               <div className={styles.tableWrap}>
@@ -522,18 +568,21 @@ export default function SeoOnboardingPage() {
                 </div>
               ))}
             </div>
+            <div className={styles.pair}>
             <label className={styles.field}>Ngân sách AI / ngày (USD)
               <input value={aiCap} placeholder="Chưa cấu hình" disabled={!approver} onChange={(event) => setAiCap(event.target.value)} />
-              <span className={styles.hint}>{approver ? 'Trần tổng provider all. Để trống nghĩa là chưa cấu hình.' : 'Chỉ CEO hoặc Marketing Leader được sửa.'}</span>
+              <span className={styles.hint}>{approver ? 'USD, tính vào trần tổng. Để trống nếu chưa đổi.' : 'Chỉ CEO hoặc Marketing Leader được sửa.'}</span>
             </label>
             <label className={styles.field}>Trần DataForSEO / ngày
               <input value={dfsCap} placeholder="Chưa cấu hình" disabled={!approver} onChange={(event) => setDfsCap(event.target.value)} />
+              <span className={styles.hint}>USD, tính vào trần tổng</span>
             </label>
+            </div>
             <label className={styles.field}>Người duyệt
               <input readOnly value="CEO / Marketing Leader (ceo, ceo-*, ceo_*, mkl)" />
               <span className={styles.hint}>Admin và Manager không phải người duyệt.</span>
             </label>
-            <label className={styles.field}>Kênh nhận
+            <label className={styles.field}>Kênh nhận {channel === 'crm' ? <span className={styles.badge}>Mặc định</span> : null}
               <select value={channel} onChange={(event) => setChannel(event.target.value === 'pdf' ? 'pdf' : 'crm')}>
                 <option value="crm">CRM – mục SEO Agent</option>
                 <option value="pdf">PDF</option>
@@ -559,7 +608,7 @@ export default function SeoOnboardingPage() {
           </section>
         </div>
 
-        <section className={styles.card}>
+        <section className={`${styles.card} ${styles.confirm}`}>
           <div className={styles.cardHead}><h2><span className={styles.num}>4</span> Xác nhận</h2></div>
           <ul className={styles.checkList}>
             {checks.map((item) => <li key={item.text}><span className={item.ok ? styles.ok : styles.warn}>{item.ok ? '✓' : '!'}</span> {item.text}</li>)}

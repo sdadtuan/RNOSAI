@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Param,
   Patch,
@@ -15,7 +16,9 @@ import { Response } from 'express';
 import { StaffAuthService } from '../staff-auth/staff-auth.service';
 import { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import { StaffOrInternalKeyGuard } from '../staff-auth/staff-or-internal-key.guard';
+import { isAutomationApprover } from '../automation-engine/automation-approver.util';
 import { StaffAutomationApproverGuard } from '../automation-engine/guards/staff-automation-approver.guard';
+import { isSuperAdminPositionCode } from '../staff-client-scope/staff-client-scope.util';
 import { StaffClientScopeService } from '../staff-client-scope/staff-client-scope.service';
 import { resolveStaffClientScope, StaffScopedRequest } from '../staff-client-scope/staff-client-scope.http.util';
 import { StaffSeoSettingsGuard, StaffSeoViewGuard } from '../seo-admin/guards/staff-seo-view.guard';
@@ -97,22 +100,30 @@ export class SeoAgentController {
 
   @Get('customers')
   async customers(@Req() req: StaffScopedRequest, @Query('q') q?: string) {
-    return { data: await this.seo.searchCustomers(q || '', await this.scope(req)), errors: [] };
+    const me = req.staffUser ? await this.staffAuth.me(req.staffUser) : null;
+    return { data: await this.seo.searchCustomers(q || '', await this.scope(req), me?.position_code ?? null), errors: [] };
   }
 
   @Get('customers/:id/projects')
   async customerProjects(@Req() req: StaffScopedRequest, @Param('id') id: string) {
-    return { data: await this.seo.customerProjects(id, await this.scope(req)), errors: [] };
+    const me = req.staffUser ? await this.staffAuth.me(req.staffUser) : null;
+    return { data: await this.seo.customerProjects(id, await this.scope(req), me?.position_code ?? null), errors: [] };
   }
 
   @Post('customers/:id/projects')
   @UseGuards(StaffSeoSettingsGuard)
   async createProject(@Req() req: StaffScopedRequest, @Param('id') id: string, @Body() body: { name?: string }) {
-    return { data: await this.seo.createCustomerProject(id, String(body.name || ''), await this.scope(req)), errors: [] };
+    const me = req.staffUser ? await this.staffAuth.me(req.staffUser) : null;
+    return { data: await this.seo.createCustomerProject(id, String(body.name || ''), await this.scope(req), me?.position_code ?? null), errors: [] };
   }
 
   @Get('budget-preview')
-  async budgetPreview() {
+  async budgetPreview(@Req() req: StaffScopedRequest) {
+    const me = req.staffUser ? await this.staffAuth.me(req.staffUser) : null;
+    const code = me?.position_code ?? null;
+    if (!isAutomationApprover(code) && !isSuperAdminPositionCode(code)) {
+      throw new ForbiddenException({ error: 'budget_preview_denied', message: 'Chỉ CEO, Marketing Leader hoặc super-admin xem được trần.' });
+    }
     return { data: await this.seo.budgetPreview(), errors: [] };
   }
 
