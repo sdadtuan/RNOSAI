@@ -416,7 +416,13 @@ export class AutomationEngineRepository implements OnModuleDestroy {
   }
 
   /** Records the same decision on an SEO agent item. Does not touch the client site. */
-  async mirrorSeoItemDecision(approvalId: string, status: 'approved' | 'rejected', actor: string, note: string | null): Promise<void> {
+  async mirrorSeoItemDecision(approvalId: string, status: 'approved' | 'rejected', actor: string, note: string | null): Promise<{
+    id: string;
+    proposal_type: string;
+    title: string;
+    customer_id: string;
+    payload_json: Record<string, unknown>;
+  } | null> {
     try {
       const approval = await this.db.query(
         `SELECT payload_json FROM automation_approvals WHERE id = $1::uuid`,
@@ -424,20 +430,31 @@ export class AutomationEngineRepository implements OnModuleDestroy {
       );
       const payload = (approval.rows[0]?.payload_json ?? {}) as Record<string, unknown>;
       const itemId = payload.seo_item_id;
-      if (!itemId) return;
-      await this.db.query(
+      if (!itemId) return null;
+      const updated = await this.db.query(
         `UPDATE seo_agent_items
             SET status = $2, decided_by = $3, decided_at = NOW(), decision_note = $4
-          WHERE id = $1::uuid AND status = 'pending'`,
+          WHERE id = $1::uuid AND status = 'pending'
+          RETURNING id::text, proposal_type, title, customer_id::text, payload_json`,
         [itemId, status, actor, note],
       );
+      const row = updated.rows[0];
+      if (!row) return null;
       await this.db.query(
         `INSERT INTO seo_agent_item_events (item_id, action, actor, note) VALUES ($1::uuid, $2, $3, $4)`,
         [itemId, status, actor, note],
       );
+      const stored = typeof row.payload_json === 'string' ? JSON.parse(row.payload_json) as Record<string, unknown> : (row.payload_json ?? {}) as Record<string, unknown>;
+      return {
+        id: String(row.id),
+        proposal_type: String(row.proposal_type ?? ''),
+        title: String(row.title ?? ''),
+        customer_id: String(row.customer_id ?? ''),
+        payload_json: stored,
+      };
     } catch (err) {
       const code = (err as { code?: string }).code;
-      if (code === '42P01' || code === '42703') return;
+      if (code === '42P01' || code === '42703') return null;
       throw err;
     }
   }

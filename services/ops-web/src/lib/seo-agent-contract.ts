@@ -138,6 +138,7 @@ export interface WeeklyReport {
   alerts?: Array<{ severity: Severity; text: string; workflow_code: string | null; site: string | null }>;
   next_actions?: Array<{ text: string; ref: string | null }>;
   pdf_url: string | null;
+  pptx_url?: string | null;
   legacy_note?: string | null;
   content_md?: string | null;
 }

@@ -2,8 +2,11 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
+  Logger,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
@@ -16,8 +19,9 @@ import { parseSeoImport } from './seo-excel-import';
 import { itemMatchesExport } from './seo-export-filter';
 import { GEO_PROMPT_CATALOG } from './data/geo-prompts.catalog';
 import { renderWeeklyReportPdf, renderWeeklyReportPptx } from './seo-report-file';
-import { buildWeeklyReport } from './seo-report.util';
+import { buildWeeklyReport, calendarDay, isoWeekBounds, isoWeekLabel, modelFromStored, reportUiStatus, saigonIsoWeek, shapeWeeklyReport, sortedSeoProjectIds } from './seo-report.util';
 import { SeoAgentRepository } from './seo-agent.repository';
+import { StaffNotificationsRepository } from '../staff-notifications/staff-notifications.repository';
 import { findSeoTemplate, instantiateSeoTemplate, SEO_TEMPLATES } from './seo-templates';
 import { BudgetCap, BudgetProvider, BudgetScope } from '../automation-engine/budget-guard.util';
 import { decideTestRun, workerEnabledFromEnv } from './seo-onboarding.util';
@@ -37,7 +41,12 @@ function isoWeek(date: Date): number {
 
 @Injectable()
 export class SeoAgentService {
-  constructor(private readonly repo: SeoAgentRepository) {}
+  private readonly logger = new Logger(SeoAgentService.name);
+
+  constructor(
+    private readonly repo: SeoAgentRepository,
+    @Optional() @Inject(StaffNotificationsRepository) private readonly notifications?: StaffNotificationsRepository,
+  ) {}
 
   private unavailable(err: unknown): never {
     if (missingTable(err)) {
@@ -84,7 +93,7 @@ export class SeoAgentService {
     } catch (err) { this.unavailable(err); }
   }
 
-  async decide(id: string, scope: ClientScope, positionCode: string | null, decision: 'approved' | 'rejected', note: string | null, actor: string) {
+  async decide(id: string, scope: ClientScope, positionCode: string | null, decision: 'approved' | 'rejected', note: string | null, actor: string, actorUserId: string | null = null) {
     const item = await this.getItem(id, scope);
     if (!item) throw new NotFoundException({ error: 'item_not_found' });
     const result = decideAgentItem({
@@ -104,7 +113,44 @@ export class SeoAgentService {
       throw new ConflictException({ error: result.error });
     }
     await this.repo.decideItem(id, result.nextStatus === 'rejected' ? 'rejected' : 'approved', actor, note);
+    if (result.nextStatus === 'approved' && item.proposal_type === 'report') {
+      await this.notifyApprovedReport(item, actorUserId);
+    }
     return { id, status: result.nextStatus, site_mutated: result.siteMutated };
+  }
+
+  async notifyApprovedReport(item: { title: string; customer_id: string; payload_json: Record<string, unknown> }, actorUserId: string | null) {
+    if (!this.notifications) return;
+    const reportId = String(item.payload_json.report_id ?? '');
+    if (!reportId) return;
+    const requestedBy = item.payload_json.requested_by == null ? null : String(item.payload_json.requested_by);
+    const projectIds = Array.isArray(item.payload_json.seo_project_ids)
+      ? item.payload_json.seo_project_ids.map(String).filter((id) => /^[1-9]\d*$/.test(id))
+      : [];
+    const owners = await this.repo.customerOwnerStaffIds(String(item.customer_id), projectIds).catch((err: unknown) => {
+      this.logger.error(`seo report owner lookup failed report=${reportId}: ${err instanceof Error ? err.message : err}`);
+      return [] as string[];
+    });
+    const recipients = [...new Set([actorUserId, requestedBy, ...owners].filter((id): id is string => Boolean(id)))];
+    const userIds = new Set<string>();
+    for (const recipient of recipients) {
+      const userId = await this.notifications.resolveUserId(recipient);
+      if (userId) userIds.add(userId);
+    }
+    for (const userId of userIds) {
+      try {
+        await this.notifications.create({
+          user_id: userId,
+          kind: 'seo_weekly_report',
+          title: 'Báo cáo tuần đã được duyệt',
+          body: `${item.title}. Mở báo cáo trong CRM để tải PDF. Email sẽ gửi sau.`,
+          link_href: `/seo/agent/reports/${reportId}`,
+          meta_json: { report_id: reportId },
+        });
+      } catch (err) {
+        this.logger.error(`seo report notification failed report=${reportId} user=${userId}: ${err instanceof Error ? err.message : err}`);
+      }
+    }
   }
 
   async previewImport(buffer: Buffer, positionCode: string | null) {
@@ -372,6 +418,7 @@ export class SeoAgentService {
     includeChart?: boolean;
   }) {
     if (!/^[1-9]\d*$/.test(filter.customerId)) throw new BadRequestException({ error: 'customer_required' });
+    await this.assertCustomerVisible(filter.customerId, scope);
     const customerName = await this.repo.customerName(filter.customerId) ?? filter.customerId;
     const types = filter.types?.length ? filter.types : ['proposals', 'alerts', 'links', 'weekly'];
     const queried = await this.repo.listItemsForExport(scope.restricted ? scope.allowedClientIds : null, {
@@ -459,7 +506,7 @@ export class SeoAgentService {
         }));
       }),
       history: [],
-      weekly: [],
+      weekly: types.includes('weekly') ? await this.weeklyExportRows(scope, filter, customerName) : [],
       summaryMetrics: [
         { label: 'Đề xuất chờ duyệt', value: String(proposals.filter((row) => row.trang_thai === 'Chờ duyệt').length), delta: blank },
         { label: 'Đề xuất đã duyệt', value: String(proposals.filter((row) => row.trang_thai === 'Đã duyệt').length), delta: blank },
@@ -491,9 +538,32 @@ export class SeoAgentService {
     catch (err) { this.unavailable(err); }
   }
 
-  async listReports(scope: ClientScope) {
-    try { return await this.repo.listReports(scope.restricted ? scope.allowedClientIds : null); }
-    catch (err) { this.unavailable(err); }
+  async listReports(scope: ClientScope, filter: { customerId?: string | null; projectIds?: string[]; week?: string | null; limit?: number; offset?: number }) {
+    try {
+      const bounds = filter.week ? isoWeekBounds(filter.week) : null;
+      const limit = Math.min(Math.max(filter.limit ?? 25, 1), 100);
+      const offset = Math.max(filter.offset ?? 0, 0);
+      const page = await this.repo.listReports(scope.restricted ? scope.allowedClientIds : null, {
+        customerId: filter.customerId && /^[1-9]\d*$/.test(filter.customerId) ? filter.customerId : null,
+        seoProjectIds: (filter.projectIds ?? []).filter((id) => /^[1-9]\d*$/.test(id)),
+        from: bounds?.from ?? null,
+        to: bounds?.endExclusive ?? null,
+        limit,
+        offset,
+      });
+      const rows = page.rows.map((row) => ({
+        id: String(row.id),
+        title: String(row.title ?? 'Báo cáo tuần'),
+        status: reportUiStatus(row.item_status == null ? null : String(row.item_status)),
+        week: row.period_from ? { iso: isoWeekLabel(dayText(row.period_from)), from: dayText(row.period_from), to: dayText(row.period_to) } : null,
+        scope_label: row.customer_name == null ? null : String(row.customer_name),
+        created_at: row.created_at == null ? null : String(row.created_at),
+      }));
+      return { rows, total: page.total, limit, offset };
+    } catch (err) {
+      if (err instanceof Error && err.message === 'invalid_week') throw new BadRequestException({ error: 'invalid_week' });
+      this.unavailable(err);
+    }
   }
 
   async getReport(id: string, scope: ClientScope) {
@@ -503,76 +573,159 @@ export class SeoAgentService {
       if (!assertClientAllowed(report.client_id ? String(report.client_id) : null, scope)) {
         throw new ForbiddenException({ error: 'client_scope_denied' });
       }
-      return report;
+      return shapeWeeklyReport(report);
     } catch (err) { this.unavailable(err); }
   }
 
-  async generateReport(input: { siteId: string | null; customerId: string; clientId: string | null; projectId: string | null; customerName: string; domain: string }, scope: ClientScope) {
-    if (!assertClientAllowed(input.clientId, scope)) throw new ForbiddenException({ error: 'client_scope_denied' });
-    const now = new Date();
+  async generateReport(input: { customerId: string; projectIds?: string[]; week?: string | null; clientId?: string | null; siteId?: string | null; requestedBy?: string | null }, scope: ClientScope) {
+    if (!/^[1-9]\d*$/.test(input.customerId)) throw new BadRequestException({ error: 'customer_required' });
+    await this.assertCustomerVisible(input.customerId, scope);
+    const projectIds = sortedSeoProjectIds(input.projectIds);
+    let bounds: ReturnType<typeof isoWeekBounds>;
+    try {
+      bounds = isoWeekBounds(input.week?.trim() || saigonIsoWeek());
+    } catch (err) {
+      if (err instanceof Error && err.message === 'invalid_week') throw new BadRequestException({ error: 'invalid_week' });
+      throw err;
+    }
+    const scopeSiteId = projectIds.length ? null : (input.siteId ?? null);
+    const existing = await this.repo.findWeeklyReport(input.customerId, bounds.from, projectIds, scopeSiteId);
+    if (existing) throw new ConflictException({ error: 'report_exists', id: existing.id, item_id: existing.itemId });
+    let sites = await this.repo.customerSites(input.customerId, projectIds);
+    if (input.siteId) {
+      const match = sites.find((row) => row.id === input.siteId);
+      if (match) sites = [match];
+    }
+    const clientId = input.clientId ?? sites.find((site) => site.client_id)?.client_id ?? null;
+    if (!assertClientAllowed(clientId, scope)) throw new ForbiddenException({ error: 'client_scope_denied' });
+    const site = input.siteId ? sites.find((row) => row.id === input.siteId) ?? null : sites.length === 1 ? sites[0] : null;
+    const customerName = await this.repo.customerName(input.customerId) ?? 'Khách hàng';
+    const domain = [...new Set(sites.map((row) => row.domain).filter(Boolean))].join(' + ') || 'chưa có site';
+    const facts = await this.repo.reportFacts(input.customerId, `${bounds.from}T00:00:00+07:00`, `${bounds.endExclusive}T00:00:00+07:00`, projectIds);
     const model = buildWeeklyReport({
-      customerName: input.customerName,
-      domain: input.domain,
-      periodFrom: new Date(now.getTime() - 7 * 86400000).toISOString().slice(0, 10),
-      periodTo: now.toISOString().slice(0, 10),
-      issues: [],
+      customerName,
+      domain,
+      periodFrom: bounds.from,
+      periodTo: bounds.to,
+      issues: facts.alerts.map((alert) => ({ severity: alert.severity, code: alert.workflow_code ?? 'WF', message: alert.text })),
       ranks: [],
       geo: [],
-      proposalsPending: 0,
+      proposalsPending: facts.pending,
+      avgRank: facts.avgPosition,
+      top10: facts.top10,
     });
+    model.approved = facts.approved;
+    model.total = facts.total;
+    const kpis = {
+      proposals: { approved: facts.approved, total: facts.total, pending: facts.pending },
+      top10: facts.top10,
+      critical: model.critical,
+      high: model.high,
+      alerts: facts.alerts,
+      ranks: facts.ranks,
+      seo_project_ids: projectIds,
+      site_id: scopeSiteId,
+      requested_by: input.requestedBy ?? null,
+      ...(facts.avgPosition == null ? {} : { avg_position: { value: facts.avgPosition } }),
+      ...(facts.distribution ? { rank_distribution: facts.distribution } : {}),
+    };
     try {
       const hours = approvalTtlHours(await this.repo.approvalTtlHours());
       const id = await this.repo.insertReport({
-        siteId: input.siteId,
+        siteId: site?.id ?? null,
         customerId: input.customerId,
-        clientId: input.clientId,
-        projectId: input.projectId,
+        clientId,
+        projectId: null,
         title: model.title,
         markdown: model.markdown,
-        kpis: model.kpis,
-        periodFrom: new Date(now.getTime() - 7 * 86400000).toISOString().slice(0, 10),
-        periodTo: now.toISOString().slice(0, 10),
+        kpis,
+        periodFrom: bounds.from,
+        periodTo: bounds.to,
       });
-      await this.repo.insertItem({
+      const itemId = await this.repo.insertItem({
         customerId: input.customerId,
-        clientId: input.clientId,
-        projectId: input.projectId,
-        siteId: input.siteId,
+        clientId,
+        projectId: null,
+        siteId: site?.id ?? null,
         proposalType: 'report',
         workflowCode: 'WF08',
         severity: 'info',
         title: model.title,
-        payload: { report_id: id, markdown: model.markdown, kpis: model.kpis },
+        payload: { report_id: id, markdown: model.markdown, kpis, requested_by: input.requestedBy ?? null, seo_project_ids: projectIds },
         evidence: {},
-        expiresAt: itemExpiresAt(now, hours),
+        expiresAt: itemExpiresAt(new Date(), hours),
       });
-      return { id, status: 'draft_item', site_mutated: false };
+      return { id, item_id: itemId, status: 'pending_approval', site_mutated: false };
     } catch (err) { this.unavailable(err); }
   }
 
   async reportPdf(id: string, scope: ClientScope) {
-    const report = await this.getReport(id, scope);
-    if (!report) throw new NotFoundException({ error: 'report_not_found' });
-    return renderWeeklyReportPdf({
-      title: String(report.title),
-      markdown: String(report.content_md ?? ''),
-      kpis: (report.kpis as Record<string, number | string>) ?? {},
-    });
+    return renderWeeklyReportPdf(await this.approvedReportModel(id, scope));
   }
 
   async reportPptx(id: string, scope: ClientScope) {
-    const report = await this.getReport(id, scope);
-    if (!report) throw new NotFoundException({ error: 'report_not_found' });
-    return renderWeeklyReportPptx({
-      title: String(report.title),
-      markdown: String(report.content_md ?? ''),
-      kpis: (report.kpis as Record<string, number | string>) ?? {},
+    return renderWeeklyReportPptx(await this.approvedReportModel(id, scope));
+  }
+
+  private async approvedReportModel(id: string, scope: ClientScope) {
+    const raw = await this.repo.getReport(id);
+    if (!raw) throw new NotFoundException({ error: 'report_not_found' });
+    if (!assertClientAllowed(raw.client_id ? String(raw.client_id) : null, scope)) {
+      throw new ForbiddenException({ error: 'client_scope_denied' });
+    }
+    const shaped = shapeWeeklyReport(raw);
+    if (shaped.status !== 'approved') {
+      throw new ForbiddenException({ error: 'report_not_approved', message: 'Chỉ tải được khi CEO / MKL đã duyệt báo cáo.' });
+    }
+    return modelFromStored(raw, shaped);
+  }
+
+  private async weeklyExportRows(scope: ClientScope, filter: { customerId: string; seoProjectIds?: string[]; from?: string | null; to?: string | null }, customerName: string) {
+    const rows = await this.repo.listReportsForExport(scope.restricted ? scope.allowedClientIds : null, {
+      customerId: filter.customerId,
+      seoProjectIds: (filter.seoProjectIds ?? []).filter((id) => /^[1-9]\d*$/.test(id)),
+      from: filter.from || null,
+      toExclusive: filter.to ? nextIsoDay(filter.to) : null,
+    });
+    return rows.map((row) => {
+      const kpis = row.kpis && typeof row.kpis === 'object' ? row.kpis as Record<string, unknown> : {};
+      const proposals = kpis.proposals && typeof kpis.proposals === 'object' ? kpis.proposals as Record<string, unknown> : {};
+      const avg = kpis.avg_position && typeof kpis.avg_position === 'object' ? (kpis.avg_position as Record<string, unknown>).value : null;
+      const status = reportUiStatus(row.item_status == null ? null : String(row.item_status));
+      return {
+        client_id: row.client_id == null ? '' : String(row.client_id),
+        khach_hang: customerName,
+        du_an: String(row.project_name || row.domain || '—'),
+        tuan: row.period_from ? isoWeekLabel(dayText(row.period_from)) : '',
+        tu_ngay: dayText(row.period_from),
+        den_ngay: dayText(row.period_to),
+        luot_click: '—',
+        luot_hien_thi: '—',
+        ctr: '—',
+        vi_tri_trung_binh: avg == null ? '—' : String(avg),
+        geo_share_of_voice: '—',
+        de_xuat_da_duyet: proposals.approved == null ? '—' : String(proposals.approved),
+        de_xuat_tong: proposals.total == null ? '—' : String(proposals.total),
+        trang_thai_bao_cao: status === 'approved' ? 'Đã duyệt' : status === 'rejected' ? 'Từ chối' : status === 'expired' ? 'Hết hạn' : 'Chờ duyệt',
+        external_ref: String(row.id ?? ''),
+      };
     });
   }
 
   newProjectId(): string {
     return randomUUID();
   }
+}
+
+function dayText(value: unknown): string {
+  return calendarDay(value);
+}
+
+function nextIsoDay(iso: string): string {
+  const [year, month, day] = iso.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString().slice(0, 10);
 }
 
 function mapBudgetCap(row: Record<string, unknown>): BudgetCap {

@@ -8,7 +8,7 @@ import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
 import { isAutomationApprover } from '@/lib/automation-approver';
 import { canViewSeoHub } from '@/lib/seo/caps';
 import { isUnavailable, type WeeklyReport } from '@/lib/seo-agent-contract';
-import { loadWeeklyReport } from '@/lib/seo-agent-adapter';
+import { loadWeeklyReport, reportProjectLabel } from '@/lib/seo-agent-adapter';
 import { decideSeoAgentItem, downloadSeoFile } from '@/lib/seo-agent-api';
 import { formatDay, formatPercent, formatViNumber, statusLabel } from '@/lib/seo/vi-format';
 import { SeoScopeBar } from '@/components/seo-agent/SeoScopeBar';
@@ -37,16 +37,20 @@ function ReportInner() {
   const [missing, setMissing] = useState('');
   const [note, setNote] = useState('');
   const [formError, setFormError] = useState('');
+  const [savedNote, setSavedNote] = useState('');
   const [busy, setBusy] = useState(false);
   const approver = isAutomationApprover(user);
 
-  useEffect(() => {
-    if (!token || !params.id) return;
-    void loadWeeklyReport(token, params.id).then((out) => {
-      if (isUnavailable(out)) { setMissing(out.message); return; }
+  const reload = () => {
+    if (!token || !params.id) return Promise.resolve();
+    return loadWeeklyReport(token, params.id).then((out) => {
+      if (isUnavailable(out)) { setMissing(out.message); setReport(null); return; }
+      setMissing('');
       setReport(out);
     }).catch((err: unknown) => setMissing(err instanceof Error ? err.message : 'Không tải được báo cáo.'));
-  }, [token, params.id]);
+  };
+
+  useEffect(() => { void reload(); }, [token, params.id]);
 
   const shiftWeek = (dir: number) => {
     if (!report?.week.iso) return;
@@ -63,8 +67,22 @@ function ReportInner() {
     setBusy(true);
     try {
       await decideSeoAgentItem(token, report.item_id, action, { note: note.trim() || undefined });
-      setReport({ ...report, status: action === 'approve' ? 'approved' : 'rejected' });
+      const next = action === 'approve' ? 'approved' : 'rejected';
+      const pdfPath = `/api/v1/seo-agent/reports/${report.id}/pdf`;
+      const pptxPath = `/api/v1/seo-agent/reports/${report.id}/pptx`;
+      setReport({
+        ...report,
+        status: next,
+        ...(next === 'approved' ? { pdf_url: report.pdf_url ?? pdfPath, pptx_url: report.pptx_url ?? pptxPath } : {}),
+      });
       setFormError('');
+      try {
+        const out = await loadWeeklyReport(token, params.id);
+        if (isUnavailable(out)) setSavedNote('Đã lưu quyết định. Chưa tải lại được báo cáo.');
+        else { setReport(out); setSavedNote(''); }
+      } catch {
+        setSavedNote('Đã lưu quyết định. Tải lại trang để tải PDF.');
+      }
     } catch (err) {
       const code = err instanceof ApiError ? err.code || err.message : '';
       setFormError(code.includes('reject_note_required') ? 'Từ chối sẽ không lưu được nếu chưa có ghi chú.' : (err instanceof Error ? err.message : 'Không lưu được.'));
@@ -80,7 +98,7 @@ function ReportInner() {
     direction: (kpis.avg_position.delta < 0 ? 'up' : 'down') as 'up' | 'down',
   };
   const sov = kpis?.geo_sov?.delta_pp == null ? { text: '', direction: 'flat' as const } : { text: `${kpis.geo_sov.delta_pp < 0 ? '▼' : '▲'} ${formatViNumber(Math.abs(kpis.geo_sov.delta_pp), 0)} điểm %`, direction: (kpis.geo_sov.delta_pp < 0 ? 'down' : 'up') as 'up' | 'down' };
-  const domains = report?.scope.projects.map((project) => project.domain || project.name).filter(Boolean).join(' + ');
+  const domains = report ? reportProjectLabel(report) : '';
   const weekLabel = report?.week.iso?.replace(/^(\d{4})-W(\d+)/, (_, year, week) => `tuần ${Number(week)}/${year}`) ?? '';
 
   return (
@@ -150,7 +168,11 @@ function ReportInner() {
                     </div>
                   </>
                 ) : <p data-sa="approver-only">{approver ? statusLabel(report.status) : 'Chỉ CEO / MKL được duyệt'}</p>}
-                <button type="button" className="btn btn-secondary sm" style={{ marginTop: 8 }} disabled={!report.pdf_url || !token} onClick={() => { if (token && report.pdf_url) void downloadSeoFile(token, report.pdf_url, 'bao-cao-tuan.pdf'); }}>Tải PDF</button>
+                {savedNote ? <p className="hint" role="status">{savedNote}</p> : null}
+                <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>
+                  <button type="button" className="btn btn-secondary sm" disabled={!report.pdf_url || !token} onClick={() => { if (token && report.pdf_url) void downloadSeoFile(token, report.pdf_url, 'bao-cao-tuan.pdf'); }}>Tải PDF</button>
+                  <button type="button" className="btn btn-secondary sm" disabled={!report.pptx_url || !token} onClick={() => { if (token && report.pptx_url) void downloadSeoFile(token, report.pptx_url, 'bao-cao-tuan.pptx'); }}>Tải PPTX</button>
+                </div>
               </div>
             </div>
           </>

@@ -19,6 +19,7 @@ function ReportsInner() {
   const { user, token, loading, error, logout } = useAdminCrmAuth((staff) => canViewSeoHub(staff));
   const { scope, setScope } = useSeoScope();
   const [rows, setRows] = useState<ReportSummary[]>([]);
+  const [total, setTotal] = useState(0);
   const [missing, setMissing] = useState('');
   const [week, setWeek] = useState('');
   const [message, setMessage] = useState('');
@@ -29,7 +30,7 @@ function ReportsInner() {
   const load = () => {
     if (!token) return;
     void loadWeeklyReports(token, { week: week || undefined, customer_id: scope.customerId || undefined, project_id: scope.projectId || undefined, limit: 25, offset: 0 })
-      .then((out) => { setRows(out.rows); setMissing(out.unavailable ?? ''); })
+      .then((out) => { setRows(out.rows); setTotal(out.total ?? out.rows.length); setMissing(out.unavailable ?? ''); })
       .catch((err: unknown) => setMessage(err instanceof Error ? err.message : 'Không tải được báo cáo.'));
   };
   useEffect(() => { load(); }, [token, week, scope.customerId, scope.projectId]);
@@ -80,7 +81,7 @@ function ReportsInner() {
                 ))}
               </tbody>
             </table>
-            <div className="pager"><span>Hiển thị {rows.length} / {rows.length} · giờ UTC+7</span></div>
+            <div className="pager"><span>Hiển thị {rows.length} / {total} · giờ UTC+7</span></div>
           </div>
         ) : null}
         <p className="sr-only">{statusLabel('pending')}</p>

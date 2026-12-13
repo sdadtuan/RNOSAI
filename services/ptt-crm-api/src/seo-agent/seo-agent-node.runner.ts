@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { BudgetCap, BudgetProvider, evaluateBudget } from '../automation-engine/budget-guard.util';
 import { AutomationEngineRepository } from '../automation-engine/automation-engine.repository';
 import { SeoNodeExecutor, SeoNodeRunRequest, SeoNodeRunResult } from '../automation-engine/seo-node.port';
@@ -6,12 +6,15 @@ import { dispatchSeoHttp } from './seo-http';
 import { executeSeoNode, SeoSiteContext, SeoWorkStore } from './seo-nodes';
 import { approvalTtlHours, itemExpiresAt } from './seo-approval.util';
 import { SeoAgentRepository } from './seo-agent.repository';
+import { SeoAgentService } from './seo-agent.service';
+import { previousSaigonIsoWeek } from './seo-report.util';
 
 @Injectable()
 export class SeoAgentNodeRunner implements SeoNodeExecutor {
   constructor(
     private readonly seo: SeoAgentRepository,
     private readonly engine: AutomationEngineRepository,
+    @Optional() private readonly reports?: SeoAgentService,
   ) {}
 
   async run(request: SeoNodeRunRequest): Promise<SeoNodeRunResult> {
@@ -32,6 +35,9 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       maxUrls: Number(siteRow.max_urls || 500),
       name: String(siteRow.project_name || siteRow.domain),
     } : null;
+    if (request.nodeType === 'seo_weekly_report' && this.reports) {
+      return this.runWeeklyReport(request, site, siteRow ?? null);
+    }
     const store = emptyStore(loaded);
     const caps = await this.caps();
     const spendCache = new Map<string, { global: { dailyUsd: number; monthlyUsd: number }; customer: { dailyUsd: number; monthlyUsd: number } | null; project: { dailyUsd: number; monthlyUsd: number } | null }>();
@@ -104,6 +110,56 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
         seo_approval_summary: result.output.seo_approval_summary,
       } : undefined,
     };
+  }
+
+  private async runWeeklyReport(
+    request: SeoNodeRunRequest,
+    site: SeoSiteContext | null,
+    siteRow: Record<string, unknown> | null,
+  ): Promise<SeoNodeRunResult> {
+    const customerId = String(siteRow?.customer_id || request.execution.customer_id || '');
+    if (!/^[1-9]\d*$/.test(customerId) || !this.reports) {
+      return { status: 'error', error: 'customer_required', output: {} };
+    }
+    let projectIds: string[] = [];
+    try {
+      const sites = await this.seo.customerSites(customerId, []);
+      const match = site ? sites.find((row) => row.id === site.id) : sites[0];
+      if (match?.seo_project_id && /^[1-9]\d*$/.test(match.seo_project_id)) projectIds = [match.seo_project_id];
+    } catch {
+      projectIds = [];
+    }
+    try {
+      const created = await this.reports.generateReport({
+        customerId,
+        projectIds,
+        week: previousSaigonIsoWeek(new Date()),
+        clientId: request.execution.client_id,
+        siteId: site?.id ?? null,
+        requestedBy: null,
+      }, { restricted: false, allowedClientIds: [] });
+      return {
+        status: 'ok',
+        output: { report_id: created.id, seo_item_id: created.item_id, seo_approval_title: 'Báo cáo tuần' },
+        contextPatch: { seo_item_id: created.item_id, report_id: created.id, seo_approval_title: 'Báo cáo tuần' },
+      };
+    } catch (err) {
+      const response = err && typeof err === 'object' && 'getResponse' in err && typeof (err as { getResponse: () => unknown }).getResponse === 'function'
+        ? (err as { getResponse: () => unknown }).getResponse()
+        : null;
+      const body = response && typeof response === 'object' ? response as Record<string, unknown> : {};
+      const code = body.error == null ? (err instanceof Error ? err.message : 'seo_report_failed') : String(body.error);
+      if (code === 'report_exists') {
+        const reportId = body.id == null ? '' : String(body.id);
+        const itemId = body.item_id == null ? null : String(body.item_id);
+        return {
+          status: 'ok',
+          output: { report_id: reportId, seo_item_id: itemId, seo_approval_title: 'Báo cáo tuần', already_exists: true },
+          contextPatch: { report_id: reportId, seo_item_id: itemId, seo_approval_title: 'Báo cáo tuần' },
+        };
+      }
+      return { status: 'error', error: code, output: body };
+    }
   }
 
   private async caps(): Promise<BudgetCap[]> {
