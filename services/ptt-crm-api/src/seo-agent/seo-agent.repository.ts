@@ -154,6 +154,21 @@ export class SeoAgentRepository implements OnModuleDestroy {
     return result.rows;
   }
 
+  async updateSiteConfig(id: string, input: { maxUrls?: number | null; brandDomains?: string[] | null; competitors?: unknown[] | null; urlPattern?: string | null; sitemapHosts?: string[] | null }): Promise<Record<string, unknown> | null> {
+    const result = await this.db.query(
+      `UPDATE seo_agent_sites
+          SET max_urls = COALESCE($2, max_urls),
+              brand_domains = COALESCE($3::text[], brand_domains),
+              competitors = COALESCE($4::jsonb, competitors),
+              url_pattern = COALESCE($5, url_pattern),
+              sitemap_hosts = COALESCE($6::text[], sitemap_hosts)
+        WHERE id = $1::uuid
+        RETURNING id::text, max_urls, brand_domains, competitors, url_pattern, sitemap_hosts`,
+      [id, input.maxUrls ?? null, input.brandDomains ?? null, input.competitors ? JSON.stringify(input.competitors) : null, input.urlPattern ?? null, input.sitemapHosts ?? null],
+    );
+    return result.rows[0] ?? null;
+  }
+
   async getSite(id: string): Promise<Record<string, unknown> | null> {
     const result = await this.db.query(
       `SELECT id::text, customer_id::text, client_id::text, project_id::text, project_name, domain, base_url,

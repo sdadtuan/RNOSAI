@@ -602,6 +602,21 @@ export class SeoAgentService {
     } catch (err) { this.unavailable(err); }
   }
 
+  async updateSiteConfig(siteId: string, scope: ClientScope, body: { max_urls?: number; brand_domains?: string[]; competitors?: unknown[]; url_pattern?: string; sitemap_hosts?: string[] }) {
+    await this.requireSiteData(siteId, scope);
+    try {
+      const row = await this.repo.updateSiteConfig(siteId, {
+        maxUrls: body.max_urls == null ? null : Number(body.max_urls),
+        brandDomains: body.brand_domains ?? null,
+        competitors: body.competitors ?? null,
+        urlPattern: body.url_pattern ?? null,
+        sitemapHosts: body.sitemap_hosts ?? null,
+      });
+      if (!row) throw new NotFoundException({ error: 'site_not_found' });
+      return row;
+    } catch (err) { this.unavailable(err); }
+  }
+
   async setPageKey(siteId: string, pageId: string, scope: ClientScope, isKey: boolean) {
     if (!isRecordUuid(pageId)) throw new NotFoundException({ error: 'page_not_found' });
     await this.requireSiteData(siteId, scope);

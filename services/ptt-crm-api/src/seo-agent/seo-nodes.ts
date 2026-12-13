@@ -14,7 +14,7 @@ import { PersistIssue, PersistPage, SeoPersist } from './seo-persist';
 import { normalizeContentBrief } from './seo-brief.util';
 import { clusterKeywords, KeywordRow } from './seo-cluster.util';
 import { detectBrandMention } from './seo-geo.util';
-import { cannibalizedQueries, clickDropAlert, gscAccessToken, gscDateRange } from './seo-gsc';
+import { cannibalizedQueries, clickDropAlert, gscAccessToken, gscDateRange, resetGscTokenCache } from './seo-gsc';
 import { hostOf, sameSiteHost, SeoHttp } from './seo-http';
 import { suggestInternalLinks } from './seo-links.util';
 import { nodeTimeoutMs, providerConfigured, requiredProviders, SEO_ENV_KEYS, SEO_ESTIMATE_USD, SeoEnv } from './seo-providers';
@@ -125,6 +125,22 @@ async function pause(input: ExecuteSeoInput, ms: number): Promise<void> {
   await sleep(ms);
 }
 
+async function fetchText(input: ExecuteSeoInput, url: string, followRedirects: boolean): Promise<{ status: number; headers: Record<string, string>; body: string; fetchError: string | null }> {
+  let current = url;
+  for (let hop = 0; hop < 6; hop += 1) {
+    const response = await crawlFetch(input, current);
+    const redirect = response.status >= 300 && response.status < 400;
+    if (!followRedirects || !redirect || hop === 5) return response;
+    const location = response.headers.location || response.headers.Location;
+    if (!location) return response;
+    let next = location;
+    try { next = new URL(location, current).toString(); } catch { return response; }
+    if (!sameSiteHost(next, input.site!.baseUrl)) return response;
+    current = next;
+  }
+  return crawlFetch(input, current);
+}
+
 async function crawlFetch(input: ExecuteSeoInput, url: string): Promise<{ status: number; headers: Record<string, string>; body: string; fetchError: string | null }> {
   try {
     const response = await input.http({
@@ -177,7 +193,7 @@ async function runCrawl(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   const site = input.site!;
   const base = site.baseUrl.replace(/\/$/, '');
   const notes: string[] = [];
-  const robotsRes = await crawlFetch(input, `${base}/robots.txt`);
+  const robotsRes = await fetchText(input, `${base}/robots.txt`, true);
   const robotsTxt = robotsRes.status === 200 ? robotsRes.body : '';
   const blockedRobots = robotsDisallowAll(robotsTxt);
   if (blockedRobots && !site.ownerAuthorized) {
@@ -185,7 +201,7 @@ async function runCrawl(input: ExecuteSeoInput): Promise<SeoNodeResult> {
     return { status: 'ok', output: { score: scored.score, issues: scored.issues, pages: [], skipped: 'robots_disallow', persist: crawlPersist(base, [], scored, { skipped: 'robots_disallow', notes }) }, costs: [] };
   }
   const sitemapUrl = site.sitemapUrl || `${base}/sitemap.xml`;
-  const root = await crawlFetch(input, sitemapUrl);
+  const root = await fetchText(input, sitemapUrl, true);
   const rootBody = root.status === 200 ? root.body : '';
   if (root.status !== 200) notes.push(`sitemap ${sitemapUrl} status ${root.status}`);
   const childUrls = isSitemapIndex(rootBody) ? sitemapLocs(rootBody).slice(0, 50) : [];
@@ -196,13 +212,29 @@ async function runCrawl(input: ExecuteSeoInput): Promise<SeoNodeResult> {
       notes.push(`child sitemap skipped foreign host ${child}`);
       continue;
     }
-    const childRes = await crawlFetch(input, child);
+    const childRes = await fetchText(input, child, true);
     if (childRes.status !== 200 || childRes.fetchError) {
       notes.push(`child sitemap skipped ${child} status ${childRes.status}`);
       continue;
     }
     if (isSitemapIndex(childRes.body)) continue;
     sitemapLocs(childRes.body).forEach((url) => urls.add(url));
+  }
+  if (!urls.size) {
+    return {
+      status: 'ok',
+      output: {
+        skipped: 'sitemap_unreachable',
+        score: null,
+        pages_checked: 0,
+        issues: [],
+        notes,
+        pages: [],
+        seo_approval_title: `Audit kỹ thuật ${site.domain}`,
+        seo_approval_summary: 'sitemap_unreachable',
+      },
+      costs: [],
+    };
   }
   const pages: ParsedPage[] = [];
   const list = [...urls].slice(0, site.maxUrls || 500);
@@ -290,7 +322,11 @@ async function runPagespeed(input: ExecuteSeoInput): Promise<SeoNodeResult> {
       fetchErrors.push({ url: pageUrl, status: response.status });
       continue;
     }
-    const json = JSON.parse(response.body) as { lighthouseResult?: { categories?: { performance?: { score?: number } }; audits?: Record<string, { numericValue?: number }> }; loadingExperience?: { metrics?: Record<string, { percentile?: number }> } };
+    let json: { lighthouseResult?: { categories?: { performance?: { score?: number } }; audits?: Record<string, { numericValue?: number }> }; loadingExperience?: { metrics?: Record<string, { percentile?: number }> } };
+    try { json = JSON.parse(response.body); } catch {
+      fetchErrors.push({ url: pageUrl, status: response.status });
+      continue;
+    }
     const perf = json.lighthouseResult?.categories?.performance?.score;
     const audits = json.lighthouseResult?.audits || {};
     const crux = readCrux(json);
@@ -359,6 +395,7 @@ async function runGsc(input: ExecuteSeoInput): Promise<SeoNodeResult> {
     body: JSON.stringify({ startDate: range.start, endDate: range.end, dimensions: ['date'], rowLimit: 25000 }),
     timeoutMs: nodeTimeoutMs(input.config),
   });
+  if (dailyResponse.status === 401) resetGscTokenCache();
   if (dailyResponse.status === 403) return gscSkipped(site.domain);
   if (dailyResponse.status >= 400) return { status: 'error', error: `http_${dailyResponse.status}`, output: {}, costs: [] };
   const dailyJson = JSON.parse(dailyResponse.body) as { rows?: Array<{ keys?: string[]; clicks?: number; impressions?: number; ctr?: number; position?: number }> };
@@ -384,6 +421,7 @@ async function runGsc(input: ExecuteSeoInput): Promise<SeoNodeResult> {
       }),
       timeoutMs: nodeTimeoutMs(input.config),
     });
+    if (response.status === 401) resetGscTokenCache();
     if (response.status === 403) return gscSkipped(site.domain);
     if (response.status >= 400) return { status: 'error', error: `http_${response.status}`, output: {}, costs: [] };
     const json = JSON.parse(response.body) as { rows?: typeof queryRows };

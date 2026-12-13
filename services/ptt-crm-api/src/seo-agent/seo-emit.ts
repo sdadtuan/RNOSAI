@@ -71,6 +71,18 @@ function issuesOf(output: Record<string, unknown>): Array<Record<string, unknown
 
 function emitCrawl(domain: string, input: EmitContext, output: Record<string, unknown>): EmittedItem[] {
   const items: EmittedItem[] = [];
+  if (output.skipped === 'sitemap_unreachable') {
+    items.push({
+      kind: 'alert',
+      proposalType: 'alert',
+      severity: 'high',
+      title: `Sitemap không tới được ${domain}`,
+      summary: 'sitemap_unreachable',
+      fingerprint: `sitemap-unreachable|${domain}`,
+      payload: { detail: 'sitemap_unreachable' },
+    });
+    return items;
+  }
   const issues = issuesOf(output);
   const known = new Set(input.knownCritical);
   const freshCritical = issues.filter((issue) => {
