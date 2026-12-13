@@ -6,6 +6,7 @@ import { AdminPageShell } from '@/components/admin';
 import { AutomationWorkflowsPanel } from '@/components/automation/AutomationWorkflowsPanel';
 import { fetchAutomationWorkflows } from '@/lib/automation-api';
 import { staffMe, staffRefresh } from '@/lib/api';
+import { isAutomationApprover } from '@/lib/automation-approver';
 import {
   clearSession,
   getAccessToken,
@@ -128,6 +129,7 @@ export default function CrmAutomationPage() {
   }
 
   const canConfigure = hasCap(user, 'automation_workflows', 'configure');
+  const canApprove = canConfigure && isAutomationApprover(user);
   const canSimulate = hasCap(user, 'automation_workflows', 'simulate');
 
   return (
@@ -145,6 +147,7 @@ export default function CrmAutomationPage() {
           <AutomationWorkflowsPanel
             token={token}
             canConfigure={canConfigure}
+            canApprove={canApprove}
             canSimulate={canSimulate}
             initialRows={rows}
             initialTotal={total}

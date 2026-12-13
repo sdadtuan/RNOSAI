@@ -1,9 +1,11 @@
 'use client';
 
 import { useCallback, useState } from 'react';
+import Link from 'next/link';
 import {
   activateAutomationWorkflow,
   createAutomationWorkflow,
+  runAutomationWorkflow,
   simulateAutomationWorkflow,
   updateAutomationWorkflowNodes,
   type AutomationNodeType,
@@ -24,6 +26,7 @@ const NODE_LABELS: Record<string, string> = {
 export interface AutomationWorkflowsPanelProps {
   token: string;
   canConfigure: boolean;
+  canApprove: boolean;
   canSimulate: boolean;
   initialRows: AutomationWorkflowRow[];
   initialTotal: number;
@@ -33,6 +36,7 @@ export interface AutomationWorkflowsPanelProps {
 export function AutomationWorkflowsPanel({
   token,
   canConfigure,
+  canApprove,
   canSimulate,
   initialRows,
   initialTotal,
@@ -131,6 +135,20 @@ export function AutomationWorkflowsPanel({
     }
   };
 
+  const handleRun = async () => {
+    if (!selected || !canConfigure || selected.status !== 'active') return;
+    setBusy(true);
+    try {
+      const out = await runAutomationWorkflow(token, selected.id, { entity_type: 'manual', entity_id: 'now' });
+      const executionId = out.data.execution_id;
+      setMessage(executionId ? `Đã xếp hàng chạy ${executionId}` : 'Đã ghi nhận lần chạy.');
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : 'Không chạy được');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handlePublish = async () => {
     if (!selected || !canConfigure) return;
     setBusy(true);
@@ -152,6 +170,11 @@ export function AutomationWorkflowsPanel({
         <p className="muted">
           RNOS-13…15 · Workflow builder + AI nodes · Simulate không mutate prod (§19.2)
         </p>
+        <p className="muted">
+          <Link href="/crm/automation/approvals">Chờ duyệt</Link>
+          {' · '}
+          <Link href="/admin/automation/budget">Trần chi phí</Link>
+        </p>
         {canConfigure ? (
           <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handleCreate()}>
             + Workflow mới
@@ -168,8 +191,10 @@ export function AutomationWorkflowsPanel({
             <thead>
               <tr>
                 <th>Tên</th>
+                <th>Khách hàng</th>
+                <th>Dự án</th>
                 <th>Trạng thái</th>
-                <th>Cập nhật</th>
+                <th>Lần chạy</th>
               </tr>
             </thead>
             <tbody>
@@ -180,15 +205,25 @@ export function AutomationWorkflowsPanel({
                   onClick={() => void loadDetail(row)}
                 >
                   <td>{row.name}</td>
+                  <td>{row.customer_id || '—'}</td>
+                  <td>{row.project_id || '—'}</td>
                   <td>
                     <span className={`automation-status automation-status-${row.status}`}>{row.status}</span>
                   </td>
-                  <td>{new Date(row.updated_at).toLocaleString('vi-VN')}</td>
+                  <td>
+                    {row.last_run_at ? (
+                      <Link href={`/crm/automation/executions/${row.last_execution_id}`}>
+                        {row.last_execution_status || '—'} · {new Date(row.last_run_at).toLocaleString('vi-VN')}
+                      </Link>
+                    ) : (
+                      '—'
+                    )}
+                  </td>
                 </tr>
               ))}
               {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={3} className="muted">
+                  <td colSpan={5} className="muted">
                     Chưa có workflow — tạo mới hoặc apply DDL automation_workflows.
                   </td>
                 </tr>
@@ -214,14 +249,25 @@ export function AutomationWorkflowsPanel({
                   </li>
                 ))}
               </ol>
+              {canConfigure && selected.status === 'active' ? (
+                <div className="automation-workflows-actions">
+                  <button type="button" className="btn" disabled={busy} onClick={() => void handleRun()}>
+                    Chạy ngay
+                  </button>
+                </div>
+              ) : null}
               {canConfigure && selected.status !== 'active' ? (
                 <div className="automation-workflows-actions">
                   <button type="button" className="btn" disabled={busy} onClick={() => void handleAddAiScoreNode()}>
                     + AI score node
                   </button>
-                  <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handlePublish()}>
-                    Publish
-                  </button>
+                  {canApprove ? (
+                    <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handlePublish()}>
+                      Publish
+                    </button>
+                  ) : (
+                    <span className="muted">Chỉ CEO hoặc MKL được bật workflow.</span>
+                  )}
                 </div>
               ) : null}
               {canSimulate ? (

@@ -650,6 +650,8 @@ export function buildNavTree(user: StoredStaffUser | null, opts: BuildNavTreeOpt
   const automation: NavChild[] = [];
   if (hasCap(user, 'automation_workflows', 'view')) {
     automation.push(child('auto-wf', 'Workflows', '/crm/automation'));
+    automation.push(child('auto-appr', 'Chờ duyệt', '/crm/automation/approvals'));
+    automation.push(child('auto-budget', 'Trần chi phí', '/admin/automation/budget'));
   }
   if (hasCap(user, 'playbooks', 'view')) {
     automation.push(child('auto-pb', 'Playbooks', '/crm/playbooks'));
