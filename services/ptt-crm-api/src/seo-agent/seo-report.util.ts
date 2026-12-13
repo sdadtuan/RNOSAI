@@ -95,6 +95,16 @@ export function previousSaigonIsoWeek(now = new Date()): string {
   return isoWeekLabel(previousSunday.toISOString().slice(0, 10));
 }
 
+/** Sorted numeric project ids. Two reports match only when this set is the same. */
+export function sortedSeoProjectIds(ids: unknown): string[] {
+  const list = Array.isArray(ids) ? ids : [];
+  return [...new Set(list.map(String).filter((id) => /^[1-9]\d*$/.test(id)))].sort();
+}
+
+export function sameSeoProjectSet(stored: unknown, wanted: unknown): boolean {
+  return sortedSeoProjectIds(stored).join(',') === sortedSeoProjectIds(wanted).join(',');
+}
+
 export function reportUiStatus(status: string | null | undefined): 'pending_approval' | 'approved' | 'rejected' | 'expired' {
   if (status === 'approved') return 'approved';
   if (status === 'rejected') return 'rejected';

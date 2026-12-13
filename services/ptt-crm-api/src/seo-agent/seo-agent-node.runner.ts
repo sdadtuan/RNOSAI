@@ -35,6 +35,9 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       maxUrls: Number(siteRow.max_urls || 500),
       name: String(siteRow.project_name || siteRow.domain),
     } : null;
+    if (request.nodeType === 'seo_weekly_report' && this.reports) {
+      return this.runWeeklyReport(request, site, siteRow ?? null);
+    }
     const store = emptyStore(loaded);
     const caps = await this.caps();
     const spendCache = new Map<string, { global: { dailyUsd: number; monthlyUsd: number }; customer: { dailyUsd: number; monthlyUsd: number } | null; project: { dailyUsd: number; monthlyUsd: number } | null }>();
@@ -45,9 +48,6 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
         // project_id is the UUID spend scope: an Excel UUID, or the site id. It is not seo_projects.id.
         project: request.execution.project_id ? await this.engine.spend('project', request.execution.project_id, provider) : null,
       });
-    }
-    if (request.nodeType === 'seo_weekly_report' && this.reports) {
-      return this.runWeeklyReport(request, site, siteRow ?? null);
     }
     const result = await executeSeoNode({
       nodeType: request.nodeType,
@@ -147,8 +147,17 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       const response = err && typeof err === 'object' && 'getResponse' in err && typeof (err as { getResponse: () => unknown }).getResponse === 'function'
         ? (err as { getResponse: () => unknown }).getResponse()
         : null;
-      const code = response && typeof response === 'object' && 'error' in response ? String((response as { error: unknown }).error) : (err instanceof Error ? err.message : 'seo_report_failed');
-      return { status: 'error', error: code, output: response && typeof response === 'object' ? response as Record<string, unknown> : {} };
+      const body = response && typeof response === 'object' ? response as Record<string, unknown> : {};
+      const code = body.error == null ? (err instanceof Error ? err.message : 'seo_report_failed') : String(body.error);
+      if (code === 'report_exists') {
+        const reportId = body.id == null ? '' : String(body.id);
+        return {
+          status: 'ok',
+          output: { report_id: reportId, seo_approval_title: 'Báo cáo tuần', already_exists: true },
+          contextPatch: { report_id: reportId, seo_approval_title: 'Báo cáo tuần' },
+        };
+      }
+      return { status: 'error', error: code, output: body };
     }
   }
 

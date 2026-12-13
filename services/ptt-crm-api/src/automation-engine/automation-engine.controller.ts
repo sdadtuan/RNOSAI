@@ -4,6 +4,8 @@ import {
   Controller,
   ForbiddenException,
   Get,
+  Inject,
+  Optional,
   Headers,
   Param,
   Post,
@@ -32,6 +34,7 @@ import { executionIdempotencyKey, workflowInClientScope } from './engine-policy.
 import { StaffAutomationApproverGuard } from './guards/staff-automation-approver.guard';
 import { decryptWebhookSecret, resolveWebhookEncKey } from './webhook-secret.util';
 import { verifyWebhookSignature } from './webhook-signature.util';
+import { SeoAgentService } from '../seo-agent/seo-agent.service';
 
 type StaffReq = Request & { staffUser?: StaffJwtPayload; staffAuthVia?: 'internal' | 'jwt'; rawBody?: Buffer };
 
@@ -42,6 +45,7 @@ export class AutomationEngineController {
     private readonly staffAuth: StaffAuthService,
     private readonly clientScope: StaffClientScopeService,
     private readonly audit: AdminAuditService,
+    @Optional() @Inject(SeoAgentService) private readonly reports?: SeoAgentService,
   ) {}
 
   @Post('api/v1/automation-workflows/:id/run')
@@ -230,7 +234,10 @@ export class AutomationEngineController {
     const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
     assertAutomationApprover(me.position_code);
     await this.repo.decideApproval(id, status, me.email, note);
-    await this.repo.mirrorSeoItemDecision(id, status, me.email, note);
+    const mirrored = await this.repo.mirrorSeoItemDecision(id, status, me.email, note);
+    if (status === 'approved' && mirrored?.proposal_type === 'report') {
+      await this.reports?.notifyApprovedReport(mirrored, me.id);
+    }
     if (status === 'approved') await this.repo.enqueue(String(approval.execution_id), 0);
     else {
       await this.repo.markExecution(String(approval.execution_id), {

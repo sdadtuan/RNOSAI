@@ -7,6 +7,7 @@ import {
   StaffAutomationConfigureGuard,
   StaffAutomationViewGuard,
 } from '../automation-workflows/guards/staff-automation-workflows.guard';
+import { SeoAgentModule } from '../seo-agent/seo-agent.module';
 import { AutomationEngineController } from './automation-engine.controller';
 import { AutomationEngineRepository } from './automation-engine.repository';
 import { AutomationEventBus } from './automation-event-bus';
@@ -21,6 +22,7 @@ import { StaffAutomationBudgetReaderGuard } from './guards/staff-automation-budg
     StaffClientScopeModule,
     StaffNotificationsModule,
     AdminAuditModule,
+    SeoAgentModule,
   ],
   controllers: [AutomationEngineController],
   providers: [

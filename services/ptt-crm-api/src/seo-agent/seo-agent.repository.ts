@@ -1,7 +1,8 @@
-import { BadRequestException, ConflictException, Injectable, OnModuleDestroy, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, OnModuleDestroy, UnprocessableEntityException } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { classifyClientRef } from './seo-client-ref';
+import { sameSeoProjectSet } from './seo-report.util';
 import { normalizeSiteDomain } from './seo-onboarding.util';
 import { SeoImportBundle } from './seo-excel';
 import { InstantiatedSeoWorkflow } from './seo-templates';
@@ -38,6 +39,7 @@ export interface SeoItemRow {
 
 @Injectable()
 export class SeoAgentRepository implements OnModuleDestroy {
+  private readonly logger = new Logger(SeoAgentRepository.name);
   private pool: Pool | null = null;
 
   constructor(private readonly config: AppConfigService) {}
@@ -662,12 +664,16 @@ export class SeoAgentRepository implements OnModuleDestroy {
     return result.rows;
   }
 
-  async findWeeklyReport(customerId: string, periodFrom: string): Promise<string | null> {
+  async findWeeklyReport(customerId: string, periodFrom: string, seoProjectIds: string[]): Promise<string | null> {
     const result = await this.db.query(
-      `SELECT id::text FROM seo_agent_reports WHERE customer_id = $1::bigint AND period_from = $2::date LIMIT 1`,
+      `SELECT id::text, kpis FROM seo_agent_reports WHERE customer_id = $1::bigint AND period_from = $2::date`,
       [customerId, periodFrom],
     );
-    return result.rows[0]?.id == null ? null : String(result.rows[0].id);
+    for (const row of result.rows) {
+      const kpis = typeof row.kpis === 'string' ? JSON.parse(row.kpis) as Record<string, unknown> : (row.kpis ?? {}) as Record<string, unknown>;
+      if (sameSeoProjectSet(kpis.seo_project_ids, seoProjectIds)) return String(row.id);
+    }
+    return null;
   }
 
   async customerOwnerStaffIds(customerId: string, seoProjectIds: string[]): Promise<string[]> {
@@ -683,7 +689,10 @@ export class SeoAgentRepository implements OnModuleDestroy {
       return result.rows.map((row) => String(row.owner_staff_id)).filter(Boolean);
     } catch (err) {
       const code = (err as { code?: string }).code;
-      if (code === '42P01' || code === '3F000' || code === '42703') return [];
+      if (code === '42P01' || code === '3F000' || code === '42703') {
+        this.logger.warn(`customer owner lookup skipped (${code}) for customer ${customerId}`);
+        return [];
+      }
       throw err;
     }
   }

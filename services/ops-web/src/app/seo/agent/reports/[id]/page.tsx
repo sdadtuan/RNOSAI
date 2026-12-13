@@ -37,6 +37,7 @@ function ReportInner() {
   const [missing, setMissing] = useState('');
   const [note, setNote] = useState('');
   const [formError, setFormError] = useState('');
+  const [savedNote, setSavedNote] = useState('');
   const [busy, setBusy] = useState(false);
   const approver = isAutomationApprover(user);
 
@@ -66,8 +67,16 @@ function ReportInner() {
     setBusy(true);
     try {
       await decideSeoAgentItem(token, report.item_id, action, { note: note.trim() || undefined });
-      await reload();
+      const next = action === 'approve' ? 'approved' : 'rejected';
+      setReport({ ...report, status: next });
       setFormError('');
+      try {
+        const out = await loadWeeklyReport(token, params.id);
+        if (isUnavailable(out)) setSavedNote('Đã lưu quyết định. Chưa tải lại được báo cáo.');
+        else { setReport(out); setSavedNote(''); }
+      } catch {
+        setSavedNote('Đã lưu quyết định. Tải lại trang để tải PDF.');
+      }
     } catch (err) {
       const code = err instanceof ApiError ? err.code || err.message : '';
       setFormError(code.includes('reject_note_required') ? 'Từ chối sẽ không lưu được nếu chưa có ghi chú.' : (err instanceof Error ? err.message : 'Không lưu được.'));
@@ -147,6 +156,7 @@ function ReportInner() {
                     <textarea id="report-note" className={`ta${formError ? ' bad' : ''}`} value={note} onChange={(event) => setNote(event.target.value)} />
                     <div className="hint">Từ chối sẽ không lưu được nếu chưa có ghi chú.</div>
                     {formError ? <p className="error-card" role="alert">{formError}</p> : null}
+                    {savedNote ? <p className="hint" role="status">{savedNote}</p> : null}
                     <div className="decide">
                       <button type="button" className="btn sm" disabled={busy} onClick={() => void decide('approve')}>✓ Duyệt</button>
                       <button type="button" className="btn btn-danger sm" disabled={busy} onClick={() => void decide('reject')}>✕ Từ chối</button>

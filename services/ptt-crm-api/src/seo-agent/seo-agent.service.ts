@@ -19,7 +19,7 @@ import { parseSeoImport } from './seo-excel-import';
 import { itemMatchesExport } from './seo-export-filter';
 import { GEO_PROMPT_CATALOG } from './data/geo-prompts.catalog';
 import { renderWeeklyReportPdf, renderWeeklyReportPptx } from './seo-report-file';
-import { buildWeeklyReport, calendarDay, isoWeekBounds, isoWeekLabel, modelFromStored, reportUiStatus, saigonIsoWeek, shapeWeeklyReport } from './seo-report.util';
+import { buildWeeklyReport, calendarDay, isoWeekBounds, isoWeekLabel, modelFromStored, reportUiStatus, saigonIsoWeek, shapeWeeklyReport, sortedSeoProjectIds } from './seo-report.util';
 import { SeoAgentRepository } from './seo-agent.repository';
 import { StaffNotificationsRepository } from '../staff-notifications/staff-notifications.repository';
 import { findSeoTemplate, instantiateSeoTemplate, SEO_TEMPLATES } from './seo-templates';
@@ -119,7 +119,7 @@ export class SeoAgentService {
     return { id, status: result.nextStatus, site_mutated: result.siteMutated };
   }
 
-  private async notifyApprovedReport(item: { title: string; customer_id: string; payload_json: Record<string, unknown> }, actorUserId: string | null) {
+  async notifyApprovedReport(item: { title: string; customer_id: string; payload_json: Record<string, unknown> }, actorUserId: string | null) {
     if (!this.notifications) return;
     const reportId = String(item.payload_json.report_id ?? '');
     if (!reportId) return;
@@ -580,7 +580,7 @@ export class SeoAgentService {
   async generateReport(input: { customerId: string; projectIds?: string[]; week?: string | null; clientId?: string | null; siteId?: string | null; requestedBy?: string | null }, scope: ClientScope) {
     if (!/^[1-9]\d*$/.test(input.customerId)) throw new BadRequestException({ error: 'customer_required' });
     await this.assertCustomerVisible(input.customerId, scope);
-    const projectIds = (input.projectIds ?? []).filter((id) => /^[1-9]\d*$/.test(id));
+    const projectIds = sortedSeoProjectIds(input.projectIds);
     let bounds: ReturnType<typeof isoWeekBounds>;
     try {
       bounds = isoWeekBounds(input.week?.trim() || saigonIsoWeek());
@@ -588,7 +588,7 @@ export class SeoAgentService {
       if (err instanceof Error && err.message === 'invalid_week') throw new BadRequestException({ error: 'invalid_week' });
       throw err;
     }
-    const existingId = await this.repo.findWeeklyReport(input.customerId, bounds.from);
+    const existingId = await this.repo.findWeeklyReport(input.customerId, bounds.from, projectIds);
     if (existingId) throw new ConflictException({ error: 'report_exists', id: existingId });
     const sites = await this.repo.customerSites(input.customerId, projectIds);
     const clientId = input.clientId ?? sites.find((site) => site.client_id)?.client_id ?? null;
