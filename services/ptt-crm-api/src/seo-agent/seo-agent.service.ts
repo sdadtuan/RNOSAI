@@ -7,7 +7,9 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
+import { isAutomationApprover } from '../automation-engine/automation-approver.util';
 import { ClientScope, assertClientAllowed } from './seo-scope.util';
+import { isRecordUuid } from './seo-client-ref';
 import { decideAgentItem, approvalTtlHours, itemExpiresAt } from './seo-approval.util';
 import { buildSeoExport, buildImportTemplate, parseSeoWorkbook, SeoImportBundle } from './seo-excel';
 import { GEO_PROMPT_CATALOG } from './data/geo-prompts.catalog';
@@ -108,7 +110,8 @@ export class SeoAgentService {
     return this.saveBundle(parsed.bundle, scope, actor);
   }
 
-  async onboard(bundle: SeoImportBundle, scope: ClientScope, actor: string | null) {
+  async onboard(bundle: SeoImportBundle, scope: ClientScope, actor: string | null, positionCode: string | null) {
+    await this.writeDailyCaps(positionCode, actor, bundle.aiDailyCapUsd, bundle.dataforseoDailyCapUsd);
     return this.saveBundle(bundle, scope, actor);
   }
 
@@ -116,12 +119,66 @@ export class SeoAgentService {
     return this.repo.searchClients(query, scope.restricted ? scope.allowedClientIds : null);
   }
 
-  async searchCustomers(query: string) {
-    try { return await this.repo.searchCustomers(query); }
+  async searchCustomers(query: string, scope: ClientScope) {
+    try { return await this.repo.searchCustomers(query, scope.restricted ? scope.allowedClientIds : null); }
     catch (err) { this.unavailable(err); }
   }
 
+  async customerProjects(customerId: string, scope: ClientScope) {
+    if (!/^[1-9]\d*$/.test(customerId)) throw new BadRequestException({ error: 'invalid_customer_id' });
+    await this.assertCustomerVisible(customerId, scope);
+    try { return await this.repo.listCustomerProjects(customerId); }
+    catch (err) { this.unavailable(err); }
+  }
+
+  async createCustomerProject(customerId: string, name: string, scope: ClientScope) {
+    if (!/^[1-9]\d*$/.test(customerId)) throw new BadRequestException({ error: 'invalid_customer_id' });
+    const projectName = name.trim();
+    if (!projectName) throw new BadRequestException({ error: 'project_name_required' });
+    await this.assertCustomerVisible(customerId, scope);
+    try { return await this.repo.insertCustomerProject(customerId, projectName); }
+    catch (err) { this.unavailable(err); }
+  }
+
+  async budgetPreview() {
+    try {
+      const rows = await this.repo.listBudgetCaps();
+      const daily = (provider: string) => {
+        const row = rows.find((item) => item.scope === 'global' && (item.scope_id == null || item.scope_id === '') && item.provider === provider && item.active !== false);
+        if (row?.daily_cap_usd == null || row.daily_cap_usd === '') return null;
+        const amount = Number(row.daily_cap_usd);
+        return Number.isFinite(amount) ? amount : null;
+      };
+      return { ai_daily_cap_usd: daily('all'), dataforseo_daily_cap_usd: daily('dataforseo') };
+    } catch (err) { this.unavailable(err); }
+  }
+
+  private async assertCustomerVisible(customerId: string, scope: ClientScope) {
+    if (!scope.restricted) return;
+    const rows = await this.repo.searchCustomers(customerId, scope.allowedClientIds);
+    if (!rows.some((row) => row.id === customerId)) throw new ForbiddenException({ error: 'client_scope_denied' });
+  }
+
+  private async writeDailyCaps(positionCode: string | null, actor: string | null, ai: number | null | undefined, dataforseo: number | null | undefined) {
+    const writes: Array<[string, number]> = [];
+    if (ai != null) writes.push(['all', this.capNumber(ai, 'ai_daily_cap_usd')]);
+    if (dataforseo != null) writes.push(['dataforseo', this.capNumber(dataforseo, 'dataforseo_daily_cap_usd')]);
+    if (!writes.length) return;
+    if (!isAutomationApprover(positionCode)) {
+      throw new ForbiddenException({ error: 'approver_required', message: 'Chỉ CEO hoặc Marketing Leader được sửa trần.' });
+    }
+    for (const [provider, amount] of writes) {
+      await this.repo.upsertGlobalDailyCap(provider, amount, actor);
+    }
+  }
+
+  private capNumber(value: number, field: string): number {
+    if (!Number.isFinite(value) || value < 0) throw new BadRequestException({ error: 'invalid_cap', field });
+    return value;
+  }
+
   private async requireSite(siteId: string, scope: ClientScope) {
+    if (!isRecordUuid(siteId)) throw new BadRequestException({ error: 'invalid_uuid', field: 'site_id' });
     const site = await this.repo.getSite(siteId);
     if (!site) throw new NotFoundException({ error: 'site_not_found' });
     const clientId = site.client_id ? String(site.client_id) : null;
@@ -147,6 +204,7 @@ export class SeoAgentService {
   }
 
   async editPrompt(siteId: string, promptId: string, scope: ClientScope, input: { promptText: string; industry: string | null; intent: string | null; priority: number }) {
+    if (!isRecordUuid(promptId)) throw new BadRequestException({ error: 'invalid_uuid', field: 'prompt_id' });
     const promptText = input.promptText.trim();
     if (!promptText) throw new BadRequestException({ error: 'prompt_text_required' });
     try {
@@ -158,6 +216,7 @@ export class SeoAgentService {
   }
 
   async removePrompt(siteId: string, promptId: string, scope: ClientScope) {
+    if (!isRecordUuid(promptId)) throw new BadRequestException({ error: 'invalid_uuid', field: 'prompt_id' });
     try {
       await this.requireSite(siteId, scope);
       const removed = await this.repo.deletePrompt(siteId, promptId);
@@ -179,23 +238,22 @@ export class SeoAgentService {
     if (!template) throw new NotFoundException({ error: 'template_not_found', code: workflowCode });
     try {
       const site = await this.requireSite(siteId, scope);
-      const work = template.nodes.find((node) => typeof node.config.provider === 'string');
-      const provider = work ? String(work.config.provider) : null;
-      const costUsd = work ? Number(work.config.estimated_cost_usd ?? 0) || 0 : 0;
+      const nodes = template.nodes.map((node) => ({
+        provider: typeof node.config.provider === 'string' ? String(node.config.provider) : null,
+        costUsd: Number(node.config.estimated_cost_usd ?? 0) || 0,
+      }));
       const caps = (await this.repo.listBudgetCaps()).map(mapBudgetCap);
       const decision = decideTestRun({
         workerEnabled: workerEnabledFromEnv(process.env),
-        provider,
-        costUsd,
         customerId: site.customer_id ? String(site.customer_id) : null,
         caps,
+        nodes,
       });
       const result = {
-        dry_run: decision.status === 'dry_run',
+        eligible: decision.status === 'dry_run',
         workflow_code: template.code,
         site_id: siteId,
-        provider,
-        cost_usd: costUsd,
+        nodes: decision.nodes,
       };
       const id = await this.repo.insertTestRun({
         siteId,
@@ -215,7 +273,11 @@ export class SeoAgentService {
       throw new ForbiddenException({ error: 'client_scope_denied' });
     }
     const stamped = { ...bundle, clientId };
-    const workflows = bundle.workflows.map((code) => {
+    if (stamped.projectId && !isRecordUuid(stamped.projectId)) {
+      throw new BadRequestException({ error: 'invalid_project_id' });
+    }
+    const source = bundle.instantiateWorkflows === false ? [] : bundle.workflows;
+    const workflows = source.map((code) => {
       const template = findSeoTemplate(code);
       if (!template) throw new BadRequestException({ error: 'unknown_template', code });
       return instantiateSeoTemplate(template, {
@@ -314,6 +376,13 @@ export class SeoAgentService {
 
   async templateWorkbook() {
     return buildImportTemplate();
+  }
+
+  async listKeywords(siteId: string, scope: ClientScope) {
+    try {
+      await this.requireSite(siteId, scope);
+      return await this.repo.listRankKeywords(siteId);
+    } catch (err) { this.unavailable(err); }
   }
 
   async listSites(scope: ClientScope) {

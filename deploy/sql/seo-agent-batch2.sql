@@ -1,10 +1,39 @@
 -- SEO agent batch 2. Additive. Apply after deploy/sql/seo-agent.sql.
--- One site row is the project. url_pattern stays null until someone sets it.
+-- Run deploy/sql/seo-agent-batch2-precheck.sql first and resolve any listed rows by hand.
+-- This file does not delete or merge duplicate sites.
 
 BEGIN;
 
 ALTER TABLE seo_agent_sites
   ADD COLUMN IF NOT EXISTS url_pattern TEXT;
+
+ALTER TABLE seo_agent_sites
+  ADD COLUMN IF NOT EXISTS receive_channel TEXT;
+
+-- project_id is the spend scope read by SeoAgentNodeRunner (execution.project_id).
+-- It has no foreign key. Filling only NULL values with the site id gives old rows a
+-- stable project scope without replacing a UUID that Excel or seo_projects already linked.
+UPDATE seo_agent_sites
+   SET project_id = id
+ WHERE project_id IS NULL;
+
+DO $$
+DECLARE
+  dup_list text;
+BEGIN
+  SELECT string_agg(format('%s | %s | %s', client_id, domain, n), E'\n')
+    INTO dup_list
+    FROM (
+      SELECT client_id::text AS client_id, domain, COUNT(*) AS n
+        FROM seo_agent_sites
+       WHERE client_id IS NOT NULL
+       GROUP BY client_id, domain
+      HAVING COUNT(*) > 1
+    ) dups;
+  IF dup_list IS NOT NULL THEN
+    RAISE EXCEPTION 'seo_agent_sites has duplicate (client_id, domain) rows. Resolve them before the unique index. %', dup_list;
+  END IF;
+END $$;
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_seo_agent_sites_client_domain
   ON seo_agent_sites (client_id, domain)

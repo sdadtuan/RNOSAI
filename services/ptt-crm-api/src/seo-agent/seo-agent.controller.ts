@@ -96,8 +96,29 @@ export class SeoAgentController {
   }
 
   @Get('customers')
-  async customers(@Query('q') q?: string) {
-    return { data: await this.seo.searchCustomers(q || ''), errors: [] };
+  async customers(@Req() req: StaffScopedRequest, @Query('q') q?: string) {
+    return { data: await this.seo.searchCustomers(q || '', await this.scope(req)), errors: [] };
+  }
+
+  @Get('customers/:id/projects')
+  async customerProjects(@Req() req: StaffScopedRequest, @Param('id') id: string) {
+    return { data: await this.seo.customerProjects(id, await this.scope(req)), errors: [] };
+  }
+
+  @Post('customers/:id/projects')
+  @UseGuards(StaffSeoSettingsGuard)
+  async createProject(@Req() req: StaffScopedRequest, @Param('id') id: string, @Body() body: { name?: string }) {
+    return { data: await this.seo.createCustomerProject(id, String(body.name || ''), await this.scope(req)), errors: [] };
+  }
+
+  @Get('budget-preview')
+  async budgetPreview() {
+    return { data: await this.seo.budgetPreview(), errors: [] };
+  }
+
+  @Get('sites/:id/keywords')
+  async keywords(@Req() req: StaffScopedRequest, @Param('id') id: string) {
+    return { data: await this.seo.listKeywords(id, await this.scope(req)), errors: [] };
   }
 
   @Get('sites/:id/prompts')
@@ -167,7 +188,7 @@ export class SeoAgentController {
   @UseGuards(StaffSeoSettingsGuard)
   async onboard(@Req() req: StaffScopedRequest, @Body() body: SeoImportBundle) {
     const me = req.staffUser ? await this.staffAuth.me(req.staffUser) : null;
-    return { data: await this.seo.onboard(body, await this.scope(req), me?.email ?? null), errors: [] };
+    return { data: await this.seo.onboard(body, await this.scope(req), me?.email ?? null, me?.position_code ?? null), errors: [] };
   }
 
   @Post('templates/:code/instantiate')

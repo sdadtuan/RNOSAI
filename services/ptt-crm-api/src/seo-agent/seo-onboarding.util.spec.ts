@@ -1,48 +1,70 @@
-import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import { ForbiddenException, UnauthorizedException, UnprocessableEntityException } from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { StaffAutomationApproverGuard } from '../automation-engine/guards/staff-automation-approver.guard';
 import { SeoAgentController } from './seo-agent.controller';
 import { decideTestRun, normalizeSiteDomain } from './seo-onboarding.util';
 
 describe('onboarding site and test-run rules', () => {
-  it('normalizes a domain without inventing a path', () => {
-    expect(normalizeSiteDomain('https://PTTStore.com/san-pham/')).toBe('pttstore.com');
-    expect(normalizeSiteDomain(' PTTStore.com. ')).toBe('pttstore.com');
+  it('normalizes hostnames and rejects empty or invalid domains', () => {
+    expect(normalizeSiteDomain('https://www.pttstore.com/')).toBe('pttstore.com');
+    expect(normalizeSiteDomain('pttstore.com:8080')).toBe('pttstore.com');
+    expect(normalizeSiteDomain('pttstore.com?utm=1')).toBe('pttstore.com');
+    expect(normalizeSiteDomain('pttstore.com#top')).toBe('pttstore.com');
+    expect(normalizeSiteDomain('user@pttstore.com')).toBe('pttstore.com');
+    expect(normalizeSiteDomain('//pttstore.com')).toBe('pttstore.com');
+    expect(normalizeSiteDomain('HTTPS://WWW.PTTSTORE.COM/a')).toBe('pttstore.com');
+    expect(normalizeSiteDomain('https://münchen.de/path')).toBe('xn--mnchen-3ya.de');
+    expect(() => normalizeSiteDomain('ftp://x')).toThrow(UnprocessableEntityException);
+    expect(() => normalizeSiteDomain('')).toThrow(UnprocessableEntityException);
+    expect(() => normalizeSiteDomain('   ')).toThrow(UnprocessableEntityException);
   });
 
-  it('lets PageSpeed and GSC run without a cap', () => {
-    for (const provider of ['pagespeed', 'gsc']) {
-      expect(decideTestRun({
-        workerEnabled: true,
-        provider,
-        costUsd: 0,
-        customerId: '42',
-        caps: [],
-      }).status).toBe('dry_run');
-    }
-  });
-
-  it('stops a paid provider in waiting_budget when no cap is configured', () => {
-    const decision = decideTestRun({
+  it('lets PageSpeed and GSC pass without a cap and still checks later paid nodes', () => {
+    const free = decideTestRun({
       workerEnabled: true,
-      provider: 'openai',
-      costUsd: 0.02,
       customerId: '42',
       caps: [],
+      nodes: [
+        { provider: 'pagespeed', costUsd: 0 },
+        { provider: 'gsc', costUsd: 0 },
+      ],
+    });
+    expect(free.status).toBe('dry_run');
+    expect(free.message).toContain('Đủ điều kiện chạy');
+    const mixed = decideTestRun({
+      workerEnabled: true,
+      customerId: '42',
+      caps: [],
+      nodes: [
+        { provider: 'pagespeed', costUsd: 0 },
+        { provider: 'openai', costUsd: 0.02 },
+      ],
+    });
+    expect(mixed.status).toBe('waiting_budget');
+    expect(mixed.message).toContain('Thiếu trần ngân sách');
+  });
+
+  it('stops a paid provider when no cap is configured', () => {
+    const decision = decideTestRun({
+      workerEnabled: true,
+      customerId: '42',
+      caps: [],
+      nodes: [{ provider: 'openai', costUsd: 0.02 }],
     });
     expect(decision.status).toBe('waiting_budget');
+    expect(decision.nodes).toEqual([{ provider: 'openai', costUsd: 0.02 }]);
   });
 
   it('says the worker is off instead of queueing', () => {
     const decision = decideTestRun({
       workerEnabled: false,
-      provider: 'pagespeed',
-      costUsd: 0,
       customerId: '42',
       caps: [],
+      nodes: [{ provider: 'pagespeed', costUsd: 0 }],
     });
     expect(decision.status).toBe('worker_disabled');
     expect(decision.message).toContain('AUTOMATION_WORKER_ENABLED');
+    expect(decision.message).toContain('không xếp hàng');
   });
 
   it('requires an approver on the test-run route', () => {

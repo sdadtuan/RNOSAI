@@ -46,6 +46,11 @@ export interface SeoImportBundle {
   }>;
   prompts: Array<{ industry: string | null; intent: string | null; promptText: string; priority: number }>;
   workflows: string[];
+  /** crm or pdf. Email is not stored. Approver text in the workbook is ignored. */
+  channel?: 'crm' | 'pdf' | null;
+  instantiateWorkflows?: boolean;
+  aiDailyCapUsd?: number | null;
+  dataforseoDailyCapUsd?: number | null;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -85,6 +90,14 @@ function sheetRows(workbook: ExcelJS.Workbook, name: string): { headers: string[
     rows.push({ row: rowNumber, values });
   });
   return { headers, rows };
+}
+
+function readReceiveChannel(raw: string): 'crm' | 'pdf' | null {
+  const value = raw.trim().toLowerCase();
+  if (!value) return null;
+  if (value.includes('email') || value.includes('mail')) return null;
+  if (value.includes('pdf')) return 'pdf';
+  return 'crm';
 }
 
 function isUrl(value: string): boolean {
@@ -220,6 +233,8 @@ export async function parseSeoWorkbook(buffer: Buffer): Promise<{ errors: Import
       tracked,
       prompts,
       workflows,
+      // nguoi_duyet in the workbook is not an approver. Approval stays CEO / MKL.
+      channel: readReceiveChannel(site.kenh_nhan || ''),
     },
   };
 }
@@ -229,7 +244,7 @@ export async function buildImportTemplate(): Promise<Buffer> {
   const site = workbook.addWorksheet('Khách hàng & Dự án');
   site.addRow(['Khách hàng & Dự án']);
   site.addRow(['Điền một dòng cho một website. Không nhập API key.']);
-  site.addRow(['client_id', 'khach_hang_crm', 'customer_id (CRM)', 'du_an', 'project_id (seo_projects)', 'domain', 'base_url', 'sitemap_url', 'gsc_property', 'industry', 'ngon_ngu', 'thi_truong', 'url_pattern']);
+  site.addRow(['client_id', 'khach_hang_crm', 'customer_id (CRM)', 'du_an', 'project_id (seo_projects)', 'domain', 'base_url', 'sitemap_url', 'gsc_property', 'industry', 'ngon_ngu', 'thi_truong']);
   const seeds = workbook.addWorksheet('Từ khoá gốc');
   seeds.addRow(['Từ khoá gốc']);
   seeds.addRow(['Mỗi dòng một từ khoá']);

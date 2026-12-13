@@ -39,6 +39,7 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       spendCache.set(provider, {
         global: await this.engine.spend('global', null, provider),
         customer: request.execution.customer_id ? await this.engine.spend('customer', request.execution.customer_id, provider) : null,
+        // project_id is either the Excel/seo_projects UUID or the site id. Both are real spend scopes.
         project: request.execution.project_id ? await this.engine.spend('project', request.execution.project_id, provider) : null,
       });
     }

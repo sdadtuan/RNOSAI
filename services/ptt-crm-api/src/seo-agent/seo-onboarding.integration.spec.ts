@@ -246,4 +246,75 @@ function bundle(domain: string, pattern: string | null, prompts: SeoImportBundle
     if (previous === undefined) delete process.env.AUTOMATION_WORKER_ENABLED;
     else process.env.AUTOMATION_WORKER_ENABLED = previous;
   });
+
+  it('keeps a supplied project id and rejects a second client on the same customer domain', async () => {
+    const project = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const otherClient = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    await query(`INSERT INTO clients (id, code, name) VALUES ('${otherClient}', 'shop', 'Shop')`);
+    const linked = await repo.saveOnboarding(
+      { ...bundle('shop.pttstore.com', null, []), projectId: project, workflows: [] },
+      [],
+      'ceo@example.test',
+    );
+    expect(linked.projectId).toBe(project);
+    expect(linked.siteId).not.toBe(project);
+    const again = await repo.saveOnboarding(
+      { ...bundle('shop.pttstore.com', null, []), projectId: null, workflows: [] },
+      [],
+      'ceo@example.test',
+    );
+    expect(again.siteId).toBe(linked.siteId);
+    expect(again.projectId).toBe(project);
+    await expect(repo.saveOnboarding(
+      { ...bundle('pttstore.com', null, []), clientId: otherClient, workflows: [] },
+      [],
+      'ceo@example.test',
+    )).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('shows scoped staff only customers already tied to their clients', async () => {
+    await query(`INSERT INTO crm_customers (id, name) VALUES (99, 'Khách khác')`);
+    const all = await repo.searchCustomers('', null);
+    expect(all.map((row) => row.id).sort()).toEqual(['42', '99']);
+    const scoped = await repo.searchCustomers('PTT', [CLIENT]);
+    expect(scoped.map((row) => row.id)).toEqual(['42']);
+    expect(await repo.searchCustomers('', [CLIENT])).toEqual([{ id: '42', name: 'PTT Store' }]);
+  });
+
+  it('rejects a bad site id, a duplicate prompt, and a scoped caller', async () => {
+    const site = await query(`SELECT id::text FROM seo_agent_sites WHERE domain = 'pttstore.com'`);
+    const siteId = String(site.rows[0].id);
+    const denied = { restricted: true, allowedClientIds: ['dddddddd-dddd-4ddd-8ddd-dddddddddddd'] };
+    await expect(service.listPrompts('not-a-uuid', scope)).rejects.toMatchObject({ status: 400 });
+    await expect(service.listPrompts(siteId, denied)).rejects.toMatchObject({ status: 403 });
+    await expect(service.savePrompt(siteId, denied, { promptText: 'Ngoài phạm vi', industry: null, intent: null, priority: 1 })).rejects.toMatchObject({ status: 403 });
+    await expect(service.testRun(siteId, 'WF02', denied, 'sales@example.test')).rejects.toMatchObject({ status: 403 });
+    await service.savePrompt(siteId, scope, { promptText: 'Một prompt duy nhất', industry: 'spa', intent: null, priority: 1 });
+    await expect(service.savePrompt(siteId, scope, { promptText: 'Một prompt duy nhất', industry: 'spa', intent: null, priority: 1 })).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('saves a draft without workflows and writes a cap only for an approver', async () => {
+    await query(`ALTER TABLE automation_budget_caps ADD COLUMN IF NOT EXISTS updated_by TEXT`);
+    await query(`ALTER TABLE automation_budget_caps ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`);
+    await query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_caps_test ON automation_budget_caps (scope, scope_id, provider)`);
+    const draft = { ...bundle('draft.pttstore.com', null, []), instantiateWorkflows: false as const, workflows: ['WF02'] };
+    const saved = await service.onboard(draft, scope, 'ceo@example.test', 'ceo');
+    expect(saved?.workflowIds).toEqual([]);
+    await expect(service.onboard(
+      { ...bundle('blocked.pttstore.com', null, []), instantiateWorkflows: false, aiDailyCapUsd: 1.5, workflows: [] },
+      scope,
+      'sales@example.test',
+      'sales',
+    )).rejects.toMatchObject({ status: 403 });
+    await service.onboard(
+      { ...bundle('capped.pttstore.com', null, []), instantiateWorkflows: false, aiDailyCapUsd: 1.5, workflows: [] },
+      scope,
+      'mkl@example.test',
+      'mkl',
+    );
+    const caps = await query(`SELECT daily_cap_usd::float AS n FROM automation_budget_caps WHERE provider = 'all'`);
+    expect(Number(caps.rows[0].n)).toBe(1.5);
+    const dfs = await query(`SELECT COUNT(*)::int AS n FROM automation_budget_caps WHERE provider = 'dataforseo'`);
+    expect(Number(dfs.rows[0].n)).toBe(0);
+  });
 });

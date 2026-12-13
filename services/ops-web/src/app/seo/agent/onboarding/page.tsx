@@ -1,9 +1,8 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { SeoPageShell } from '@/components/seo';
-import { AutomationWorkerNotice } from '@/components/automation/AutomationWorkerNotice';
 import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
 import { ApiError } from '@/lib/api';
 import { isAutomationApprover, isAutomationWorkerEnabled } from '@/lib/automation-approver';
@@ -11,9 +10,13 @@ import { canViewSeoHub } from '@/lib/seo/caps';
 import { seoTemplateDisplayName } from '@/lib/seo-template-label';
 import {
   commitSeoImport,
+  createSeoProject,
   deleteSeoPrompt,
   downloadSeoFile,
   fetchSeoAgentTemplates,
+  fetchSeoBudgetPreview,
+  fetchSeoKeywords,
+  fetchSeoProjects,
   fetchSeoPromptCatalog,
   fetchSeoPrompts,
   fetchSeoTestRuns,
@@ -35,46 +38,61 @@ interface PromptDraft {
   priority: number;
 }
 
+interface TrackedRow {
+  keyword: string;
+  targetUrl: string;
+  device: 'desktop' | 'mobile';
+  depth: number;
+  priority: number;
+}
+
+const GROUPS: Array<[string, string]> = [
+  ['Thu thập & audit', 'Thu thập & audit'],
+  ['Theo dõi & GEO', 'Theo dõi & GEO'],
+  ['Báo cáo & điều phối', 'Báo cáo & điều phối'],
+  ['Đề xuất nội dung', 'Nội dung & tối ưu'],
+];
+const PAGE_SIZE = 3;
+
 function clientErrorText(err: unknown): string {
   const status = err instanceof ApiError ? err.status : 0;
   const code = err instanceof Error ? err.message : '';
-  if (status === 422 || code.includes('client_not_found')) {
-    return 'Không tìm thấy client. Nhập đúng mã (ví dụ ptt) hoặc chọn client có sẵn.';
-  }
-  if (status === 409 || code.includes('client_ambiguous')) {
-    return 'Mã client trùng nhiều dòng. Chọn đúng một client trong danh sách.';
-  }
-  if (status === 400 || code.includes('invalid_client_id')) {
-    return 'UUID client không đúng định dạng.';
-  }
-  if (status === 401 || status === 403 || code.includes('approver_required')) {
-    return 'Chỉ CEO hoặc Marketing Leader được chạy thử workflow.';
-  }
+  if (status === 422 || code.includes('client_not_found')) return 'Không tìm thấy client. Nhập đúng mã (ví dụ ptt) hoặc chọn client có sẵn.';
+  if (code.includes('invalid_domain')) return 'Domain không hợp lệ.';
+  if (status === 409 && code.includes('prompt')) return 'Prompt này đã có trên site.';
+  if (status === 409 && code.includes('site_domain')) return 'Domain này đã gắn với khách hàng CRM. Không tạo thêm site.';
+  if (status === 409 || code.includes('client_ambiguous')) return 'Mã client trùng nhiều dòng. Chọn đúng một client trong danh sách.';
+  if (status === 400 || code.includes('invalid_client_id') || code.includes('invalid_uuid')) return 'UUID không đúng định dạng.';
+  if (status === 401 || status === 403 || code.includes('approver_required')) return 'Chỉ CEO hoặc Marketing Leader được sửa trần hoặc kiểm tra điều kiện chạy.';
   return err instanceof Error && err.message ? err.message : 'Không lưu được. Thử lại.';
 }
 
-function runStatusClass(status: string): string {
-  if (status === 'dry_run') return styles.statusOk;
-  if (status === 'waiting_budget') return styles.statusWait;
-  return styles.statusOff;
-}
-
-function runStatusLabel(status: string): string {
-  if (status === 'dry_run') return 'Đã chạy thử';
-  if (status === 'waiting_budget') return 'Chờ trần chi phí';
+function runLabel(status: string): string {
+  if (status === 'dry_run') return 'Đủ điều kiện chạy';
+  if (status === 'waiting_budget') return 'Thiếu trần ngân sách';
   if (status === 'worker_disabled') return 'Worker tắt';
   return status;
 }
 
 export default function SeoOnboardingPage() {
   const { user, token, loading, error, logout } = useAdminCrmAuth((staff) => canViewSeoHub(staff));
-  const [customers, setCustomers] = useState<Array<{ id: string; name: string }>>([]);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [customerQuery, setCustomerQuery] = useState('');
+  const [customerId, setCustomerId] = useState('');
+  const [customerLabel, setCustomerLabel] = useState('');
+  const [customerHits, setCustomerHits] = useState<Array<{ id: string; name: string }>>([]);
   const [customersLoading, setCustomersLoading] = useState(false);
   const [customersError, setCustomersError] = useState('');
+  const [projects, setProjects] = useState<Array<{ id: string; name: string; status: string }>>([]);
+  const [projectMeta, setProjectMeta] = useState<{ available: boolean; projectCount: number; tier: string | null }>({ available: false, projectCount: 0, tier: null });
+  const [projectsLoading, setProjectsLoading] = useState(false);
+  const [projectsError, setProjectsError] = useState('');
+  const [projectPick, setProjectPick] = useState('');
+  const [projectName, setProjectName] = useState('');
+  const [newProject, setNewProject] = useState(false);
   const [templates, setTemplates] = useState<Array<{ code: string; name: string; group: string }>>([]);
   const [templatesError, setTemplatesError] = useState('');
-  const [customerId, setCustomerId] = useState('');
-  const [projectName, setProjectName] = useState('');
+  const [templatesLoading, setTemplatesLoading] = useState(false);
   const [clientQuery, setClientQuery] = useState('');
   const [clientId, setClientId] = useState('');
   const [clientLabel, setClientLabel] = useState('');
@@ -85,175 +103,189 @@ export default function SeoOnboardingPage() {
   const [sitemapUrl, setSitemapUrl] = useState('');
   const [gscProperty, setGscProperty] = useState('');
   const [industry, setIndustry] = useState('');
+  const [language, setLanguage] = useState('vi');
+  const [market, setMarket] = useState('VN');
   const [keywords, setKeywords] = useState('');
   const [competitors, setCompetitors] = useState('');
   const [brand, setBrand] = useState('');
-  const [legalName, setLegalName] = useState('');
-  const [sameAs, setSameAs] = useState('');
+  const [sameAsInput, setSameAsInput] = useState('');
+  const [sameAs, setSameAs] = useState<string[]>([]);
   const [faq, setFaq] = useState('');
-  const [tracked, setTracked] = useState('');
+  const [tracked, setTracked] = useState<TrackedRow[]>([]);
+  const [trackedPage, setTrackedPage] = useState(0);
   const [prompts, setPrompts] = useState<PromptDraft[]>([]);
+  const [promptError, setPromptError] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
+  const [aiCap, setAiCap] = useState('');
+  const [dfsCap, setDfsCap] = useState('');
+  const [channel, setChannel] = useState<'crm' | 'pdf'>('crm');
   const [siteId, setSiteId] = useState('');
   const [testCode, setTestCode] = useState('');
   const [runs, setRuns] = useState<SeoTestRun[]>([]);
+  const [imported, setImported] = useState(false);
   const [message, setMessage] = useState('');
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [previewErrors, setPreviewErrors] = useState<Array<{ sheet: string; row: number; message: string }>>([]);
   const approver = isAutomationApprover(user);
   const workerOn = isAutomationWorkerEnabled(user);
+  const keywordLines = keywords.split('\n').map((line) => line.trim()).filter(Boolean);
+  const faqCount = faq.split('\n').map((line) => line.trim()).filter((line) => line.includes('|')).length;
+  const capNumber = aiCap.trim() === '' ? null : Number(aiCap.replace(',', '.'));
+  const dfsNumber = dfsCap.trim() === '' ? null : Number(dfsCap.replace(',', '.'));
+  const dailyText = aiCap.trim() ? `${aiCap} USD/ngày` : 'chưa có trần';
 
   useEffect(() => {
     if (!token) return;
-    setCustomersLoading(true);
-    setCustomersError('');
-    void searchSeoCustomers(token)
-      .then((out) => setCustomers(out.data))
-      .catch((err: unknown) => {
-        setCustomers([]);
-        setCustomersError(err instanceof Error ? err.message : 'Không tải được khách hàng CRM.');
-      })
-      .finally(() => setCustomersLoading(false));
+    setTemplatesLoading(true);
     void fetchSeoAgentTemplates(token)
+      .then((out) => { setTemplates(out.data); setTemplatesError(''); })
+      .catch((err: unknown) => { setTemplates([]); setTemplatesError(err instanceof Error ? err.message : 'Không tải được workflow.'); })
+      .finally(() => setTemplatesLoading(false));
+    void fetchSeoBudgetPreview(token)
       .then((out) => {
-        setTemplates(out.data);
-        setTemplatesError('');
+        if (out.data.ai_daily_cap_usd != null) setAiCap(String(out.data.ai_daily_cap_usd));
+        if (out.data.dataforseo_daily_cap_usd != null) setDfsCap(String(out.data.dataforseo_daily_cap_usd));
       })
-      .catch((err: unknown) => {
-        setTemplates([]);
-        setTemplatesError(err instanceof Error ? err.message : 'Không tải được workflow.');
-      });
+      .catch(() => undefined);
   }, [token]);
 
   useEffect(() => {
-    if (!token || clientLabel) {
-      setClientHits([]);
-      return;
-    }
-    const term = clientQuery.trim();
-    if (term.length < 1) {
-      setClientHits([]);
-      return;
-    }
+    if (!token) return;
+    const term = customerLabel ? '' : customerQuery.trim();
+    if (customerLabel) { setCustomerHits([]); setCustomersLoading(false); return; }
+    setCustomersLoading(true);
     const timer = window.setTimeout(() => {
-      void searchSeoClients(token, term)
-        .then((out) => setClientHits(out.data))
-        .catch(() => setClientHits([]));
+      void searchSeoCustomers(token, term)
+        .then((out) => { setCustomerHits(out.data); setCustomersError(''); })
+        .catch((err: unknown) => { setCustomerHits([]); setCustomersError(err instanceof Error ? err.message : 'Không tải được khách hàng CRM.'); })
+        .finally(() => setCustomersLoading(false));
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [token, customerQuery, customerLabel]);
+
+  useEffect(() => {
+    if (!token || clientLabel) { setClientHits([]); return; }
+    const term = clientQuery.trim();
+    if (!term) { setClientHits([]); return; }
+    const timer = window.setTimeout(() => {
+      void searchSeoClients(token, term).then((out) => setClientHits(out.data)).catch(() => setClientHits([]));
     }, 300);
     return () => window.clearTimeout(timer);
   }, [token, clientQuery, clientLabel]);
 
+  useEffect(() => {
+    if (!token || !customerId) { setProjects([]); return; }
+    setProjectsLoading(true);
+    setProjectsError('');
+    void fetchSeoProjects(token, customerId)
+      .then((out) => {
+        setProjects(out.data.projects);
+        setProjectMeta({ available: out.data.available, projectCount: out.data.projectCount, tier: out.data.tier });
+      })
+      .catch((err: unknown) => { setProjects([]); setProjectsError(err instanceof Error ? err.message : 'Không tải được dự án.'); })
+      .finally(() => setProjectsLoading(false));
+  }, [token, customerId]);
+
   const reloadPrompts = async (id: string) => {
     if (!token) return;
     const out = await fetchSeoPrompts(token, id);
-    setPrompts(out.data.map((row) => ({
-      id: row.id,
-      industry: row.industry,
-      intent: row.intent,
-      promptText: row.prompt_text,
-      priority: row.priority,
-    })));
+    setPrompts(out.data.map((row) => ({ id: row.id, industry: row.industry, intent: row.intent, promptText: row.prompt_text, priority: row.priority })));
   };
 
   const loadPrompts = async () => {
-    if (!token || !industry) {
-      setFormError('Nhập ngành trước khi nạp prompt GEO.');
-      return;
-    }
-    const out = await fetchSeoPromptCatalog(token, industry);
-    setPrompts(out.data.map((row) => ({
-      industry: row.industry,
-      intent: row.intent,
-      promptText: row.promptText,
-      priority: row.priority,
-    })));
-    setMessage(`Đã nạp ${out.data.length} prompt mẫu ngành ${industry}. Chúng được lưu khi gửi khởi tạo.`);
-    setFormError('');
+    if (!token || !industry.trim()) { setPromptError('Nhập ngành trước khi nạp prompt GEO.'); return; }
+    try {
+      const out = await fetchSeoPromptCatalog(token, industry.trim());
+      setPrompts(out.data.map((row) => ({ industry: row.industry, intent: row.intent, promptText: row.promptText, priority: row.priority })));
+      setPromptError('');
+      setMessage(`Đã nạp ${out.data.length} prompt mẫu. Chúng được lưu khi bấm Lưu nháp hoặc Gửi khởi tạo.`);
+    } catch (err) { setPromptError(clientErrorText(err)); }
   };
 
   const persistPrompt = async (index: number) => {
     const row = prompts[index];
     if (!row || !token) return;
-    if (!siteId) {
-      setMessage('Prompt được giữ trên form và lưu khi gửi khởi tạo.');
-      return;
-    }
-    await saveSeoPrompt(token, siteId, {
-      prompt_text: row.promptText,
-      industry: row.industry,
-      intent: row.intent,
-      priority: row.priority,
-    }, row.id);
-    await reloadPrompts(siteId);
-    setMessage('Đã lưu prompt GEO.');
+    try {
+      if (!siteId) { setMessage('Prompt được giữ trên form và lưu cùng site.'); return; }
+      await saveSeoPrompt(token, siteId, { prompt_text: row.promptText, industry: row.industry, intent: row.intent, priority: row.priority }, row.id);
+      await reloadPrompts(siteId);
+      setPromptError('');
+      setMessage('Đã lưu prompt GEO.');
+    } catch (err) { setPromptError(clientErrorText(err)); }
   };
 
   const removePrompt = async (index: number) => {
     const row = prompts[index];
     if (!row) return;
-    if (row.id && token && siteId) {
-      await deleteSeoPrompt(token, siteId, row.id);
-      await reloadPrompts(siteId);
-    } else {
-      setPrompts((current) => current.filter((_, item) => item !== index));
-    }
+    try {
+      if (row.id && token && siteId) { await deleteSeoPrompt(token, siteId, row.id); await reloadPrompts(siteId); }
+      else setPrompts((current) => current.filter((_, item) => item !== index));
+      setPromptError('');
+    } catch (err) { setPromptError(clientErrorText(err)); }
   };
 
-  const submit = async () => {
+  const body = (instantiateWorkflows: boolean) => ({
+    customerId,
+    customerName: customerLabel,
+    clientId: clientId || clientQuery.trim() || null,
+    projectId: null,
+    projectName: projectName || domain,
+    domain,
+    baseUrl: baseUrl || (domain ? `https://${domain}` : ''),
+    urlPattern: urlPattern.trim() || null,
+    sitemapUrl: sitemapUrl || null,
+    gscProperty: gscProperty || null,
+    industry: industry || null,
+    language,
+    market,
+    channel,
+    instantiateWorkflows,
+    aiDailyCapUsd: approver && aiCap.trim() ? capNumber : null,
+    dataforseoDailyCapUsd: approver && dfsCap.trim() ? dfsNumber : null,
+    competitors: competitors.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => ({ name: line, domain: line, aliases: [] as string[] })),
+    seeds: keywordLines.map((keyword) => ({ industry, keyword, source: 'manual', active: true })),
+    brandNames: brand.split(',').map((item) => item.trim()).filter(Boolean),
+    entity: {
+      orgType: 'Organization',
+      legalName: brand,
+      alternateNames: [],
+      logoUrl: null,
+      sameAs,
+      addressCountry: market,
+      faq: faq.split('\n').map((line) => line.split('|')).filter((pair) => pair[0] && pair[1]).map(([q, a]) => ({ q: q.trim(), a: a.trim() })),
+      faqPageUrl: null,
+    },
+    tracked: tracked.filter((row) => row.keyword.trim()).map((row) => ({
+      keyword: row.keyword.trim(), targetUrl: row.targetUrl || null, locationCode: 2704, languageCode: language, device: row.device, depth: row.depth, priority: row.priority, active: true,
+    })),
+    prompts: prompts.filter((row) => row.promptText.trim()).map((row) => ({ industry: row.industry, intent: row.intent, promptText: row.promptText.trim(), priority: row.priority })),
+    workflows: instantiateWorkflows ? selected : [],
+  });
+
+  const submit = async (instantiateWorkflows: boolean) => {
     if (!token) return;
+    if (approver && ((aiCap.trim() && !Number.isFinite(capNumber)) || (dfsCap.trim() && !Number.isFinite(dfsNumber)) || (capNumber != null && capNumber < 0) || (dfsNumber != null && dfsNumber < 0))) {
+      setFormError('Trần phải là số không âm. Để trống nếu chưa cấu hình.');
+      return;
+    }
     setSubmitting(true);
     setFormError('');
     try {
-      const body = {
-        customerId,
-        customerName: customers.find((row) => row.id === customerId)?.name || '',
-        clientId: clientId || clientQuery.trim() || null,
-        projectId: null,
-        projectName: projectName || domain,
-        domain,
-        baseUrl: baseUrl || (domain ? `https://${domain}` : ''),
-        urlPattern: urlPattern.trim() || null,
-        sitemapUrl: sitemapUrl || null,
-        gscProperty: gscProperty || null,
-        industry: industry || null,
-        language: 'vi',
-        market: 'VN',
-        competitors: competitors.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => ({ name: line, domain: line, aliases: [] })),
-        seeds: keywords.split('\n').map((line) => line.trim()).filter(Boolean).map((keyword) => ({ industry, keyword, source: 'manual', active: true })),
-        brandNames: brand.split(',').map((item) => item.trim()).filter(Boolean),
-        entity: {
-          orgType: 'Organization',
-          legalName: legalName || brand,
-          alternateNames: [],
-          logoUrl: null,
-          sameAs: sameAs.split(/\s+/).filter((item) => item.startsWith('http')),
-          addressCountry: 'VN',
-          faq: faq.split('\n').map((line) => line.split('|')).filter((pair) => pair[0] && pair[1]).map(([q, a]) => ({ q: q.trim(), a: a.trim() })),
-          faqPageUrl: null,
-        },
-        tracked: tracked.split('\n').map((line) => line.trim()).filter(Boolean).map((keyword) => ({
-          keyword, targetUrl: null, locationCode: 2704, languageCode: 'vi', device: 'desktop' as const, depth: 30, priority: 2, active: true,
-        })),
-        prompts: prompts.filter((row) => row.promptText.trim()).map((row) => ({
-          industry: row.industry,
-          intent: row.intent,
-          promptText: row.promptText.trim(),
-          priority: row.priority,
-        })),
-        workflows: selected,
-      };
-      const out = await saveSeoOnboarding(token, body);
+      const out = await saveSeoOnboarding(token, body(instantiateWorkflows));
       setSiteId(out.data.siteId);
       await reloadPrompts(out.data.siteId);
+      const words = await fetchSeoKeywords(token, out.data.siteId);
+      if (words.data.length) {
+        setTracked(words.data.map((row) => ({ keyword: row.keyword, targetUrl: row.target_url || '', device: row.device === 'mobile' ? 'mobile' : 'desktop', depth: row.depth, priority: row.priority })));
+      }
       const listed = await fetchSeoTestRuns(token, out.data.siteId);
       setRuns(listed.data);
-      setMessage(`Đã tạo dự án ${out.data.siteId}. Workflow ở trạng thái ${out.data.status}. Website không bị sửa.`);
-    } catch (err) {
-      setFormError(clientErrorText(err));
-    } finally {
-      setSubmitting(false);
-    }
+      setMessage(instantiateWorkflows
+        ? `Đã gửi khởi tạo cho site ${out.data.siteId}. Workflow ở trạng thái nháp và vẫn tắt.`
+        : `Đã lưu nháp cho site ${out.data.siteId}. Chưa tạo workflow.`);
+    } catch (err) { setFormError(clientErrorText(err)); }
+    finally { setSubmitting(false); }
   };
 
   const onFile = async (file: File) => {
@@ -264,23 +296,33 @@ export default function SeoOnboardingPage() {
     let binary = '';
     bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
     const encoded = btoa(binary);
-    const preview = await previewSeoImport(token, encoded);
-    setPreviewErrors(preview.data.errors);
-    if (preview.data.errors.length || !preview.data.bundle) {
-      setMessage('File chưa hợp lệ. Xem lỗi bên dưới. Chưa ghi vào CRM.');
-      return;
-    }
     try {
+      const preview = await previewSeoImport(token, encoded);
+      setPreviewErrors(preview.data.errors);
+      if (preview.data.errors.length || !preview.data.bundle) { setImported(false); setMessage('File chưa hợp lệ. Chưa ghi vào CRM.'); return; }
       const committed = await commitSeoImport(token, encoded);
+      setImported(true);
       setSiteId(committed.data.siteId);
       await reloadPrompts(committed.data.siteId);
-      setMessage(`Đã nhập. Workflow ở trạng thái ${committed.data.status}. Prompt GEO nằm trong file được lưu theo site.`);
-    } catch (err) {
-      setFormError(clientErrorText(err));
-    }
+      setMessage(`Đã nhập. Workflow ở trạng thái ${committed.data.status}.`);
+    } catch (err) { setFormError(clientErrorText(err)); }
   };
 
-  const runTest = async () => {
+  const addProject = async () => {
+    if (!token || !customerId || !projectName.trim()) { setProjectsError('Nhập tên dự án.'); return; }
+    if (!projectMeta.available) { setNewProject(false); setMessage('Bảng seo_projects chưa có. Tên dự án được lưu trên site khi gửi.'); return; }
+    try {
+      const out = await createSeoProject(token, customerId, projectName.trim());
+      setProjects((current) => [...current, { id: out.data.id, name: out.data.name, status: 'active' }]);
+      setProjectMeta((current) => ({ ...current, projectCount: current.projectCount + 1 }));
+      setProjectPick(out.data.id);
+      setProjectName(out.data.name);
+      setNewProject(false);
+      setProjectsError('');
+    } catch (err) { setProjectsError(clientErrorText(err)); }
+  };
+
+  const runCheck = async () => {
     if (!token || !siteId || !testCode) return;
     setFormError('');
     try {
@@ -288,192 +330,242 @@ export default function SeoOnboardingPage() {
       const listed = await fetchSeoTestRuns(token, siteId);
       setRuns(listed.data);
       setMessage(out.data.message);
-    } catch (err) {
-      setFormError(clientErrorText(err));
-    }
+    } catch (err) { setFormError(clientErrorText(err)); }
   };
 
+  const step1 = Boolean(customerId && (clientId || clientLabel) && domain.trim());
+  const step2 = keywordLines.length > 0 || prompts.length > 0 || Boolean(gscProperty || sitemapUrl || tracked.length);
+  const step3 = selected.length > 0;
+  const trackedSlice = tracked.slice(trackedPage * PAGE_SIZE, trackedPage * PAGE_SIZE + PAGE_SIZE);
+  const checks = [
+    { ok: step1, text: step1 ? 'Khách hàng, client và domain đã có.' : 'Chưa đủ khách hàng, client hoặc domain.' },
+    { ok: Boolean(gscProperty.trim()), text: gscProperty.trim() ? 'Đã có GSC property.' : 'Thiếu GSC property.' },
+    { ok: tracked.length > 0, text: tracked.length ? `${tracked.length} từ khoá theo dõi.` : 'Chưa có từ khoá theo dõi.' },
+    { ok: aiCap.trim() !== '' || dfsCap.trim() !== '', text: aiCap.trim() || dfsCap.trim() ? 'Đã nhập trần cho provider trả phí.' : 'Chưa có trần. Provider trả phí sẽ bị chặn.' },
+    { ok: workerOn, text: workerOn ? 'Worker trên tiến trình API đang bật.' : 'Worker đang tắt. Kiểm tra điều kiện không xếp hàng.' },
+  ];
+
   return (
-    <SeoPageShell user={user} onLogout={logout} title="Khởi tạo triển khai SEO/GEO" subtitle="Chọn khách hàng, cấu hình site, tạo workflow bản nháp">
+    <SeoPageShell user={user} onLogout={logout} title="Khởi tạo triển khai" showModuleNav={false} hideToolbar breadcrumb={[{ label: 'SEO / AEO', href: '/seo/hub' }, { label: 'SEO Agent', href: '/seo/agent' }, { label: 'Khởi tạo triển khai' }]}>
       <div className={styles.page}>
-        <div className={styles.actions}>
-          <Link className="btn" href="/seo/agent">← SEO Agent</Link>
-          {token ? (
-            <button type="button" className="btn" onClick={() => void downloadSeoFile(token, '/api/v1/seo-agent/import/template.xlsx', 'mau-dau-vao-seo-geo.xlsx')}>
-              ⇩ Tải mẫu Excel đầu vào
-            </button>
-          ) : null}
+        <div className={styles.saHead}>
+          <div>
+            <h1>Khởi tạo triển khai SEO/GEO</h1>
+            <p className={styles.sub}>Chọn khách hàng và dự án từ CRM, nhập dữ liệu đầu vào, chọn workflow. Workflow tạo ra ở trạng thái nháp và vẫn tắt.</p>
+          </div>
+          <div className={styles.actions}>
+            <Link className="btn" href="/seo/agent">← SEO Agent</Link>
+            <button type="button" className="btn" disabled={submitting} onClick={() => void submit(false)}>{submitting ? 'Đang lưu…' : 'Lưu nháp'}</button>
+            <button type="button" className="btn btn-primary" disabled={submitting} onClick={() => void submit(true)}>{submitting ? 'Đang gửi…' : 'Gửi khởi tạo →'}</button>
+          </div>
         </div>
         {loading ? <p className={styles.hint}>Đang tải phiên đăng nhập…</p> : null}
         {error ? <p className={styles.errors}>{error}</p> : null}
-        <AutomationWorkerNotice enabled={workerOn} />
         {message ? <p className={styles.note}>{message}</p> : null}
         {formError ? <p className={styles.errors}>{formError}</p> : null}
-        <div className={styles.grid}>
-          <div className={styles.card}>
-            <h2>Khách hàng & dự án</h2>
-            <label className={styles.field}>Khách hàng CRM *
+        <div className={styles.stepper}>
+          <div className={styles.stp}><span className={`${styles.num} ${step1 ? styles.numDone : styles.numOn}`}>1</span><div><b>Khách hàng & dự án</b><small>{customerLabel || 'Chọn khách hàng'}</small></div></div>
+          <div className={styles.stpline} />
+          <div className={styles.stp}><span className={`${styles.num} ${step2 ? styles.numDone : ''}`}>2</span><div><b>Dữ liệu đầu vào</b><small>GSC, sitemap, từ khoá, đối thủ</small></div></div>
+          <div className={styles.stpline} />
+          <div className={styles.stp}><span className={`${styles.num} ${step3 ? styles.numDone : ''}`}>3</span><div><b>Workflow & ngân sách</b><small>{selected.length}/{templates.length || 15} workflow · {dailyText}</small></div></div>
+          <div className={styles.stpline} />
+          <div className={styles.stp}><span className={styles.num}>4</span><div><b>Xác nhận</b><small>Kiểm tra và gửi khởi tạo</small></div></div>
+        </div>
+
+        <section className={styles.card}>
+          <div className={styles.cardHead}><h2><span className={`${styles.num} ${step1 ? styles.numDone : styles.numOn}`}>1</span> Khách hàng & dự án</h2></div>
+          <div className={styles.s1grid}>
+            <label className={styles.field}>Khách hàng *
+              <input value={customerLabel || customerQuery} placeholder="Tìm khách hàng CRM" onChange={(event) => { setCustomerLabel(''); setCustomerId(''); setCustomerQuery(event.target.value); }} />
               {customersLoading ? <span className={styles.hint}>Đang tải khách hàng…</span> : null}
               {customersError ? <span className={styles.errors}>{customersError}</span> : null}
-              <select value={customerId} onChange={(event) => setCustomerId(event.target.value)} disabled={customersLoading || Boolean(customersError)}>
-                <option value="">{customers.length ? 'Chọn khách hàng CRM' : 'Chưa có khách hàng CRM'}</option>
-                {customers.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
-              </select>
-            </label>
-            {!customersLoading && !customersError && customers.length === 0 ? (
-              <p className={styles.hint}>Danh sách khách hàng trống. Thêm khách trên CRM rồi tải lại trang.</p>
-            ) : null}
-            <label className={styles.field}>Dự án *
-              <input value={projectName} onChange={(event) => setProjectName(event.target.value)} placeholder="Tên dự án" />
+              {!customersLoading && !customersError && !customerLabel && customerQuery.trim() && customerHits.length === 0 ? <span className={styles.hint}>Không có khách hàng khớp tìm kiếm.</span> : null}
+              {customerHits.length ? (
+                <ul className={styles.clientHits}>{customerHits.map((hit) => (
+                  <li key={hit.id}><button type="button" className="btn" onClick={() => { setCustomerId(hit.id); setCustomerLabel(hit.name); setCustomerQuery(''); setCustomerHits([]); }}>{hit.name}</button></li>
+                ))}</ul>
+              ) : null}
             </label>
             <label className={styles.field}>Client *
-              <input
-                value={clientLabel || clientQuery}
-                placeholder="Gõ mã hoặc tên, ví dụ ptt"
-                onChange={(event) => {
-                  setClientLabel('');
-                  setClientId('');
-                  setClientQuery(event.target.value);
-                }}
-              />
+              <input value={clientLabel || clientQuery} placeholder="Gõ mã hoặc tên, ví dụ ptt" onChange={(event) => { setClientLabel(''); setClientId(''); setClientQuery(event.target.value); }} />
+              {clientLabel ? <span className={styles.hint}>Đã chọn {clientLabel}. Form gửi UUID của client này.</span> : null}
+              {clientHits.length ? (
+                <ul className={styles.clientHits}>{clientHits.map((hit) => (
+                  <li key={hit.id}><button type="button" className="btn" onClick={() => { setClientId(hit.id); setClientLabel(`${hit.code} · ${hit.name}`); setClientQuery(''); setClientHits([]); }}>{hit.code} · {hit.name}</button></li>
+                ))}</ul>
+              ) : null}
             </label>
-            {clientLabel ? <p className={styles.hint}>Đã chọn {clientLabel}. Form gửi UUID của client này.</p> : null}
-            {clientHits.length ? (
-              <ul className={styles.clientHits}>
-                {clientHits.map((hit) => (
-                  <li key={hit.id}>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => {
-                        setClientId(hit.id);
-                        setClientLabel(`${hit.code} · ${hit.name}`);
-                        setClientQuery('');
-                        setClientHits([]);
-                      }}
-                    >
-                      {hit.code} · {hit.name}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-            <label className={styles.field}>Website / domain *
-              <input value={domain} onChange={(event) => setDomain(event.target.value)} placeholder="pttstore.com" />
+            <label className={styles.field}>Dự án *
+              {projectsLoading ? <span className={styles.hint}>Đang tải dự án…</span> : null}
+              {projectsError ? <span className={styles.errors}>{projectsError}</span> : null}
+              <select value={projectPick} onChange={(event) => { const picked = projects.find((row) => row.id === event.target.value); setProjectPick(event.target.value); setProjectName(picked?.name || ''); setNewProject(false); }}>
+                <option value="">{projects.length ? 'Chọn dự án' : 'Chưa có dự án'}</option>
+                {projects.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
+              </select>
+              <button type="button" className="btn" onClick={() => setNewProject(true)}>＋ Tạo dự án mới</button>
+              {newProject ? (
+                <span className={styles.actions}>
+                  <input value={projectName} placeholder="Tên dự án" onChange={(event) => setProjectName(event.target.value)} />
+                  <button type="button" className="btn" onClick={() => void addProject()}>Tạo</button>
+                </span>
+              ) : null}
+              {projectMeta.projectCount || projectMeta.tier ? <span className={styles.hint}>{projectMeta.projectCount} dự án SEO{projectMeta.tier ? ` · tier ${projectMeta.tier}` : ''}</span> : <span className={styles.hint}>Chưa có số dự án hoặc tier.</span>}
             </label>
-            <label className={styles.field}>base_url
-              <input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://pttstore.com" />
+          </div>
+          <div className={styles.g3}>
+            <label className={styles.field}>Website / domain *<input value={domain} placeholder="pttstore.com" onChange={(event) => setDomain(event.target.value)} /></label>
+            <label className={styles.field}>Ngành<input value={industry} placeholder="spa" onChange={(event) => setIndustry(event.target.value)} /></label>
+            <label className={styles.field}>Ngôn ngữ<select value={language} onChange={(event) => setLanguage(event.target.value)}><option value="vi">Tiếng Việt (vi)</option><option value="en">English (en)</option></select></label>
+            <label className={styles.field}>Thị trường<select value={market} onChange={(event) => setMarket(event.target.value)}><option value="VN">Việt Nam (VN)</option></select></label>
+          </div>
+          <div className={styles.g3}>
+            <label className={styles.field}>base_url<input value={baseUrl} placeholder="https://pttstore.com" onChange={(event) => setBaseUrl(event.target.value)} /></label>
+            <label className={styles.field}>sitemap_url<input value={sitemapUrl} onChange={(event) => setSitemapUrl(event.target.value)} /></label>
+            <label className={styles.field}>gsc_property<input value={gscProperty} placeholder="sc-domain:pttstore.com" onChange={(event) => setGscProperty(event.target.value)} /></label>
+            <label className={styles.field}>URL pattern<input value={urlPattern} placeholder="Để trống nếu site chưa có mẫu URL" onChange={(event) => setUrlPattern(event.target.value)} /></label>
+          </div>
+        </section>
+
+        <div className={styles.wiz2}>
+          <section className={styles.card}>
+            <div className={styles.cardHead}>
+              <h2><span className={styles.num}>2</span> Dữ liệu đầu vào</h2>
+              <div className={styles.actions}>
+                {imported ? <span className={styles.fileBadge}>Đã nhập</span> : null}
+                {token ? <button type="button" className="btn" onClick={() => void downloadSeoFile(token, '/api/v1/seo-agent/import/template.xlsx', 'mau-dau-vao-seo-geo.xlsx')}>⇩ Tải mẫu Excel đầu vào</button> : null}
+                <button type="button" className="btn" onClick={() => fileRef.current?.click()}>⇧ Nhập từ Excel</button>
+                <input ref={fileRef} type="file" accept=".xlsx" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) void onFile(file); }} />
+              </div>
+            </div>
+            <label className={styles.field}>Đối thủ (mỗi dòng một domain)<textarea rows={3} value={competitors} onChange={(event) => setCompetitors(event.target.value)} /></label>
+            <label className={styles.field}>Từ khoá gốc
+              <textarea rows={4} value={keywords} onChange={(event) => setKeywords(event.target.value)} />
+              <span className={styles.hint}>{keywordLines.length} từ khoá · {industry.trim() && keywordLines.length ? 1 : 0} ngành</span>
             </label>
-            <label className={styles.field}>URL pattern
-              <input value={urlPattern} onChange={(event) => setUrlPattern(event.target.value)} placeholder="Để trống nếu site chưa có mẫu URL" />
+            <label className={styles.field}>Thương hiệu<input value={brand} onChange={(event) => setBrand(event.target.value)} /></label>
+            <label className={styles.field}>sameAs
+              <span className={styles.actions}>
+                <input value={sameAsInput} placeholder="https://..." onChange={(event) => setSameAsInput(event.target.value)} />
+                <button type="button" className="btn" onClick={() => { if (sameAsInput.startsWith('http')) { setSameAs((current) => [...current, sameAsInput.trim()]); setSameAsInput(''); } }}>Thêm</button>
+              </span>
+              {sameAs.length === 0 ? <span className={styles.hint}>Chưa có hồ sơ sameAs.</span> : (
+                <span className={styles.chips}>{sameAs.map((item) => <button type="button" key={item} className={styles.chip} onClick={() => setSameAs((current) => current.filter((url) => url !== item))}>{item} ×</button>)}</span>
+              )}
             </label>
-            <label className={styles.field}>Ngành
-              <input value={industry} onChange={(event) => setIndustry(event.target.value)} placeholder="spa" />
+            <label className={styles.field}>FAQ (mỗi dòng: câu hỏi | câu trả lời)
+              <textarea rows={3} value={faq} onChange={(event) => setFaq(event.target.value)} />
+              <span className={styles.hint}>{faqCount} câu hỏi</span>
             </label>
+            <div className={styles.cardHead}><h3>Từ khoá theo dõi thứ hạng</h3><button type="button" className="btn" onClick={() => setTracked((current) => [...current, { keyword: '', targetUrl: '', device: 'mobile', depth: 30, priority: 2 }])}>Thêm dòng</button></div>
+            {tracked.length === 0 ? <p className={styles.hint}>Chưa có từ khoá theo dõi.</p> : (
+              <div className={styles.tableWrap}>
+                <table className={styles.miniTable}>
+                  <thead><tr><th>Từ khoá</th><th>URL mục tiêu</th><th>Thiết bị</th><th>Độ sâu</th><th>Ưu tiên</th><th></th></tr></thead>
+                  <tbody>
+                    {trackedSlice.map((row, index) => {
+                      const real = trackedPage * PAGE_SIZE + index;
+                      return (
+                        <tr key={`${real}-${row.keyword}`}>
+                          <td><input aria-label={`Từ khoá ${real + 1}`} value={row.keyword} onChange={(event) => setTracked((current) => current.map((item, itemIndex) => itemIndex === real ? { ...item, keyword: event.target.value } : item))} /></td>
+                          <td><input aria-label={`URL ${real + 1}`} value={row.targetUrl} onChange={(event) => setTracked((current) => current.map((item, itemIndex) => itemIndex === real ? { ...item, targetUrl: event.target.value } : item))} /></td>
+                          <td><select aria-label={`Thiết bị ${real + 1}`} value={row.device} onChange={(event) => setTracked((current) => current.map((item, itemIndex) => itemIndex === real ? { ...item, device: event.target.value === 'mobile' ? 'mobile' : 'desktop' } : item))}><option value="mobile">mobile</option><option value="desktop">desktop</option></select></td>
+                          <td><input aria-label={`Độ sâu ${real + 1}`} value={row.depth} onChange={(event) => setTracked((current) => current.map((item, itemIndex) => itemIndex === real ? { ...item, depth: Number(event.target.value) || 0 } : item))} /></td>
+                          <td><input aria-label={`Ưu tiên ${real + 1}`} value={row.priority} onChange={(event) => setTracked((current) => current.map((item, itemIndex) => itemIndex === real ? { ...item, priority: Number(event.target.value) || 0 } : item))} /></td>
+                          <td><button type="button" className="btn" onClick={() => setTracked((current) => current.filter((_, itemIndex) => itemIndex !== real))}>Xóa</button></td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                <div className={styles.pager}>
+                  <span>Hiển thị {trackedSlice.length}/{tracked.length}</span>
+                  <span className={styles.actions}>
+                    <button type="button" className="btn" disabled={trackedPage === 0} onClick={() => setTrackedPage((page) => page - 1)}>Trước</button>
+                    <button type="button" className="btn" disabled={(trackedPage + 1) * PAGE_SIZE >= tracked.length} onClick={() => setTrackedPage((page) => page + 1)}>Sau</button>
+                  </span>
+                </div>
+              </div>
+            )}
             <button type="button" className="btn" onClick={() => void loadPrompts()}>Nạp prompt GEO mẫu theo ngành</button>
-            {prompts.length === 0 ? <p className={styles.hint}>Chưa có prompt GEO. Nạp mẫu theo ngành hoặc nhập từ Excel.</p> : (
+            {promptError ? <p className={styles.errors}>{promptError}</p> : null}
+            {prompts.length === 0 ? <p className={styles.hint}>Chưa có prompt GEO.</p> : (
               <ul className={styles.promptList}>
                 {prompts.map((row, index) => (
                   <li key={row.id || `${row.promptText}-${index}`} className={styles.promptRow}>
-                    <input
-                      value={row.promptText}
-                      aria-label={`Prompt ${index + 1}`}
-                      onChange={(event) => setPrompts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, promptText: event.target.value } : item))}
-                    />
+                    <input aria-label={`Prompt ${index + 1}`} value={row.promptText} onChange={(event) => setPrompts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, promptText: event.target.value } : item))} />
                     <button type="button" className="btn" onClick={() => void persistPrompt(index)}>Lưu</button>
                     <button type="button" className="btn" onClick={() => void removePrompt(index)}>Xóa</button>
                   </li>
                 ))}
               </ul>
             )}
-          </div>
-          <div className={styles.card}>
-            <h2>Nguồn dữ liệu</h2>
-            <label className={styles.field}>GSC property
-              <input value={gscProperty} onChange={(event) => setGscProperty(event.target.value)} placeholder="sc-domain:pttstore.com" />
-            </label>
-            <label className={styles.field}>Sitemap URL
-              <input value={sitemapUrl} onChange={(event) => setSitemapUrl(event.target.value)} />
-            </label>
-            <label className={styles.field}>Đối thủ (mỗi dòng một domain)
-              <textarea rows={3} value={competitors} onChange={(event) => setCompetitors(event.target.value)} />
-            </label>
-            <label className={styles.field}>Từ khoá gốc
-              <textarea rows={4} value={keywords} onChange={(event) => setKeywords(event.target.value)} />
-            </label>
-            <label className={styles.field}>Thương hiệu
-              <input value={brand} onChange={(event) => setBrand(event.target.value)} />
-            </label>
-            <label className={styles.field}>Tên pháp nhân
-              <input value={legalName} onChange={(event) => setLegalName(event.target.value)} />
-            </label>
-            <label className={styles.field}>sameAs (URL, cách nhau bởi khoảng trắng)
-              <textarea rows={2} value={sameAs} onChange={(event) => setSameAs(event.target.value)} />
-            </label>
-            <label className={styles.field}>FAQ (mỗi dòng: câu hỏi | câu trả lời)
-              <textarea rows={3} value={faq} onChange={(event) => setFaq(event.target.value)} />
-            </label>
-            <label className={styles.field}>Từ khoá theo dõi (WF15 · location 2704 · vi · desktop)
-              <textarea rows={3} value={tracked} onChange={(event) => setTracked(event.target.value)} />
-            </label>
-            <label className={styles.field}>⇧ Nhập từ Excel
-              <input type="file" accept=".xlsx" onChange={(event) => { const file = event.target.files?.[0]; if (file) void onFile(file); }} />
-            </label>
-            {previewErrors.length ? (
-              <ul className={styles.errors}>
-                {previewErrors.map((item, index) => <li key={index}>{item.sheet} dòng {item.row}: {item.message}</li>)}
-              </ul>
-            ) : null}
-          </div>
-        </div>
-        <div className={styles.card}>
-          <h2>Workflow</h2>
-          <p className={styles.sub}>Bật ở đây nghĩa là tạo bản nháp. Kích hoạt vẫn cần CEO hoặc Marketing Leader.</p>
-          {templatesError ? <p className={styles.errors}>{templatesError}</p> : null}
-          {!templatesError && templates.length === 0 ? <p className={styles.hint}>Chưa có workflow. Tải lại trang nếu danh sách trống.</p> : null}
-          {['Thu thập & audit', 'Theo dõi & GEO', 'Báo cáo & điều phối', 'Đề xuất nội dung'].map((group) => (
-            <div key={group}>
-              <h3>{group}</h3>
-              {templates.filter((item) => item.group === group).map((item) => (
-                <label key={item.code} className={styles.wfOption}>
-                  <input
-                    type="checkbox"
-                    checked={selected.includes(item.code)}
-                    onChange={(event) => setSelected((current) => event.target.checked ? [...current, item.code] : current.filter((code) => code !== item.code))}
-                  />
-                  <span className={styles.codeBadge}>{item.code}</span>
-                  <span>{seoTemplateDisplayName(item.code, item.name)}</span>
-                </label>
+            {previewErrors.length ? <ul className={styles.errors}>{previewErrors.map((item, index) => <li key={index}>{item.sheet} dòng {item.row}: {item.message}</li>)}</ul> : null}
+          </section>
+
+          <section className={styles.card}>
+            <div className={styles.cardHead}><h2><span className={styles.num}>3</span> Workflow & ngân sách</h2><span className={styles.hint}>{selected.length}/{templates.length || 15} workflow · {dailyText}</span></div>
+            {templatesLoading ? <p className={styles.hint}>Đang tải workflow…</p> : null}
+            {templatesError ? <p className={styles.errors}>{templatesError}</p> : null}
+            {!templatesLoading && !templatesError && templates.length === 0 ? <p className={styles.hint}>Chưa có workflow trong catalog.</p> : null}
+            <div className={styles.wfgrid}>
+              {GROUPS.map(([group, label]) => (
+                <div key={group}>
+                  <div className={styles.wfgTitle}>{label}</div>
+                  {templates.filter((item) => item.group === group).map((item) => (
+                    <label key={item.code} className={styles.wfOption}>
+                      <input type="checkbox" checked={selected.includes(item.code)} onChange={(event) => setSelected((current) => event.target.checked ? [...current, item.code] : current.filter((code) => code !== item.code))} />
+                      <span className={styles.codeBadge}>{item.code}</span>
+                      <span>{seoTemplateDisplayName(item.code, item.name)}</span>
+                    </label>
+                  ))}
+                </div>
               ))}
             </div>
-          ))}
-          <p>Người duyệt: CEO / Marketing Leader. Kênh nhận: CRM – mục SEO Agent.</p>
-          <button type="button" className="btn btn-primary" disabled={submitting} onClick={() => void submit()}>
-            {submitting ? 'Đang gửi…' : 'Gửi khởi tạo →'}
-          </button>
-          <h3>Chạy thử</h3>
-          <p className={styles.hint}>Chạy một workflow của site này ở chế độ thử. Không gọi API trả phí và không sửa website.</p>
-          {!siteId ? <p className={styles.hint}>Gửi khởi tạo trước. Nút chạy thử dùng site vừa tạo.</p> : null}
-          {!approver ? <p className={styles.hint}>Chỉ CEO hoặc Marketing Leader được chạy thử.</p> : null}
-          <label className={styles.field}>Workflow
-            <select value={testCode} onChange={(event) => setTestCode(event.target.value)}>
-              <option value="">Chọn workflow</option>
-              {templates.map((item) => <option key={item.code} value={item.code}>{item.code} · {seoTemplateDisplayName(item.code, item.name)}</option>)}
-            </select>
-          </label>
-          <button type="button" className="btn" disabled={!approver || !siteId || !testCode} onClick={() => void runTest()}>Chạy thử</button>
-          {runs.length === 0 ? <p className={styles.hint}>Chưa có lần chạy thử.</p> : (
-            <ul className={styles.runList}>
-              {runs.map((run) => (
-                <li key={run.id} className={styles.runItem}>
-                  <span className={styles.codeBadge}>{run.workflow_code}</span>{' '}
-                  <span className={runStatusClass(run.status)}>{runStatusLabel(run.status)}</span>
-                  <p className={styles.hint}>{run.message}</p>
-                </li>
-              ))}
-            </ul>
-          )}
+            <label className={styles.field}>Ngân sách AI / ngày (USD)
+              <input value={aiCap} placeholder="Chưa cấu hình" disabled={!approver} onChange={(event) => setAiCap(event.target.value)} />
+              <span className={styles.hint}>{approver ? 'Trần tổng provider all. Để trống nghĩa là chưa cấu hình.' : 'Chỉ CEO hoặc Marketing Leader được sửa.'}</span>
+            </label>
+            <label className={styles.field}>Trần DataForSEO / ngày
+              <input value={dfsCap} placeholder="Chưa cấu hình" disabled={!approver} onChange={(event) => setDfsCap(event.target.value)} />
+            </label>
+            <label className={styles.field}>Người duyệt
+              <input readOnly value="CEO / Marketing Leader (ceo, ceo-*, ceo_*, mkl)" />
+              <span className={styles.hint}>Admin và Manager không phải người duyệt.</span>
+            </label>
+            <label className={styles.field}>Kênh nhận
+              <select value={channel} onChange={(event) => setChannel(event.target.value === 'pdf' ? 'pdf' : 'crm')}>
+                <option value="crm">CRM – mục SEO Agent</option>
+                <option value="pdf">PDF</option>
+                <option value="email" disabled>Email (sắp có)</option>
+              </select>
+            </label>
+            <h3>Kiểm tra điều kiện chạy</h3>
+            <p className={styles.hint}>Kiểm tra trần và worker cho một workflow của site này. Không gọi API trả phí và không sửa website.</p>
+            {!siteId ? <p className={styles.hint}>Lưu site trước khi kiểm tra.</p> : null}
+            {!approver ? <p className={styles.hint}>Chỉ CEO hoặc Marketing Leader được kiểm tra.</p> : null}
+            <label className={styles.field}>Workflow
+              <select value={testCode} onChange={(event) => setTestCode(event.target.value)}>
+                <option value="">Chọn workflow</option>
+                {templates.map((item) => <option key={item.code} value={item.code}>{item.code} · {seoTemplateDisplayName(item.code, item.name)}</option>)}
+              </select>
+            </label>
+            <button type="button" className="btn" disabled={!approver || !siteId || !testCode} onClick={() => void runCheck()}>Kiểm tra</button>
+            {runs.length === 0 ? <p className={styles.hint}>Chưa có lần kiểm tra.</p> : (
+              <ul className={styles.runList}>{runs.map((run) => (
+                <li key={run.id} className={styles.runItem}><span className={styles.codeBadge}>{run.workflow_code}</span> <strong>{runLabel(run.status)}</strong><p className={styles.hint}>{run.message}</p></li>
+              ))}</ul>
+            )}
+          </section>
         </div>
+
+        <section className={styles.card}>
+          <div className={styles.cardHead}><h2><span className={styles.num}>4</span> Xác nhận</h2></div>
+          <ul className={styles.checkList}>
+            {checks.map((item) => <li key={item.text}><span className={item.ok ? styles.ok : styles.warn}>{item.ok ? '✓' : '!'}</span> {item.text}</li>)}
+          </ul>
+          <p className={styles.hint}>Gửi khởi tạo chỉ lưu cấu hình và tạo workflow ở trạng thái nháp. Workflow vẫn tắt cho tới khi được kích hoạt thủ công. Lưu nháp không tạo workflow.</p>
+        </section>
       </div>
     </SeoPageShell>
   );

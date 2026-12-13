@@ -87,6 +87,35 @@ export function searchSeoCustomers(token: string, q = '') {
   );
 }
 
+export function fetchSeoProjects(token: string, customerId: string) {
+  return seoFetch<{ data: { available: boolean; projectCount: number; tier: string | null; projects: Array<{ id: string; name: string; status: string }> } }>(
+    token,
+    `/api/v1/seo-agent/customers/${encodeURIComponent(customerId)}/projects`,
+  );
+}
+
+export function createSeoProject(token: string, customerId: string, name: string) {
+  return seoFetch<{ data: { id: string; name: string } }>(
+    token,
+    `/api/v1/seo-agent/customers/${encodeURIComponent(customerId)}/projects`,
+    { method: 'POST', body: JSON.stringify({ name }) },
+  );
+}
+
+export function fetchSeoBudgetPreview(token: string) {
+  return seoFetch<{ data: { ai_daily_cap_usd: number | null; dataforseo_daily_cap_usd: number | null } }>(
+    token,
+    '/api/v1/seo-agent/budget-preview',
+  );
+}
+
+export function fetchSeoKeywords(token: string, siteId: string) {
+  return seoFetch<{ data: Array<{ id: string; keyword: string; target_url: string | null; device: string; depth: number; priority: number }> }>(
+    token,
+    `/api/v1/seo-agent/sites/${siteId}/keywords`,
+  );
+}
+
 export interface SeoGeoPrompt {
   id: string;
   site_id: string;

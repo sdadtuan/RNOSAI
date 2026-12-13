@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>SEO Agent · Khởi tạo triển khai · PTT CRM (mockup)</title>
+<link rel="stylesheet" href="mockup.css">
+</head>
+<body>
+<main class="sa-main">
+<div class="sa-bc bcrow"><span>SEO / AEO <span>›</span> <a href="#">SEO Agent</a> <span>›</span> <b>Khởi tạo triển khai</b></span></div>
+<div class="sa-head"><div><h1>Khởi tạo triển khai SEO/GEO</h1><p class="sub">Chọn khách hàng và dự án từ CRM, nhập dữ liệu đầu vào, chọn workflow. Tạo cấu hình cho AI Agent SEO/GEO trên n8n.</p></div>
+<div class="sa-actions"><button class="btn btn-secondary sm">← SEO Agent</button><button class="btn btn-secondary sm">Lưu nháp</button><button class="btn sm">Gửi khởi tạo →</button></div></div>
+<div class="stepper">
+<div class="stp done"><span class="num">✓</span><div><b>Khách hàng &amp; dự án</b><small>PTT (nội bộ) · pttstore.com – pSEO</small></div></div><div class="stpline done"></div>
+<div class="stp cur"><span class="num">2</span><div><b>Dữ liệu đầu vào</b><small>GSC, sitemap, từ khoá, đối thủ…</small></div></div><div class="stpline"></div>
+<div class="stp"><span class="num">3</span><div><b>Workflow &amp; ngân sách</b><small>15/15 workflow · 2,00 USD/ngày</small></div></div><div class="stpline"></div>
+<div class="stp"><span class="num">4</span><div><b>Xác nhận</b><small>Kiểm tra &amp; gửi khởi tạo</small></div></div>
+</div>
+<div class="card2 step1"><div class="ch"><h3><span class="sn done">✓</span> 1. Khách hàng &amp; dự án</h3></div>
+<div class="cb s1grid">
+ <div><label class="fl">Khách hàng <span class="req">*</span></label><div class="fi ro"><span class="av">PTT</span>PTT (nội bộ)</div><div class="hint">2 dự án SEO · tier standard</div></div>
+ <div><label class="fl">Dự án <span class="req">*</span></label><div class="fi ro">pttstore.com – pSEO</div><div class="hint">hoặc ＋ Tạo dự án mới</div></div>
+ <div><label class="fl">Website / domain <span class="req">*</span></label><input class="fi" value="pttstore.com"></div>
+ <div><label class="fl">Ngành</label><input class="fi" value="Thiết kế website theo ngành"></div>
+ <div><label class="fl">Ngôn ngữ</label><select class="fi"><option>Tiếng Việt (vi)</option></select></div>
+ <div><label class="fl">Thị trường</label><select class="fi"><option>Việt Nam (VN)</option></select></div>
+</div></div>
+<div class="wiz2">
+ <div class="card2"><div class="ch"><h3><span class="sn cur">2</span> 2. Dữ liệu đầu vào</h3>
+  <div><span class="filechip"><span class="st approved">Đã nhập</span></span><button class="btn btn-secondary sm">⇩ Tải mẫu Excel đầu vào</button><button class="btn btn-secondary sm">⇧ Nhập từ Excel</button></div></div>
+ <div class="cb">
+  <div class="hint">12 từ khoá · 5 ngành</div>
+  <div class="chips"><span class="chip2">Facebook</span><span class="chip2">Zalo OA</span></div>
+  <div class="hint">3 câu hỏi mẫu</div>
+  <table class="sa-table mini"><thead><tr><th>Từ khoá</th><th>URL mục tiêu</th><th>Thiết bị</th><th>Độ sâu</th><th>Ưu tiên</th></tr></thead>
+  <tbody><tr><td>thiết kế website spa</td><td>/dich-vu/thiet-ke-website-spa</td><td>mobile</td><td>30</td><td>1</td></tr></tbody></table>
+  <div class="hint">Hiển thị 3 / 10 từ khoá theo dõi</div>
+ </div></div>
+ <div class="card2"><div class="ch"><h3><span class="sn">3</span> 3. Workflow &amp; ngân sách</h3><span class="muted">15/15 chọn</span></div>
+ <div class="cb">
+  <div class="wfgrid">
+   <div><div class="wfg-t">Thu thập &amp; audit</div><label class="wfitem"><span class="wf">WF01</span><span>Crawl &amp; audit</span></label><label class="wfitem"><span class="wf">WF02</span><span>Core Web Vitals</span></label><label class="wfitem"><span class="wf">WF03</span><span>On-page</span></label><label class="wfitem"><span class="wf">WF06</span><span>Audit GEO</span></label></div>
+   <div><div class="wfg-t">Theo dõi &amp; GEO</div><label class="wfitem"><span class="wf">WF04</span><span>GSC</span></label><label class="wfitem"><span class="wf">WF05</span><span>GEO trên AI</span></label><label class="wfitem"><span class="wf">WF15</span><span>Thứ hạng</span></label></div>
+   <div><div class="wfg-t">Báo cáo &amp; điều phối</div><label class="wfitem"><span class="wf">WF07</span><span>Hỏi đáp</span></label><label class="wfitem"><span class="wf">WF08</span><span>Báo cáo tuần</span></label><label class="wfitem"><span class="wf">WF09</span><span>Ngân sách</span></label><label class="wfitem"><span class="wf">WF10</span><span>Cổng duyệt</span></label></div>
+   <div><div class="wfg-t">Nội dung &amp; tối ưu</div><label class="wfitem"><span class="wf">WF11</span><span>Brief</span></label><label class="wfitem"><span class="wf">WF12</span><span>Cụm từ khoá</span></label><label class="wfitem"><span class="wf">WF13</span><span>Schema</span></label><label class="wfitem"><span class="wf">WF14</span><span>Link nội bộ</span></label></div>
+  </div>
+  <div class="fgrid"><div><label class="fl">Ngân sách AI / ngày (USD)</label><input class="fi" value=""></div><div><label class="fl">Trần DataForSEO / ngày</label><input class="fi" value=""></div></div>
+  <div><label class="fl">Người duyệt</label><input class="fi" value="CEO / Marketing Leader" readonly></div>
+  <div><label class="fl">Kênh nhận</label><div class="fi ro">CRM – mục SEO Agent</div></div>
+ </div></div>
+</div>
+<div class="card2"><div class="ch"><h3><span class="sn">4</span> 4. Xác nhận</h3></div><div class="cb note-safe"><span>✓</span><span>Khách hàng và dự án đã chọn. Gửi khởi tạo chỉ lưu cấu hình. Workflow vẫn tắt.</span></div></div>
+<p class="hint">Reference layout. The product page keeps the CRM icon rail and does not render the expanded text sidebar or the sample-data badge. Catalog WF03 is on-page.</p>
+</main>
+</body>
+</html>
