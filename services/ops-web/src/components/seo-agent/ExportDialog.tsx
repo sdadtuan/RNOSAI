@@ -28,10 +28,11 @@ interface ExportDialogProps {
   open: boolean;
   onClose: () => void;
   initialCustomerId?: string;
+  siteId?: string;
   page?: boolean;
 }
 
-export function ExportDialog({ token, open, onClose, initialCustomerId = '', page = false }: ExportDialogProps) {
+export function ExportDialog({ token, open, onClose, initialCustomerId = '', siteId = '', page = false }: ExportDialogProps) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
@@ -109,6 +110,7 @@ export function ExportDialog({ token, open, onClose, initialCustomerId = '', pag
       statuses: statuses.join(','),
     });
     if (projectIds.length) params.set('project_ids', projectIds.join(','));
+    if (siteId) params.set('site_id', siteId);
     if (history) params.set('include_history', '1');
     if (chart) params.set('include_summary_chart', '1');
     try {

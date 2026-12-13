@@ -137,11 +137,15 @@ export async function parseSeoImport(buffer: Buffer): Promise<ParsedImport> {
   };
 
   const known = new Set<string>();
+  const requiredSheets = ['Khách hàng & Dự án', 'Từ khoá gốc', 'Đối thủ', 'Thương hiệu & sameAs', 'FAQ', 'Từ khoá theo dõi', 'Workflow & Ngân sách'];
   const present = workbook.worksheets.map((sheet) => sheet.name);
+  for (const name of requiredSheets) {
+    if (!workbook.getWorksheet(name)) {
+      errors.push({ sheet: name, row: 0, field: 'sheet', message: `Thiếu sheet "${name}". Sheet trong file: ${present.join(', ') || '(không có)'}.` });
+    }
+  }
   const siteSheet = sheetTable(workbook, 'Khách hàng & Dự án');
-  if (!workbook.getWorksheet('Khách hàng & Dự án')) {
-    errors.push({ sheet: 'Khách hàng & Dự án', row: 0, field: 'sheet', message: `Thiếu sheet "Khách hàng & Dự án". Sheet trong file: ${present.join(', ') || '(không có)'}.` });
-  } else if (!siteSheet?.headers.length) {
+  if (workbook.getWorksheet('Khách hàng & Dự án') && !siteSheet?.headers.length) {
     errors.push({ sheet: 'Khách hàng & Dự án', row: 4, field: 'header', message: 'Không thấy hàng tiêu đề trên sheet Khách hàng & Dự án.' });
   }
   exampleRows += siteSheet?.exampleRows ?? 0;

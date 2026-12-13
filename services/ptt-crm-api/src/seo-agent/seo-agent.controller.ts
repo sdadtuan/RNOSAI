@@ -225,24 +225,32 @@ export class SeoAgentController {
   async exportXlsx(
     @Req() req: StaffScopedRequest,
     @Res() res: Response,
-    @Query('customer') customer?: string,
     @Query('customer_id') customerId?: string,
+    @Query('project_ids') projectIds?: string,
+    @Query('site_id') siteId?: string,
     @Query('from') from?: string,
     @Query('to') to?: string,
+    @Query('types') types?: string,
+    @Query('statuses') statuses?: string,
     @Query('include_history') includeHistory?: string,
     @Query('include_summary_chart') includeChart?: string,
   ) {
-    const name = customer || customerId || 'Khách hàng';
-    const slug = name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'khach-hang';
-    const fromDay = from || '';
-    const toDay = to || '';
-    const filename = fromDay && toDay ? `SEO-Agent_${slug}_${fromDay}_${toDay}.xlsx` : `SEO-Agent_${slug}.xlsx`;
-    const buffer = await this.seo.exportWorkbook(await this.scope(req), name, {
-      from: fromDay,
-      to: toDay,
+    const buffer = await this.seo.exportWorkbook(await this.scope(req), {
+      customerId: String(customerId || ''),
+      siteId: siteId || null,
+      seoProjectIds: (projectIds || '').split(',').map((id) => id.trim()).filter(Boolean),
+      statuses: (statuses || '').split(',').map((id) => id.trim()).filter(Boolean),
+      types: (types || '').split(',').map((id) => id.trim()).filter(Boolean),
+      from: from || null,
+      to: to || null,
       includeHistory: includeHistory !== '0',
       includeChart: includeChart !== '0',
     });
+    const named = await this.seo.customerLabel(String(customerId || ''));
+    const slug = named.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'khach-hang';
+    const fromDay = from || '';
+    const toDay = to || '';
+    const filename = fromDay && toDay ? `SEO-Agent_${slug}_${fromDay}_${toDay}.xlsx` : `SEO-Agent_${slug}.xlsx`;
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
     res.send(buffer);

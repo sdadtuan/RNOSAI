@@ -13,6 +13,7 @@ import { isRecordUuid } from './seo-client-ref';
 import { decideAgentItem, approvalTtlHours, itemExpiresAt } from './seo-approval.util';
 import { buildSeoExport, buildImportTemplate, SeoImportBundle } from './seo-excel';
 import { parseSeoImport } from './seo-excel-import';
+import { itemMatchesExport } from './seo-export-filter';
 import { GEO_PROMPT_CATALOG } from './data/geo-prompts.catalog';
 import { renderWeeklyReportPdf, renderWeeklyReportPptx } from './seo-report-file';
 import { buildWeeklyReport } from './seo-report.util';
@@ -359,9 +360,38 @@ export class SeoAgentService {
     } catch (err) { this.unavailable(err); }
   }
 
-  async exportWorkbook(scope: ClientScope, customerName: string, options?: { from?: string; to?: string; includeHistory?: boolean; includeChart?: boolean }) {
-    const data = await this.listItems(scope, null);
-    const rows = data?.rows ?? [];
+  async exportWorkbook(scope: ClientScope, filter: {
+    customerId: string;
+    siteId?: string | null;
+    seoProjectIds?: string[];
+    statuses?: string[];
+    types?: string[];
+    from?: string | null;
+    to?: string | null;
+    includeHistory?: boolean;
+    includeChart?: boolean;
+  }) {
+    if (!/^[1-9]\d*$/.test(filter.customerId)) throw new BadRequestException({ error: 'customer_required' });
+    const customerName = await this.repo.customerName(filter.customerId) ?? filter.customerId;
+    const types = filter.types?.length ? filter.types : ['proposals', 'alerts', 'links', 'weekly'];
+    const queried = await this.repo.listItemsForExport(scope.restricted ? scope.allowedClientIds : null, {
+      customerId: filter.customerId,
+      siteId: filter.siteId || null,
+      seoProjectIds: (filter.seoProjectIds ?? []).filter((id) => /^[1-9]\d*$/.test(id)),
+      statuses: filter.statuses ?? [],
+      types,
+      from: filter.from || null,
+      to: filter.to || null,
+    });
+    const rows = queried.filter((row) => itemMatchesExport(row, {
+      customerId: filter.customerId,
+      siteId: filter.siteId,
+      seoProjectIds: filter.seoProjectIds,
+      statuses: filter.statuses,
+      types,
+      from: filter.from,
+      to: filter.to,
+    }));
     const blank = '—';
     const severity = (value: string) => value === 'critical' ? 'Nghiêm trọng' : value === 'high' || value === 'medium' ? 'Cảnh báo' : 'Thông tin';
     const status = (value: string) => value === 'pending' ? 'Chờ duyệt' : value === 'approved' ? 'Đã duyệt' : value === 'rejected' ? 'Từ chối' : value === 'expired' ? 'Hết hạn' : 'Thông tin';
@@ -369,10 +399,10 @@ export class SeoAgentService {
       schema_jsonld: 'Schema JSON-LD', content_brief: 'Brief', content_draft: 'Bản nháp nội dung',
       internal_links: 'Link nội bộ', technical_fix: 'Sửa kỹ thuật', onpage: 'On-page', keyword_cluster: 'Cụm từ khoá',
     };
-    const proposals = rows.filter((row) => row.proposal_type !== 'alert' && row.proposal_type !== 'report').map((row) => ({
+    const proposals = rows.filter((row) => types.includes('proposals') && row.proposal_type !== 'alert' && row.proposal_type !== 'report').map((row) => ({
       client_id: row.client_id ?? '',
       khach_hang: customerName,
-      du_an: blank,
+      du_an: row.project_name || blank,
       external_ref: row.id,
       workflow: row.workflow_code ?? '',
       loai: typeName[row.proposal_type] ?? 'Đề xuất',
@@ -385,10 +415,10 @@ export class SeoAgentService {
       nguoi_quyet_dinh: row.decided_by ?? '',
       ghi_chu_mau: '',
     }));
-    const alerts = rows.filter((row) => row.severity === 'critical' || row.proposal_type === 'alert').map((row) => ({
+    const alerts = rows.filter((row) => types.includes('alerts') && row.proposal_type === 'alert').map((row) => ({
       client_id: row.client_id ?? '',
       khach_hang: customerName,
-      du_an: blank,
+      du_an: row.project_name || blank,
       external_ref: row.id,
       workflow: row.workflow_code ?? '',
       site: row.domain ?? '',
@@ -398,13 +428,13 @@ export class SeoAgentService {
       tao_luc: row.created_at,
       ghi_chu_mau: '',
     }));
-    const end = options?.to ? new Date(`${options.to}T00:00:00Z`) : new Date();
+    const end = filter.to ? new Date(`${filter.to}T00:00:00Z`) : new Date();
     const weekCurrent = isoWeek(end);
     return buildSeoExport({
       customerName,
       projects: '',
-      from: options?.from ?? '',
-      to: options?.to ?? '',
+      from: filter.from ?? '',
+      to: filter.to ?? '',
       exportedAt: `${new Date().toISOString().slice(0, 10)} (giờ UTC+7)`,
       source: 'CRM › SEO Agent',
       weekPrev: weekCurrent - 1,
@@ -413,12 +443,12 @@ export class SeoAgentService {
       alerts,
       ranks: [],
       clusters: [],
-      links: rows.filter((row) => row.proposal_type === 'internal_links').flatMap((row) => {
+      links: rows.filter((row) => types.includes('links') && row.proposal_type === 'internal_links').flatMap((row) => {
         const suggestions = (row.payload_json.suggestions as Array<Record<string, unknown>>) || [];
         return suggestions.map((item) => ({
           client_id: row.client_id ?? '',
           khach_hang: customerName,
-          du_an: blank,
+          du_an: row.project_name || blank,
           'trang_mo_coi (dich)': String(item.orphanUrl ?? item.target_url ?? ''),
           trang_nguon_de_xuat: String(item.sourceUrl ?? item.source_url ?? ''),
           anchor_text: String(item.anchorText ?? item.anchor_text ?? ''),
@@ -431,13 +461,18 @@ export class SeoAgentService {
       history: [],
       weekly: [],
       summaryMetrics: [
-        { label: 'Đề xuất chờ duyệt', value: blank, delta: blank },
-        { label: 'Đề xuất đã duyệt', value: blank, delta: blank },
+        { label: 'Đề xuất chờ duyệt', value: String(proposals.filter((row) => row.trang_thai === 'Chờ duyệt').length), delta: blank },
+        { label: 'Đề xuất đã duyệt', value: String(proposals.filter((row) => row.trang_thai === 'Đã duyệt').length), delta: blank },
+        { label: 'Cảnh báo', value: String(alerts.length), delta: blank },
         { label: 'Lượt click', value: blank, delta: blank },
       ],
-      includeHistory: options?.includeHistory !== false,
-      includeChart: options?.includeChart !== false,
+      includeHistory: filter.includeHistory !== false,
+      includeChart: filter.includeChart !== false,
     });
+  }
+
+  async customerLabel(customerId: string): Promise<string> {
+    return await this.repo.customerName(customerId) ?? 'Khách hàng';
   }
 
   async templateWorkbook() {

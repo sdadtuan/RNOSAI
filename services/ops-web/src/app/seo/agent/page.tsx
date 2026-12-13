@@ -248,7 +248,7 @@ function ListInner() {
         <div style={{ marginTop: '0.7rem' }}>
           <div className="note-safe"><span>ℹ</span><span>Duyệt trong CRM chỉ ghi nhận quyết định, <b>không tự sửa website</b>. Việc triển khai vẫn qua Cursor theo quy trình deploy và cần “OK deploy”. {approver ? '' : 'Chỉ CEO / MKL được duyệt.'}</span></div>
         </div>
-        {token ? <ExportDialog token={token} open={exportOpen} onClose={() => setExportOpen(false)} initialCustomerId={scope.customerId} /> : null}
+        {token ? <ExportDialog token={token} open={exportOpen} onClose={() => setExportOpen(false)} initialCustomerId={scope.customerId} siteId={filters.site_id} /> : null}
       </div>
     </SeoPageShell>
   );

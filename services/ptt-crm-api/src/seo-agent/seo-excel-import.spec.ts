@@ -18,6 +18,10 @@ async function workbook(): Promise<Buffer> {
   seeds.addRow(['client_id', 'du_an', 'keyword', 'source', 'active', 'ghi_chu']);
   seeds.addRow(['ptt', 'pttstore.com – pSEO', 'thiết kế website spa', 'sheet', 'TRUE', '']);
   seeds.addRow(['ads', 'pttads.vn – SEO/GEO', 'quảng cáo spa', 'manual', 'TRUE', '']);
+  book.addWorksheet('Đối thủ').addRow(['client_id', 'du_an', 'ten_doi_thu', 'domain', 'ghi_chu']);
+  book.addWorksheet('Thương hiệu & sameAs').addRow(['client_id', 'du_an', 'legal_name', 'ghi_chu']);
+  book.addWorksheet('FAQ').addRow(['client_id', 'du_an', 'cau_hoi', 'cau_tra_loi', 'hien_thi_tren_trang', 'ghi_chu']);
+  book.addWorksheet('Từ khoá theo dõi').addRow(['client_id', 'du_an', 'keyword', 'device', 'depth', 'ghi_chu']);
   const flows = book.addWorksheet('Workflow & Ngân sách');
   flows.addRow(['Workflow & Ngân sách']);
   flows.addRow(['note']);
@@ -45,6 +49,17 @@ describe('multi-site SEO import', () => {
     expect(parsed.bundles[0].caps).toEqual([{ provider: 'openai', dailyCapUsd: 1.5, enabled: true }]);
     expect(parsed.summary.example_rows).toBeGreaterThan(0);
     expect(parsed.warnings.some((warning) => warning.message.includes('WF07'))).toBe(true);
+  });
+
+  it('names a missing secondary sheet instead of returning an empty import', async () => {
+    const book = new ExcelJS.Workbook();
+    for (const name of ['Khách hàng & Dự án', 'Từ khoá gốc', 'Đối thủ', 'Thương hiệu & sameAs', 'Câu hỏi thường gặp', 'Từ khoá theo dõi', 'Workflow & Ngân sách']) {
+      const sheet = book.addWorksheet(name);
+      sheet.addRow(['client_id', 'du_an', 'domain', 'keyword', 'ten_doi_thu', 'legal_name', 'cau_hoi', 'workflow', 'provider']);
+    }
+    const parsed = await parseSeoImport(Buffer.from(await book.xlsx.writeBuffer()));
+    expect(parsed.bundles).toEqual([]);
+    expect(parsed.errors.some((error) => error.sheet === 'FAQ' && error.message.includes('Thiếu sheet "FAQ"'))).toBe(true);
   });
 
   it('rejects a workbook that does not contain the customer sheet', async () => {

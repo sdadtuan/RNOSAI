@@ -89,7 +89,7 @@ export function adaptLegacyItem(row: Record<string, unknown>): SeoItem {
 }
 
 function missing(err: unknown): boolean {
-  return err instanceof ApiError && (err.status === 404 || err.status === 405 || err.status === 500);
+  return err instanceof ApiError && (err.status === 404 || err.status === 405);
 }
 
 function matchesQuery(row: SeoItem, query: ItemQuery): boolean {

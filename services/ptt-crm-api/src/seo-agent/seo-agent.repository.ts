@@ -6,6 +6,14 @@ import { normalizeSiteDomain } from './seo-onboarding.util';
 import { SeoImportBundle } from './seo-excel';
 import { InstantiatedSeoWorkflow } from './seo-templates';
 
+function nextSaigonDay(iso: string): string {
+  const [year, month, day] = iso.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  date.setUTCDate(date.getUTCDate() + 1);
+  const next = date.toISOString().slice(0, 10);
+  return `${next}T00:00:00+07:00`;
+}
+
 export interface SeoItemRow {
   id: string;
   customer_id: string;
@@ -55,6 +63,65 @@ export class SeoAgentRepository implements OnModuleDestroy {
     );
     const hours = Number(result.rows[0]?.hours);
     return Number.isFinite(hours) && hours > 0 ? hours : null;
+  }
+
+  async customerName(customerId: string): Promise<string | null> {
+    if (!/^[1-9]\d*$/.test(customerId)) return null;
+    const result = await this.db.query(`SELECT name FROM crm_customers WHERE id = $1::bigint`, [customerId]);
+    const name = result.rows[0]?.name;
+    return name == null || String(name).trim() === '' ? null : String(name);
+  }
+
+  async listItemsForExport(clientIds: string[] | null, filter: {
+    customerId: string | null;
+    siteId: string | null;
+    seoProjectIds: string[];
+    statuses: string[];
+    types: string[];
+    from: string | null;
+    to: string | null;
+  }): Promise<Array<SeoItemRow & { project_name: string | null; seo_project_id: string | null }>> {
+    const from = filter.from ? `${filter.from}T00:00:00+07:00` : null;
+    const to = filter.to ? nextSaigonDay(filter.to) : null;
+    const result = await this.db.query(
+      `SELECT i.id::text, i.customer_id::text, i.client_id::text, i.project_id::text, i.site_id::text,
+              s.domain, s.project_name, s.seo_project_id::text, i.proposal_type, i.workflow_code, i.severity, i.title, i.status,
+              i.payload_json, i.evidence_json, i.approval_id::text, i.expires_at, i.decided_by,
+              i.decided_at, i.decision_note, i.created_at
+         FROM seo_agent_items i
+         LEFT JOIN seo_agent_sites s ON s.id = i.site_id
+        WHERE ($1::uuid[] IS NULL OR i.client_id = ANY($1::uuid[]))
+          AND ($2::bigint IS NULL OR i.customer_id = $2::bigint)
+          AND ($3::uuid IS NULL OR i.site_id = $3::uuid)
+          AND ($4::bigint[] IS NULL OR s.seo_project_id = ANY($4::bigint[]))
+          AND ($5::text[] IS NULL OR i.status = ANY($5::text[]))
+          AND ($6::timestamptz IS NULL OR i.created_at >= $6::timestamptz)
+          AND ($7::timestamptz IS NULL OR i.created_at < $7::timestamptz)
+          AND (
+            $8::text[] IS NULL
+            OR ('proposals' = ANY($8::text[]) AND i.proposal_type NOT IN ('alert', 'report'))
+            OR ('alerts' = ANY($8::text[]) AND i.proposal_type = 'alert')
+            OR ('links' = ANY($8::text[]) AND i.proposal_type = 'internal_links')
+            OR ('weekly' = ANY($8::text[]) AND i.proposal_type = 'report')
+          )
+        ORDER BY i.created_at DESC
+        LIMIT 5000`,
+      [
+        clientIds,
+        filter.customerId,
+        filter.siteId,
+        filter.seoProjectIds.length ? filter.seoProjectIds : null,
+        filter.statuses.length ? filter.statuses : null,
+        from,
+        to,
+        filter.types.length ? filter.types : null,
+      ],
+    );
+    return result.rows.map((row) => ({
+      ...mapItem(row),
+      project_name: row.project_name == null ? null : String(row.project_name),
+      seo_project_id: row.seo_project_id == null ? null : String(row.seo_project_id),
+    }));
   }
 
   async listItems(clientIds: string[] | null, status: string | null): Promise<SeoItemRow[]> {
