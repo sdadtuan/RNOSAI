@@ -198,7 +198,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
       link = `AND EXISTS (SELECT 1 FROM seo_agent_sites s WHERE s.customer_id = c.id AND s.client_id = ANY($3::uuid[]))`;
     }
     const column = await this.db.query(
-      `SELECT 1 FROM information_schema.columns WHERE table_name = 'crm_customers' AND column_name = 'code' LIMIT 1`,
+      `SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'crm_customers' AND column_name = 'code' LIMIT 1`,
     );
     const codeSql = column.rows.length ? 'c.code' : 'NULL::text';
     const result = await this.db.query(

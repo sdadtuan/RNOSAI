@@ -60,6 +60,7 @@ function ListInner() {
   const [message, setMessage] = useState('');
   const [pending, setPending] = useState(true);
   const [exportOpen, setExportOpen] = useState(false);
+  const [qInput, setQInput] = useState(params.get('q') ?? '');
   const approver = isAutomationApprover(user);
 
   const filters = {
@@ -177,12 +178,34 @@ function ListInner() {
             </select>
             <input aria-label="Từ ngày" type="date" value={filters.from} onChange={(event) => replace({ from: event.target.value })} />
             <input aria-label="Đến ngày" type="date" value={filters.to} onChange={(event) => replace({ to: event.target.value })} />
-            <input aria-label="Tìm đề xuất" placeholder="Tìm tiêu đề" value={filters.q} onChange={(event) => replace({ q: event.target.value })} />
+            <input aria-label="Tìm đề xuất" placeholder="Tìm tiêu đề" value={qInput} onChange={(event) => {
+              const value = event.target.value;
+              setQInput(value);
+              window.clearTimeout((window as unknown as { seoQ?: number }).seoQ);
+              (window as unknown as { seoQ?: number }).seoQ = window.setTimeout(() => replace({ q: value }), 300);
+            }} />
           </div>
         </div>
         {!pending && rows.length === 0 ? <EmptyState>Chưa có đề xuất nào cho bộ lọc này.</EmptyState> : null}
         {rows.length ? (
-          <div className="card2 table-scroll">
+          <div className="list-cards">
+            {rows.map((row) => {
+              const href = row.proposal_type === 'report' && row.payload.report_id
+                ? `/seo/agent/reports/${String(row.payload.report_id)}`
+                : `/seo/agent/items/${row.id}`;
+              return (
+                <article key={row.id} className="list-card">
+                  <SeverityBadge severity={row.severity} group={row.severity_group} />
+                  <Link href={href}><b>{row.title}</b></Link>
+                  <span className="hint">{typeLabel(row.proposal_type)} · {row.site?.domain || row.domain || '—'} · {formatListTime(row.created_at)}</span>
+                  <StatusChip status={row.status} />
+                </article>
+              );
+            })}
+          </div>
+        ) : null}
+        {rows.length ? (
+          <div className="card2 table-scroll list-table">
             <table className="sa-table" data-sa="table">
               <thead>
                 <tr>

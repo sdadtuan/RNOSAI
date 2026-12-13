@@ -65,7 +65,7 @@ export function fetchSeoPromptCatalog(token: string, industry?: string) {
 }
 
 export function previewSeoImport(token: string, xlsxBase64: string) {
-  return seoFetch<{ data: { errors: Array<{ sheet: string; row: number; field: string; message: string }>; bundle: Record<string, unknown> | null } }>(token, '/api/v1/seo-agent/import/preview', {
+  return seoFetch<{ data: { errors: Array<{ sheet: string; row: number; field: string; message: string }>; warnings?: Array<{ message: string }>; bundles?: Array<Record<string, unknown>>; bundle: Record<string, unknown> | null; summary?: { sites: number; caps_to_apply: number; caps_skipped: number } } }>(token, '/api/v1/seo-agent/import/preview', {
     method: 'POST',
     body: JSON.stringify({ xlsx_base64: xlsxBase64 }),
   });

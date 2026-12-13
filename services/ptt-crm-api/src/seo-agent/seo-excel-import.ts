@@ -62,7 +62,8 @@ function sheetTable(workbook: ExcelJS.Workbook, name: string): { headers: string
     if (raw.every((value) => !value)) return;
     const values: Record<string, string> = {};
     headers.forEach((header, index) => { if (header) values[header] = raw[index] ?? ''; });
-    if ((values.ghi_chu || '').trim().toLowerCase() === 'ví dụ' || (values.ghi_chu || '').trim().toLowerCase() === 'vi du') {
+    const note = (values.ghi_chu || '').trim().toLowerCase();
+    if (note.includes('ví dụ') || note.includes('vi du')) {
       exampleRows += 1;
       return;
     }
@@ -136,8 +137,13 @@ export async function parseSeoImport(buffer: Buffer): Promise<ParsedImport> {
   };
 
   const known = new Set<string>();
+  const present = workbook.worksheets.map((sheet) => sheet.name);
   const siteSheet = sheetTable(workbook, 'Khách hàng & Dự án');
-  if (!siteSheet) errors.push({ sheet: 'Khách hàng & Dự án', row: 0, field: 'sheet', message: 'Thiếu sheet Khách hàng & Dự án' });
+  if (!workbook.getWorksheet('Khách hàng & Dự án')) {
+    errors.push({ sheet: 'Khách hàng & Dự án', row: 0, field: 'sheet', message: `Thiếu sheet "Khách hàng & Dự án". Sheet trong file: ${present.join(', ') || '(không có)'}.` });
+  } else if (!siteSheet?.headers.length) {
+    errors.push({ sheet: 'Khách hàng & Dự án', row: 4, field: 'header', message: 'Không thấy hàng tiêu đề trên sheet Khách hàng & Dự án.' });
+  }
   exampleRows += siteSheet?.exampleRows ?? 0;
   siteSheet?.rows.forEach((row) => {
     const project = row.values.du_an || '';
@@ -280,7 +286,7 @@ export async function parseSeoImport(buffer: Buffer): Promise<ParsedImport> {
       if (values.every((value) => !value)) { if (mode === 'workflow') mode = 'seek'; return; }
       const record: Record<string, string> = {};
       headers.forEach((header, index) => { if (header) record[header] = values[index] ?? ''; });
-      if ((record.ghi_chu || '').toLowerCase() === 'ví dụ') { exampleRows += 1; return; }
+      if ((record.ghi_chu || '').toLowerCase().includes('ví dụ') || (record.ghi_chu || '').toLowerCase().includes('vi du')) { exampleRows += 1; return; }
       if (mode === 'workflow') {
         const code = (record.workflow || '').toUpperCase();
         if (!code) return;

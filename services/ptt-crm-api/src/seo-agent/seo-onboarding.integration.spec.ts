@@ -390,8 +390,9 @@ function bundle(domain: string, pattern: string | null, prompts: SeoImportBundle
     await query(`ALTER TABLE crm_customers ADD COLUMN IF NOT EXISTS code TEXT`);
     await query(`UPDATE crm_customers SET code = 'PTT' WHERE id = 42`);
     await query(`UPDATE crm_customers SET code = '' WHERE id = 99`);
-    const rows = await repo.searchCustomers('', null);
-    expect(rows.find((row) => row.id === '42')?.code).toBe('PTT');
-    expect(rows.find((row) => row.id === '99')?.code).toBeNull();
+    const named = await repo.searchCustomers('PTT', null);
+    expect(named.find((row) => row.id === '42')?.code).toBe('PTT');
+    const byId = await repo.searchCustomers('99', null);
+    expect(byId.find((row) => row.id === '99')?.code).toBeNull();
   });
 });

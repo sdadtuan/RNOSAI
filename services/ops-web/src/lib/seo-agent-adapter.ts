@@ -89,7 +89,19 @@ export function adaptLegacyItem(row: Record<string, unknown>): SeoItem {
 }
 
 function missing(err: unknown): boolean {
-  return err instanceof ApiError && (err.status === 404 || err.status === 405);
+  return err instanceof ApiError && (err.status === 404 || err.status === 405 || err.status === 500);
+}
+
+function matchesQuery(row: SeoItem, query: ItemQuery): boolean {
+  if (query.tab === 'alerts' && row.kind !== 'alert' && row.proposal_type !== 'alert') return false;
+  if (query.tab === 'reports' && row.kind !== 'report' && row.proposal_type !== 'report') return false;
+  if (query.tab === 'done' && !['approved', 'rejected', 'expired'].includes(row.status)) return false;
+  if (query.tab === 'pending' && (row.status !== 'pending' || row.kind === 'alert' || row.proposal_type === 'alert' || row.proposal_type === 'report')) return false;
+  if (query.status && row.status !== query.status) return false;
+  if (query.proposal_type && row.proposal_type !== query.proposal_type) return false;
+  if (query.severity_group && row.severity_group !== query.severity_group) return false;
+  if (query.q && !`${row.title} ${row.external_ref ?? ''}`.toLowerCase().includes(query.q.toLowerCase())) return false;
+  return true;
 }
 
 export interface ItemQuery {
@@ -135,16 +147,27 @@ export async function loadSeoItems(token: string, query: ItemQuery): Promise<Ite
       `/api/v1/seo-agent/items${queryString({ ...query, limit, offset })}`,
     );
     const rows = (body.data.rows ?? []).map((row) => adaptLegacyItem(row));
-    return {
-      rows,
-      counts: body.data.counts ?? {},
-      meta: body.meta ?? { total: rows.length, limit, offset },
-    };
+    if (!body.meta) {
+      const filtered = rows.filter((row) => matchesQuery(row, query));
+      return {
+        rows: filtered.slice(offset, offset + limit),
+        counts: body.data.counts ?? {},
+        meta: { total: filtered.length, limit, offset },
+      };
+    }
+    return { rows, counts: body.data.counts ?? {}, meta: body.meta };
   } catch (err) {
     if (!missing(err)) throw err;
-    const legacy = await fetchSeoAgentItems(token, query.tab === 'pending' ? 'pending' : undefined);
-    const rows = legacy.data.rows.map((row) => adaptLegacyItem(row as unknown as Record<string, unknown>));
-    return { rows: rows.slice(0, limit), counts: legacy.data.counts, meta: { total: rows.length, limit, offset } };
+    try {
+      const legacy = await fetchSeoAgentItems(token, query.tab === 'pending' ? 'pending' : undefined);
+      const filtered = legacy.data.rows
+        .map((row) => adaptLegacyItem(row as unknown as Record<string, unknown>))
+        .filter((row) => matchesQuery(row, query));
+      return { rows: filtered.slice(offset, offset + limit), counts: legacy.data.counts, meta: { total: filtered.length, limit, offset } };
+    } catch (inner) {
+      if (missing(inner)) return { rows: [], counts: {}, meta: { total: 0, limit, offset }, unavailable: UNAVAILABLE_MESSAGE };
+      throw inner;
+    }
   }
 }
 

@@ -3,7 +3,7 @@
 import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { Suspense, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { SeoPageShell } from '@/components/seo';
 import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
 import { isAutomationApprover } from '@/lib/automation-approver';
@@ -30,7 +30,7 @@ function InfoCard({ item, extra }: { item: SeoItem; extra?: Array<[string, strin
       <div className="cb">
         <dl className="kv">
           <dt>Mã tham chiếu</dt><dd>{item.external_ref ? <span className="ref" style={{ display: 'inline' }}>{item.external_ref}</span> : '—'}</dd>
-          <dt>Loại</dt><dd>Đề xuất · {typeLabel(item.proposal_type)}</dd>
+          <dt>Loại</dt><dd>{item.kind === 'alert' || item.proposal_type === 'alert' ? 'Cảnh báo' : `Đề xuất · ${typeLabel(item.proposal_type)}`}</dd>
           <dt>Site</dt><dd>{item.site?.domain || item.domain || '—'}</dd>
           <dt>Workflow</dt><dd>{workflowName(item.workflow_code)}</dd>
           <dt>Mức độ</dt><dd><SeverityBadge severity={item.severity} group={item.severity_group} /></dd>
@@ -151,12 +151,13 @@ function DraftBody({ item, side }: { item: SeoItem; side: ReactNode }) {
 }
 
 function LinksBody({
-  token, item, excluded, setExcluded,
+  token, item, excluded, setExcluded, onChoice,
 }: {
   token: string;
   item: SeoItem;
   excluded: Set<string>;
   setExcluded: Dispatch<SetStateAction<Set<string>>>;
+  onChoice?: (choice: { count: number; selected_ids?: string[]; excluded_ids?: string[] }) => void;
 }) {
   const [page, setPage] = useState<{ rows: LinkRow[]; meta: { total: number; selected_total: number; target_pages: number; limit: number; offset: number } } | null>(null);
   const [missing, setMissing] = useState('');
@@ -182,6 +183,34 @@ function LinksBody({
     }).catch((err: unknown) => setMissing(err instanceof Error ? err.message : 'Không tải được link.'));
   };
   useEffect(() => { load(); }, [token, item.id, offset, q]);
+  const [catalog, setCatalog] = useState<LinkRow[]>([]);
+  useEffect(() => {
+    let stop = false;
+    void (async () => {
+      const collected: LinkRow[] = [];
+      let start = 0;
+      let total = 1;
+      while (start < total && !stop) {
+        const out = await loadItemLinks(token, item.id, { limit: 100, offset: start, q: '' });
+        if (isUnavailable(out)) break;
+        total = out.meta.total;
+        collected.push(...out.rows);
+        if (!out.rows.length) break;
+        start += 100;
+      }
+      if (stop) return;
+      setCatalog(collected);
+      setExcluded((current) => {
+        const next = new Set(current);
+        collected.forEach((row) => {
+          if (!row.selected && !seenOff.current.has(row.id)) next.add(row.id);
+          seenOff.current.add(row.id);
+        });
+        return next;
+      });
+    })();
+    return () => { stop = true; };
+  }, [token, item.id, setExcluded]);
 
   const rows = page?.rows ?? [];
   const chosen = (row: LinkRow) => !excluded.has(row.id);
@@ -191,6 +220,18 @@ function LinksBody({
     void navigator.clipboard.writeText(text);
   };
   const pages = Math.max(1, Math.ceil((page?.meta.total ?? 0) / limit));
+  const universe = catalog.length ? catalog : rows;
+  const selectedTotal = page?.meta.selected_total ?? universe.filter((row) => row.selected).length;
+  const turnedOff = universe.filter((row) => row.selected && excluded.has(row.id)).length;
+  const turnedOn = universe.filter((row) => !row.selected && !excluded.has(row.id)).length;
+  const selectedCount = Math.max(0, selectedTotal - turnedOff + turnedOn);
+  useEffect(() => {
+    if (!onChoice) return;
+    const excludedIds = universe.filter((row) => excluded.has(row.id)).map((row) => row.id);
+    const selectedIds = universe.filter((row) => !excluded.has(row.id)).map((row) => row.id);
+    if (selectedIds.length < excludedIds.length) onChoice({ count: selectedCount, selected_ids: selectedIds });
+    else onChoice({ count: selectedCount, excluded_ids: excludedIds });
+  }, [selectedCount, excluded, universe, onChoice]);
 
   return (
     <div data-sa="screen-04">
@@ -276,7 +317,7 @@ function GenericBody({ item }: { item: SeoItem }) {
     return (
       <div className="card2 table-scroll"><div className="ch"><h3>Cụm từ khoá</h3></div>
         <table className="sa-table"><thead><tr><th>Cụm</th><th>Từ khoá chính</th><th>Ý định</th><th>Số từ</th><th>Lượt tìm</th><th>Trang đích</th><th>Hành động</th></tr></thead>
-          <tbody>{clusters.map((row) => <tr key={String(row.cluster_key)}><td>{String(row.label ?? '')}</td><td>{String(row.main_keyword ?? '')}</td><td>{String(row.intent ?? '')}</td><td>{String(row.keyword_count ?? '')}</td><td>{String(row.total_volume ?? '')}</td><td>{String(row.target_url ?? '')}</td><td>{row.action === 'create' ? 'Tạo mới' : 'Tối ưu'}</td></tr>)}</tbody>
+          <tbody>{clusters.map((row) => <tr key={String(row.cluster_key)}><td>{String(row.label ?? '')}</td><td>{String(row.main_keyword ?? '')}</td><td>{row.intent === 'commercial' ? 'Thương mại' : row.intent === 'informational' ? 'Thông tin' : String(row.intent ?? '')}</td><td>{String(row.keyword_count ?? '')}</td><td>{String(row.total_volume ?? '')}</td><td>{String(row.target_url ?? '')}</td><td>{row.action === 'create' ? 'Tạo mới' : 'Tối ưu'}</td></tr>)}</tbody>
         </table>
       </div>
     );
@@ -299,6 +340,16 @@ function ItemInner() {
   const [events, setEvents] = useState<ItemEvent[] | null>(null);
   const [eventsMissing, setEventsMissing] = useState('');
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
+  const [linkChoice, setLinkChoice] = useState<{ count: number; selected_ids?: string[]; excluded_ids?: string[] }>({ count: 0 });
+  const onLinkChoice = useCallback((choice: { count: number; selected_ids?: string[]; excluded_ids?: string[] }) => {
+    setLinkChoice((current) => (
+      current.count === choice.count
+      && current.selected_ids?.join() === choice.selected_ids?.join()
+      && current.excluded_ids?.join() === choice.excluded_ids?.join()
+        ? current
+        : choice
+    ));
+  }, []);
   const [reloadKey, setReloadKey] = useState(0);
   const approver = isAutomationApprover(user);
 
@@ -321,7 +372,7 @@ function ItemInner() {
     }).catch(() => setEventsMissing('Không tải được lịch sử.'));
   }, [token, params.id, reloadKey, router]);
 
-  const selectedCount = useMemo(() => Math.max(0, Number(item?.payload.suggestion_total ?? 0) - excluded.size), [item, excluded]);
+  const selectedCount = linkChoice.count;
 
   return (
     <SeoPageShell user={user} onLogout={logout} title="Chi tiết đề xuất" showModuleNav={false} hideToolbar breadcrumb={[{ label: 'SEO / AEO', href: '/seo/hub' }, { label: 'SEO Agent', href: '/seo/agent' }, { label: item?.external_ref || 'Chi tiết' }]} breadcrumbExtra={token ? <SeoScopeBar token={token} value={scope} onChange={setScope} /> : null}>
@@ -335,7 +386,7 @@ function ItemInner() {
             <div className="sa-head">
               <div>
                 <h1 data-sa="title">{item.title}</h1>
-                <p className="sub" data-sa="subtitle">Đề xuất · {typeLabel(item.proposal_type)} · {item.site?.domain || item.domain || '—'} · <WorkflowBadge code={item.workflow_code} /> · <SeverityBadge severity={item.severity} group={item.severity_group} /></p>
+                <p className="sub" data-sa="subtitle">{item.kind === 'alert' || item.proposal_type === 'alert' ? 'Cảnh báo' : 'Đề xuất'} · {typeLabel(item.proposal_type)} · {item.site?.domain || item.domain || '—'} · <WorkflowBadge code={item.workflow_code} /> · <SeverityBadge severity={item.severity} group={item.severity_group} /></p>
               </div>
               <div className="sa-actions"><Link className="btn btn-secondary sm" href="/seo/agent">← Danh sách</Link></div>
             </div>
@@ -354,7 +405,7 @@ function ItemInner() {
               <div className="grid-detail">
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
                   {item.proposal_type === 'schema_jsonld' ? <SchemaBody item={item} /> : null}
-                  {item.proposal_type === 'internal_links' && token ? <LinksBody token={token} item={item} excluded={excluded} setExcluded={setExcluded} /> : null}
+                  {item.proposal_type === 'internal_links' && token ? <LinksBody token={token} item={item} excluded={excluded} setExcluded={setExcluded} onChoice={onLinkChoice} /> : null}
                   {!['schema_jsonld', 'internal_links'].includes(item.proposal_type) ? <GenericBody item={item} /> : null}
                   {item.proposal_type === 'internal_links' ? <Timeline events={events} missing={eventsMissing} /> : null}
                 </div>
@@ -366,7 +417,7 @@ function ItemInner() {
                       approver={approver}
                       approveLabel={item.proposal_type === 'internal_links' ? `✓ Duyệt ${selectedCount} mục đã chọn` : '✓ Duyệt'}
                       approveDisabled={item.proposal_type === 'internal_links' && selectedCount === 0}
-                      extra={item.proposal_type === 'internal_links' ? { excluded_ids: [...excluded] } : undefined}
+                      extra={item.proposal_type === 'internal_links' ? { selected_ids: linkChoice.selected_ids, excluded_ids: linkChoice.excluded_ids } : undefined}
                       onDecided={setItem}
                     />
                   ) : null}

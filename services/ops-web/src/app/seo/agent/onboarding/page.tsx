@@ -140,6 +140,7 @@ function SeoOnboardingPage() {
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [previewErrors, setPreviewErrors] = useState<Array<{ sheet: string; row: number; message: string }>>([]);
+  const [importBundles, setImportBundles] = useState<Array<Record<string, unknown>>>([]);
   const approver = isAutomationApprover(user);
   const position = String(user?.position_code ?? '').trim().toLowerCase();
   const canPreviewBudget = approver || position === 'super-admin' || position === 'super_admin';
@@ -202,6 +203,17 @@ function SeoOnboardingPage() {
     }, 300);
     return () => window.clearTimeout(timer);
   }, [token, clientQuery, clientOpen]);
+
+  useEffect(() => {
+    const id = searchParams.get('customer_id');
+    if (!id || customerId) return;
+    setCustomerId(id);
+    setCustomerLabel(searchParams.get('customer_name') ?? '');
+    setCustomerCode(searchParams.get('customer_code'));
+    const projectId = searchParams.get('project_id') ?? '';
+    setProjectPick(projectId);
+    setProjectName(searchParams.get('project_name') ?? '');
+  }, [searchParams, customerId]);
 
   useEffect(() => {
     if (!token || !customerId) { setProjects([]); return; }
@@ -341,20 +353,42 @@ function SeoOnboardingPage() {
     try {
       const preview = await previewSeoImport(token, encoded);
       setPreviewErrors(preview.data.errors);
-      const bundle = preview.data.bundle;
-      if (preview.data.errors.length || !bundle) { setImported(false); setMessage('File chưa hợp lệ. Chưa ghi vào CRM.'); return; }
-      const record = bundle as Record<string, unknown>;
-      if (typeof record.customerId === 'string') setCustomerId(record.customerId);
-      if (typeof record.customerName === 'string') setCustomerLabel(record.customerName);
-      if (typeof record.domain === 'string') setDomain(record.domain);
-      if (typeof record.projectName === 'string') setProjectName(record.projectName);
-      if (typeof record.baseUrl === 'string') setBaseUrl(record.baseUrl);
-      if (typeof record.sitemapUrl === 'string') setSitemapUrl(record.sitemapUrl);
-      if (typeof record.gscProperty === 'string') setGscProperty(record.gscProperty);
-      if (typeof record.industry === 'string') setIndustry(record.industry);
-      setImported(true);
-      setMessage('Đã đổ vào form. Chưa ghi vào CRM. Bấm Gửi khởi tạo sau khi kiểm tra.');
+      const bundles = preview.data.bundles?.length ? preview.data.bundles : preview.data.bundle ? [preview.data.bundle] : [];
+      setImportBundles(bundles);
+      if (!bundles.length) { setImported(false); setMessage(preview.data.errors[0]?.message || 'File chưa hợp lệ. Chưa ghi vào CRM.'); return; }
+      setMessage(`Đã đọc ${bundles.length} dự án. Bấm “Đổ vào form” trên từng thẻ. Chưa ghi vào CRM.`);
     } catch (err) { setFormError(clientErrorText(err)); }
+  };
+
+  const applyImportBundle = (record: Record<string, unknown>) => {
+    if (typeof record.customerId === 'string') setCustomerId(record.customerId);
+    if (typeof record.customerName === 'string') setCustomerLabel(record.customerName);
+    if (typeof record.domain === 'string') setDomain(record.domain);
+    if (typeof record.projectName === 'string') setProjectName(record.projectName);
+    if (typeof record.baseUrl === 'string') setBaseUrl(record.baseUrl);
+    if (typeof record.sitemapUrl === 'string') setSitemapUrl(record.sitemapUrl);
+    if (typeof record.gscProperty === 'string') setGscProperty(record.gscProperty);
+    if (typeof record.industry === 'string') setIndustry(record.industry);
+    if (typeof record.language === 'string') setLanguage(record.language);
+    if (typeof record.market === 'string') setMarket(record.market);
+    const seeds = Array.isArray(record.seeds) ? record.seeds as Array<{ keyword?: string }> : [];
+    setKeywords(seeds.map((row) => row.keyword || '').filter(Boolean).join('\n'));
+    const rivals = Array.isArray(record.competitors) ? record.competitors as Array<{ domain?: string }> : [];
+    setCompetitors(rivals.map((row) => row.domain || '').filter(Boolean).join('\n'));
+    const entity = record.entity && typeof record.entity === 'object' ? record.entity as { sameAs?: string[]; faq?: Array<{ q?: string; a?: string }>; legalName?: string } : {};
+    setSameAs(entity.sameAs ?? []);
+    if (entity.legalName) setBrand(entity.legalName);
+    setFaq((entity.faq ?? []).map((row) => `${row.q || ''} | ${row.a || ''}`).join('\n'));
+    const trackedRows = Array.isArray(record.tracked) ? record.tracked as Array<{ keyword?: string; targetUrl?: string; device?: string; depth?: number; priority?: number }> : [];
+    setTracked(trackedRows.map((row) => ({ keyword: row.keyword || '', targetUrl: row.targetUrl || '', device: row.device === 'mobile' ? 'mobile' as const : 'desktop' as const, depth: row.depth || 30, priority: row.priority || 2 })));
+    if (Array.isArray(record.workflows)) setSelected(record.workflows.map(String));
+    const caps = Array.isArray(record.caps) ? record.caps as Array<{ provider?: string; dailyCapUsd?: number }> : [];
+    const ai = caps.find((cap) => cap.provider === 'all' || cap.provider === 'openai');
+    const dfs = caps.find((cap) => cap.provider === 'dataforseo');
+    if (ai?.dailyCapUsd != null) setAiCap(String(ai.dailyCapUsd));
+    if (dfs?.dailyCapUsd != null) setDfsCap(String(dfs.dailyCapUsd));
+    setImported(true);
+    setMessage(`Đã đổ “${String(record.projectName || record.domain || 'dự án')}” vào form. Bấm Gửi khởi tạo sau khi kiểm tra.`);
   };
 
   const addProject = async () => {
@@ -511,7 +545,7 @@ function SeoOnboardingPage() {
                 {projects.map((row) => (
                   <li key={row.id}>
                     <button type="button" role="option" aria-selected={projectPick === row.id} className={`combo-opt${projectPick === row.id ? ' sel' : ''}`} onClick={() => { setProjectPick(row.id); setProjectName(row.name); setProjectError(''); }}>
-                      <span><b>{row.name}</b><small className="combo-sub" data-sa="project-sub">{row.status}</small></span>
+                      <span><b>{row.name}</b><small className="combo-sub" data-sa="project-sub">{row.status === 'active' ? 'Đang chạy' : row.status}</small></span>
                     </button>
                   </li>
                 ))}
@@ -630,6 +664,12 @@ function SeoOnboardingPage() {
               </ul>
             )}
             {previewErrors.length ? <ul className={styles.errors}>{previewErrors.map((item, index) => <li key={index}>{item.sheet} dòng {item.row}: {item.message}</li>)}</ul> : null}
+            {importBundles.map((bundle, index) => (
+              <div key={`${String(bundle.clientId)}-${String(bundle.projectName)}-${index}`} className="card2" style={{ marginTop: 8 }}>
+                <div className="ch"><h3>{String(bundle.projectName || 'Dự án')}</h3><button type="button" className="btn sm" onClick={() => applyImportBundle(bundle)}>Đổ vào form</button></div>
+                <div className="cb"><span className="hint">{String(bundle.domain || '')} · {Array.isArray(bundle.seeds) ? bundle.seeds.length : 0} từ khoá · {Array.isArray(bundle.workflows) ? bundle.workflows.length : 0} workflow</span></div>
+              </div>
+            ))}
           </section>
 
           <section id="onboard-step-3" className={styles.card}>
