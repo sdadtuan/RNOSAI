@@ -1,0 +1,24 @@
+# Automation worker. Do not install this unit from the app deploy.
+# Copy and enable it by hand after pg_dump and the SQL migration.
+# AUTOMATION_WORKER_ENABLED=false makes the process exit 0 without consuming jobs.
+
+[Unit]
+Description=RNOSAI automation worker (pg-boss)
+After=network.target
+Wants=ptt-crm-api.service
+
+[Service]
+Type=simple
+User=deploy
+Group=www-data
+WorkingDirectory=/var/www/rnosai/services/ptt-crm-api
+Environment=NODE_ENV=production
+Environment=AUTOMATION_WORKER_ENABLED=false
+EnvironmentFile=-/var/www/rnosai/.env
+ExecStart=/usr/bin/node dist/worker.main.js
+Restart=on-failure
+RestartSec=5
+MemoryMax=300M
+
+[Install]
+WantedBy=multi-user.target
