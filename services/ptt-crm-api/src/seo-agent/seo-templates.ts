@@ -137,7 +137,7 @@ export function instantiateSeoTemplate(
         site_id: input.siteId,
         customer_id: input.customerId,
         project_id: input.projectId,
-        ...(node.nodeType === 'seo_site_crawl' ? { timeout_ms: crawlNodeTimeoutMs(input.maxUrls ?? 500) } : {}),
+        ...(node.nodeType === 'seo_site_crawl' ? { timeout_ms: crawlNodeTimeoutMs(input.maxUrls ?? 500), max_urls: input.maxUrls ?? 500 } : {}),
       },
     })),
   };
