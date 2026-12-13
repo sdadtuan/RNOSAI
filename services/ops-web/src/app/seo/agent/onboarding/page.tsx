@@ -6,7 +6,8 @@ import { SeoPageShell } from '@/components/seo';
 import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
 import { fetchCustomers } from '@/lib/api';
 import { canViewSeoHub } from '@/lib/seo/caps';
-import { commitSeoImport, downloadSeoFile, fetchSeoAgentTemplates, fetchSeoPromptCatalog, previewSeoImport, saveSeoOnboarding } from '@/lib/seo-agent-api';
+import { seoTemplateDisplayName } from '@/lib/seo-template-label';
+import { commitSeoImport, downloadSeoFile, fetchSeoAgentTemplates, fetchSeoPromptCatalog, previewSeoImport, saveSeoOnboarding, searchSeoClients } from '@/lib/seo-agent-api';
 import styles from '../seo-agent.module.css';
 
 export default function SeoOnboardingPage() {
@@ -16,6 +17,7 @@ export default function SeoOnboardingPage() {
   const [customerId, setCustomerId] = useState('');
   const [projectName, setProjectName] = useState('');
   const [clientId, setClientId] = useState('');
+  const [clientHits, setClientHits] = useState<Array<{ id: string; code: string; name: string }>>([]);
   const [domain, setDomain] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
   const [sitemapUrl, setSitemapUrl] = useState('');
@@ -125,9 +127,41 @@ export default function SeoOnboardingPage() {
             <label className={styles.field}>Dự án *
               <input value={projectName} onChange={(event) => setProjectName(event.target.value)} placeholder="Tên dự án (chưa có seo_projects)" />
             </label>
-            <label className={styles.field}>client_id (phạm vi nhân sự, UUID)
-              <input value={clientId} onChange={(event) => setClientId(event.target.value)} />
+            <label className={styles.field}>Client *
+              <input
+                value={clientId}
+                placeholder="Mã client, ví dụ ptt, hoặc chọn bên dưới"
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setClientId(value);
+                  if (!token || value.trim().length < 1) {
+                    setClientHits([]);
+                    return;
+                  }
+                  void searchSeoClients(token, value.trim())
+                    .then((out) => setClientHits(out.data))
+                    .catch(() => setClientHits([]));
+                }}
+              />
             </label>
+            {clientHits.length ? (
+              <ul className={styles.clientHits}>
+                {clientHits.map((hit) => (
+                  <li key={hit.id}>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        setClientId(hit.id);
+                        setClientHits([]);
+                      }}
+                    >
+                      {hit.code} · {hit.name}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             <label className={styles.field}>Website / domain *
               <input value={domain} onChange={(event) => setDomain(event.target.value)} placeholder="pttstore.com" />
             </label>
@@ -185,12 +219,14 @@ export default function SeoOnboardingPage() {
             <div key={group}>
               <h3>{group}</h3>
               {templates.filter((item) => item.group === group).map((item) => (
-                <label key={item.code}>
+                <label key={item.code} className={styles.wfOption}>
                   <input
                     type="checkbox"
                     checked={selected.includes(item.code)}
                     onChange={(event) => setSelected((current) => event.target.checked ? [...current, item.code] : current.filter((code) => code !== item.code))}
-                  /> {item.code} {item.name}
+                  />
+                  <span className={styles.codeBadge}>{item.code}</span>
+                  <span>{seoTemplateDisplayName(item.code, item.name)}</span>
                 </label>
               ))}
             </div>

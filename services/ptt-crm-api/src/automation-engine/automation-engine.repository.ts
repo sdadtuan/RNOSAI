@@ -2,6 +2,7 @@ import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { Pool } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { AutomationWorkflowNodeRecord, AutomationWorkflowRecord } from '../automation-workflows/automation-workflows.types';
+import { automationApproverSql } from './automation-approver.util';
 import { queueStartAfterSeconds } from './engine-policy.util';
 
 export const AUTOMATION_QUEUE = 'automation-run';
@@ -41,6 +42,14 @@ export class AutomationEngineRepository implements OnModuleDestroy {
   private pool: Pool | null = null;
 
   constructor(private readonly config: AppConfigService) {}
+
+  /** Lets an integration test run the real SQL against PGlite without a TCP database. */
+  useQueryExecutor(executor: {
+    query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>>; rowCount?: number | null }>;
+    connect?: () => Promise<{ query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }>; release: () => void }>;
+  }): void {
+    this.pool = executor as Pool;
+  }
 
   private get db(): Pool {
     if (!this.pool) this.pool = new Pool({ connectionString: this.config.databaseUrl, max: 2 });
@@ -309,12 +318,7 @@ export class AutomationEngineRepository implements OnModuleDestroy {
          FROM staff_users u
          JOIN crm_positions p ON p.id = u.position_id
         WHERE u.active IS TRUE
-          AND (
-            lower(replace(p.code, ' ', '')) = 'ceo'
-            OR lower(replace(p.code, ' ', '')) LIKE 'ceo-%'
-            OR lower(replace(p.code, ' ', '')) LIKE 'ceo_%'
-            OR lower(replace(p.code, ' ', '')) = 'mkl'
-          )`,
+          AND ${automationApproverSql('p.code')}`,
     );
     return result.rows.map((row) => String(row.id));
   }
@@ -490,6 +494,8 @@ export class AutomationEngineRepository implements OnModuleDestroy {
   }
 
   async spend(scope: 'global' | 'customer' | 'project', scopeId: string | null, provider: string): Promise<{ dailyUsd: number; monthlyUsd: number }> {
+    const customerId = scope === 'customer' ? blankToNull(scopeId) : null;
+    const projectId = scope === 'project' ? blankToNull(scopeId) : null;
     const result = await this.db.query(
       `SELECT
          COALESCE(SUM(cost_usd) FILTER (WHERE created_at >= date_trunc('day', NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh'), 0)::float AS daily,
@@ -499,9 +505,9 @@ export class AutomationEngineRepository implements OnModuleDestroy {
           AND (
             $2 = 'global'
             OR ($2 = 'customer' AND customer_id = $3::bigint)
-            OR ($2 = 'project' AND project_id = $3::uuid)
+            OR ($2 = 'project' AND project_id = $4::uuid)
           )`,
-      [provider, scope, scopeId],
+      [provider, scope, customerId, projectId],
     );
     return { dailyUsd: Number(result.rows[0]?.daily ?? 0), monthlyUsd: Number(result.rows[0]?.monthly ?? 0) };
   }
@@ -528,6 +534,67 @@ export class AutomationEngineRepository implements OnModuleDestroy {
     return result.rows.map((row) => String(row.host));
   }
 
+  async applyBudgetChange(input: {
+    caps: Array<{
+      scope: string;
+      scopeId: string;
+      provider: string;
+      dailyCapUsd: number | null;
+      monthlyCapUsd: number | null;
+      active: boolean;
+    }>;
+    hosts: string[] | null;
+    ttlHours: number | null;
+    actor: string;
+  }): Promise<void> {
+    const client = await this.db.connect();
+    try {
+      await client.query('BEGIN');
+      for (const cap of input.caps) {
+        await client.query(
+          `INSERT INTO automation_budget_caps (scope, scope_id, provider, daily_cap_usd, monthly_cap_usd, active, updated_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           ON CONFLICT (scope, scope_id, provider)
+           DO UPDATE SET daily_cap_usd = EXCLUDED.daily_cap_usd,
+                         monthly_cap_usd = EXCLUDED.monthly_cap_usd,
+                         active = EXCLUDED.active,
+                         updated_by = EXCLUDED.updated_by,
+                         updated_at = NOW()`,
+          [cap.scope, cap.scopeId, cap.provider, cap.dailyCapUsd, cap.monthlyCapUsd, cap.active, input.actor],
+        );
+      }
+      if (input.hosts) {
+        await client.query(
+          `UPDATE automation_webhook_allowlist SET active = FALSE, updated_by = $1, updated_at = NOW()`,
+          [input.actor],
+        );
+        for (const host of input.hosts) {
+          await client.query(
+            `INSERT INTO automation_webhook_allowlist (host, active, updated_by)
+             VALUES ($1, TRUE, $2)
+             ON CONFLICT (host) DO UPDATE SET active = TRUE, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+            [host, input.actor],
+          );
+        }
+      }
+      if (input.ttlHours != null) {
+        await client.query(
+          `INSERT INTO automation_settings (key, value_json, updated_by, updated_at)
+           VALUES ('approval_ttl_hours', jsonb_build_object('hours', $1::int), $2, NOW())
+           ON CONFLICT (key) DO UPDATE
+             SET value_json = EXCLUDED.value_json, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+          [input.ttlHours, input.actor],
+        );
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
   async replaceAllowlist(hosts: string[], actor: string): Promise<void> {
     await this.db.query(`UPDATE automation_webhook_allowlist SET active = FALSE, updated_by = $1, updated_at = NOW()`, [actor]);
     for (const host of hosts) {
@@ -541,6 +608,11 @@ export class AutomationEngineRepository implements OnModuleDestroy {
       );
     }
   }
+}
+
+function blankToNull(value: string | null): string | null {
+  const text = String(value ?? '').trim();
+  return text ? text : null;
 }
 
 function mapWorkflow(row: Record<string, unknown>): AutomationWorkflowRecord {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
   activateAutomationWorkflow,
@@ -28,6 +28,7 @@ export interface AutomationWorkflowsPanelProps {
   canConfigure: boolean;
   canApprove: boolean;
   canSimulate: boolean;
+  workerEnabled?: boolean;
   initialRows: AutomationWorkflowRow[];
   initialTotal: number;
   onReload: () => Promise<void>;
@@ -38,12 +39,17 @@ export function AutomationWorkflowsPanel({
   canConfigure,
   canApprove,
   canSimulate,
+  workerEnabled = true,
   initialRows,
   initialTotal,
   onReload,
 }: AutomationWorkflowsPanelProps) {
   const [rows, setRows] = useState(initialRows);
   const [total, setTotal] = useState(initialTotal);
+  useEffect(() => {
+    setRows(initialRows);
+    setTotal(initialTotal);
+  }, [initialRows, initialTotal]);
   const [selected, setSelected] = useState<AutomationWorkflowRow | null>(null);
   const [nodes, setNodes] = useState<AutomationWorkflowNode[]>([]);
   const [simulateLeadId, setSimulateLeadId] = useState('1');
@@ -141,7 +147,8 @@ export function AutomationWorkflowsPanel({
     try {
       const out = await runAutomationWorkflow(token, selected.id, { entity_type: 'manual', entity_id: 'now' });
       const executionId = out.data.execution_id;
-      setMessage(executionId ? `Đã xếp hàng chạy ${executionId}` : 'Đã ghi nhận lần chạy.');
+      const queued = executionId ? `Đã xếp hàng chạy ${executionId}` : 'Đã ghi nhận lần chạy.';
+      setMessage(workerEnabled ? queued : `${queued} Worker đang tắt nên hàng đợi chưa được xử lý.`);
     } catch (e) {
       setMessage(e instanceof Error ? e.message : 'Không chạy được');
     } finally {
@@ -150,7 +157,7 @@ export function AutomationWorkflowsPanel({
   };
 
   const handlePublish = async () => {
-    if (!selected || !canConfigure) return;
+    if (!selected || !canApprove) return;
     setBusy(true);
     try {
       const out = await activateAutomationWorkflow(token, selected.id);
@@ -205,7 +212,7 @@ export function AutomationWorkflowsPanel({
                   onClick={() => void loadDetail(row)}
                 >
                   <td>{row.name}</td>
-                  <td>{row.customer_id || '—'}</td>
+                  <td>{row.customer_name || row.customer_id || '—'}</td>
                   <td>{row.project_id || '—'}</td>
                   <td>
                     <span className={`automation-status automation-status-${row.status}`}>{row.status}</span>
@@ -256,14 +263,16 @@ export function AutomationWorkflowsPanel({
                   </button>
                 </div>
               ) : null}
-              {canConfigure && selected.status !== 'active' ? (
+              {selected.status !== 'active' ? (
                 <div className="automation-workflows-actions">
-                  <button type="button" className="btn" disabled={busy} onClick={() => void handleAddAiScoreNode()}>
-                    + AI score node
-                  </button>
+                  {canConfigure ? (
+                    <button type="button" className="btn" disabled={busy} onClick={() => void handleAddAiScoreNode()}>
+                      + AI score node
+                    </button>
+                  ) : null}
                   {canApprove ? (
                     <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handlePublish()}>
-                      Publish
+                      Kích hoạt
                     </button>
                   ) : (
                     <span className="muted">Chỉ CEO hoặc MKL được bật workflow.</span>

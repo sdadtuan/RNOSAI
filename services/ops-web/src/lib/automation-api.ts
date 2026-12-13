@@ -21,6 +21,7 @@ export interface AutomationWorkflowRow {
   name: string;
   client_id?: string | null;
   customer_id?: string | null;
+  customer_name?: string | null;
   project_id?: string | null;
   trigger_type: string;
   status: AutomationWorkflowStatus;

@@ -33,6 +33,9 @@ export interface StoredStaffUser {
   feature_flags?: { p13_enabled?: boolean };
   ae_team_access?: 'none' | 'lead' | 'all';
   can_receive_solution?: boolean;
+  /** From GET /api/v1/staff/auth/me. Do not recompute from position_code. */
+  is_automation_approver?: boolean;
+  automation_worker_enabled?: boolean;
 }
 
 function sharedStore(): Storage | null {

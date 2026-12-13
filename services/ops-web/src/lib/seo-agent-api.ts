@@ -73,6 +73,13 @@ export function commitSeoImport(token: string, xlsxBase64: string) {
   });
 }
 
+export function searchSeoClients(token: string, q: string) {
+  return seoFetch<{ data: Array<{ id: string; code: string; name: string }> }>(
+    token,
+    `/api/v1/seo-agent/clients?q=${encodeURIComponent(q)}`,
+  );
+}
+
 export function saveSeoOnboarding(token: string, body: Record<string, unknown>) {
   return seoFetch<{ data: { siteId: string; status: string; site_mutated: boolean } }>(token, '/api/v1/seo-agent/onboarding', {
     method: 'POST',

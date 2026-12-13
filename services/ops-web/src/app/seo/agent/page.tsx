@@ -4,8 +4,9 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { SeoPageShell } from '@/components/seo';
 import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
-import { hasCap, type StoredStaffUser } from '@/lib/auth';
-import { isAutomationApprover } from '@/lib/automation-approver';
+import { AutomationWorkerNotice } from '@/components/automation/AutomationWorkerNotice';
+import { type StoredStaffUser } from '@/lib/auth';
+import { isAutomationApprover, isAutomationWorkerEnabled } from '@/lib/automation-approver';
 import { canViewSeoHub } from '@/lib/seo/caps';
 import { fetchSeoAgentItems, type SeoAgentItem } from '@/lib/seo-agent-api';
 import styles from './seo-agent.module.css';
@@ -50,11 +51,12 @@ export default function SeoAgentListPage() {
       .catch((err: unknown) => setMessage(err instanceof Error ? err.message : 'Không tải được'));
   }, [token, tab]);
 
-  const canDecide = Boolean(user && hasCap(user, 'automation_workflows', 'configure') && isAutomationApprover(user as StoredStaffUser));
+  const canDecide = isAutomationApprover(user as StoredStaffUser);
 
   return (
     <SeoPageShell user={user} onLogout={logout} title="SEO Agent" subtitle="Đề xuất, cảnh báo và báo cáo. Agent không sửa website.">
       <div className={styles.page}>
+        <AutomationWorkerNotice enabled={isAutomationWorkerEnabled(user as StoredStaffUser)} />
         <div className={styles.head}>
           <div>
             <h1>SEO Agent</h1>

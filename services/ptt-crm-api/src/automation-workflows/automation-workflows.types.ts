@@ -31,6 +31,7 @@ export interface AutomationWorkflowRecord {
   id: string;
   client_id: string | null;
   customer_id: string | null;
+  customer_name?: string | null;
   project_id: string | null;
   last_execution_id?: string | null;
   last_execution_status?: string | null;

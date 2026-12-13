@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { AutomationWorkflowsService } from './automation-workflows.service';
 
 describe('AutomationWorkflowsService simulate', () => {
@@ -55,6 +55,13 @@ describe('AutomationWorkflowsService simulate', () => {
     expect(out.data.dry_run).toBe(true);
     expect(out.data.steps.some((s) => s.node_type === 'ai_score' && s.status === 'ok')).toBe(true);
     expect(repo.findById).toHaveBeenCalled();
+  });
+
+  it('returns 403 when scoped staff open a workflow with no client', async () => {
+    const service = new AutomationWorkflowsService(repo as never, leadContext as never);
+    await expect(service.getById('wf-1', undefined, ['11111111-1111-4111-8111-111111111111'])).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
   });
 
   it('rejects simulate without lead id', async () => {

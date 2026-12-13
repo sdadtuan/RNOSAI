@@ -25,6 +25,8 @@ import {
   StaffAutomationViewGuard,
 } from '../automation-workflows/guards/staff-automation-workflows.guard';
 import { assertAutomationApprover, isAutomationApprover } from './automation-approver.util';
+import { assertBudgetWrite, assertPublicHostname } from './budget-write.util';
+import { StaffAutomationBudgetReaderGuard } from './guards/staff-automation-budget.guard';
 import { AutomationEngineRepository } from './automation-engine.repository';
 import { executionIdempotencyKey, workflowInClientScope } from './engine-policy.util';
 import { StaffAutomationApproverGuard } from './guards/staff-automation-approver.guard';
@@ -119,7 +121,7 @@ export class AutomationEngineController {
   }
 
   @Get('api/v1/automation-budget')
-  @UseGuards(StaffOrInternalKeyGuard, StaffAutomationViewGuard)
+  @UseGuards(StaffOrInternalKeyGuard, StaffAutomationBudgetReaderGuard)
   async budget(@Req() req: StaffReq) {
     await this.assertBudgetReader(req);
     const caps = await this.repo.listCaps();
@@ -130,7 +132,7 @@ export class AutomationEngineController {
   }
 
   @Put('api/v1/automation-budget')
-  @UseGuards(StaffOrInternalKeyGuard, StaffAutomationViewGuard)
+  @UseGuards(StaffOrInternalKeyGuard, StaffAutomationBudgetReaderGuard)
   async saveBudget(
     @Req() req: StaffReq,
     @Body() body: {
@@ -147,22 +149,21 @@ export class AutomationEngineController {
     },
   ) {
     const actor = await this.assertBudgetEditor(req);
+    assertBudgetWrite(body);
     const before = await this.repo.listCaps();
-    for (const cap of body.caps ?? []) {
-      await this.repo.upsertCap({
+    await this.repo.applyBudgetChange({
+      caps: (body.caps ?? []).map((cap) => ({
         scope: cap.scope,
-        scopeId: cap.scope === 'global' ? '' : cap.scope_id ?? '',
+        scopeId: cap.scope === 'global' ? '' : String(cap.scope_id ?? '').trim(),
         provider: cap.provider,
         dailyCapUsd: cap.daily_cap_usd ?? null,
         monthlyCapUsd: cap.monthly_cap_usd ?? null,
         active: cap.active !== false,
-        actor,
-      });
-    }
-    if (body.hosts) await this.repo.replaceAllowlist(body.hosts, actor);
-    if (body.approval_ttl_hours != null) {
-      await this.repo.setApprovalTtlHours(body.approval_ttl_hours, actor);
-    }
+      })),
+      hosts: body.hosts ? body.hosts.map((host) => assertPublicHostname(host)) : null,
+      ttlHours: body.approval_ttl_hours ?? null,
+      actor,
+    });
     await this.audit.logChange({
       event_type: 'automation_budget_updated',
       actor_email: actor,
@@ -246,7 +247,7 @@ export class AutomationEngineController {
     if (!req.staffUser) throw new UnauthorizedException({ error: 'Unauthorized' });
     const me = await this.staffAuth.me(req.staffUser);
     const superAdmin = this.staffAuth.isSuperAdminPosition(me.position_code);
-    if (!isAutomationApprover(me.position_code) && !superAdmin && !this.staffAuth.hasCap(me.caps, 'automation_workflows', 'view')) {
+    if (!isAutomationApprover(me.position_code) && !superAdmin) {
       throw new ForbiddenException({ error: 'budget_view_denied' });
     }
   }

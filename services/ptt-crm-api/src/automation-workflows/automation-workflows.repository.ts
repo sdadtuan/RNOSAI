@@ -14,6 +14,7 @@ function mapWorkflow(row: Record<string, unknown>): AutomationWorkflowRecord {
     id: String(row.id ?? ''),
     client_id: (row.client_id as string | null) ?? null,
     customer_id: row.customer_id == null ? null : String(row.customer_id),
+    customer_name: row.customer_name == null ? null : String(row.customer_name),
     project_id: (row.project_id as string | null) ?? null,
     last_execution_id: row.last_execution_id == null ? null : String(row.last_execution_id),
     last_execution_status: row.last_execution_status == null ? null : String(row.last_execution_status),
@@ -47,6 +48,11 @@ export class AutomationWorkflowsRepository implements OnModuleDestroy {
   private pool: Pool | null = null;
 
   constructor(private readonly config: AppConfigService) {}
+
+  /** Lets an integration test run the real list SQL against PGlite. */
+  useQueryExecutor(executor: { query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> }): void {
+    this.pool = executor as Pool;
+  }
 
   private get db(): Pool {
     if (!this.pool) {
@@ -89,6 +95,7 @@ export class AutomationWorkflowsRepository implements OnModuleDestroy {
     const total = Number(count.rows[0]?.n ?? 0);
     const result = await this.db.query(
       `SELECT w.id::text, w.client_id::text, w.customer_id::text, w.project_id::text,
+              cust.name AS customer_name,
               w.name, w.trigger_type, w.status, w.version, w.definition_json,
               w.created_by, w.created_at, w.updated_at,
               last_run.id AS last_execution_id,
@@ -101,6 +108,7 @@ export class AutomationWorkflowsRepository implements OnModuleDestroy {
             ORDER BY created_at DESC
             LIMIT 1
          ) last_run ON true
+         LEFT JOIN crm_customers cust ON cust.id = w.customer_id
         WHERE ($3::uuid[] IS NULL OR w.client_id = ANY($3::uuid[]))
         ORDER BY w.updated_at DESC
         LIMIT $1 OFFSET $2`,

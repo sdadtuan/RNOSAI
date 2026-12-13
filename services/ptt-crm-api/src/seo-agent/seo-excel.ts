@@ -115,8 +115,7 @@ export async function parseSeoWorkbook(buffer: Buffer): Promise<{ errors: Import
   const baseUrl = site.base_url || (domain ? `https://${domain}` : '');
   if (siteSheet && baseUrl && !isUrl(baseUrl)) errors.push({ sheet: 'Khách hàng & Dự án', row: siteRow, field: 'base_url', message: 'base_url phải là http(s)' });
   if (site.sitemap_url && !isUrl(site.sitemap_url)) errors.push({ sheet: 'Khách hàng & Dự án', row: siteRow, field: 'sitemap_url', message: 'sitemap_url không hợp lệ' });
-  const clientRaw = site.client_id || '';
-  if (clientRaw && !UUID_RE.test(clientRaw)) errors.push({ sheet: 'Khách hàng & Dự án', row: siteRow, field: 'client_id', message: 'client_id phải là UUID' });
+  const clientRaw = String(site.client_id || '').trim();
   const projectRaw = site['project_id (seo_projects)'] || '';
   if (projectRaw && !UUID_RE.test(projectRaw)) errors.push({ sheet: 'Khách hàng & Dự án', row: siteRow, field: 'project_id (seo_projects)', message: 'project_id phải là UUID hoặc để trống' });
 

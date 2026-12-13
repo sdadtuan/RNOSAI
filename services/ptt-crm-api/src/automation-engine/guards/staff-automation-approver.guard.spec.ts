@@ -37,18 +37,19 @@ describe('StaffAutomationApproverGuard', () => {
     }
   });
 
-  it('returns 403 when the configure cap is missing', async () => {
-    staffAuth.me.mockResolvedValue({ position_code: 'ceo', caps: [] });
+  it.each(['ceo', 'ceo-x', 'ceo_x', 'mkl'])('allows %s without the configure cap', async (position) => {
+    staffAuth.me.mockResolvedValue({ position_code: position, caps: [] });
     staffAuth.hasCap.mockReturnValue(false);
+    await expect(guard.canActivate(context({ staffAuthVia: 'jwt', staffUser: { sub: 'u1' } }))).resolves.toBe(true);
+    expect(staffAuth.hasCap).not.toHaveBeenCalled();
+  });
+
+  it.each(['admin', 'super-admin', 'mkt-01', 'mkt01'])('denies %s even with configure', async (position) => {
+    staffAuth.me.mockResolvedValue({ position_code: position, caps: [] });
+    staffAuth.hasCap.mockReturnValue(true);
     await expect(
       guard.canActivate(context({ staffAuthVia: 'jwt', staffUser: { sub: 'u1' } })),
     ).rejects.toBeInstanceOf(ForbiddenException);
-  });
-
-  it('allows a CEO who also has configure', async () => {
-    staffAuth.me.mockResolvedValue({ position_code: 'ceo', caps: [] });
-    staffAuth.hasCap.mockReturnValue(true);
-    await expect(guard.canActivate(context({ staffAuthVia: 'jwt', staffUser: { sub: 'u1' } }))).resolves.toBe(true);
   });
 
   it('does not treat an internal key as an approver', async () => {

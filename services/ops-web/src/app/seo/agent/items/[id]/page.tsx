@@ -5,7 +5,7 @@ import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { SeoPageShell } from '@/components/seo';
 import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
-import { hasCap, type StoredStaffUser } from '@/lib/auth';
+import { type StoredStaffUser } from '@/lib/auth';
 import { isAutomationApprover } from '@/lib/automation-approver';
 import { canViewSeoHub } from '@/lib/seo/caps';
 import { decideSeoAgentItem, fetchSeoAgentItem, type SeoAgentItem } from '@/lib/seo-agent-api';
@@ -25,7 +25,7 @@ export default function SeoAgentItemPage() {
       .catch((err: unknown) => setMessage(err instanceof Error ? err.message : 'Không tải được'));
   }, [token, params.id]);
 
-  const canDecide = Boolean(user && hasCap(user, 'automation_workflows', 'configure') && isAutomationApprover(user as StoredStaffUser));
+  const canDecide = isAutomationApprover(user as StoredStaffUser);
 
   const decide = async (action: 'approve' | 'reject') => {
     if (!token || !item) return;

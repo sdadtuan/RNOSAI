@@ -10,6 +10,7 @@ import { SeoHttp } from './seo-http';
 import { executeSeoNode, SeoSiteContext, SeoWorkStore } from './seo-nodes';
 import { buildWeeklyReport } from './seo-report.util';
 import { renderWeeklyReportPdf, renderWeeklyReportPptx } from './seo-report-file';
+import { classifyClientRef } from './seo-client-ref';
 import { filterByClientScope } from './seo-scope.util';
 import { parseSeoWorkbook } from './seo-excel';
 import { instantiateSeoTemplate, SEO_TEMPLATES } from './seo-templates';
@@ -330,12 +331,22 @@ describe('SEO agent approval', () => {
   });
 });
 
+describe('client ref', () => {
+  it('keeps a real uuid, a text code, and rejects a lookalike uuid', () => {
+    expect(classifyClientRef('ptt')).toEqual({ kind: 'code', value: 'ptt' });
+    expect(classifyClientRef('11111111-1111-4111-8111-111111111111').kind).toBe('uuid');
+    expect(classifyClientRef('12345678-1234-1234-1234-123456789abc')).toEqual({ kind: 'invalid_uuid' });
+    expect(classifyClientRef('')).toEqual({ kind: 'empty' });
+  });
+});
+
 describe('SEO templates', () => {
   it('keeps every WF01–WF15 instantiation as draft', () => {
     expect(SEO_TEMPLATES).toHaveLength(15);
     for (const template of SEO_TEMPLATES) {
       const created = instantiateSeoTemplate(template, {
         customerId: '12',
+        customerName: 'PTT Store',
         projectId: null,
         clientId: null,
         siteId: null,
@@ -344,7 +355,16 @@ describe('SEO templates', () => {
       expect(created.status).toBe('draft');
       expect(created.activates).toBe(false);
       expect(created.definition.requested_status_ignored).toBe('active');
+      expect(created.name).toBe(`${template.name} · PTT Store`);
+      expect(created.name.endsWith('· 12')).toBe(false);
     }
+    const fallback = instantiateSeoTemplate(SEO_TEMPLATES[0], {
+      customerId: '12',
+      projectId: null,
+      clientId: null,
+      siteId: null,
+    });
+    expect(fallback.name.endsWith('· 12')).toBe(true);
   });
 });
 
@@ -387,6 +407,7 @@ describe('SEO excel import', () => {
     expect(parsed.errors.some((error) => error.field === 'base_url')).toBe(true);
     expect(parsed.errors.some((error) => error.field === 'keyword')).toBe(true);
     expect(parsed.errors.some((error) => error.field === 'device')).toBe(true);
+    expect(parsed.errors.some((error) => error.field === 'client_id')).toBe(false);
   });
 });
 

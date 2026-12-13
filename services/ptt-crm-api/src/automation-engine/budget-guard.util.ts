@@ -35,6 +35,13 @@ export function statusAfterBudget(decision: BudgetDecision): 'ok' | 'waiting_bud
 
 const TIER_ORDER: BudgetScope[] = ['global', 'customer', 'project'];
 
+/** PageSpeed and Search Console are free. A missing cap does not block them. */
+export const FREE_BUDGET_PROVIDERS = new Set<BudgetProvider>(['pagespeed', 'gsc']);
+
+export function isFreeBudgetProvider(provider: string): boolean {
+  return FREE_BUDGET_PROVIDERS.has(provider as BudgetProvider);
+}
+
 function pickCap(caps: BudgetCap[], scope: BudgetScope, scopeId: string | null, provider: BudgetProvider): BudgetCap | null {
   const rows = caps.filter((cap) => cap.active && cap.scope === scope && (cap.scopeId ?? null) === scopeId);
   return rows.find((cap) => cap.provider === provider) ?? rows.find((cap) => cap.provider === 'all') ?? null;
@@ -52,10 +59,11 @@ function near(spend: number, added: number, cap: number | null, ratio: number): 
 
 /**
  * No hardcoded dollar default.
- * A missing global cap blocks.
- * A missing customer cap blocks when the run has a customer (treated as 0).
+ * A missing global cap blocks a paid provider.
+ * A missing customer cap blocks a paid provider when the run has a customer.
+ * PageSpeed and GSC do not require a cap. An explicit cap on them is still enforced.
  * A missing project cap does not invent a zero; an existing project cap is enforced.
- * daily_cap_usd NULL on a cap row means that tier is not configured and blocks.
+ * daily_cap_usd NULL on a paid cap row means that tier is not configured and blocks.
  */
 export function evaluateBudget(input: {
   provider: BudgetProvider;
@@ -73,11 +81,11 @@ export function evaluateBudget(input: {
     if (tier === 'project' && !input.projectId) continue;
     const scopeId = tier === 'global' ? null : tier === 'customer' ? input.customerId : input.projectId;
     const cap = pickCap(input.caps, tier, scopeId, input.provider);
-    if (!cap) {
+    if (!cap || cap.dailyCapUsd == null) {
+      if (isFreeBudgetProvider(input.provider)) continue;
       if (tier === 'project') continue;
       return { allow: false, reason: 'unconfigured', tier };
     }
-    if (cap.dailyCapUsd == null) return { allow: false, reason: 'unconfigured', tier };
     const spend = tier === 'global' ? input.spend.global : tier === 'customer' ? input.spend.customer : input.spend.project;
     const daily = spend?.dailyUsd ?? 0;
     const monthly = spend?.monthlyUsd ?? 0;

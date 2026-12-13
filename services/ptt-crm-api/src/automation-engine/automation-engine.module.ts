@@ -13,6 +13,7 @@ import { AutomationEventBus } from './automation-event-bus';
 import { AutomationEventDispatcher } from './automation-event-dispatcher';
 import { AutomationTriggerService } from './automation-trigger.service';
 import { StaffAutomationApproverGuard } from './guards/staff-automation-approver.guard';
+import { StaffAutomationBudgetReaderGuard } from './guards/staff-automation-budget.guard';
 
 @Module({
   imports: [
@@ -30,6 +31,7 @@ import { StaffAutomationApproverGuard } from './guards/staff-automation-approver
     StaffAutomationViewGuard,
     StaffAutomationConfigureGuard,
     StaffAutomationApproverGuard,
+    StaffAutomationBudgetReaderGuard,
   ],
   exports: [AutomationEventBus],
 })

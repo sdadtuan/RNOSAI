@@ -19,7 +19,20 @@
 .pre { white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 0.82rem; background: #f7f4ee; padding: 0.7rem; border-radius: 8px; }
 label.field { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.86rem; margin-bottom: 0.55rem; }
 .field input, .field select, .field textarea { border: 1px solid #ddd4c4; border-radius: 8px; padding: 0.4rem 0.5rem; background: #fff; }
-.errors { color: #9f1239; }
+.errors { color: #9f1239; background: #fff1f2; border: 1px solid #fecdd3; border-radius: 8px; padding: 0.55rem 0.7rem; }
+.wfOption { display: flex; align-items: center; gap: 0.45rem; margin: 0.28rem 0; font-size: 0.92rem; }
+.clientHits { list-style: none; margin: 0 0 0.6rem; padding: 0; display: flex; flex-direction: column; gap: 0.3rem; }
+.codeBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.42rem;
+  border-radius: 999px;
+  background: rgba(23, 105, 47, 0.12);
+  color: #17692f;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
 @media (max-width: 900px) {
   .stats, .grid { grid-template-columns: 1fr; }
 }
