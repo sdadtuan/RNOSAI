@@ -336,6 +336,7 @@ describe('SEO templates', () => {
     for (const template of SEO_TEMPLATES) {
       const created = instantiateSeoTemplate(template, {
         customerId: '12',
+        customerName: 'PTT Store',
         projectId: null,
         clientId: null,
         siteId: null,
@@ -344,7 +345,16 @@ describe('SEO templates', () => {
       expect(created.status).toBe('draft');
       expect(created.activates).toBe(false);
       expect(created.definition.requested_status_ignored).toBe('active');
+      expect(created.name).toBe(`${template.name} · PTT Store`);
+      expect(created.name.endsWith('· 12')).toBe(false);
     }
+    const fallback = instantiateSeoTemplate(SEO_TEMPLATES[0], {
+      customerId: '12',
+      projectId: null,
+      clientId: null,
+      siteId: null,
+    });
+    expect(fallback.name.endsWith('· 12')).toBe(true);
   });
 });
 

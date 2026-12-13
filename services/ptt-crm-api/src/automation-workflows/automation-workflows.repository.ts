@@ -48,6 +48,11 @@ export class AutomationWorkflowsRepository implements OnModuleDestroy {
 
   constructor(private readonly config: AppConfigService) {}
 
+  /** Lets an integration test run the real list SQL against PGlite. */
+  useQueryExecutor(executor: { query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> }): void {
+    this.pool = executor as Pool;
+  }
+
   private get db(): Pool {
     if (!this.pool) {
       this.pool = new Pool({ connectionString: this.config.databaseUrl });
@@ -83,7 +88,7 @@ export class AutomationWorkflowsRepository implements OnModuleDestroy {
     const clientIds = args.clientIds ?? null;
     const count = await this.db.query(
       `SELECT COUNT(*)::int AS n FROM automation_workflows
-        WHERE ($1::uuid[] IS NULL OR client_id = ANY($1::uuid[]))`,
+        WHERE ($1::uuid[] IS NULL OR client_id IS NULL OR client_id = ANY($1::uuid[]))`,
       [clientIds],
     );
     const total = Number(count.rows[0]?.n ?? 0);
@@ -101,7 +106,7 @@ export class AutomationWorkflowsRepository implements OnModuleDestroy {
             ORDER BY created_at DESC
             LIMIT 1
          ) last_run ON true
-        WHERE ($3::uuid[] IS NULL OR w.client_id = ANY($3::uuid[]))
+        WHERE ($3::uuid[] IS NULL OR w.client_id IS NULL OR w.client_id = ANY($3::uuid[]))
         ORDER BY w.updated_at DESC
         LIMIT $1 OFFSET $2`,
       [limit, offset, clientIds],

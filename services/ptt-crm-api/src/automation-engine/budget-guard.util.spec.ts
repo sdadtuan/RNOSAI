@@ -114,6 +114,50 @@ describe('evaluateBudget', () => {
     expect(statusAfterBudget(decision)).toBe('waiting_budget');
   });
 
+  it('allows PageSpeed and GSC with no cap and still blocks a paid provider', () => {
+    const free = evaluateBudget({
+      provider: 'pagespeed',
+      costUsd: 0,
+      customerId: 'c1',
+      projectId: null,
+      caps: [],
+      spend,
+    });
+    expect(free).toEqual({ allow: true, warn: false });
+    expect(statusAfterBudget(free)).toBe('ok');
+    const gsc = evaluateBudget({
+      provider: 'gsc',
+      costUsd: 0,
+      customerId: null,
+      projectId: null,
+      caps: [],
+      spend,
+    });
+    expect(gsc.allow).toBe(true);
+    const paid = evaluateBudget({
+      provider: 'openai',
+      costUsd: 0.01,
+      customerId: null,
+      projectId: null,
+      caps: [],
+      spend,
+    });
+    expect(paid).toEqual({ allow: false, reason: 'unconfigured', tier: 'global' });
+    expect(statusAfterBudget(paid)).toBe('waiting_budget');
+  });
+
+  it('still enforces an explicit PageSpeed cap when one is configured', () => {
+    const decision = evaluateBudget({
+      provider: 'pagespeed',
+      costUsd: 1,
+      customerId: null,
+      projectId: null,
+      caps: [cap({ scope: 'global', provider: 'pagespeed', scopeId: null, dailyCapUsd: 0.1 })],
+      spend,
+    });
+    expect(decision).toEqual({ allow: false, reason: 'daily', tier: 'global' });
+  });
+
   it('warns at 80 percent and allows under the cap', () => {
     const decision = evaluateBudget({
       provider: 'gemini',

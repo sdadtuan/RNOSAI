@@ -42,6 +42,11 @@ export class AutomationEngineRepository implements OnModuleDestroy {
 
   constructor(private readonly config: AppConfigService) {}
 
+  /** Lets an integration test run the real SQL against PGlite without a TCP database. */
+  useQueryExecutor(executor: { query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> }): void {
+    this.pool = executor as Pool;
+  }
+
   private get db(): Pool {
     if (!this.pool) this.pool = new Pool({ connectionString: this.config.databaseUrl, max: 2 });
     return this.pool;
@@ -490,6 +495,8 @@ export class AutomationEngineRepository implements OnModuleDestroy {
   }
 
   async spend(scope: 'global' | 'customer' | 'project', scopeId: string | null, provider: string): Promise<{ dailyUsd: number; monthlyUsd: number }> {
+    const customerId = scope === 'customer' ? blankToNull(scopeId) : null;
+    const projectId = scope === 'project' ? blankToNull(scopeId) : null;
     const result = await this.db.query(
       `SELECT
          COALESCE(SUM(cost_usd) FILTER (WHERE created_at >= date_trunc('day', NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh'), 0)::float AS daily,
@@ -499,9 +506,9 @@ export class AutomationEngineRepository implements OnModuleDestroy {
           AND (
             $2 = 'global'
             OR ($2 = 'customer' AND customer_id = $3::bigint)
-            OR ($2 = 'project' AND project_id = $3::uuid)
+            OR ($2 = 'project' AND project_id = $4::uuid)
           )`,
-      [provider, scope, scopeId],
+      [provider, scope, customerId, projectId],
     );
     return { dailyUsd: Number(result.rows[0]?.daily ?? 0), monthlyUsd: Number(result.rows[0]?.monthly ?? 0) };
   }
@@ -541,6 +548,11 @@ export class AutomationEngineRepository implements OnModuleDestroy {
       );
     }
   }
+}
+
+function blankToNull(value: string | null): string | null {
+  const text = String(value ?? '').trim();
+  return text ? text : null;
 }
 
 function mapWorkflow(row: Record<string, unknown>): AutomationWorkflowRecord {

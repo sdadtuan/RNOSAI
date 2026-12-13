@@ -23,7 +23,7 @@ export default function AutomationApprovalsPage() {
     void load(token).catch((err: unknown) => setMessage(err instanceof Error ? err.message : 'Không tải được'));
   }, [token, load]);
 
-  const canDecide = Boolean(user && hasCap(user, 'automation_workflows', 'configure') && isAutomationApprover(user));
+  const canDecide = isAutomationApprover(user);
 
   const decide = async (id: string, action: 'approve' | 'reject') => {
     if (!token) return;

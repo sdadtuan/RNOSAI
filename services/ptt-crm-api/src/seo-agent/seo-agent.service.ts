@@ -118,6 +118,7 @@ export class SeoAgentService {
       if (!template) throw new BadRequestException({ error: 'unknown_template', code });
       return instantiateSeoTemplate(template, {
         customerId: bundle.customerId,
+        customerName: bundle.customerName,
         projectId: bundle.projectId,
         clientId: bundle.clientId,
         siteId: null,

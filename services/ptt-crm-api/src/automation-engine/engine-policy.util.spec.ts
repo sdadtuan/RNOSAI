@@ -48,14 +48,14 @@ describe('automation engine policy', () => {
     expect(eventMatchesWorkflow(workflow, 'lead.status_changed')).toBe(false);
     expect(workflowInClientScope(workflow, ['client-a'])).toBe(true);
     expect(workflowInClientScope(workflow, ['client-b'])).toBe(false);
-    expect(workflowInClientScope({ client_id: null }, ['client-a'])).toBe(false);
+    expect(workflowInClientScope({ client_id: null }, ['client-a'])).toBe(true);
     expect(workflowInClientScope(workflow, undefined)).toBe(true);
   });
 
   it('filters list and run with staff-client-scope', () => {
     expect(workflowInClientScope({ client_id: 'client-a' }, ['client-a'])).toBe(true);
     expect(workflowInClientScope({ client_id: 'client-a' }, ['client-b'])).toBe(false);
-    expect(workflowInClientScope({ client_id: null }, ['client-a'])).toBe(false);
+    expect(workflowInClientScope({ client_id: null }, ['client-a'])).toBe(true);
   });
 
   it('whitelists lead fields and counts concurrency', () => {

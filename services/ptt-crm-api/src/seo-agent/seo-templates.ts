@@ -85,12 +85,20 @@ export function findSeoTemplate(code: string): SeoTemplate | null {
 /** Instantiating never activates. A requested active status is ignored. */
 export function instantiateSeoTemplate(
   template: SeoTemplate,
-  input: { customerId: string; projectId: string | null; clientId: string | null; siteId: string | null; requestedStatus?: string },
+  input: {
+    customerId: string;
+    customerName?: string | null;
+    projectId: string | null;
+    clientId: string | null;
+    siteId: string | null;
+    requestedStatus?: string;
+  },
 ): InstantiatedSeoWorkflow {
+  const customerLabel = input.customerName?.trim() || input.customerId;
   return {
     status: 'draft',
     activates: false,
-    name: `${template.name} · ${input.customerId}`,
+    name: `${template.name} · ${customerLabel}`,
     triggerType: template.triggerType,
     definition: {
       seo_agent: true,

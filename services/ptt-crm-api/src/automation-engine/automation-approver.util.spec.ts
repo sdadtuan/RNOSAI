@@ -8,7 +8,9 @@ describe('isAutomationApprover', () => {
   it('accepts ceo, ceo-* , ceo_* and mkl', () => {
     expect(isAutomationApprover({ position_code: 'ceo' })).toBe(true);
     expect(isAutomationApprover({ position_code: 'CEO' })).toBe(true);
+    expect(isAutomationApprover('ceo-x')).toBe(true);
     expect(isAutomationApprover('ceo-2')).toBe(true);
+    expect(isAutomationApprover('ceo_x')).toBe(true);
     expect(isAutomationApprover('ceo_north')).toBe(true);
     expect(isMklAutomationPosition('mkl')).toBe(true);
     expect(isAutomationApprover({ position_code: ' MKL ' })).toBe(true);

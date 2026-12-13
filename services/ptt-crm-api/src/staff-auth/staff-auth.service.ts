@@ -6,6 +6,8 @@ import { StaffJobFunctionsRepository } from '../staff-permissions/staff-job-func
 import { StaffBreakGlassRepository } from '../staff-break-glass/staff-break-glass.repository';
 import { StaffPermissionSetsRepository } from '../staff-permission-sets/staff-permission-sets.repository';
 import { StaffUserClientsRepository } from '../staff-client-scope/staff-user-clients.repository';
+import { isAutomationApprover } from '../automation-engine/automation-approver.util';
+import { isAutomationWorkerEnabled } from '../automation-engine/worker-startup';
 import { capAllows, isSuperAdminPositionCode } from '../staff-client-scope/staff-client-scope.util';
 import { p13PositionCaps } from '../p13/p13-caps';
 import { p13Flag, p13FlagsFromPolicy } from '../p13/p13-flag';
@@ -524,6 +526,8 @@ export class StaffAuthService {
       feature_flags: { p13_enabled: p13Flag('ENABLED', process.env, p13Settings) },
       ae_team_access,
       can_receive_solution: await this.canReceiveSolution(accessPayload),
+      is_automation_approver: isAutomationApprover(position_code),
+      automation_worker_enabled: isAutomationWorkerEnabled(process.env),
     };
   }
 
@@ -682,6 +686,8 @@ export class StaffAuthService {
         position_id: user.positionId,
         position_code: position_code ?? undefined,
         client_ids,
+        is_automation_approver: isAutomationApprover(position_code),
+        automation_worker_enabled: isAutomationWorkerEnabled(process.env),
       },
     };
   }

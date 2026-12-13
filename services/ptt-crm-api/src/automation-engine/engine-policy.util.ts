@@ -40,7 +40,9 @@ export function workflowInClientScope(
   allowedClientIds: string[] | undefined,
 ): boolean {
   if (!allowedClientIds) return true;
-  if (!workflow.client_id) return false;
+  // Drafts created before a client is chosen have no client_id. They stay visible.
+  // A workflow bound to another client stays hidden.
+  if (!workflow.client_id) return true;
   return allowedClientIds.includes(workflow.client_id);
 }
 

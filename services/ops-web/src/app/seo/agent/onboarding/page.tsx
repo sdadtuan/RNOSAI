@@ -6,6 +6,7 @@ import { SeoPageShell } from '@/components/seo';
 import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
 import { fetchCustomers } from '@/lib/api';
 import { canViewSeoHub } from '@/lib/seo/caps';
+import { seoTemplateDisplayName } from '@/lib/seo-template-label';
 import { commitSeoImport, downloadSeoFile, fetchSeoAgentTemplates, fetchSeoPromptCatalog, previewSeoImport, saveSeoOnboarding } from '@/lib/seo-agent-api';
 import styles from '../seo-agent.module.css';
 
@@ -185,12 +186,14 @@ export default function SeoOnboardingPage() {
             <div key={group}>
               <h3>{group}</h3>
               {templates.filter((item) => item.group === group).map((item) => (
-                <label key={item.code}>
+                <label key={item.code} className={styles.wfOption}>
                   <input
                     type="checkbox"
                     checked={selected.includes(item.code)}
                     onChange={(event) => setSelected((current) => event.target.checked ? [...current, item.code] : current.filter((code) => code !== item.code))}
-                  /> {item.code} {item.name}
+                  />
+                  <span className={styles.codeBadge}>{item.code}</span>
+                  <span>{seoTemplateDisplayName(item.code, item.name)}</span>
                 </label>
               ))}
             </div>
