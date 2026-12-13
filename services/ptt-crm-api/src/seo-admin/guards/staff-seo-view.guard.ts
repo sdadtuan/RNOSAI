@@ -27,6 +27,11 @@ export function staffHasSeoView(caps: StaffSectionCap[]): boolean {
   );
 }
 
+/** Same SEO-settings check the customers search uses to allow onboarding across clients. */
+export function canOnboardSeo(caps: StaffSectionCap[] | null | undefined): boolean {
+  return staffHasSeoSettings(caps ?? []);
+}
+
 export function staffHasSeoSettings(caps: StaffSectionCap[]): boolean {
   if (staffHasSeoView(caps) && caps.some((c) => c.section === 'crm_agency' && c.action === 'configure')) {
     return true;

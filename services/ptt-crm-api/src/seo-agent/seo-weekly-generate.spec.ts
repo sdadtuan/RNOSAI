@@ -66,7 +66,7 @@ describe('weekly report per project set', () => {
     const runner = new SeoAgentNodeRunner({
       loadStore: async () => ({ site: { id: 'site-1', customer_id: '42', domain: 'a.test', base_url: 'https://a.test', project_name: 'A' } }),
       customerSites: async () => [{ id: 'site-1', domain: 'a.test', project_name: 'A', client_id: null, seo_project_id: '7' }],
-    } as never, {} as never, reports as never);
+    } as never, {} as never, undefined as never, undefined, reports as never);
     const result = await runner.run({
       nodeType: 'seo_weekly_report',
       nodeKey: 'work_1',
@@ -96,7 +96,7 @@ describe('approved report notification', () => {
     const created: string[] = [];
     const service = new SeoAgentService({
       customerOwnerStaffIds: async () => ['15'],
-    } as never, {
+    } as never, undefined, undefined, undefined, {
       resolveUserId: async (id: string) => `uid:${id}`,
       create: async (input: { user_id: string; link_href: string }) => { created.push(`${input.user_id}|${input.link_href}`); },
     } as never);

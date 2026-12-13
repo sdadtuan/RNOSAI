@@ -14,7 +14,7 @@ describe('engine approval of a weekly report', () => {
       getApproval: jest.fn().mockResolvedValue({ id: 'ap1', status: 'pending', execution_id: 'ex1' }),
       decideApproval: jest.fn(),
       mirrorSeoItemDecision: jest.fn().mockResolvedValue(mirrored),
-      enqueue: jest.fn(),
+      enqueue: jest.fn().mockResolvedValue({ queued: true }),
     };
     const staffAuth = { me: jest.fn().mockResolvedValue({ id: 'user-ceo', email: 'ceo@ptt.test', position_code: 'CEO' }) };
     const controller = new AutomationEngineController(repo as never, staffAuth as never, {} as never, {} as never, { notifyApprovedReport: notify } as never);
@@ -28,7 +28,7 @@ describe('engine approval of a weekly report', () => {
       getApproval: jest.fn().mockResolvedValue({ id: 'ap1', status: 'pending', execution_id: 'ex1' }),
       decideApproval: jest.fn(),
       mirrorSeoItemDecision: jest.fn().mockResolvedValue({ id: 'item-2', proposal_type: 'schema_jsonld', title: 'Schema', customer_id: '42', payload_json: {} }),
-      enqueue: jest.fn(),
+      enqueue: jest.fn().mockResolvedValue({ queued: true }),
     };
     const staffAuth = { me: jest.fn().mockResolvedValue({ id: 'user-ceo', email: 'ceo@ptt.test', position_code: 'CEO' }) };
     const controller = new AutomationEngineController(repo as never, staffAuth as never, {} as never, {} as never, { notifyApprovedReport: notify } as never);

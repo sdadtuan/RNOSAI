@@ -20,6 +20,7 @@
 label.field { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.86rem; margin-bottom: 0.55rem; }
 .field input, .field select, .field textarea { border: 1px solid #ddd4c4; border-radius: 8px; padding: 0.4rem 0.5rem; background: #fff; }
 .errors { color: #9f1239; background: #fff1f2; border: 1px solid #fecdd3; border-radius: 8px; padding: 0.55rem 0.7rem; }
+:global(.req) { color: #9f1239; }
 .wfOption { display: flex; align-items: center; gap: 0.45rem; margin: 0.28rem 0; font-size: 0.92rem; }
 .clientHits { list-style: none; margin: 0 0 0.6rem; padding: 0; display: flex; flex-direction: column; gap: 0.3rem; }
 .hint { margin: 0.2rem 0 0.55rem; color: #5b6570; font-size: 0.82rem; }

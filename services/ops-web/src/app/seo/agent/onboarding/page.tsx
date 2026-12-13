@@ -11,6 +11,7 @@ import { isAutomationApprover, isAutomationWorkerEnabled } from '@/lib/automatio
 import { canViewSeoHub } from '@/lib/seo/caps';
 import { avatarCode } from '@/lib/seo/vi-format';
 import { seoTemplateDisplayName } from '@/lib/seo-template-label';
+import { onboardingProjectMessage } from './project-required';
 import {
   createSeoProject,
   deleteSeoPrompt,
@@ -305,7 +306,10 @@ function SeoOnboardingPage() {
     workflows: instantiateWorkflows ? selected : [],
   });
 
+  const projectError = onboardingProjectMessage(projectName, projectPick);
+
   const submit = async (instantiateWorkflows: boolean) => {
+    if (projectError) return;
     if (!token) return;
     if (!projectPick && !projectName.trim()) {
       setProjectError('Chọn hoặc nhập tên dự án.');
@@ -534,9 +538,10 @@ function SeoOnboardingPage() {
               </label>
               {clientLabel ? <span className={styles.hint}>Form gửi UUID của client này.</span> : null}
             </div>
-            <label className={styles.field}>Dự án *
+            <label className={styles.field}>Dự án <span className="req">*</span>
               {projectsLoading ? <span className={styles.hint}>Đang tải dự án…</span> : null}
               {projectsError ? <span className={styles.errors}>{projectsError}</span> : null}
+              {projectError ? <span className={styles.errors}>{projectError}</span> : null}
               <select aria-label="Dự án" value={projectPick} onChange={(event) => { const picked = projects.find((row) => row.id === event.target.value); setProjectPick(event.target.value); setProjectName(picked?.name || ''); setNewProject(false); setProjectError(''); }}>
                 <option value="">{projects.length ? 'Chọn dự án' : 'Chưa có dự án'}</option>
                 {projects.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}

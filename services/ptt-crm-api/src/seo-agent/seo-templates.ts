@@ -1,5 +1,15 @@
 import { SeoNodeType } from './seo-providers';
 
+/**
+ * Workflow step budget for a crawl. Each batch of 5 URLs is given 4 seconds,
+ * plus 20 seconds of margin for robots.txt, sitemaps, and scoring.
+ * The per-URL HTTP timeout stays 20 seconds and is not this number.
+ */
+export function crawlNodeTimeoutMs(maxUrls: number): number {
+  const urls = Math.max(1, Math.trunc(maxUrls) || 500);
+  return Math.ceil(urls / 5) * 4000 + 20_000;
+}
+
 export interface SeoTemplateNode {
   nodeKey: string;
   nodeType: 'trigger' | 'approval' | 'condition' | SeoNodeType;
@@ -37,6 +47,14 @@ const paid = (provider: string, cost: number, extra: Record<string, unknown> = {
   ...extra,
 });
 
+/** Measurement workflows store data. They do not wait for an approval node. */
+function measure(workType: SeoNodeType, config: Record<string, unknown>): SeoTemplateNode[] {
+  return [
+    { nodeKey: 'trigger_1', nodeType: 'trigger', config: {}, nextNodeKey: 'work_1', sortOrder: 0 },
+    { nodeKey: 'work_1', nodeType: workType, config, nextNodeKey: null, sortOrder: 1 },
+  ];
+}
+
 function chain(workType: SeoNodeType, config: Record<string, unknown>, approvalTitle: string): SeoTemplateNode[] {
   return [
     { nodeKey: 'trigger_1', nodeType: 'trigger', config: {}, nextNodeKey: 'work_1', sortOrder: 0 },
@@ -52,12 +70,12 @@ function chain(workType: SeoNodeType, config: Record<string, unknown>, approvalT
 }
 
 export const SEO_TEMPLATES: SeoTemplate[] = [
-  { code: 'WF01', name: 'WF01 Crawl sitemap và audit kỹ thuật', group: 'Thu thập & audit', triggerType: 'schedule', cron: '0 1 * * 1', summary: 'Sitemap, status, meta, canonical, noindex, robots, trang mồ côi.', nodes: chain('seo_site_crawl', { timeout_ms: 60000, retry_max: 2 }, 'Duyệt kết quả audit kỹ thuật') },
-  { code: 'WF02', name: 'WF02 PageSpeed và Core Web Vitals', group: 'Thu thập & audit', triggerType: 'schedule', cron: '0 6 * * *', summary: 'PageSpeed Insights cho trang trọng điểm.', nodes: chain('seo_pagespeed', paid('pagespeed', 0), 'Duyệt số liệu CWV') },
+  { code: 'WF01', name: 'WF01 Crawl sitemap và audit kỹ thuật', group: 'Thu thập & audit', triggerType: 'schedule', cron: '0 1 * * 1', summary: 'Sitemap, status, meta, canonical, noindex, robots, trang mồ côi.', nodes: measure('seo_site_crawl', { timeout_ms: 60000, retry_max: 2 }) },
+  { code: 'WF02', name: 'WF02 PageSpeed và Core Web Vitals', group: 'Thu thập & audit', triggerType: 'schedule', cron: '0 6 * * *', summary: 'PageSpeed Insights cho trang trọng điểm.', nodes: measure('seo_pagespeed', paid('pagespeed', 0)) },
   { code: 'WF03', name: 'WF03 Audit on-page bằng LLM', group: 'Thu thập & audit', triggerType: 'schedule', cron: '0 2 * * 3', summary: 'Đề xuất on-page, không tự sửa trang.', nodes: chain('seo_onpage_audit', paid('openai', 0.02), 'Duyệt đề xuất on-page') },
-  { code: 'WF04', name: 'WF04 Google Search Console', group: 'Theo dõi & GEO', triggerType: 'schedule', cron: '30 7 * * *', summary: 'Kéo số liệu GSC. Không cào SERP.', nodes: chain('seo_gsc_pull', paid('gsc', 0), 'Duyệt cảnh báo GSC') },
-  { code: 'WF05', name: 'WF05 GEO trên AI', group: 'Theo dõi & GEO', triggerType: 'schedule', cron: '0 3 * * 1', summary: 'Hỏi LLM các prompt GEO, dò nhắc thương hiệu và trích dẫn.', nodes: chain('seo_geo_visibility', { ...paid('all', 0.05), engines: ['openai', 'gemini', 'perplexity'] }, 'Duyệt kết quả GEO') },
-  { code: 'WF06', name: 'WF06 Audit GEO on-site', group: 'Thu thập & audit', triggerType: 'schedule', cron: '0 2 * * 2', summary: 'Schema, sameAs, FAQ, robots của bot AI. Chi phí 0.', nodes: chain('seo_geo_onsite', { timeout_ms: 20000, retry_max: 2 }, 'Duyệt audit GEO on-site') },
+  { code: 'WF04', name: 'WF04 Google Search Console', group: 'Theo dõi & GEO', triggerType: 'schedule', cron: '30 7 * * *', summary: 'Kéo số liệu GSC. Không cào SERP.', nodes: measure('seo_gsc_pull', paid('gsc', 0)) },
+  { code: 'WF05', name: 'WF05 GEO trên AI', group: 'Theo dõi & GEO', triggerType: 'schedule', cron: '0 3 * * 1', summary: 'Hỏi LLM các prompt GEO, dò nhắc thương hiệu và trích dẫn.', nodes: measure('seo_geo_visibility', { ...paid('all', 0.05), engines: ['openai', 'gemini', 'perplexity'] }) },
+  { code: 'WF06', name: 'WF06 Audit GEO on-site', group: 'Thu thập & audit', triggerType: 'schedule', cron: '0 2 * * 2', summary: 'Schema, sameAs, FAQ, robots của bot AI. Chi phí 0.', nodes: measure('seo_geo_onsite', { timeout_ms: 20000, retry_max: 2 }) },
   { code: 'WF07', name: 'WF07 Điều phối agent', group: 'Báo cáo & điều phối', triggerType: 'manual', cron: null, summary: 'Điểm vào thủ công. Không gọi API trả phí.', nodes: [
     { nodeKey: 'trigger_1', nodeType: 'trigger', config: { event: 'manual' }, nextNodeKey: 'gate_1', sortOrder: 0 },
     { nodeKey: 'gate_1', nodeType: 'condition', config: { path: 'command', op: 'exists' }, nextNodeKey: null, sortOrder: 1 },
@@ -75,7 +93,7 @@ export const SEO_TEMPLATES: SeoTemplate[] = [
   { code: 'WF12', name: 'WF12 Nghiên cứu từ khoá', group: 'Đề xuất nội dung', triggerType: 'schedule', cron: '0 4 1 * *', summary: 'DataForSEO + gom cụm cosine 0,78 hoặc Jaccard.', nodes: chain('seo_keyword_research', paid('dataforseo', 0.02), 'Duyệt cụm từ khoá') },
   { code: 'WF13', name: 'WF13 Schema JSON-LD', group: 'Đề xuất nội dung', triggerType: 'schedule', cron: '0 3 * * 2', summary: 'JSON-LD chỉ từ hồ sơ thật. Không dùng LLM.', nodes: chain('seo_schema_proposal', { timeout_ms: 15000 }, 'Duyệt schema JSON-LD') },
   { code: 'WF14', name: 'WF14 Gợi ý link nội bộ', group: 'Đề xuất nội dung', triggerType: 'schedule', cron: '30 2 * * 1', summary: 'Trang mồ côi, 3–5 trang nguồn.', nodes: chain('seo_internal_links', { timeout_ms: 20000 }, 'Duyệt link nội bộ') },
-  { code: 'WF15', name: 'WF15 Thứ hạng DataForSEO', group: 'Theo dõi & GEO', triggerType: 'schedule', cron: '0 5 * * 1', summary: 'Google Việt Nam, location 2704, ngôn ngữ vi, desktop, top 30. Không cào Google.', nodes: chain('seo_rank_tracking', paid('dataforseo', 0.02), 'Duyệt thứ hạng') },
+  { code: 'WF15', name: 'WF15 Thứ hạng DataForSEO', group: 'Theo dõi & GEO', triggerType: 'schedule', cron: '0 5 * * 1', summary: 'Google Việt Nam, location 2704, ngôn ngữ vi, desktop, top 30. Không cào Google.', nodes: measure('seo_rank_tracking', paid('dataforseo', 0.02)) },
 ];
 
 export function findSeoTemplate(code: string): SeoTemplate | null {
@@ -92,6 +110,7 @@ export function instantiateSeoTemplate(
     clientId: string | null;
     siteId: string | null;
     requestedStatus?: string;
+    maxUrls?: number;
   },
 ): InstantiatedSeoWorkflow {
   const customerLabel = input.customerName?.trim() || input.customerId;
@@ -113,7 +132,13 @@ export function instantiateSeoTemplate(
     },
     nodes: template.nodes.map((node) => ({
       ...node,
-      config: { ...node.config, site_id: input.siteId, customer_id: input.customerId, project_id: input.projectId },
+      config: {
+        ...node.config,
+        site_id: input.siteId,
+        customer_id: input.customerId,
+        project_id: input.projectId,
+        ...(node.nodeType === 'seo_site_crawl' ? { timeout_ms: crawlNodeTimeoutMs(input.maxUrls ?? 500), max_urls: input.maxUrls ?? 500 } : {}),
+      },
     })),
   };
 }

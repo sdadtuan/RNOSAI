@@ -1,4 +1,6 @@
 import { BudgetProvider } from '../automation-engine/budget-guard.util';
+import { readGscServiceAccount } from './seo-gsc';
+import { OPENAI_WEB_SEARCH_USD_PER_CALL, openaiEstimateUsd } from './seo-pricing';
 
 /** Names only. No default values. A missing key is provider_not_configured. */
 export const SEO_ENV_KEYS = {
@@ -8,7 +10,7 @@ export const SEO_ENV_KEYS = {
   dataforseoLogin: 'SEO_DATAFORSEO_LOGIN',
   dataforseoPassword: 'SEO_DATAFORSEO_PASSWORD',
   pagespeed: 'SEO_PAGESPEED_API_KEY',
-  gsc: 'SEO_GSC_ACCESS_TOKEN',
+  gscServiceAccount: 'SEO_GSC_SERVICE_ACCOUNT_JSON',
 } as const;
 
 export const SEO_NODE_TYPES = [
@@ -43,7 +45,7 @@ export function providerConfigured(env: SeoEnv, provider: BudgetProvider | strin
   if (provider === 'gemini') return envValue(env, SEO_ENV_KEYS.gemini).length > 0;
   if (provider === 'perplexity') return envValue(env, SEO_ENV_KEYS.perplexity).length > 0;
   if (provider === 'pagespeed') return envValue(env, SEO_ENV_KEYS.pagespeed).length > 0;
-  if (provider === 'gsc') return envValue(env, SEO_ENV_KEYS.gsc).length > 0;
+  if (provider === 'gsc') return readGscServiceAccount(env) != null;
   if (provider === 'dataforseo') {
     return envValue(env, SEO_ENV_KEYS.dataforseoLogin).length > 0
       && envValue(env, SEO_ENV_KEYS.dataforseoPassword).length > 0;
@@ -54,7 +56,8 @@ export function providerConfigured(env: SeoEnv, provider: BudgetProvider | strin
 
 /** Estimates used only after a key exists. They are not invoices. */
 export const SEO_ESTIMATE_USD: Record<string, number> = {
-  openai: 0.02,
+  /** One GEO OpenAI call: token estimate plus the web_search tool fee. */
+  openai: openaiEstimateUsd(500, 400) + OPENAI_WEB_SEARCH_USD_PER_CALL,
   gemini: 0.01,
   perplexity: 0.01,
   dataforseo: 0.01,

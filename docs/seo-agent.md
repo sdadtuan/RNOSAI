@@ -10,18 +10,28 @@ Worker automation vẫn tắt mặc định (`AUTOMATION_WORKER_ENABLED` không 
 - Trước mọi lệnh gọi API trả phí, `evaluateBudget` kiểm tra trần theo thứ tự global → customer → project. Chưa cấu hình trần, hoặc `daily_cap_usd` NULL, thì bước dừng ở `waiting_budget`. Không có số tiền mặc định.
 - Chi phí ước tính chỉ ghi `automation_cost_ledger` sau khi đã có khóa và trần cho phép. Thiếu khóa thì node dừng với `provider_not_configured`, không ghi nhận thành công và không bịa số liệu.
 - Đầu ra nằm ở `seo_agent_items` (pending / approved / rejected / expired), kèm `seo_agent_item_events`. Payload và evidence là JSON. Khi duyệt qua cổng automation, `mirrorSeoItemDecision` cập nhật item nếu payload có `seo_item_id`. Việc đó không gọi HTTP tới site khách.
+
+## Luồng dữ liệu
+
+`SeoAgentNodeRunner.run` tải store → chạy node (hàm thuần, HTTP tiêm vào) → **ghi** bảng dữ liệu trong **cùng một transaction** với `automation_cost_ledger` → **emit** item theo lớp (proposal cần duyệt, alert không duyệt, report cần duyệt trước khi phát; đo thuần không tạo item) → trả output kèm `seo_item_ids`. WF06 không tạo item. Node lỗi hoặc `waiting_budget` không ghi bảng dữ liệu và không ghi ledger. Chạy lại cùng node trong cùng ngày upsert theo khóa của từng bảng (trang theo `(site_id, url)`, GSC theo ngày hoặc query×page, thứ hạng theo `tracked_id + check_date`, từ khoá theo keyword/location/language). Provider miễn phí (PageSpeed, GSC) ghi dòng chi phí 0 khi node trả cost; crawl không trả cost thì không ghi dòng. Alert trùng `(site, workflow, fingerprint)` trong 24 giờ không được tạo lại.
+
+`loadStore` đọc site, seed, prompt đang bật (theo priority), đủ cột entity, trang, mã audit GEO on-site mới nhất, issue kỹ thuật mới nhất, 2 lần đo thứ hạng gần nhất mỗi từ khoá, GEO 7 ngày, GSC 56 ngày, page metrics mới nhất mỗi URL, từ khoá theo dõi, cụm `proposed` chưa có brief, số đề xuất pending, chi tiêu tuần, và tên khách từ `crm_customers`.
+
+Đọc cho UI: `GET /sites/:id/data-status`, `/pages`, `/audits/latest`, `/gsc/daily`, `/rank-history`, `/geo/summary`, `/clusters`, `/rank-keywords`. `PATCH /sites/:id/pages/:pageId` (`is_key`) và `PUT /sites/:id/config` (`max_urls`, `brand_domains`, `competitors`, `url_pattern`) chỉ approver. Site ngoài phạm vi staff trả 404. WF03/WF05/WF11/WF12/WF15 giữ trần từng lượt gọi; model và giá nằm ở `seo-pricing.ts`.
 - Hết hạn dùng đúng setting wave 1: `automation_settings.approval_ttl_hours`, sửa tại `/admin/automation/budget`. Khi chưa lưu setting, mã dùng `DEFAULT_APPROVAL_TTL_HOURS` = 48.
-- Khách hàng là `crm_customers`. Site nằm ở `seo_agent_sites` (khóa `customer_id`). `project_id` là UUID nullable, không khóa ngoại, vì production chưa có `seo_aeo.seo_projects`. `client_id` UUID dùng cho `staff-client-scope`: nhân sự bị giới hạn chỉ thấy dòng có `client_id` nằm trong danh sách của họ; dòng `client_id` null bị ẩn.
+- Khách hàng là `crm_customers`. Site nằm ở `seo_agent_sites` (khóa `customer_id`). `client_id` UUID dùng cho `staff-client-scope`: nhân sự bị giới hạn chỉ thấy dòng có `client_id` nằm trong danh sách của họ; dòng `client_id` null bị ẩn.
+- Hai id dự án khác nhau. `items.project_id` và `sites.project_id` là UUID phạm vi chi tiêu (spend scope), không khóa ngoại. `sites.seo_project_id` là SERIAL của `seo_aeo.seo_projects` mà picker trên UI gửi lên. `GET /items` lọc UUID bằng `project_id` và lọc SERIAL bằng `seo_project_id`. Không ghi SERIAL vào `items.project_id`.
+- `GET /items` trả `kind`, `external_ref`, `summary`, `parent_item_id`, `severity_group` (`critical` / `warning` / `info`). Alert có `kind = alert`, không phải proposal. `GET /items/counts`, `GET /items/:id/events` và `GET /items/:id/links` được khai báo trước `GET /items/:id`. Id không phải UUID trả 400 `invalid_uuid`, không chạy query.
 - Template WF01–WF15 nằm trong code (`seo-templates.ts`), không được migration ghi thành workflow active. Bấm khởi tạo hoặc nhập Excel chỉ tạo workflow `status = draft`. Bật workflow vẫn đi qua `isAutomationApprover` (ceo, ceo-*, ceo_*, mkl). `admin`, `super-admin`, `mkt-01` không duyệt và không bật.
 
 ## Node
 
 | Mã | node_type | Việc làm | Provider |
 |---|---|---|---|
-| WF01 | `seo_site_crawl` | Sitemap, status, title, meta, canonical, noindex, robots, trang mồ côi | Không (HTTP site của khách) |
-| WF02 | `seo_pagespeed` | PageSpeed / CWV | PageSpeed |
+| WF01 | `seo_site_crawl` | Sitemap, status, title, meta, canonical, noindex, robots, hreflang, redirect thủ công, trang mồ côi. Lô 5 URL, nghỉ 1 giây. Timeout bước = ceil(max_urls / 5) × 4 giây + 20 giây. Mỗi URL timeout 20 giây. | Không (HTTP site của khách) |
+| WF02 | `seo_pagespeed` | PageSpeed mobile cho trang chủ và trang is_key, tối đa 60, nghỉ 2 giây. Đọc CrUX p75 khi có. | PageSpeed (miễn phí, không cần trần) |
 | WF03 | `seo_onpage_audit` | Đề xuất on-page, trạng thái proposed | OpenAI |
-| WF04 | `seo_gsc_pull` | Search Analytics | GSC access token |
+| WF04 | `seo_gsc_pull` | Search Analytics theo ngày (35 ngày, kết thúc hôm nay − 3) và query×page 7 ngày. Đăng nhập service account. | GSC (miễn phí, không cần trần) |
 | WF05 | `seo_geo_visibility` | Hỏi prompt GEO, dò nhắc thương hiệu và trích dẫn | OpenAI, Gemini, Perplexity |
 | WF06 | `seo_geo_onsite` | Organization, sameAs, FAQ, robots bot AI | Không |
 | WF07 | điều phối | Trigger thủ công, không gọi API trả phí | Không |
@@ -48,9 +58,9 @@ Chỉ tên. Không có giá trị mặc định. Thêm trong `services/ptt-crm-a
 - `SEO_DATAFORSEO_LOGIN`
 - `SEO_DATAFORSEO_PASSWORD`
 - `SEO_PAGESPEED_API_KEY`
-- `SEO_GSC_ACCESS_TOKEN`
+- `SEO_GSC_SERVICE_ACCOUNT_JSON`
 
-GSC dùng access token đọc (`webmasters.readonly`) do chủ hệ thống cấp. Agent không tự làm vòng OAuth. PageSpeed dùng API key của Google PageSpeed Insights.
+`SEO_GSC_SERVICE_ACCOUNT_JSON` là JSON của service account Google (cần `client_email` và `private_key`). Agent ký JWT RS256, scope `https://www.googleapis.com/auth/webmasters.readonly`, và đổi token qua `https://oauth2.googleapis.com/token`. Token được giữ trong bộ nhớ đến khoảng 5 phút trước khi hết hạn. Email của service account phải được thêm vào từng property GSC. Không dùng access token tĩnh. PageSpeed dùng API key của Google PageSpeed Insights. PageSpeed và GSC không cần trần ngân sách.
 
 `AUTOMATION_WORKER_ENABLED` vẫn mặc định tắt.
 
@@ -117,7 +127,7 @@ Chạy: `npx jest src/seo-agent/seo-agent.spec.ts src/automation-engine --watchm
 
 ## Giới hạn đã biết
 
-- Không có OAuth GSC tự làm mới token. Cần `SEO_GSC_ACCESS_TOKEN`.
+- GSC dùng service account trong `SEO_GSC_SERVICE_ACCOUNT_JSON`. Email đó phải được thêm vào từng property.
 - Embedding lưu JSONB, không bắt buộc pgvector.
 - WF07 không tự gọi 14 workflow kia trong một lần chạy. Người dùng chạy từng template.
 - WF12 thiếu khóa embedding thì gom cụm bằng Jaccard và ghi `method = lexical`. Khóa DataForSEO vẫn bắt buộc. Không bịa vector.

@@ -63,4 +63,3 @@ export async function parseSeoWorkbook(buffer: Buffer): Promise<{ errors: Import
   if (parsed.errors.length || !parsed.bundles[0]) return { errors: parsed.errors, bundle: null };
   return { errors: [], bundle: parsed.bundles[0] };
 }
-

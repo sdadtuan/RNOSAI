@@ -3,7 +3,8 @@ import { Pool, PoolClient } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { classifyClientRef } from './seo-client-ref';
 import { sameWeeklyReportScope } from './seo-report.util';
-import { normalizeSiteDomain } from './seo-onboarding.util';
+import { severityGroup } from './seo-emit';
+import { normalizeSiteDomain, requireOnboardingProject } from './seo-onboarding.util';
 import { SeoImportBundle } from './seo-excel';
 import { InstantiatedSeoWorkflow } from './seo-templates';
 
@@ -25,12 +26,17 @@ export interface SeoItemRow {
   proposal_type: string;
   workflow_code: string | null;
   severity: string;
+  severity_group: string;
   title: string;
   status: string;
   payload_json: Record<string, unknown>;
   evidence_json: Record<string, unknown>;
   approval_id: string | null;
   expires_at: string;
+  kind?: string;
+  external_ref?: string | null;
+  summary?: string | null;
+  parent_item_id?: string | null;
   decided_by: string | null;
   decided_at: string | null;
   decision_note: string | null;
@@ -129,9 +135,10 @@ export class SeoAgentRepository implements OnModuleDestroy {
   async listItems(clientIds: string[] | null, status: string | null): Promise<SeoItemRow[]> {
     const result = await this.db.query(
       `SELECT i.id::text, i.customer_id::text, i.client_id::text, i.project_id::text, i.site_id::text,
-              s.domain, i.proposal_type, i.workflow_code, i.severity, i.title, i.status,
+              s.domain, i.proposal_type, i.workflow_code, i.severity, i.title, i.summary, i.status,
+              CASE WHEN i.severity = 'critical' THEN 'critical' WHEN i.severity IN ('high', 'medium') THEN 'warning' ELSE 'info' END AS severity_group,
               i.payload_json, i.evidence_json, i.approval_id::text, i.expires_at, i.decided_by,
-              i.decided_at, i.decision_note, i.created_at
+              i.decided_at, i.decision_note, i.created_at, i.kind, i.external_ref, i.parent_item_id::text
          FROM seo_agent_items i
          LEFT JOIN seo_agent_sites s ON s.id = i.site_id
         WHERE ($1::uuid[] IS NULL OR i.client_id = ANY($1::uuid[]))
@@ -146,9 +153,10 @@ export class SeoAgentRepository implements OnModuleDestroy {
   async getItem(id: string): Promise<SeoItemRow | null> {
     const result = await this.db.query(
       `SELECT i.id::text, i.customer_id::text, i.client_id::text, i.project_id::text, i.site_id::text,
-              s.domain, i.proposal_type, i.workflow_code, i.severity, i.title, i.status,
+              s.domain, i.proposal_type, i.workflow_code, i.severity, i.title, i.summary, i.status,
+              CASE WHEN i.severity = 'critical' THEN 'critical' WHEN i.severity IN ('high', 'medium') THEN 'warning' ELSE 'info' END AS severity_group,
               i.payload_json, i.evidence_json, i.approval_id::text, i.expires_at, i.decided_by,
-              i.decided_at, i.decision_note, i.created_at
+              i.decided_at, i.decision_note, i.created_at, i.kind, i.external_ref, i.parent_item_id::text
          FROM seo_agent_items i
          LEFT JOIN seo_agent_sites s ON s.id = i.site_id
         WHERE i.id = $1::uuid`,
@@ -215,11 +223,54 @@ export class SeoAgentRepository implements OnModuleDestroy {
     return result.rows;
   }
 
+  async updateSiteConfig(id: string, input: {
+    maxUrls?: number | null;
+    brandDomains?: string[] | null;
+    competitors?: unknown[] | null;
+    urlPattern?: string | null;
+    sitemapHosts?: string[] | null;
+    audit?: { actor: string | null; diff: Record<string, unknown> } | null;
+  }): Promise<Record<string, unknown> | null> {
+    const client = await this.db.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await client.query(
+        `UPDATE seo_agent_sites
+            SET max_urls = COALESCE($2, max_urls),
+                brand_domains = COALESCE($3::text[], brand_domains),
+                competitors = COALESCE($4::jsonb, competitors),
+                url_pattern = COALESCE($5, url_pattern),
+                sitemap_hosts = COALESCE($6::text[], sitemap_hosts)
+          WHERE id = $1::uuid
+          RETURNING id::text, max_urls, brand_domains, competitors, url_pattern, sitemap_hosts`,
+        [id, input.maxUrls ?? null, input.brandDomains ?? null, input.competitors ? JSON.stringify(input.competitors) : null, input.urlPattern ?? null, input.sitemapHosts ?? null],
+      );
+      if (result.rows[0] && input.audit) {
+        const ready = await client.query(`SELECT to_regclass('public.admin_audit_log') AS name`);
+        if (ready.rows[0]?.name) {
+          await client.query(
+            `INSERT INTO admin_audit_log
+               (event_type, actor_email, category, severity, subject_label, subject_id, action, summary, diff_json)
+             VALUES ('seo_site_config_updated', $1, 'config', 'info', 'seo site config', $2, 'update', 'Updated SEO site config', $3::jsonb)`,
+            [input.audit.actor || '', id, JSON.stringify(input.audit.diff)],
+          );
+        }
+      }
+      await client.query('COMMIT');
+      return result.rows[0] ?? null;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
   async getSite(id: string): Promise<Record<string, unknown> | null> {
     const result = await this.db.query(
       `SELECT id::text, customer_id::text, client_id::text, project_id::text, project_name, domain, base_url,
               sitemap_url, gsc_property, industry, language_code, market_code, url_pattern, receive_channel,
-              brand_names, brand_domains, competitors, owner_authorized, max_urls
+              brand_names, brand_domains, competitors, owner_authorized, max_urls, sitemap_hosts
          FROM seo_agent_sites WHERE id = $1::uuid`,
       [id],
     );
@@ -439,13 +490,15 @@ export class SeoAgentRepository implements OnModuleDestroy {
   }
 
   async saveOnboarding(bundle: SeoImportBundle, workflows: InstantiatedSeoWorkflow[], actor: string | null, caps: Array<{ provider: string; dailyCapUsd: number }> = []): Promise<{ siteId: string; projectId: string; workflowIds: string[] }> {
+    const required = requireOnboardingProject(bundle);
     const domain = normalizeSiteDomain(bundle.domain);
     const pattern = bundle.urlPattern?.trim() || null;
     const channel = bundle.channel === 'pdf' ? 'pdf' : bundle.channel === 'crm' ? 'crm' : null;
     // project_id is the spend scope (UUID). Excel may supply one. Otherwise it becomes the site id.
     // seo_project_id is the SERIAL seo_aeo.seo_projects id from the picker. It is not the spend scope.
     const linkedProjectId = bundle.projectId?.trim() || null;
-    const seoProjectId = bundle.seoProjectId && /^[1-9]\d*$/.test(bundle.seoProjectId) ? bundle.seoProjectId : null;
+    const seoProjectId = required.seoProjectId;
+    let projectName = required.projectName;
     const client = await this.db.connect();
     try {
       await client.query('BEGIN');
@@ -453,7 +506,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
         let owned: { rows: Array<Record<string, unknown>> };
         try {
           owned = await client.query(
-            `SELECT 1 FROM seo_aeo.seo_projects WHERE id = $1::int AND customer_id = $2::int`,
+            `SELECT name FROM seo_aeo.seo_projects WHERE id = $1::int AND customer_id = $2::int`,
             [seoProjectId, bundle.customerId],
           );
         } catch (err) {
@@ -466,6 +519,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
         if (!owned.rows[0]) {
           throw new BadRequestException({ error: 'seo_project_customer_mismatch', message: 'Dự án không thuộc khách hàng này.' });
         }
+        if (!projectName) projectName = String(owned.rows[0].name ?? '').trim();
       }
       const inserted = await client.query(
         `INSERT INTO seo_agent_sites (
@@ -496,7 +550,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
            END
          RETURNING id::text, project_id::text`,
         [
-          bundle.customerId, bundle.clientId, linkedProjectId, bundle.projectName, domain, bundle.baseUrl, bundle.sitemapUrl,
+          bundle.customerId, bundle.clientId, linkedProjectId, projectName, domain, bundle.baseUrl, bundle.sitemapUrl,
           bundle.gscProperty, bundle.industry, bundle.language, bundle.market, bundle.brandNames, [domain],
           JSON.stringify(bundle.competitors), pattern, channel, seoProjectId,
         ],
@@ -899,10 +953,196 @@ export class SeoAgentRepository implements OnModuleDestroy {
   async loadStore(siteId: string): Promise<Record<string, unknown>> {
     const site = await this.getSite(siteId);
     const seeds = await this.db.query(`SELECT keyword, industry FROM seo_agent_seed_keywords WHERE site_id = $1::uuid AND active IS TRUE`, [siteId]);
-    const prompts = await this.db.query(`SELECT id::text, prompt_text FROM seo_agent_geo_prompts WHERE site_id = $1::uuid AND active IS TRUE ORDER BY priority`, [siteId]);
-    const entity = await this.db.query(`SELECT * FROM seo_agent_entity_profiles WHERE site_id = $1::uuid`, [siteId]);
-    const pages = await this.db.query(`SELECT url, title, h1, text_excerpt, inlinks, is_orphan FROM seo_agent_pages WHERE site_id = $1::uuid`, [siteId]);
-    return { site, seeds: seeds.rows, prompts: prompts.rows, entity: entity.rows[0] ?? null, pages: pages.rows };
+    const prompts = await this.db.query(
+      `SELECT id::text, prompt_text, priority, industry, intent
+         FROM seo_agent_geo_prompts
+        WHERE site_id = $1::uuid AND active IS TRUE
+        ORDER BY priority ASC, prompt_text ASC`,
+      [siteId],
+    );
+    const entity = await this.db.query(
+      `SELECT org_type, legal_name, alternate_names, logo_url, description, telephone, email,
+              street_address, address_locality, address_region, postal_code, address_country,
+              same_as, faq, faq_page_url
+         FROM seo_agent_entity_profiles WHERE site_id = $1::uuid`,
+      [siteId],
+    );
+    const pages = await this.db.query(
+      `SELECT url, title, meta_desc, h1, text_excerpt, inlinks, is_orphan, content_hash, word_count, status_code, is_key
+         FROM seo_agent_pages WHERE site_id = $1::uuid`,
+      [siteId],
+    );
+    const auditCodes = await this.db.query(
+      `SELECT i.code
+         FROM seo_agent_issues i
+         JOIN seo_agent_audits a ON a.id = i.audit_id
+        WHERE a.site_id = $1::uuid AND a.audit_type = 'geo_onsite'
+          AND a.id = (
+            SELECT id FROM seo_agent_audits
+             WHERE site_id = $1::uuid AND audit_type = 'geo_onsite'
+             ORDER BY started_at DESC LIMIT 1
+          )`,
+      [siteId],
+    );
+    const issues = await this.db.query(
+      `SELECT i.severity, i.code, i.message, i.url
+         FROM seo_agent_issues i
+         JOIN seo_agent_audits a ON a.id = i.audit_id
+        WHERE a.site_id = $1::uuid AND a.audit_type = 'technical'
+          AND a.id = (
+            SELECT id FROM seo_agent_audits
+             WHERE site_id = $1::uuid AND audit_type = 'technical'
+             ORDER BY started_at DESC LIMIT 1
+          )`,
+      [siteId],
+    );
+    const ranks = await this.db.query(
+      `SELECT keyword, check_date::text AS check_date, rank_absolute, tracked_id::text AS tracked_id
+         FROM (
+           SELECT keyword, check_date, rank_absolute, tracked_id,
+                  ROW_NUMBER() OVER (PARTITION BY tracked_id ORDER BY check_date DESC) AS rn
+             FROM seo_agent_rank_history
+            WHERE site_id = $1::uuid
+         ) ranked
+        WHERE rn <= 2
+        ORDER BY tracked_id, check_date DESC`,
+      [siteId],
+    );
+    const geo = await this.db.query(
+      `SELECT engine, brand_mentioned, own_domain_cited, sentiment, ran_at
+         FROM seo_agent_geo_results
+        WHERE site_id = $1::uuid AND ran_at >= NOW() - INTERVAL '7 days'
+        ORDER BY ran_at DESC`,
+      [siteId],
+    );
+    const gscDaily = await this.db.query(
+      `SELECT day::text AS day, clicks, impressions, ctr, position
+         FROM seo_agent_gsc_daily
+        WHERE site_id = $1::uuid
+          AND day >= ((NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 55)
+        ORDER BY day`,
+      [siteId],
+    );
+    const pageMetrics = await this.db.query(
+      `SELECT DISTINCT ON (url) url, perf_score, lcp_ms, cls, crux_available
+         FROM seo_agent_page_metrics
+        WHERE site_id = $1::uuid
+        ORDER BY url, measured_at DESC`,
+      [siteId],
+    );
+    const rankKeywords = await this.db.query(
+      `SELECT id::text, keyword, target_url, device, depth, location_code, language_code
+         FROM seo_agent_rank_keywords
+        WHERE site_id = $1::uuid AND active IS TRUE
+        ORDER BY priority, keyword`,
+      [siteId],
+    );
+    const clusters = await this.db.query(
+      `SELECT id::text, cluster_key, label, main_keyword, intent, keywords, target_url, status, priority_score
+         FROM seo_agent_keyword_clusters
+        WHERE site_id = $1::uuid AND status = 'proposed' AND brief_id IS NULL
+        ORDER BY priority_score DESC NULLS LAST`,
+      [siteId],
+    );
+    const gscQueries = await this.db.query(
+      `SELECT query, SUM(impressions)::int AS impressions, MAX(page) AS page
+         FROM seo_agent_gsc_queries
+        WHERE site_id = $1::uuid
+          AND window_end >= ((NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 90)
+        GROUP BY query
+       HAVING SUM(impressions) >= 5`,
+      [siteId],
+    );
+    const freshKeywords = await this.db.query(
+      `SELECT m.keyword, m.search_volume, m.keyword_difficulty
+         FROM seo_agent_keyword_metrics m
+        WHERE m.location_code = 2704 AND m.language_code = 'vi'
+          AND m.fetched_at >= NOW() - INTERVAL '30 days'
+          AND (
+            EXISTS (
+              SELECT 1 FROM seo_agent_seed_keywords s
+               WHERE s.site_id = $1::uuid AND lower(s.keyword) = lower(m.keyword)
+            )
+            OR EXISTS (
+              SELECT 1 FROM seo_agent_gsc_queries g
+               WHERE g.site_id = $1::uuid AND lower(g.query) = lower(m.keyword)
+            )
+          )
+        ORDER BY m.fetched_at DESC
+        LIMIT 1000`,
+      [siteId],
+    );
+    const cachedEmbeddings = await this.db.query(
+      `SELECT ref_key, embedding, content_hash FROM seo_agent_embeddings
+        WHERE site_id = $1::uuid AND kind = 'keyword'`,
+      [siteId],
+    );
+    const measuredToday = await this.db.query(
+      `SELECT DISTINCT keyword FROM seo_agent_rank_history
+        WHERE site_id = $1::uuid AND check_date = (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date`,
+      [siteId],
+    );
+    const technical = await this.db.query(
+      `SELECT score FROM seo_agent_audits
+        WHERE site_id = $1::uuid AND audit_type = 'technical'
+        ORDER BY started_at DESC LIMIT 1`,
+      [siteId],
+    );
+    const pending = await this.db.query(
+      `SELECT COUNT(*)::int AS n FROM seo_agent_items WHERE site_id = $1::uuid AND status = 'pending'`,
+      [siteId],
+    );
+    const customer = await this.db.query(
+      `SELECT c.name FROM crm_customers c JOIN seo_agent_sites s ON s.customer_id = c.id WHERE s.id = $1::uuid`,
+      [siteId],
+    );
+    const spend = await this.db.query(
+      `SELECT COALESCE(SUM(cost_usd), 0)::float AS n
+         FROM automation_cost_ledger
+        WHERE customer_id = (SELECT customer_id FROM seo_agent_sites WHERE id = $1::uuid)
+          AND created_at >= date_trunc('week', NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh'`,
+      [siteId],
+    );
+    return {
+      site,
+      seeds: seeds.rows,
+      prompts: prompts.rows,
+      entity: entity.rows[0] ?? null,
+      pages: pages.rows,
+      auditCodes: auditCodes.rows.map((row) => String(row.code)),
+      issues: issues.rows,
+      ranks: ranks.rows,
+      geo: geo.rows,
+      gscDaily: gscDaily.rows,
+      pageMetrics: pageMetrics.rows,
+      rankKeywords: rankKeywords.rows,
+      clusters: clusters.rows,
+      proposalsPending: Number(pending.rows[0]?.n ?? 0),
+      ledgerSpendWeek: Number(spend.rows[0]?.n ?? 0),
+      customerName: customer.rows[0]?.name ? String(customer.rows[0].name) : '',
+      technicalScore: technical.rows[0]?.score ?? null,
+      gscQueries: gscQueries.rows,
+      freshKeywords: freshKeywords.rows,
+      cachedEmbeddings: cachedEmbeddings.rows,
+      measuredToday: measuredToday.rows,
+    };
+  }
+
+  async nextRef(): Promise<number> {
+    const result = await this.db.query(`SELECT nextval('seo_agent_ref_seq')::int AS n`);
+    return Number(result.rows[0].n);
+  }
+
+  async openAlertExists(siteId: string, workflowCode: string, fingerprint: string): Promise<boolean> {
+    const result = await this.db.query(
+      `SELECT 1 FROM seo_agent_items
+        WHERE site_id = $1::uuid AND workflow_code = $2 AND kind = 'alert' AND status = 'open'
+          AND payload_json->>'fingerprint' = $3
+          AND created_at >= NOW() - INTERVAL '24 hours'
+        LIMIT 1`,
+      [siteId, workflowCode, fingerprint],
+    );
+    return Boolean(result.rows[0]);
   }
 
   async insertItem(input: {
@@ -917,16 +1157,32 @@ export class SeoAgentRepository implements OnModuleDestroy {
     payload: Record<string, unknown>;
     evidence: Record<string, unknown>;
     expiresAt: Date;
+    kind?: string;
+    status?: string;
+    summary?: string | null;
+    runId?: string | null;
+    executionId?: string | null;
+    parentItemId?: string | null;
+    externalRef?: string | null;
+    reportId?: string | null;
   }): Promise<string> {
+    const kind = input.kind || (input.proposalType === 'report' ? 'report' : input.proposalType === 'alert' ? 'alert' : 'proposal');
+    const status = input.status || (kind === 'alert' ? 'open' : 'pending');
     const result = await this.db.query(
       `INSERT INTO seo_agent_items (
          customer_id, client_id, project_id, site_id, proposal_type, workflow_code, severity, title,
-         payload_json, evidence_json, expires_at
-       ) VALUES ($1::bigint, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11)
+         payload_json, evidence_json, expires_at, kind, status, summary, run_id, execution_id,
+         parent_item_id, external_ref, report_id
+       ) VALUES (
+         $1::bigint, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11,
+         $12, $13, $14, $15, $16::uuid, $17::uuid, $18, $19::uuid
+       )
        RETURNING id::text`,
       [
         input.customerId, input.clientId, input.projectId, input.siteId, input.proposalType, input.workflowCode,
         input.severity, input.title, JSON.stringify(input.payload), JSON.stringify(input.evidence), input.expiresAt,
+        kind, status, input.summary ?? null, input.runId ?? null, input.executionId ?? null, input.parentItemId ?? null,
+        input.externalRef ?? null, input.reportId ?? null,
       ],
     );
     const id = String(result.rows[0].id);
@@ -999,12 +1255,17 @@ function mapItem(row: Record<string, unknown>): SeoItemRow {
     proposal_type: String(row.proposal_type),
     workflow_code: row.workflow_code ? String(row.workflow_code) : null,
     severity: String(row.severity),
+    severity_group: row.severity_group ? String(row.severity_group) : severityGroup(String(row.severity)),
     title: String(row.title),
     status: String(row.status),
     payload_json: (row.payload_json as Record<string, unknown>) ?? {},
     evidence_json: (row.evidence_json as Record<string, unknown>) ?? {},
     approval_id: row.approval_id ? String(row.approval_id) : null,
-    expires_at: String(row.expires_at),
+    expires_at: row.expires_at ? String(row.expires_at) : '',
+    kind: row.kind ? String(row.kind) : 'proposal',
+    external_ref: row.external_ref ? String(row.external_ref) : null,
+    summary: row.summary == null ? null : String(row.summary),
+    parent_item_id: row.parent_item_id ? String(row.parent_item_id) : null,
     decided_by: row.decided_by ? String(row.decided_by) : null,
     decided_at: row.decided_at ? String(row.decided_at) : null,
     decision_note: row.decision_note ? String(row.decision_note) : null,

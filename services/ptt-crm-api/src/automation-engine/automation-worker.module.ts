@@ -4,6 +4,8 @@ import { StaffNotificationsModule } from '../staff-notifications/staff-notificat
 import { SeoAgentNodeRunner } from '../seo-agent/seo-agent-node.runner';
 import { SeoAgentRepository } from '../seo-agent/seo-agent.repository';
 import { SeoAgentService } from '../seo-agent/seo-agent.service';
+import { SeoLinkRepository } from '../seo-agent/seo-link.repository';
+import { SeoResultsRepository } from '../seo-agent/seo-results.repository';
 import { AutomationEngineRepository } from './automation-engine.repository';
 import { AutomationRunnerService } from './automation-runner.service';
 import { AutomationWorkerLoop } from './automation-worker.loop';
@@ -16,6 +18,8 @@ import { SEO_NODE_EXECUTOR } from './seo-node.port';
     AutomationEngineRepository,
     SeoAgentRepository,
     SeoAgentService,
+    SeoResultsRepository,
+    SeoLinkRepository,
     SeoAgentNodeRunner,
     { provide: SEO_NODE_EXECUTOR, useExisting: SeoAgentNodeRunner },
     AutomationRunnerService,

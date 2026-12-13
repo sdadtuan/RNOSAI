@@ -79,6 +79,7 @@ function bundle(domain: string, pattern: string | null, prompts: SeoImportBundle
         competitors JSONB NOT NULL DEFAULT '[]',
         owner_authorized BOOLEAN NOT NULL DEFAULT FALSE,
         max_urls INT NOT NULL DEFAULT 500,
+        sitemap_hosts TEXT[] NOT NULL DEFAULT '{}',
         active BOOLEAN NOT NULL DEFAULT TRUE,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         UNIQUE (customer_id, domain)
@@ -370,6 +371,48 @@ function bundle(domain: string, pattern: string | null, prompts: SeoImportBundle
     const first = await repo.insertCustomerProject('42', 'pSEO');
     expect(first.name).toBe('pSEO');
     await expect(repo.insertCustomerProject('42', 'pseo')).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('stores a typed project name and an existing seo project without using the domain', async () => {
+    await query(`CREATE SCHEMA IF NOT EXISTS seo_aeo`);
+    await query(`CREATE TABLE IF NOT EXISTS seo_aeo.seo_projects (
+      id SERIAL PRIMARY KEY, customer_id INT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active'
+    )`);
+    const named = await service.onboard(
+      { ...bundle('named.example.test', null, []), projectName: 'Spa Ha Noi', instantiateWorkflows: false, workflows: [] },
+      scope,
+      null,
+      null,
+    );
+    const namedRow = await query(`SELECT project_name FROM seo_agent_sites WHERE id = $1::uuid`, [named?.siteId]);
+    expect(namedRow.rows[0].project_name).toBe('Spa Ha Noi');
+
+    const created = await query(`INSERT INTO seo_aeo.seo_projects (customer_id, name) VALUES (42, 'Du an co san') RETURNING id::text`);
+    const linked = await service.onboard(
+      {
+        ...bundle('linked.example.test', null, []),
+        projectName: '   ',
+        seoProjectId: String(created.rows[0].id),
+        instantiateWorkflows: false,
+        workflows: [],
+      },
+      scope,
+      null,
+      null,
+    );
+    const stored = await query(`SELECT project_name, seo_project_id::text AS seo_project_id FROM seo_agent_sites WHERE id = $1::uuid`, [linked?.siteId]);
+    expect(stored.rows[0].project_name).toBe('Du an co san');
+    expect(stored.rows[0].seo_project_id).toBe(String(created.rows[0].id));
+    expect(stored.rows[0].project_name).not.toBe('linked.example.test');
+
+    await expect(service.onboard(
+      { ...bundle('blank.example.test', null, []), projectName: '   ', instantiateWorkflows: false, workflows: [] },
+      scope,
+      null,
+      null,
+    )).rejects.toMatchObject({ status: 400, response: { error: 'project_required' } });
+    const blankRows = await query(`SELECT COUNT(*)::int AS n FROM seo_agent_sites WHERE domain = 'blank.example.test'`);
+    expect(Number(blankRows.rows[0].n)).toBe(0);
   });
 
   it('aborts the migration on www and case duplicates without deleting rows', async () => {
