@@ -84,4 +84,7 @@ ALTER TABLE seo_agent_internal_link_suggestions ADD COLUMN IF NOT EXISTS item_id
 ALTER TABLE automation_cost_ledger ADD COLUMN IF NOT EXISTS state TEXT NOT NULL DEFAULT 'final';
 ALTER TABLE automation_cost_ledger ADD COLUMN IF NOT EXISTS reserved_usd NUMERIC(12, 5);
 
+-- Alerts do not expire. Existing proposal rows keep the timestamp they already have.
+ALTER TABLE seo_agent_items ALTER COLUMN expires_at DROP NOT NULL;
+
 COMMIT;

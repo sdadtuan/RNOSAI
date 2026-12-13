@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { ExecutionContext } from '@nestjs/common';
 import { StaffAutomationApproverGuard } from '../automation-engine/guards/staff-automation-approver.guard';
 import { readFileSync } from 'fs';
@@ -13,8 +13,11 @@ import { renderWeeklyReportPdf, renderWeeklyReportPptx } from './seo-report-file
 import { classifyClientRef } from './seo-client-ref';
 import { filterByClientScope } from './seo-scope.util';
 import { parseSeoWorkbook } from './seo-excel';
+import { SeoAgentService } from './seo-agent.service';
 import { instantiateSeoTemplate, SEO_TEMPLATES } from './seo-templates';
+import { AutomationRunnerService } from '../automation-engine/automation-runner.service';
 import { planNode } from '../automation-engine/node-plan.util';
+import { seoWorkflowCode } from './seo-agent-node.runner';
 import { SEO_NODE_TYPES } from './seo-providers';
 import { BudgetDecision } from '../automation-engine/budget-guard.util';
 
@@ -410,6 +413,148 @@ describe('SEO templates', () => {
     if (work.kind === 'seo') expect(work.nodeType).toBe('seo_site_crawl');
     const approval = planNode(old[2], { seo_approval_title: 'Audit' });
     expect(approval.kind).toBe('approval');
+  });
+
+  it('gives an unknown node no workflow, so it emits nothing', () => {
+    expect(seoWorkflowCode('seo_site_crawl')).toBe('WF01');
+    expect(seoWorkflowCode('not_a_node')).toBeNull();
+  });
+
+  it('skips alerts when an old draft reaches its approval node', async () => {
+    const insertApproval = jest.fn(async (input: { payload: Record<string, unknown> }) => {
+      expect(input.payload.seo_item_id).toBeUndefined();
+      return 'approval-generic';
+    });
+    const ensureApproval = jest.fn(async () => 'approval-proposal');
+    const itemKind = jest.fn(async (id: string) => (id === 'alert-1' ? 'alert' : 'proposal'));
+    const repo = {
+      getExecution: async () => ({
+        id: 'exec-1',
+        workflow_id: 'wf-1',
+        client_id: null,
+        customer_id: '42',
+        project_id: null,
+        entity_type: null,
+        entity_id: null,
+        status: 'pending',
+        idempotency_key: null,
+        current_node_key: 'approval_1',
+        context_json: { seo_item_id: 'alert-1', seo_proposal_ids: ['alert-1'] },
+        error_message: null,
+      }),
+      findWorkflow: async () => ({ id: 'wf-1', status: 'active' }),
+      listNodes: async () => [{ node_key: 'approval_1', node_type: 'approval', config_json: { title: 'Duyệt' }, next_node_key: null }],
+      markExecution: async () => undefined,
+      nextAttempt: async () => 1,
+      approvalTtlHours: async () => 48,
+      approverUserIds: async () => ['user-1'],
+      insertApproval,
+      insertStep: async () => undefined,
+    };
+    const runner = new AutomationRunnerService(repo as never, { create: async () => undefined } as never, undefined, {
+      itemKind,
+      ensureApproval,
+    } as never);
+    await runner.run('exec-1');
+    expect(ensureApproval).not.toHaveBeenCalled();
+    expect(insertApproval).toHaveBeenCalledTimes(1);
+    expect(itemKind).toHaveBeenCalledWith('alert-1');
+  });
+
+  it('attaches one approval per proposal and leaves the alert out', async () => {
+    const ensureApproval = jest.fn(async (id: string) => (id === 'proposal-1' ? 'approval-1' : null));
+    const insertApproval = jest.fn(async () => 'should-not');
+    const repo = {
+      getExecution: async () => ({
+        id: 'exec-2',
+        workflow_id: 'wf-1',
+        client_id: null,
+        customer_id: '42',
+        project_id: null,
+        entity_type: null,
+        entity_id: null,
+        status: 'pending',
+        idempotency_key: null,
+        current_node_key: 'approval_1',
+        context_json: { seo_item_id: 'proposal-1', seo_proposal_ids: ['proposal-1', 'alert-1'] },
+        error_message: null,
+      }),
+      findWorkflow: async () => ({ id: 'wf-1', status: 'active' }),
+      listNodes: async () => [{ node_key: 'approval_1', node_type: 'approval', config_json: { title: 'Duyệt' }, next_node_key: null }],
+      markExecution: async () => undefined,
+      nextAttempt: async () => 1,
+      approvalTtlHours: async () => 48,
+      approverUserIds: async () => [],
+      insertApproval,
+      insertStep: async () => undefined,
+    };
+    const runner = new AutomationRunnerService(repo as never, { create: async () => undefined } as never, undefined, {
+      itemKind: async (id: string) => (id === 'alert-1' ? 'alert' : 'proposal'),
+      ensureApproval,
+    } as never);
+    await runner.run('exec-2');
+    expect(ensureApproval).toHaveBeenCalledTimes(1);
+    expect(ensureApproval).toHaveBeenCalledWith('proposal-1', 'approval_1');
+    expect(insertApproval).not.toHaveBeenCalled();
+  });
+
+  it('creates a high alert when an execution fails for good', async () => {
+    const insertLinkedItem = jest.fn(async () => ({ itemId: 'alert-new', approvalId: null }));
+    const execution = {
+      id: 'exec-fail',
+      workflow_id: 'wf-1',
+      client_id: null,
+      customer_id: '42',
+      project_id: null,
+      entity_type: null,
+      entity_id: null,
+      status: 'pending',
+      idempotency_key: null,
+      current_node_key: 'work_1',
+      context_json: { site_id: 'site-1' },
+      error_message: null,
+    };
+    const repo = {
+      getExecution: async () => execution,
+      findWorkflow: async () => ({ id: 'wf-1', status: 'active' }),
+      listNodes: async () => [{ node_key: 'work_1', node_type: 'assign_task', config_json: {}, next_node_key: null }],
+      markExecution: async () => undefined,
+      nextAttempt: async () => 1,
+      insertStep: async () => undefined,
+      approverUserIds: async () => ['user-1'],
+    };
+    const runner = new AutomationRunnerService(repo as never, { create: async () => undefined } as never, undefined, {
+      alertExists: async () => false,
+      insertLinkedItem,
+    } as never);
+    await runner.run('exec-fail');
+    expect(insertLinkedItem).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'alert',
+      severity: 'high',
+      workflowCode: 'WF09',
+      expiresAt: null,
+    }));
+  });
+});
+
+describe('item routes', () => {
+  it('declares counts, events, and links before the item id route', () => {
+    const source = readFileSync(join(__dirname, 'seo-agent.controller.ts'), 'utf8');
+    const counts = source.indexOf("@Get('items/counts')");
+    const events = source.indexOf("@Get('items/:id/events')");
+    const links = source.indexOf("@Get('items/:id/links')");
+    const item = source.indexOf("@Get('items/:id')\n");
+    expect(counts).toBeGreaterThan(0);
+    expect(events).toBeGreaterThan(counts);
+    expect(links).toBeGreaterThan(events);
+    expect(item).toBeGreaterThan(links);
+  });
+
+  it('returns 400 for a non-uuid item id and does not query', async () => {
+    const queried = jest.fn();
+    const service = new SeoAgentService({ getItem: queried } as never);
+    await expect(service.getItem('counts', { restricted: false, allowedClientIds: [] })).rejects.toBeInstanceOf(BadRequestException);
+    expect(queried).not.toHaveBeenCalled();
   });
 });
 

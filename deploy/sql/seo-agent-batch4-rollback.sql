@@ -28,9 +28,10 @@ ALTER TABLE seo_agent_items DROP COLUMN IF EXISTS summary;
 ALTER TABLE seo_agent_items DROP COLUMN IF EXISTS external_ref;
 ALTER TABLE seo_agent_items DROP COLUMN IF EXISTS kind;
 
+-- Keep 'open'. Alerts already stored with that status must not fail this rollback.
 ALTER TABLE seo_agent_items
   ADD CONSTRAINT seo_agent_items_status_check
-  CHECK (status IN ('pending', 'approved', 'rejected', 'expired'));
+  CHECK (status IN ('pending', 'approved', 'rejected', 'expired', 'open')) NOT VALID;
 
 DROP SEQUENCE IF EXISTS seo_agent_ref_seq;
 

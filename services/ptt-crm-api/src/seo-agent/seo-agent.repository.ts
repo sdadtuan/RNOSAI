@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, OnModuleDestroy, Un
 import { Pool, PoolClient } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { classifyClientRef } from './seo-client-ref';
+import { severityGroup } from './seo-emit';
 import { normalizeSiteDomain, requireOnboardingProject } from './seo-onboarding.util';
 import { SeoImportBundle } from './seo-excel';
 import { InstantiatedSeoWorkflow } from './seo-templates';
@@ -16,12 +17,17 @@ export interface SeoItemRow {
   proposal_type: string;
   workflow_code: string | null;
   severity: string;
+  severity_group: string;
   title: string;
   status: string;
   payload_json: Record<string, unknown>;
   evidence_json: Record<string, unknown>;
   approval_id: string | null;
   expires_at: string;
+  kind?: string;
+  external_ref?: string | null;
+  summary?: string | null;
+  parent_item_id?: string | null;
   decided_by: string | null;
   decided_at: string | null;
   decision_note: string | null;
@@ -60,9 +66,10 @@ export class SeoAgentRepository implements OnModuleDestroy {
   async listItems(clientIds: string[] | null, status: string | null): Promise<SeoItemRow[]> {
     const result = await this.db.query(
       `SELECT i.id::text, i.customer_id::text, i.client_id::text, i.project_id::text, i.site_id::text,
-              s.domain, i.proposal_type, i.workflow_code, i.severity, i.title, i.status,
+              s.domain, i.proposal_type, i.workflow_code, i.severity, i.title, i.summary, i.status,
+              CASE WHEN i.severity = 'critical' THEN 'critical' WHEN i.severity IN ('high', 'medium') THEN 'warning' ELSE 'info' END AS severity_group,
               i.payload_json, i.evidence_json, i.approval_id::text, i.expires_at, i.decided_by,
-              i.decided_at, i.decision_note, i.created_at
+              i.decided_at, i.decision_note, i.created_at, i.kind, i.external_ref, i.parent_item_id::text
          FROM seo_agent_items i
          LEFT JOIN seo_agent_sites s ON s.id = i.site_id
         WHERE ($1::uuid[] IS NULL OR i.client_id = ANY($1::uuid[]))
@@ -77,9 +84,10 @@ export class SeoAgentRepository implements OnModuleDestroy {
   async getItem(id: string): Promise<SeoItemRow | null> {
     const result = await this.db.query(
       `SELECT i.id::text, i.customer_id::text, i.client_id::text, i.project_id::text, i.site_id::text,
-              s.domain, i.proposal_type, i.workflow_code, i.severity, i.title, i.status,
+              s.domain, i.proposal_type, i.workflow_code, i.severity, i.title, i.summary, i.status,
+              CASE WHEN i.severity = 'critical' THEN 'critical' WHEN i.severity IN ('high', 'medium') THEN 'warning' ELSE 'info' END AS severity_group,
               i.payload_json, i.evidence_json, i.approval_id::text, i.expires_at, i.decided_by,
-              i.decided_at, i.decision_note, i.created_at
+              i.decided_at, i.decision_note, i.created_at, i.kind, i.external_ref, i.parent_item_id::text
          FROM seo_agent_items i
          LEFT JOIN seo_agent_sites s ON s.id = i.site_id
         WHERE i.id = $1::uuid`,
@@ -808,12 +816,17 @@ function mapItem(row: Record<string, unknown>): SeoItemRow {
     proposal_type: String(row.proposal_type),
     workflow_code: row.workflow_code ? String(row.workflow_code) : null,
     severity: String(row.severity),
+    severity_group: row.severity_group ? String(row.severity_group) : severityGroup(String(row.severity)),
     title: String(row.title),
     status: String(row.status),
     payload_json: (row.payload_json as Record<string, unknown>) ?? {},
     evidence_json: (row.evidence_json as Record<string, unknown>) ?? {},
     approval_id: row.approval_id ? String(row.approval_id) : null,
-    expires_at: String(row.expires_at),
+    expires_at: row.expires_at ? String(row.expires_at) : '',
+    kind: row.kind ? String(row.kind) : 'proposal',
+    external_ref: row.external_ref ? String(row.external_ref) : null,
+    summary: row.summary == null ? null : String(row.summary),
+    parent_item_id: row.parent_item_id ? String(row.parent_item_id) : null,
     decided_by: row.decided_by ? String(row.decided_by) : null,
     decided_at: row.decided_at ? String(row.decided_at) : null,
     decision_note: row.decision_note ? String(row.decision_note) : null,

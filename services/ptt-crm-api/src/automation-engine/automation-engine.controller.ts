@@ -7,6 +7,7 @@ import {
   Headers,
   Param,
   Post,
+  Optional,
   Put,
   Query,
   Req,
@@ -27,7 +28,9 @@ import {
 import { assertAutomationApprover, isAutomationApprover } from './automation-approver.util';
 import { assertBudgetWrite, assertPublicHostname } from './budget-write.util';
 import { StaffAutomationBudgetReaderGuard } from './guards/staff-automation-budget.guard';
+import { SeoLinkRepository } from '../seo-agent/seo-link.repository';
 import { AutomationEngineRepository } from './automation-engine.repository';
+import { evaluateBudget, BudgetCap, BudgetProvider } from './budget-guard.util';
 import { executionIdempotencyKey, workflowInClientScope } from './engine-policy.util';
 import { StaffAutomationApproverGuard } from './guards/staff-automation-approver.guard';
 import { decryptWebhookSecret, resolveWebhookEncKey } from './webhook-secret.util';
@@ -42,6 +45,7 @@ export class AutomationEngineController {
     private readonly staffAuth: StaffAuthService,
     private readonly clientScope: StaffClientScopeService,
     private readonly audit: AdminAuditService,
+    @Optional() private readonly links?: SeoLinkRepository,
   ) {}
 
   @Post('api/v1/automation-workflows/:id/run')
@@ -92,6 +96,19 @@ export class AutomationEngineController {
     return { data: { execution, steps }, errors: [] };
   }
 
+  @Post('api/v1/automation-executions/:id/requeue')
+  @UseGuards(StaffOrInternalKeyGuard, StaffAutomationApproverGuard)
+  async requeue(@Param('id') id: string) {
+    const execution = await this.repo.getExecution(id);
+    if (!execution) throw new BadRequestException({ error: 'execution_not_found' });
+    if (execution.status !== 'waiting_budget') throw new BadRequestException({ error: 'not_waiting_budget' });
+    if (!this.links) throw new ServiceUnavailableException({ error: 'links_unavailable' });
+    const allowed = await this.requeueIfAllowed([id]);
+    if (!allowed.includes(id)) throw new BadRequestException({ error: 'budget_still_blocked' });
+    await this.repo.enqueue(id, 0);
+    return { data: { id, status: 'pending' }, errors: [] };
+  }
+
   @Get('api/v1/automation-approvals')
   @UseGuards(StaffOrInternalKeyGuard, StaffAutomationViewGuard)
   async approvals(@Query('status') status?: string) {
@@ -116,7 +133,7 @@ export class AutomationEngineController {
     @Param('id') id: string,
     @Body() body: { note?: string },
   ) {
-    if (!body.note?.trim()) throw new BadRequestException({ error: 'decision_note_required' });
+    if (!body.note?.trim()) throw new BadRequestException({ error: 'reject_note_required' });
     return this.decide(req, id, 'rejected', body.note.trim());
   }
 
@@ -164,6 +181,8 @@ export class AutomationEngineController {
       ttlHours: body.approval_ttl_hours ?? null,
       actor,
     });
+    const released = this.links ? await this.requeueIfAllowed() : [];
+    for (const executionId of released) await this.repo.enqueue(executionId, 0);
     await this.audit.logChange({
       event_type: 'automation_budget_updated',
       actor_email: actor,
@@ -229,6 +248,15 @@ export class AutomationEngineController {
     if (approval.status !== 'pending') throw new BadRequestException({ error: 'approval_not_pending' });
     const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
     assertAutomationApprover(me.position_code);
+    try {
+      if (!this.links) throw Object.assign(new Error('item_not_found'), { code: 'item_not_found' });
+      const linked = await this.links.decideLinked({ approvalId: id, decision: status, note, actor: me.email });
+      if (linked.status === 'approved' && linked.executionId) await this.repo.enqueue(linked.executionId, 0);
+      return { data: { id, status: linked.status, site_mutated: false }, errors: [] };
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      if (code !== 'item_not_found') throw err;
+    }
     await this.repo.decideApproval(id, status, me.email, note);
     await this.repo.mirrorSeoItemDecision(id, status, me.email, note);
     if (status === 'approved') await this.repo.enqueue(String(approval.execution_id), 0);
@@ -239,7 +267,33 @@ export class AutomationEngineController {
         ended: true,
       });
     }
-    return { data: { id, status }, errors: [] };
+    return { data: { id, status, site_mutated: false }, errors: [] };
+  }
+
+  private async requeueIfAllowed(onlyIds?: string[]): Promise<string[]> {
+    if (!this.links) return [];
+    const waiting = (await this.links.listWaitingBudget()).filter((row) => !onlyIds || onlyIds.includes(row.id));
+    const caps = (await this.repo.listCaps()).map((row) => ({
+      scope: String(row.scope) as BudgetCap['scope'],
+      scopeId: row.scope_id == null || row.scope_id === '' ? null : String(row.scope_id),
+      provider: String(row.provider) as BudgetProvider,
+      dailyCapUsd: row.daily_cap_usd == null ? null : Number(row.daily_cap_usd),
+      monthlyCapUsd: row.monthly_cap_usd == null ? null : Number(row.monthly_cap_usd),
+      active: row.active !== false,
+    }));
+    const released: string[] = [];
+    for (const row of waiting) {
+      const spend = {
+        global: await this.repo.spend('global', null, row.provider),
+        customer: row.customerId ? await this.repo.spend('customer', row.customerId, row.provider) : null,
+        project: row.projectId ? await this.repo.spend('project', row.projectId, row.provider) : null,
+      };
+      const decision = evaluateBudget({ provider: row.provider as BudgetProvider, costUsd: row.costUsd, customerId: row.customerId, projectId: row.projectId, caps, spend });
+      if (!decision.allow) continue;
+      await this.links.markRequeued(row.id);
+      released.push(row.id);
+    }
+    return released;
   }
 
   private async assertBudgetReader(req: StaffReq): Promise<void> {

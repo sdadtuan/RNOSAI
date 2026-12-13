@@ -176,7 +176,7 @@ function onpageItem(domain: string, output: Record<string, unknown>): EmittedIte
     title: `On-page ${domain}`,
     summary: `${issues.length} gợi ý`,
     fingerprint: null,
-    payload: { pages: [{ url: domain, issues }] },
+    payload: { pages: [{ url: String((issues[0]?.url as string) || output.url || ''), issues }] },
   };
 }
 
@@ -296,7 +296,11 @@ function emitBrief(domain: string, output: Record<string, unknown>): EmittedItem
       title: `Brief: ${keyword}`,
       summary: 'Chưa đăng',
       fingerprint: null,
-      payload: { cluster: { label: keyword, main_keyword: keyword }, outline: [], faq: [] },
+      payload: {
+        cluster: { label: keyword, main_keyword: keyword },
+        outline: Array.isArray((output.brief as { outline?: unknown })?.outline) ? (output.brief as { outline: unknown[] }).outline : [],
+        faq: Array.isArray((output.brief as { faq?: unknown })?.faq) ? (output.brief as { faq: unknown[] }).faq : [],
+      },
     },
     {
       kind: 'proposal',
@@ -348,7 +352,10 @@ function linksItem(domain: string, output: Record<string, unknown>): EmittedItem
     title: `Link nội bộ ${domain}`,
     summary: `${suggestions.length} gợi ý`,
     fingerprint: null,
-    payload: { suggestion_total: suggestions.length, orphan_count: suggestions.length },
+    payload: {
+      suggestion_total: suggestions.length,
+      orphan_count: new Set((suggestions as Array<{ orphanUrl?: string; targetUrl?: string }>).map((item) => item.orphanUrl || item.targetUrl || '')).size,
+    },
   };
 }
 

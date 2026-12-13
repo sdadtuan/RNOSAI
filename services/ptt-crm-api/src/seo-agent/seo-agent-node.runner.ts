@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import { BudgetCap, BudgetProvider, evaluateBudget } from '../automation-engine/budget-guard.util';
+import { BudgetCap, BudgetProvider } from '../automation-engine/budget-guard.util';
+import { requiredProviders } from './seo-providers';
 import { AutomationEngineRepository } from '../automation-engine/automation-engine.repository';
 import { SeoNodeExecutor, SeoNodeRunRequest, SeoNodeRunResult } from '../automation-engine/seo-node.port';
 import { dispatchSeoHttp, SeoHttp } from './seo-http';
@@ -9,6 +10,7 @@ import { approvalTtlHours, itemExpiresAt } from './seo-approval.util';
 import { emitSeoItems, refPrefix } from './seo-emit';
 import { PERSISTED_NODE_TYPES, SeoPersist } from './seo-persist';
 import { SeoAgentRepository } from './seo-agent.repository';
+import { SeoLinkRepository } from './seo-link.repository';
 import { SeoResultsRepository } from './seo-results.repository';
 
 @Injectable()
@@ -17,6 +19,7 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
     private readonly seo: SeoAgentRepository,
     private readonly engine: AutomationEngineRepository,
     private readonly results: SeoResultsRepository,
+    private readonly links?: SeoLinkRepository,
   ) {}
 
   /** Production uses dispatchSeoHttp. Tests replace this so no paid call leaves the process. */
@@ -46,14 +49,27 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
     } : null;
     const store = buildStore(loaded);
     const caps = await this.caps();
-    const spendCache = new Map<string, { global: { dailyUsd: number; monthlyUsd: number }; customer: { dailyUsd: number; monthlyUsd: number } | null; project: { dailyUsd: number; monthlyUsd: number } | null }>();
-    for (const provider of ['openai', 'gemini', 'perplexity', 'dataforseo', 'pagespeed', 'gsc', 'all', 'other'] as BudgetProvider[]) {
-      spendCache.set(provider, {
-        global: await this.engine.spend('global', null, provider),
-        customer: request.execution.customer_id ? await this.engine.spend('customer', request.execution.customer_id, provider) : null,
-        // project_id is the UUID spend scope: an Excel UUID, or the site id. It is not seo_projects.id.
-        project: request.execution.project_id ? await this.engine.spend('project', request.execution.project_id, provider) : null,
+    const reserved: Array<{ id: string; provider: BudgetProvider }> = [];
+    const providers = providersFor(request.nodeType, request.config);
+    for (const provider of providers) {
+      const estimate = Number(request.config.estimated_cost_usd ?? 0) || 0;
+      if (!this.links || !request.execution.id) break;
+      const hold = await this.links.reserve({
+        executionId: request.execution.id,
+        nodeKey: request.nodeKey,
+        provider,
+        costUsd: estimate,
+        customerId: request.execution.customer_id,
+        projectId: request.execution.project_id,
+        caps,
       });
+      if (!hold.allow) {
+        for (const row of reserved) await this.links.release(row.id);
+        if (site) await this.budgetAlert(site, siteRow, request, `waiting_budget: ${provider}`, `budget-wait|${provider}`);
+        return { status: 'waiting_budget', error: hold.reason ?? 'waiting_budget', output: { provider, reason: hold.reason } };
+      }
+      if (hold.ledgerId) reserved.push({ id: hold.ledgerId, provider });
+      if (hold.warn && site) await this.budgetAlert(site, siteRow, request, `Ngân sách đạt 80% ${provider}`, `budget-80|${provider}|${vnDay()}`);
     }
     const result = await executeSeoNode({
       nodeType: request.nodeType,
@@ -62,19 +78,18 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       store,
       env: this.env,
       http: this.http,
-      budget: (provider, costUsd) => {
-        const cached = spendCache.get(provider);
-        const spend = cached ?? { global: { dailyUsd: 0, monthlyUsd: 0 }, customer: null, project: null };
-        return evaluateBudget({
-          provider,
-          costUsd,
-          customerId: request.execution.customer_id,
-          projectId: request.execution.project_id,
-          caps,
-          spend,
-        });
-      },
+      budget: () => ({ allow: true, warn: false }),
     });
+    if (this.links) {
+      if (result.status === 'ok') {
+        for (const row of reserved) {
+          const actual = result.costs.find((cost) => cost.provider === row.provider)?.costUsd ?? 0;
+          await this.links.settle(row.id, actual);
+        }
+      } else {
+        for (const row of reserved) await this.links.release(row.id);
+      }
+    }
     if (result.status === 'ok' && site && PERSISTED_NODE_TYPES.has(request.nodeType)) {
       const payload = isPersist(result.output.persist) ? result.output.persist : null;
       await this.results.persist({
@@ -85,9 +100,9 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
         nodeKey: request.nodeKey,
         runId: request.execution.id || 'run',
         payload,
-        costs: result.costs,
+        costs: this.links ? [] : result.costs,
       });
-    } else if (result.status === 'ok' && result.costs.length && request.execution.id) {
+    } else if (result.status === 'ok' && result.costs.length && request.execution.id && !this.links) {
       for (const cost of result.costs) {
         if (cost.costUsd < 0) continue;
         await this.engine.insertCost({
@@ -100,9 +115,10 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
         });
       }
     }
-    if (result.status === 'ok' && site) {
+    const proposalIds: string[] = [];
+    const workflowCode = workflowOf(request.nodeType);
+    if (result.status === 'ok' && site && workflowCode) {
       const hours = approvalTtlHours(await this.seo.approvalTtlHours());
-      const workflowCode = workflowOf(request.nodeType);
       const knownCritical = (store.issues || []).filter((issue) => issue.severity === 'critical').map((issue) => `${issue.code}|${(issue as { url?: string }).url ?? ''}`);
       const emitted = emitSeoItems({
         workflowCode,
@@ -114,35 +130,60 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       let briefId: string | null = null;
       for (const item of emitted) {
         if (item.kind === 'alert' && item.fingerprint) {
-          const duplicate = await this.seo.openAlertExists(site.id, workflowCode, item.fingerprint);
+          const duplicate = this.links
+            ? await this.links.alertExists(site.id, item.fingerprint)
+            : await this.seo.openAlertExists(site.id, workflowCode, item.fingerprint);
           if (duplicate) continue;
         }
         const refN = await this.seo.nextRef();
         const prefix = refPrefix(item.proposalType);
-        const itemId = await this.seo.insertItem({
-          customerId: String(siteRow?.customer_id || request.execution.customer_id || ''),
-          clientId: request.execution.client_id,
-          projectId: request.execution.project_id,
-          siteId: site.id,
-          proposalType: item.proposalType,
-          workflowCode,
-          severity: item.severity,
-          title: item.title,
-          payload: { ...item.payload, fingerprint: item.fingerprint },
-          evidence: { node: request.nodeType },
-          expiresAt: itemExpiresAt(new Date(), hours),
-          kind: item.kind,
-          summary: item.summary,
-          runId: request.execution.id || null,
-          executionId: request.execution.id || null,
-          parentItemId: item.parent === 'brief' ? briefId : null,
-          externalRef: `${prefix}${refN}`,
-        });
-        if (item.proposalType === 'content_brief') briefId = itemId;
-        ids.push(itemId);
+        const parentItemId = item.parent === 'brief' ? briefId : null;
+        const linked: { itemId: string; approvalId: string | null } = this.links
+          ? await this.links.insertLinkedItem({
+            customerId: String(siteRow?.customer_id || request.execution.customer_id || ''),
+            clientId: request.execution.client_id,
+            projectId: request.execution.project_id,
+            siteId: site.id,
+            proposalType: item.proposalType,
+            workflowCode,
+            severity: item.severity,
+            title: item.title,
+            summary: item.summary,
+            payload: { ...item.payload, fingerprint: item.fingerprint },
+            evidence: { node: request.nodeType },
+            expiresAt: item.kind === 'alert' ? null : itemExpiresAt(new Date(), hours),
+            kind: item.kind,
+            runId: request.execution.id || null,
+            executionId: request.execution.id || null,
+            parentItemId,
+            externalRef: `${prefix}${refN}`,
+            nodeKey: request.nodeKey,
+          })
+          : { itemId: await this.seo.insertItem({
+            customerId: String(siteRow?.customer_id || request.execution.customer_id || ''),
+            clientId: request.execution.client_id,
+            projectId: request.execution.project_id,
+            siteId: site.id,
+            proposalType: item.proposalType,
+            workflowCode,
+            severity: item.severity,
+            title: item.title,
+            payload: { ...item.payload, fingerprint: item.fingerprint },
+            evidence: { node: request.nodeType },
+            expiresAt: itemExpiresAt(new Date(), hours),
+            kind: item.kind,
+            summary: item.summary,
+            runId: request.execution.id || null,
+            executionId: request.execution.id || null,
+            parentItemId,
+            externalRef: `${prefix}${refN}`,
+          }), approvalId: null };
+        if (item.proposalType === 'content_brief') briefId = linked.itemId;
+        if (item.kind === 'proposal' || item.kind === 'report') proposalIds.push(linked.itemId);
+        ids.push(linked.itemId);
       }
       result.output.seo_item_ids = ids;
-      result.output.seo_item_id = ids[0] ?? null;
+      result.output.seo_item_id = proposalIds[0] ?? null;
     }
     return {
       status: result.status,
@@ -150,10 +191,37 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       output: result.output,
       contextPatch: result.status === 'ok' ? {
         seo_item_id: result.output.seo_item_id,
+        seo_proposal_ids: proposalIds,
         seo_approval_title: result.output.seo_approval_title,
         seo_approval_summary: result.output.seo_approval_summary,
       } : undefined,
     };
+  }
+
+  private async budgetAlert(site: SeoSiteContext, siteRow: Record<string, unknown> | null | undefined, request: SeoNodeRunRequest, title: string, fingerprint: string): Promise<void> {
+    if (!this.links) return;
+    if (await this.links.alertExists(site.id, fingerprint)) return;
+    const refN = await this.seo.nextRef();
+    await this.links.insertLinkedItem({
+      customerId: String(siteRow?.customer_id || request.execution.customer_id || ''),
+      clientId: request.execution.client_id,
+      projectId: request.execution.project_id,
+      siteId: site.id,
+      proposalType: 'alert',
+      workflowCode: 'WF09',
+      severity: 'high',
+      title,
+      summary: title,
+      payload: { detail: title, fingerprint },
+      evidence: { node: request.nodeType },
+      expiresAt: null,
+      kind: 'alert',
+      runId: request.execution.id || null,
+      executionId: request.execution.id || null,
+      parentItemId: null,
+      externalRef: `alert:${refN}`,
+      nodeKey: request.nodeKey,
+    });
   }
 
   private async caps(): Promise<BudgetCap[]> {
@@ -287,7 +355,19 @@ function buildStore(loaded: Record<string, unknown> | null): SeoWorkStore {
   };
 }
 
-function workflowOf(nodeType: string): string {
+function providersFor(nodeType: string, config: Record<string, unknown>): BudgetProvider[] {
+  return requiredProviders(nodeType, config);
+}
+
+function vnDay(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+}
+
+export function seoWorkflowCode(nodeType: string): string | null {
+  return workflowOf(nodeType);
+}
+
+function workflowOf(nodeType: string): string | null {
   const map: Record<string, string> = {
     seo_site_crawl: 'WF01',
     seo_pagespeed: 'WF02',
@@ -302,7 +382,7 @@ function workflowOf(nodeType: string): string {
     seo_internal_links: 'WF14',
     seo_rank_tracking: 'WF15',
   };
-  return map[nodeType] || 'WF01';
+  return map[nodeType] ?? null;
 }
 
 function previousTechnicalScore(store: SeoWorkStore): number | null {
