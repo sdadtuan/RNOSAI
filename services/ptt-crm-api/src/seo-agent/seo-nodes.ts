@@ -14,7 +14,8 @@ import { PersistIssue, PersistPage, SeoPersist } from './seo-persist';
 import { normalizeContentBrief } from './seo-brief.util';
 import { clusterKeywords, KeywordRow } from './seo-cluster.util';
 import { detectBrandMention } from './seo-geo.util';
-import { sameSiteHost, SeoHttp } from './seo-http';
+import { cannibalizedQueries, clickDropAlert, gscAccessToken, gscDateRange } from './seo-gsc';
+import { hostOf, sameSiteHost, SeoHttp } from './seo-http';
 import { suggestInternalLinks } from './seo-links.util';
 import { nodeTimeoutMs, providerConfigured, requiredProviders, SEO_ENV_KEYS, SEO_ESTIMATE_USD, SeoEnv } from './seo-providers';
 import { buildWeeklyReport, WeeklyReportInput } from './seo-report.util';
@@ -33,10 +34,12 @@ export interface SeoSiteContext {
   ownerAuthorized: boolean;
   maxUrls: number;
   name?: string;
+  /** Extra child-sitemap hosts stored for this site, besides its registrable domain. */
+  sitemapHosts?: string[];
 }
 
 export interface SeoWorkStore {
-  pages: Array<{ url: string; title?: string; h1?: string; excerpt?: string; inlinks: number; isOrphan: boolean; embedding?: number[] | null; textExcerpt?: string }>;
+  pages: Array<{ url: string; title?: string; h1?: string; excerpt?: string; inlinks: number; isOrphan: boolean; isKey?: boolean; embedding?: number[] | null; textExcerpt?: string }>;
   prompts: Array<{ id: string; promptText: string }>;
   seeds: Array<{ keyword: string; industry?: string | null; impressions?: number | null; bestPage?: string | null }>;
   entity: EntityProfile | null;
@@ -52,6 +55,7 @@ export interface SeoWorkStore {
   rankKeywords?: Array<{ id: string; keyword: string; targetUrl: string | null; device: string; depth: number; locationCode: number; languageCode: string }>;
   clusters?: Array<{ id: string; clusterKey: string; label: string; mainKeyword: string; intent: string | null; keywords: unknown; targetUrl: string | null; status: string; priorityScore: number | null }>;
   ledgerSpendWeekUsd?: number;
+  technicalScore?: number | null;
 }
 
 export interface SeoNodeResult {
@@ -70,6 +74,8 @@ export interface ExecuteSeoInput {
   http: SeoHttp;
   budget: (provider: BudgetProvider, costUsd: number) => BudgetDecision;
   now?: Date;
+  /** Injected so crawl and PageSpeed pacing tests do not wait. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 function blocked(decision: BudgetDecision, provider: string): SeoNodeResult {
@@ -91,6 +97,48 @@ function gate(input: ExecuteSeoInput): SeoNodeResult | null {
     if (!providerConfigured(input.env, provider)) return missing(provider);
   }
   return null;
+}
+
+const CRAWL_USER_AGENT = 'PTT-SEO-Agent/1.0 (+https://pttads.vn)';
+const CRAWL_URL_TIMEOUT_MS = 20_000;
+const MULTI_TLDS = new Set(['co.uk', 'com.vn', 'com.au', 'co.jp', 'com.br', 'co.nz', 'com.sg', 'co.th', 'com.my']);
+
+/** eTLD+1 for the common multi-part suffixes we see. Other hosts use the last two labels. */
+export function registrableDomain(host: string): string {
+  const labels = host.replace(/^www\./, '').toLowerCase().split('.').filter(Boolean);
+  if (labels.length <= 2) return labels.join('.');
+  const tail2 = labels.slice(-2).join('.');
+  if (MULTI_TLDS.has(tail2)) return labels.slice(-3).join('.');
+  return tail2;
+}
+
+function childSitemapAllowed(url: string, site: SeoSiteContext): boolean {
+  let host = '';
+  try { host = hostOf(url); } catch { return false; }
+  if (registrableDomain(host) === registrableDomain(hostOf(site.baseUrl))) return true;
+  const extra = (site.sitemapHosts || []).map((item) => item.replace(/^www\./, '').toLowerCase());
+  return extra.includes(host);
+}
+
+async function pause(input: ExecuteSeoInput, ms: number): Promise<void> {
+  const sleep = input.sleep ?? ((value: number) => new Promise((resolve) => { setTimeout(resolve, value); }));
+  await sleep(ms);
+}
+
+async function crawlFetch(input: ExecuteSeoInput, url: string): Promise<{ status: number; headers: Record<string, string>; body: string; fetchError: string | null }> {
+  try {
+    const response = await input.http({
+      url,
+      method: 'GET',
+      timeoutMs: CRAWL_URL_TIMEOUT_MS,
+      redirect: 'manual',
+      headers: { 'user-agent': CRAWL_USER_AGENT },
+    });
+    return { status: response.status, headers: response.headers || {}, body: response.body || '', fetchError: null };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'fetch_failed';
+    return { status: 0, headers: {}, body: '', fetchError: message.slice(0, 200) };
+  }
 }
 
 async function siteGet(input: ExecuteSeoInput, url: string): Promise<{ status: number; headers: Record<string, string>; body: string } | SeoNodeResult> {
@@ -128,36 +176,48 @@ export async function executeSeoNode(input: ExecuteSeoInput): Promise<SeoNodeRes
 async function runCrawl(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   const site = input.site!;
   const base = site.baseUrl.replace(/\/$/, '');
-  const robotsRes = await siteGet(input, `${base}/robots.txt`);
-  if ('error' in robotsRes && robotsRes.status === 'error') return robotsRes;
-  const robots = robotsRes as { status: number; body: string };
-  const robotsTxt = robots.status === 200 ? robots.body : '';
+  const notes: string[] = [];
+  const robotsRes = await crawlFetch(input, `${base}/robots.txt`);
+  const robotsTxt = robotsRes.status === 200 ? robotsRes.body : '';
   const blockedRobots = robotsDisallowAll(robotsTxt);
   if (blockedRobots && !site.ownerAuthorized) {
     const scored = scoreTechnical([], base, robotsTxt);
-    return { status: 'ok', output: { score: scored.score, issues: scored.issues, pages: [], skipped: 'robots_disallow', persist: crawlPersist(base, [], scored, { skipped: 'robots_disallow' }) }, costs: [] };
+    return { status: 'ok', output: { score: scored.score, issues: scored.issues, pages: [], skipped: 'robots_disallow', persist: crawlPersist(base, [], scored, { skipped: 'robots_disallow', notes }) }, costs: [] };
   }
   const sitemapUrl = site.sitemapUrl || `${base}/sitemap.xml`;
-  const root = await siteGet(input, sitemapUrl);
-  if ('error' in root && root.status === 'error') return root;
-  const rootBody = (root as { body: string }).body || '';
-  const childUrls = isSitemapIndex(rootBody) ? sitemapLocs(rootBody).slice(0, 50) : [sitemapUrl];
+  const root = await crawlFetch(input, sitemapUrl);
+  const rootBody = root.status === 200 ? root.body : '';
+  if (root.status !== 200) notes.push(`sitemap ${sitemapUrl} status ${root.status}`);
+  const childUrls = isSitemapIndex(rootBody) ? sitemapLocs(rootBody).slice(0, 50) : [];
   const urls = new Set<string>();
   if (!isSitemapIndex(rootBody)) sitemapLocs(rootBody).forEach((url) => urls.add(url));
   for (const child of childUrls) {
-    if (!isSitemapIndex(rootBody) && child === sitemapUrl) continue;
-    const childRes = await siteGet(input, child);
-    if ('error' in childRes && childRes.status === 'error') return childRes;
-    if (!('body' in childRes)) continue;
+    if (!childSitemapAllowed(child, site)) {
+      notes.push(`child sitemap skipped foreign host ${child}`);
+      continue;
+    }
+    const childRes = await crawlFetch(input, child);
+    if (childRes.status !== 200 || childRes.fetchError) {
+      notes.push(`child sitemap skipped ${child} status ${childRes.status}`);
+      continue;
+    }
     if (isSitemapIndex(childRes.body)) continue;
     sitemapLocs(childRes.body).forEach((url) => urls.add(url));
   }
-  const pages = [];
-  for (const url of [...urls].slice(0, site.maxUrls || 500)) {
-    const pageRes = await siteGet(input, url);
-    if ('error' in pageRes && pageRes.status === 'error') return pageRes;
-    if (!('body' in pageRes)) continue;
-    pages.push(parsePage(url, pageRes.status, pageRes.headers, pageRes.body, blockedRobots));
+  const pages: ParsedPage[] = [];
+  const list = [...urls].slice(0, site.maxUrls || 500);
+  for (let index = 0; index < list.length; index += 1) {
+    if (index > 0 && index % 5 === 0) await pause(input, 1000);
+    const url = list[index];
+    let fetched: { status: number; headers: Record<string, string>; body: string; fetchError: string | null };
+    if (!sameSiteHost(url, site.baseUrl)) {
+      notes.push(`page skipped foreign host ${url}`);
+      continue;
+    }
+    fetched = await crawlFetch(input, url);
+    const page = parsePage(url, fetched.status, fetched.headers, fetched.body, blockedRobots);
+    page.fetchError = fetched.fetchError || '';
+    pages.push(page);
   }
   const scored = scoreTechnical(pages, base, robotsTxt);
   return {
@@ -167,8 +227,9 @@ async function runCrawl(input: ExecuteSeoInput): Promise<SeoNodeResult> {
       capped: scored.capped,
       pages_checked: pages.length,
       issues: scored.issues,
-      pages: pages.map((page) => ({ url: page.url, status: page.status, title: page.title, canonical: page.canonical, noindex: page.noindex, wordCount: page.wordCount })),
-      persist: crawlPersist(base, pages, scored),
+      notes,
+      pages: pages.map((page) => ({ url: page.url, status: page.status, title: page.title, canonical: page.canonical, noindex: page.noindex, wordCount: page.wordCount, redirectTo: page.status >= 300 && page.status < 400 ? page.location : '' })),
+      persist: crawlPersist(base, pages, scored, { notes }),
       seo_approval_title: `Audit kỹ thuật ${site.domain}`,
       seo_approval_summary: `${scored.issues.length} vấn đề, điểm ${scored.score}`,
     },
@@ -176,80 +237,180 @@ async function runCrawl(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   };
 }
 
+function pagespeedTargets(site: SeoSiteContext, store: SeoWorkStore): string[] {
+  const seen = new Set<string>();
+  const urls: string[] = [];
+  const add = (url: string) => {
+    const key = url.replace(/\/$/, '');
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    urls.push(url);
+  };
+  add(site.baseUrl);
+  for (const page of store.pages) {
+    if (page.isKey) add(page.url);
+  }
+  return urls.slice(0, 60);
+}
+
+function readCrux(json: { loadingExperience?: { metrics?: Record<string, { percentile?: number }> } }): { lcp: number | null; inp: number | null; cls: number | null; available: boolean } {
+  const metrics = json.loadingExperience?.metrics;
+  if (!metrics) return { lcp: null, inp: null, cls: null, available: false };
+  const lcp = metrics.LARGEST_CONTENTFUL_PAINT_MS?.percentile;
+  const inp = metrics.INTERACTION_TO_NEXT_PAINT?.percentile ?? metrics.INTERACTION_TO_NEXT_PAINT_MS?.percentile;
+  const clsRaw = metrics.CUMULATIVE_LAYOUT_SHIFT_SCORE?.percentile;
+  return {
+    lcp: lcp == null ? null : lcp,
+    inp: inp == null ? null : inp,
+    cls: clsRaw == null ? null : clsRaw / 100,
+    available: true,
+  };
+}
+
 async function runPagespeed(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   const site = input.site!;
   const key = String(input.env[SEO_ENV_KEYS.pagespeed] || '');
-  const pageUrl = input.store.knownPages[0] || site.baseUrl;
-  const target = encodeURIComponent(pageUrl);
-  const response = await input.http({
-    url: `https://www.googleapis.com/pagespeedonline/v5/runPagespeed?url=${target}&strategy=mobile&key=${encodeURIComponent(key)}`,
-    timeoutMs: nodeTimeoutMs(input.config),
-  });
-  if (response.status >= 400) return { status: 'error', error: `http_${response.status}`, output: {}, costs: [] };
-  const json = JSON.parse(response.body) as { lighthouseResult?: { categories?: { performance?: { score?: number } }; audits?: Record<string, { numericValue?: number }> } };
-  const perf = json.lighthouseResult?.categories?.performance?.score;
-  const audits = json.lighthouseResult?.audits || {};
+  const targets = pagespeedTargets(site, input.store);
+  const rows: Extract<SeoPersist, { kind: 'page_metrics' }>['rows'] = [];
+  const fetchErrors: Array<{ url: string; status: number }> = [];
+  for (let index = 0; index < targets.length; index += 1) {
+    if (index > 0) await pause(input, 2000);
+    const pageUrl = targets[index];
+    let response: { status: number; body: string };
+    try {
+      response = await input.http({
+        url: `https://www.googleapis.com/pagespeedonline/v5/runPagespeed?url=${encodeURIComponent(pageUrl)}&strategy=mobile&key=${encodeURIComponent(key)}`,
+        timeoutMs: nodeTimeoutMs(input.config),
+      });
+    } catch {
+      fetchErrors.push({ url: pageUrl, status: 0 });
+      continue;
+    }
+    if (response.status >= 400) {
+      fetchErrors.push({ url: pageUrl, status: response.status });
+      continue;
+    }
+    const json = JSON.parse(response.body) as { lighthouseResult?: { categories?: { performance?: { score?: number } }; audits?: Record<string, { numericValue?: number }> }; loadingExperience?: { metrics?: Record<string, { percentile?: number }> } };
+    const perf = json.lighthouseResult?.categories?.performance?.score;
+    const audits = json.lighthouseResult?.audits || {};
+    const crux = readCrux(json);
+    rows.push({
+      url: pageUrl,
+      strategy: 'mobile',
+      perfScore: perf == null ? null : Math.round(perf * 1000) / 10,
+      lcpMs: audits['largest-contentful-paint']?.numericValue ?? null,
+      inpMs: audits['interaction-to-next-paint']?.numericValue ?? null,
+      cls: audits['cumulative-layout-shift']?.numericValue ?? null,
+      cruxLcp: crux.lcp,
+      cruxInp: crux.inp,
+      cruxCls: crux.cls,
+      cruxAvailable: crux.available,
+    });
+  }
+  const first = rows[0];
   return {
     status: 'ok',
     output: {
-      perf_score: perf == null ? null : Math.round(perf * 1000) / 10,
-      lcp_ms: audits['largest-contentful-paint']?.numericValue ?? null,
-      cls: audits['cumulative-layout-shift']?.numericValue ?? null,
-      inp_ms: audits['interaction-to-next-paint']?.numericValue ?? null,
-      persist: {
-        kind: 'page_metrics',
-        rows: [{
-          url: pageUrl,
-          strategy: 'mobile',
-          perfScore: perf == null ? null : Math.round(perf * 1000) / 10,
-          lcpMs: audits['largest-contentful-paint']?.numericValue ?? null,
-          inpMs: audits['interaction-to-next-paint']?.numericValue ?? null,
-          cls: audits['cumulative-layout-shift']?.numericValue ?? null,
-          cruxLcp: null,
-          cruxInp: null,
-          cruxCls: null,
-          cruxAvailable: false,
-        }],
-      },
+      perf_score: first?.perfScore ?? null,
+      lcp_ms: first?.lcpMs ?? null,
+      cls: first?.cls ?? null,
+      inp_ms: first?.inpMs ?? null,
+      fetch_errors: fetchErrors,
+      persist: { kind: 'page_metrics', rows },
       seo_approval_title: `CWV ${site.domain}`,
     },
     costs: [{ provider: 'pagespeed', costUsd: 0 }],
   };
 }
 
-async function runGsc(input: ExecuteSeoInput): Promise<SeoNodeResult> {
-  const site = input.site!;
-  if (!site.gscProperty) return { status: 'error', error: 'gsc_property_missing', output: {}, costs: [] };
-  const token = String(input.env[SEO_ENV_KEYS.gsc] || '');
-  const response = await input.http({
-    url: `https://searchconsole.googleapis.com/webmasters/v3/sites/${encodeURIComponent(site.gscProperty)}/searchAnalytics/query`,
-    method: 'POST',
-    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ startDate: '2000-01-01', endDate: '2000-01-07', dimensions: ['query', 'page'], rowLimit: 100 }),
-    timeoutMs: nodeTimeoutMs(input.config),
-  });
-  if (response.status >= 400) return { status: 'error', error: `http_${response.status}`, output: {}, costs: [] };
-  const json = JSON.parse(response.body) as { rows?: Array<{ keys: string[]; clicks: number; impressions: number; ctr: number; position: number }> };
-  const rows = json.rows || [];
+function gscSkipped(domain: string): SeoNodeResult {
   return {
     status: 'ok',
     output: {
-      rows: rows.length,
-      sample: rows.slice(0, 20),
-      persist: {
-        kind: 'gsc',
-        daily: [],
-        queries: rows.filter((row) => row.keys?.[0] && row.keys?.[1]).map((row) => ({
-          windowStart: '2000-01-01',
-          windowEnd: '2000-01-07',
-          query: row.keys[0],
-          page: row.keys[1],
-          clicks: row.clicks ?? 0,
-          impressions: row.impressions ?? 0,
-          ctr: row.ctr ?? null,
-          position: row.position ?? null,
-        })),
-      },
+      skipped: 'gsc_property_not_verified',
+      rows: 0,
+      sample: [],
+      persist: { kind: 'gsc', daily: [], queries: [] },
+      seo_approval_title: `GSC ${domain}`,
+    },
+    costs: [{ provider: 'gsc', costUsd: 0 }],
+  };
+}
+
+async function runGsc(input: ExecuteSeoInput): Promise<SeoNodeResult> {
+  const site = input.site!;
+  if (!site.gscProperty) return gscSkipped(site.domain);
+  const now = input.now ?? new Date();
+  const range = gscDateRange(now);
+  let token = '';
+  try {
+    token = await gscAccessToken(input.env, input.http, now.getTime());
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'gsc_token_failed';
+    if (message.startsWith('gsc_token_http_403')) return gscSkipped(site.domain);
+    return { status: 'error', error: message, output: {}, costs: [] };
+  }
+  const endpoint = `https://searchconsole.googleapis.com/webmasters/v3/sites/${encodeURIComponent(site.gscProperty)}/searchAnalytics/query`;
+  const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+  const dailyResponse = await input.http({
+    url: endpoint,
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ startDate: range.start, endDate: range.end, dimensions: ['date'], rowLimit: 25000 }),
+    timeoutMs: nodeTimeoutMs(input.config),
+  });
+  if (dailyResponse.status === 403) return gscSkipped(site.domain);
+  if (dailyResponse.status >= 400) return { status: 'error', error: `http_${dailyResponse.status}`, output: {}, costs: [] };
+  const dailyJson = JSON.parse(dailyResponse.body) as { rows?: Array<{ keys?: string[]; clicks?: number; impressions?: number; ctr?: number; position?: number }> };
+  const daily = (dailyJson.rows || []).map((row) => ({
+    day: String(row.keys?.[0] || ''),
+    clicks: row.clicks ?? 0,
+    impressions: row.impressions ?? 0,
+    ctr: row.ctr ?? null,
+    position: row.position ?? null,
+  })).filter((row) => row.day);
+  const queryRows: Array<{ keys?: string[]; clicks?: number; impressions?: number; ctr?: number; position?: number }> = [];
+  for (let page = 0; page < 5; page += 1) {
+    const response = await input.http({
+      url: endpoint,
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        startDate: range.queryStart,
+        endDate: range.end,
+        dimensions: ['query', 'page'],
+        rowLimit: 25000,
+        startRow: page * 25000,
+      }),
+      timeoutMs: nodeTimeoutMs(input.config),
+    });
+    if (response.status === 403) return gscSkipped(site.domain);
+    if (response.status >= 400) return { status: 'error', error: `http_${response.status}`, output: {}, costs: [] };
+    const json = JSON.parse(response.body) as { rows?: typeof queryRows };
+    const rows = json.rows || [];
+    queryRows.push(...rows);
+    if (rows.length < 25000) break;
+  }
+  const queries = queryRows.filter((row) => row.keys?.[0] && row.keys?.[1]).map((row) => ({
+    windowStart: range.queryStart,
+    windowEnd: range.end,
+    query: String(row.keys?.[0]),
+    page: String(row.keys?.[1]),
+    clicks: row.clicks ?? 0,
+    impressions: row.impressions ?? 0,
+    ctr: row.ctr ?? null,
+    position: row.position ?? null,
+  }));
+  const drop = clickDropAlert(daily.map((row) => ({ day: row.day, clicks: row.clicks })), range);
+  const cannibal = cannibalizedQueries(queries.map((row) => ({ query: row.query, page: row.page, impressions: row.impressions })));
+  return {
+    status: 'ok',
+    output: {
+      rows: queries.length,
+      sample: queries.slice(0, 20),
+      clickDrop: drop,
+      cannibalization: cannibal.length ? { queries: cannibal } : null,
+      persist: { kind: 'gsc', daily, queries },
       seo_approval_title: `GSC ${site.domain}`,
     },
     costs: [{ provider: 'gsc', costUsd: 0 }],
@@ -729,7 +890,9 @@ function crawlPersist(base: string, pages: ParsedPage[], scored: { score: number
       textExcerpt: page.textExcerpt || null,
       contentHash: page.contentHash || null,
       schemaTypes: page.schemaTypes || [],
-      hreflang: [],
+      hreflang: page.hreflang || [],
+      redirectTo: page.status >= 300 && page.status < 400 ? (page.location || null) : null,
+      fetchError: page.fetchError || null,
     };
   });
   return {

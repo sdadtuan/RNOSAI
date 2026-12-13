@@ -491,20 +491,21 @@ async function upsertPage(client: Sql, siteId: string, page: PersistPage): Promi
   await client.query(
     `INSERT INTO seo_agent_pages (
        site_id, url, status_code, indexable, canonical, title, meta_desc, h1, h1_count, word_count,
-       inlinks, is_orphan, text_excerpt, content_hash, schema_types, hreflang, fetched_at
+       inlinks, is_orphan, text_excerpt, content_hash, schema_types, hreflang, redirect_to, fetch_error, fetched_at
      ) VALUES (
-       $1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, NOW()
+       $1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, $17, $18, NOW()
      )
      ON CONFLICT (site_id, url) DO UPDATE SET
        status_code = EXCLUDED.status_code, indexable = EXCLUDED.indexable, canonical = EXCLUDED.canonical,
        title = EXCLUDED.title, meta_desc = EXCLUDED.meta_desc, h1 = EXCLUDED.h1, h1_count = EXCLUDED.h1_count,
        word_count = EXCLUDED.word_count, inlinks = EXCLUDED.inlinks, is_orphan = EXCLUDED.is_orphan,
        text_excerpt = EXCLUDED.text_excerpt, content_hash = EXCLUDED.content_hash,
-       schema_types = EXCLUDED.schema_types, hreflang = EXCLUDED.hreflang, fetched_at = NOW()`,
+       schema_types = EXCLUDED.schema_types, hreflang = EXCLUDED.hreflang,
+       redirect_to = EXCLUDED.redirect_to, fetch_error = EXCLUDED.fetch_error, fetched_at = NOW()`,
     [
       siteId, page.url, page.statusCode, page.indexable, page.canonical, page.title, page.metaDesc, page.h1,
       page.h1Count, page.wordCount, page.inlinks, page.isOrphan, page.textExcerpt, page.contentHash,
-      page.schemaTypes, JSON.stringify(page.hreflang ?? []),
+      page.schemaTypes, JSON.stringify(page.hreflang ?? []), page.redirectTo, page.fetchError,
     ],
   );
 }

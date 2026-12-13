@@ -182,7 +182,19 @@ function onpageItem(domain: string, output: Record<string, unknown>): EmittedIte
 
 function emitGsc(domain: string, output: Record<string, unknown>): EmittedItem[] {
   const items: EmittedItem[] = [];
-  const drop = output.clickDrop as { deltaPct?: number } | undefined;
+  if (output.skipped === 'gsc_property_not_verified') {
+    items.push({
+      kind: 'alert',
+      proposalType: 'alert',
+      severity: 'high',
+      title: `GSC chưa xác minh ${domain}`,
+      summary: 'gsc_property_not_verified',
+      fingerprint: `gsc-property|${domain}`,
+      payload: { detail: 'gsc_property_not_verified' },
+    });
+    return items;
+  }
+  const drop = output.clickDrop as { deltaPct?: number } | null | undefined;
   if (drop) {
     const delta = Number(drop.deltaPct ?? 0);
     items.push({

@@ -26,10 +26,10 @@ Worker automation vẫn tắt mặc định (`AUTOMATION_WORKER_ENABLED` không 
 
 | Mã | node_type | Việc làm | Provider |
 |---|---|---|---|
-| WF01 | `seo_site_crawl` | Sitemap, status, title, meta, canonical, noindex, robots, trang mồ côi | Không (HTTP site của khách) |
-| WF02 | `seo_pagespeed` | PageSpeed / CWV | PageSpeed |
+| WF01 | `seo_site_crawl` | Sitemap, status, title, meta, canonical, noindex, robots, hreflang, redirect thủ công, trang mồ côi. Lô 5 URL, nghỉ 1 giây. Timeout bước = ceil(max_urls / 5) × 4 giây + 20 giây. Mỗi URL timeout 20 giây. | Không (HTTP site của khách) |
+| WF02 | `seo_pagespeed` | PageSpeed mobile cho trang chủ và trang is_key, tối đa 60, nghỉ 2 giây. Đọc CrUX p75 khi có. | PageSpeed (miễn phí, không cần trần) |
 | WF03 | `seo_onpage_audit` | Đề xuất on-page, trạng thái proposed | OpenAI |
-| WF04 | `seo_gsc_pull` | Search Analytics | GSC access token |
+| WF04 | `seo_gsc_pull` | Search Analytics theo ngày (35 ngày, kết thúc hôm nay − 3) và query×page 7 ngày. Đăng nhập service account. | GSC (miễn phí, không cần trần) |
 | WF05 | `seo_geo_visibility` | Hỏi prompt GEO, dò nhắc thương hiệu và trích dẫn | OpenAI, Gemini, Perplexity |
 | WF06 | `seo_geo_onsite` | Organization, sameAs, FAQ, robots bot AI | Không |
 | WF07 | điều phối | Trigger thủ công, không gọi API trả phí | Không |
@@ -56,9 +56,9 @@ Chỉ tên. Không có giá trị mặc định. Thêm trong `services/ptt-crm-a
 - `SEO_DATAFORSEO_LOGIN`
 - `SEO_DATAFORSEO_PASSWORD`
 - `SEO_PAGESPEED_API_KEY`
-- `SEO_GSC_ACCESS_TOKEN`
+- `SEO_GSC_SERVICE_ACCOUNT_JSON`
 
-GSC dùng access token đọc (`webmasters.readonly`) do chủ hệ thống cấp. Agent không tự làm vòng OAuth. PageSpeed dùng API key của Google PageSpeed Insights.
+`SEO_GSC_SERVICE_ACCOUNT_JSON` là JSON của service account Google (cần `client_email` và `private_key`). Agent ký JWT RS256, scope `https://www.googleapis.com/auth/webmasters.readonly`, và đổi token qua `https://oauth2.googleapis.com/token`. Token được giữ trong bộ nhớ đến khoảng 5 phút trước khi hết hạn. Email của service account phải được thêm vào từng property GSC. Không dùng access token tĩnh. PageSpeed dùng API key của Google PageSpeed Insights. PageSpeed và GSC không cần trần ngân sách.
 
 `AUTOMATION_WORKER_ENABLED` vẫn mặc định tắt.
 
@@ -125,7 +125,7 @@ Chạy: `npx jest src/seo-agent/seo-agent.spec.ts src/automation-engine --watchm
 
 ## Giới hạn đã biết
 
-- Không có OAuth GSC tự làm mới token. Cần `SEO_GSC_ACCESS_TOKEN`.
+- GSC dùng service account trong `SEO_GSC_SERVICE_ACCOUNT_JSON`. Email đó phải được thêm vào từng property.
 - Embedding lưu JSONB, không bắt buộc pgvector.
 - WF07 không tự gọi 14 workflow kia trong một lần chạy. Người dùng chạy từng template.
 - WF12 thiếu khóa embedding thì gom cụm bằng Jaccard và ghi `method = lexical`. Khóa DataForSEO vẫn bắt buộc. Không bịa vector.

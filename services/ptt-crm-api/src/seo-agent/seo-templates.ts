@@ -1,5 +1,15 @@
 import { SeoNodeType } from './seo-providers';
 
+/**
+ * Workflow step budget for a crawl. Each batch of 5 URLs is given 4 seconds,
+ * plus 20 seconds of margin for robots.txt, sitemaps, and scoring.
+ * The per-URL HTTP timeout stays 20 seconds and is not this number.
+ */
+export function crawlNodeTimeoutMs(maxUrls: number): number {
+  const urls = Math.max(1, Math.trunc(maxUrls) || 500);
+  return Math.ceil(urls / 5) * 4000 + 20_000;
+}
+
 export interface SeoTemplateNode {
   nodeKey: string;
   nodeType: 'trigger' | 'approval' | 'condition' | SeoNodeType;
@@ -100,6 +110,7 @@ export function instantiateSeoTemplate(
     clientId: string | null;
     siteId: string | null;
     requestedStatus?: string;
+    maxUrls?: number;
   },
 ): InstantiatedSeoWorkflow {
   const customerLabel = input.customerName?.trim() || input.customerId;
@@ -121,7 +132,13 @@ export function instantiateSeoTemplate(
     },
     nodes: template.nodes.map((node) => ({
       ...node,
-      config: { ...node.config, site_id: input.siteId, customer_id: input.customerId, project_id: input.projectId },
+      config: {
+        ...node.config,
+        site_id: input.siteId,
+        customer_id: input.customerId,
+        project_id: input.projectId,
+        ...(node.nodeType === 'seo_site_crawl' ? { timeout_ms: crawlNodeTimeoutMs(input.maxUrls ?? 500) } : {}),
+      },
     })),
   };
 }

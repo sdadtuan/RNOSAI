@@ -17,6 +17,8 @@ export interface ParsedPage {
   contentHash: string;
   shingleSrc: string;
   robotsBlocked: boolean;
+  hreflang: Array<{ lang: string; href: string }>;
+  fetchError: string;
 }
 
 export interface AuditIssue {
@@ -64,6 +66,13 @@ export function parsePage(url: string, status: number, headers: Record<string, s
   const title = titleMatch ? strip(titleMatch[1]) : '';
   const h1s = [...html.matchAll(/<h1[\s>][\s\S]*?<\/h1>/gi)].map((match) => strip(match[0]));
   const canonicalTag = links.find((item) => (item.rel || '').toLowerCase().split(/\s+/).includes('canonical'));
+  const hreflang = links.flatMap((item) => {
+    const rel = (item.rel || '').toLowerCase().split(/\s+/);
+    const lang = (item.hreflang || '').trim();
+    const href = (item.href || '').trim();
+    if (!rel.includes('alternate') || !lang || !href) return [];
+    return [{ lang, href }];
+  });
   const bodyHtml = html
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
@@ -116,6 +125,8 @@ export function parsePage(url: string, status: number, headers: Record<string, s
     contentHash: contentHash(text),
     shingleSrc: text.split(' ').slice(0, 600).join(' ').toLowerCase(),
     robotsBlocked,
+    hreflang,
+    fetchError: '',
   };
 }
 

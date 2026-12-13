@@ -146,10 +146,32 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
     await pg.close();
   }, 60_000);
 
+  it('applies batch 5 twice and rolls redirect columns back', async () => {
+    const { pg, query } = await database();
+    await pg.exec(readFileSync(join(SQL_ROOT, 'seo-agent-batch3.sql'), 'utf8'));
+    await pg.exec(readFileSync(join(SQL_ROOT, 'seo-agent-batch4.sql'), 'utf8'));
+    const precheck = readFileSync(join(SQL_ROOT, 'seo-agent-batch5-precheck.sql'), 'utf8');
+    expect(precheck.replace(/--[^\n]*/g, '')).not.toMatch(/\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE)\b/i);
+    for (const statement of statements(precheck)) await query(statement);
+    const forward = readFileSync(join(SQL_ROOT, 'seo-agent-batch5.sql'), 'utf8');
+    await pg.exec(forward);
+    await pg.exec(forward);
+    const column = await query(`SELECT 1 FROM information_schema.columns WHERE table_name = 'seo_agent_pages' AND column_name = 'redirect_to'`);
+    expect(column.rows).toHaveLength(1);
+    await pg.exec(readFileSync(join(SQL_ROOT, 'seo-agent-batch5-rollback.sql'), 'utf8'));
+    const gone = await query(`SELECT 1 FROM information_schema.columns WHERE table_name = 'seo_agent_pages' AND column_name = 'redirect_to'`);
+    expect(gone.rows).toHaveLength(0);
+    const pages = await query(`SELECT to_regclass('public.seo_agent_pages')::text AS reg`);
+    expect(pages.rows[0].reg).toBe('seo_agent_pages');
+    await pg.exec(forward);
+    await pg.close();
+  }, 60_000);
+
   it('persists crawl, GEO, schema, links, and metric rows, and hides another client', async () => {
     const { pg, query, repo, results } = await database();
     await pg.exec(readFileSync(join(SQL_ROOT, 'seo-agent-batch3.sql'), 'utf8'));
     await pg.exec(readFileSync(join(SQL_ROOT, 'seo-agent-batch4.sql'), 'utf8'));
+    await pg.exec(readFileSync(join(SQL_ROOT, 'seo-agent-batch5.sql'), 'utf8'));
     await query(
       `INSERT INTO seo_agent_sites (customer_id, client_id, domain, base_url, project_name, sitemap_url, gsc_property, brand_names, owner_authorized)
        VALUES (42, $1::uuid, 'pttstore.com', 'https://pttstore.com', 'Spa', 'https://pttstore.com/sitemap.xml', 'sc-domain:pttstore.com', ARRAY['PTT'], TRUE)`,
@@ -186,13 +208,26 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
       insertCost: async () => { throw new Error('ledger must be written in the results transaction'); },
     };
     const runner = new SeoAgentNodeRunner(repo, engine as never, results);
-    runner.env = { SEO_PAGESPEED_API_KEY: 'test-pagespeed', SEO_GSC_ACCESS_TOKEN: 'test-gsc' };
+    const { generateKeyPairSync } = await import('crypto');
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    runner.env = {
+      SEO_PAGESPEED_API_KEY: 'test-pagespeed',
+      SEO_GSC_SERVICE_ACCOUNT_JSON: JSON.stringify({ client_email: 'gsc@example.test', private_key: pem }),
+    };
     const http: SeoHttp = async (req) => {
       calls.push(req.url);
+      if (req.url.includes('oauth2.googleapis.com/token')) {
+        return { status: 200, headers: {}, body: JSON.stringify({ access_token: 'tok', expires_in: 3600 }) };
+      }
       if (req.url.includes('pagespeedonline')) {
         return { status: 200, headers: {}, body: JSON.stringify({ lighthouseResult: { categories: { performance: { score: 0.9 } }, audits: { 'largest-contentful-paint': { numericValue: 1200 }, 'cumulative-layout-shift': { numericValue: 0.01 }, 'interaction-to-next-paint': { numericValue: 80 } } } }) };
       }
       if (req.url.includes('searchconsole')) {
+        const body = JSON.parse(req.body || '{}') as { dimensions?: string[] };
+        if (body.dimensions?.[0] === 'date') {
+          return { status: 200, headers: {}, body: JSON.stringify({ rows: [{ keys: ['2026-12-10'], clicks: 4, impressions: 10, ctr: 0.4, position: 3 }] }) };
+        }
         return { status: 200, headers: {}, body: JSON.stringify({ rows: [{ keys: ['spa', 'https://pttstore.com/'], clicks: 3, impressions: 10, ctr: 0.3, position: 4 }] }) };
       }
       if (req.url.endsWith('/robots.txt')) return { status: 200, headers: {}, body: 'User-agent: *\nAllow: /\n' };

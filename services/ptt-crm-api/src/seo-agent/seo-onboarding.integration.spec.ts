@@ -79,6 +79,7 @@ function bundle(domain: string, pattern: string | null, prompts: SeoImportBundle
         competitors JSONB NOT NULL DEFAULT '[]',
         owner_authorized BOOLEAN NOT NULL DEFAULT FALSE,
         max_urls INT NOT NULL DEFAULT 500,
+        sitemap_hosts TEXT[] NOT NULL DEFAULT '{}',
         active BOOLEAN NOT NULL DEFAULT TRUE,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         UNIQUE (customer_id, domain)

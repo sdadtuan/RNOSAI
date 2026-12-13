@@ -5,6 +5,7 @@ const PAID_HOSTS = new Set([
   'api.dataforseo.com',
   'www.googleapis.com',
   'searchconsole.googleapis.com',
+  'oauth2.googleapis.com',
 ]);
 
 const BLOCKED_HOST_MARKERS = ['shopee.', 'lazada.', 'tiktok.com', 'tiki.vn', 'google.com', 'google.com.vn'];
@@ -54,6 +55,8 @@ export interface SeoHttpRequest {
   headers?: Record<string, string>;
   body?: string;
   timeoutMs: number;
+  /** manual records a 3xx and does not follow Location. */
+  redirect?: 'manual' | 'follow';
 }
 
 export type SeoHttp = (req: SeoHttpRequest) => Promise<SeoHttpResponse>;
@@ -76,6 +79,7 @@ export async function paidHttp(req: SeoHttpRequest): Promise<SeoHttpResponse> {
     method: req.method ?? 'GET',
     headers: req.headers,
     body: req.body,
+    redirect: req.redirect ?? 'follow',
     signal: AbortSignal.timeout(req.timeoutMs),
   });
   return readResponse(response);
@@ -89,6 +93,7 @@ export async function dispatchSeoHttp(req: SeoHttpRequest): Promise<SeoHttpRespo
     method: req.method ?? 'GET',
     headers: req.headers,
     body: req.body,
+    redirect: req.redirect ?? 'follow',
     signal: AbortSignal.timeout(req.timeoutMs),
   });
   return readResponse(response);

@@ -150,7 +150,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
     const result = await this.db.query(
       `SELECT id::text, customer_id::text, client_id::text, project_id::text, project_name, domain, base_url,
               sitemap_url, gsc_property, industry, language_code, market_code, url_pattern, receive_channel,
-              brand_names, brand_domains, competitors, owner_authorized, max_urls
+              brand_names, brand_domains, competitors, owner_authorized, max_urls, sitemap_hosts
          FROM seo_agent_sites WHERE id = $1::uuid`,
       [id],
     );
@@ -639,6 +639,12 @@ export class SeoAgentRepository implements OnModuleDestroy {
         ORDER BY priority_score DESC NULLS LAST`,
       [siteId],
     );
+    const technical = await this.db.query(
+      `SELECT score FROM seo_agent_audits
+        WHERE site_id = $1::uuid AND audit_type = 'technical'
+        ORDER BY started_at DESC LIMIT 1`,
+      [siteId],
+    );
     const pending = await this.db.query(
       `SELECT COUNT(*)::int AS n FROM seo_agent_items WHERE site_id = $1::uuid AND status = 'pending'`,
       [siteId],
@@ -671,6 +677,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
       proposalsPending: Number(pending.rows[0]?.n ?? 0),
       ledgerSpendWeek: Number(spend.rows[0]?.n ?? 0),
       customerName: customer.rows[0]?.name ? String(customer.rows[0].name) : '',
+      technicalScore: technical.rows[0]?.score ?? null,
     };
   }
 

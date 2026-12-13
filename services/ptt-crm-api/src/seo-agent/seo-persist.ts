@@ -27,6 +27,8 @@ export interface PersistPage {
   contentHash: string | null;
   schemaTypes: string[];
   hreflang: Array<{ lang: string; href: string }>;
+  redirectTo: string | null;
+  fetchError: string | null;
 }
 
 export interface PersistAudit {

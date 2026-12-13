@@ -73,7 +73,6 @@ const keys: Record<string, string> = {
   SEO_DATAFORSEO_LOGIN: 'login',
   SEO_DATAFORSEO_PASSWORD: 'pass',
   SEO_PAGESPEED_API_KEY: 'psi',
-  SEO_GSC_ACCESS_TOKEN: 'gsc-token',
 };
 
 describe('SEO agent nodes', () => {
@@ -107,14 +106,27 @@ describe('SEO agent nodes', () => {
   });
 
   it('seo_gsc_pull happy path returns rows from Search Console', async () => {
+    const { generateKeyPairSync } = await import('crypto');
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
     const result = await executeSeoNode({
       nodeType: 'seo_gsc_pull',
       config: {},
       site,
       store: store(),
-      env: keys,
+      env: { ...keys, SEO_GSC_SERVICE_ACCOUNT_JSON: JSON.stringify({ client_email: 'gsc@example.test', private_key: pem }) },
       budget: allow,
-      http: httpOk({ searchAnalytics: { body: JSON.stringify({ rows: [{ keys: ['spa', 'https://example.test/'], clicks: 3, impressions: 10, ctr: 0.3, position: 4 }] }) } }),
+      now: new Date('2026-12-13T03:00:00.000Z'),
+      http: async (req) => {
+        if (req.url.includes('oauth2.googleapis.com/token')) {
+          return { status: 200, headers: {}, body: JSON.stringify({ access_token: 'tok', expires_in: 3600 }) };
+        }
+        const body = JSON.parse(req.body || '{}') as { dimensions?: string[] };
+        if (body.dimensions?.[0] === 'date') {
+          return { status: 200, headers: {}, body: JSON.stringify({ rows: [{ keys: ['2026-12-10'], clicks: 8, impressions: 20, ctr: 0.4, position: 3 }] }) };
+        }
+        return { status: 200, headers: {}, body: JSON.stringify({ rows: [{ keys: ['spa', 'https://example.test/'], clicks: 3, impressions: 10, ctr: 0.3, position: 4 }] }) };
+      },
     });
     expect(result.status).toBe('ok');
     expect(result.output.rows).toBe(1);

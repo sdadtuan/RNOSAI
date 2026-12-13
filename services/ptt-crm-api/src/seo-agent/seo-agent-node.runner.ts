@@ -42,6 +42,7 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       ownerAuthorized: siteRow.owner_authorized === true,
       maxUrls: Number(siteRow.max_urls || 500),
       name: String(siteRow.project_name || siteRow.domain),
+      sitemapHosts: (siteRow.sitemap_hosts as string[]) || [],
     } : null;
     const store = buildStore(loaded);
     const caps = await this.caps();
@@ -102,7 +103,7 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
     if (result.status === 'ok' && site) {
       const hours = approvalTtlHours(await this.seo.approvalTtlHours());
       const workflowCode = workflowOf(request.nodeType);
-      const knownCritical = (store.issues || []).filter((issue) => issue.severity === 'critical').map((issue) => `${issue.code}|`);
+      const knownCritical = (store.issues || []).filter((issue) => issue.severity === 'critical').map((issue) => `${issue.code}|${(issue as { url?: string }).url ?? ''}`);
       const emitted = emitSeoItems({
         workflowCode,
         domain: site.domain,
@@ -210,6 +211,7 @@ function buildStore(loaded: Record<string, unknown> | null): SeoWorkStore {
       textExcerpt: page.text_excerpt ? String(page.text_excerpt) : undefined,
       inlinks: Number(page.inlinks || 0),
       isOrphan: page.is_orphan === true,
+      isKey: page.is_key === true,
     })),
     prompts: prompts.map((prompt) => ({ id: String(prompt.id), promptText: String(prompt.prompt_text) })),
     seeds: seeds.map((seed) => ({ keyword: String(seed.keyword), industry: seed.industry ? String(seed.industry) : null })),
@@ -235,6 +237,7 @@ function buildStore(loaded: Record<string, unknown> | null): SeoWorkStore {
       severity: String(issue.severity),
       code: String(issue.code),
       message: String(issue.message),
+      url: issue.url ? String(issue.url) : '',
     })),
     ranks,
     geo: geoRows.map((row) => ({
@@ -280,6 +283,7 @@ function buildStore(loaded: Record<string, unknown> | null): SeoWorkStore {
       priorityScore: row.priority_score == null ? null : Number(row.priority_score),
     })),
     ledgerSpendWeekUsd: Number(loaded?.ledgerSpendWeek || 0),
+    technicalScore: loaded?.technicalScore == null || loaded.technicalScore === '' ? null : Number(loaded.technicalScore),
   };
 }
 
