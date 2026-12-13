@@ -4,12 +4,12 @@ import { AppConfigService } from '../config/app-config.service';
 import { AutomationEngineRepository } from '../automation-engine/automation-engine.repository';
 import { SeoAgentNodeRunner } from './seo-agent-node.runner';
 import { SeoAgentRepository } from './seo-agent.repository';
-import { SeoLinkRepository } from './seo-link.repository';
+import { budgetLockDay, SeoLinkRepository } from './seo-link.repository';
+import { SeoAgentService } from './seo-agent.service';
 import { SeoResultsRepository } from './seo-results.repository';
 
 const SQL_ROOT = join(__dirname, '../../../../deploy/sql');
 const PRECHECK = readFileSync(join(SQL_ROOT, 'seo-agent-batch4-precheck.sql'), 'utf8');
-const LINK_SOURCE = readFileSync(join(__dirname, 'seo-link.repository.ts'), 'utf8');
 
 const PREREQ = `
 CREATE TABLE crm_customers (id BIGINT PRIMARY KEY, name TEXT NOT NULL);
@@ -66,9 +66,6 @@ describe('seo-agent batch4 precheck is read-only', () => {
     expect(executable).not.toMatch(/\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE)\b/i);
   });
 
-  it('locks the budget ledger inside the reserve transaction', () => {
-    expect(LINK_SOURCE).toContain('pg_advisory_xact_lock');
-  });
 });
 
 const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join(' ').includes('--experimental-vm-modules');
@@ -177,10 +174,11 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
     expect(byId.get(alert.itemId)?.expires_at).toBeNull();
     const decided = await links.decideLinked({ itemId: proposal.itemId, decision: 'approved', note: null, actor: 'ceo@ptt.test' });
     expect(decided.status).toBe('approved');
+    expect(decided.resumed).toBe(false);
     const approval = await query(`SELECT status FROM automation_approvals WHERE id = $1::uuid`, [proposal.approvalId]);
     const exec = await query(`SELECT status FROM automation_workflow_executions WHERE id = $1::uuid`, [executionId]);
     expect(approval.rows[0].status).toBe('approved');
-    expect(exec.rows[0].status).toBe('pending');
+    expect(exec.rows[0].status).toBe('waiting');
     const fromApproval = await links.decideLinked({ approvalId: report.approvalId, decision: 'rejected', note: 'không', actor: 'ceo@ptt.test' });
     expect(fromApproval.itemId).toBe(report.itemId);
     const cancelled = await query(`SELECT status, error_message FROM automation_workflow_executions WHERE id = $1::uuid`, [executionId]);
@@ -410,6 +408,137 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
     expect(listed.rows[0].severity_group).toBe('warning');
     expect(listed.rows[0].seo_project_id).toBe('17');
     expect(listed.rows[0].project_id).toBeNull();
+  });
+
+  it('resumes one execution only after both approvals and enqueues from the SEO agent', async () => {
+    const { pg, query, repo, links, engine } = await database();
+    await applyBatch4(pg);
+    await pg.exec(`
+      CREATE SCHEMA IF NOT EXISTS pgboss;
+      CREATE TABLE IF NOT EXISTS pgboss.queue (name text PRIMARY KEY);
+      INSERT INTO pgboss.queue (name) VALUES ('automation-run') ON CONFLICT DO NOTHING;
+      CREATE TABLE IF NOT EXISTS pgboss.job (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        name text NOT NULL,
+        data jsonb,
+        start_after timestamptz,
+        retry_limit int,
+        retry_delay int,
+        retry_backoff boolean
+      );
+    `);
+    const site = await query(
+      `INSERT INTO seo_agent_sites (customer_id, domain, base_url, project_name)
+       VALUES (42, 'pair.example', 'https://pair.example', 'Pair') RETURNING id::text`,
+    );
+    const workflow = await query(`INSERT INTO automation_workflows (name, trigger_type, status) VALUES ('SEO', 'manual', 'active') RETURNING id::text`);
+    const execution = await query(
+      `INSERT INTO automation_workflow_executions (workflow_id, status, customer_id) VALUES ($1::uuid, 'waiting', 42) RETURNING id::text`,
+      [workflow.rows[0].id],
+    );
+    const executionId = String(execution.rows[0].id);
+    const brief = await links.insertLinkedItem(itemInput({
+      siteId: String(site.rows[0].id), executionId, kind: 'proposal', proposalType: 'content_brief', title: 'Brief', externalRef: 'brief:1',
+    }));
+    const draft = await links.insertLinkedItem(itemInput({
+      siteId: String(site.rows[0].id), executionId, kind: 'proposal', proposalType: 'content_draft', title: 'Draft', externalRef: 'content_draft:1',
+    }));
+    const first = await links.decideLinked({ itemId: brief.itemId, decision: 'approved', note: null, actor: 'ceo@ptt.test' });
+    expect(first.resumed).toBe(false);
+    const stillWaiting = await query(`SELECT status FROM automation_workflow_executions WHERE id = $1::uuid`, [executionId]);
+    expect(stillWaiting.rows[0].status).toBe('waiting');
+    const service = new SeoAgentService(repo, undefined, links, engine);
+    const second = await service.decide(draft.itemId, { restricted: false, allowedClientIds: [] }, 'ceo', 'approved', null, 'ceo@ptt.test');
+    expect(second?.status).toBe('approved');
+    const resumed = await query(`SELECT status FROM automation_workflow_executions WHERE id = $1::uuid`, [executionId]);
+    expect(resumed.rows[0].status).toBe('pending');
+    const jobs = await query(`SELECT data->>'executionId' AS execution_id FROM pgboss.job`);
+    expect(jobs.rows.map((row) => String(row.execution_id))).toContain(executionId);
+    const finished = await query(
+      `UPDATE automation_workflow_executions SET status = 'succeeded', ended_at = NOW() WHERE id = $1::uuid RETURNING id::text`,
+      [executionId],
+    );
+    expect(finished.rows).toHaveLength(1);
+    const late = await links.insertLinkedItem(itemInput({
+      siteId: String(site.rows[0].id), executionId, kind: 'proposal', proposalType: 'onpage', title: 'Late', externalRef: 'onpage:late',
+      expiresAt: new Date(Date.now() - 1000),
+    }));
+    await links.expireTogether({ notify: false, itemId: late.itemId });
+    const untouched = await query(`SELECT status FROM automation_workflow_executions WHERE id = $1::uuid`, [executionId]);
+    expect(untouched.rows[0].status).toBe('succeeded');
+  });
+
+  it('expires a due item from the list without marking the 12 hour notice', async () => {
+    const { pg, query, repo, links } = await database();
+    await applyBatch4(pg);
+    const site = await query(
+      `INSERT INTO seo_agent_sites (customer_id, domain, base_url, project_name)
+       VALUES (42, 'lazy.example', 'https://lazy.example', 'Lazy') RETURNING id::text`,
+    );
+    const due = await links.insertLinkedItem(itemInput({
+      siteId: String(site.rows[0].id), executionId: null, kind: 'proposal', proposalType: 'onpage', title: 'Quá hạn', externalRef: 'onpage:lazy',
+      expiresAt: new Date(Date.now() - 1000),
+    }));
+    const soon = await links.insertLinkedItem(itemInput({
+      siteId: String(site.rows[0].id), executionId: null, kind: 'proposal', proposalType: 'onpage', title: 'Sắp', externalRef: 'onpage:soon',
+      expiresAt: new Date(Date.now() + 3 * 3600_000),
+    }));
+    const service = new SeoAgentService(repo, undefined, links);
+    await service.listItems({ restricted: false, allowedClientIds: [] }, {});
+    const rows = await query(`SELECT id::text, status, expiring_notified_at FROM seo_agent_items`);
+    const byId = new Map(rows.rows.map((row) => [String(row.id), row]));
+    expect(byId.get(due.itemId)?.status).toBe('expired');
+    expect(byId.get(due.itemId)?.expiring_notified_at).toBeNull();
+    expect(byId.get(soon.itemId)?.status).toBe('pending');
+    expect(byId.get(soon.itemId)?.expiring_notified_at).toBeNull();
+    const fix = await links.insertLinkedItem(itemInput({
+      siteId: String(site.rows[0].id), executionId: null, kind: 'proposal', proposalType: 'technical_fix', title: 'Không phải link', externalRef: 'tech:partial',
+    }));
+    const decided = await links.decideLinked({
+      itemId: fix.itemId, decision: 'approved', note: null, actor: 'ceo@ptt.test', selectedIds: [fix.itemId],
+    });
+    expect(decided.status).toBe('approved');
+    const events = await links.listEvents(fix.itemId);
+    expect(events.map((row) => row.action)).toContain('approved');
+    expect(events.map((row) => row.action)).not.toContain('approved_partial');
+  });
+
+  it('locks the global provider day before the customer and before spend', async () => {
+    const { pg, query } = await database();
+    await applyBatch4(pg);
+    const workflow = await query(`INSERT INTO automation_workflows (name, trigger_type, status) VALUES ('SEO', 'manual', 'active') RETURNING id::text`);
+    const execution = await query(
+      `INSERT INTO automation_workflow_executions (workflow_id, status, customer_id) VALUES ($1::uuid, 'running', 42) RETURNING id::text`,
+      [workflow.rows[0].id],
+    );
+    const seen: Array<{ sql: string; params: unknown[] }> = [];
+    const traced = new SeoLinkRepository({ databaseUrl: 'postgres://unused' } as AppConfigService);
+    const record = async (text: string, values?: unknown[]) => {
+      seen.push({ sql: text, params: values ?? [] });
+      return query(text, values);
+    };
+    traced.useQueryExecutor({ query: record, connect: async () => ({ query: record, release() {} }) } as never);
+    const caps = [
+      { scope: 'global' as const, scopeId: null, provider: 'dataforseo' as const, dailyCapUsd: 5, monthlyCapUsd: 10, active: true },
+      { scope: 'customer' as const, scopeId: '42', provider: 'dataforseo' as const, dailyCapUsd: 5, monthlyCapUsd: 10, active: true },
+    ];
+    const held = await traced.reserve({
+      executionId: String(execution.rows[0].id), nodeKey: 'work', provider: 'dataforseo', costUsd: 0.2,
+      customerId: '42', projectId: null, caps,
+    });
+    expect(held.allow).toBe(true);
+    const locks = seen.filter((call) => call.sql.includes('pg_advisory_xact_lock'));
+    const spendAt = seen.findIndex((call) => call.sql.includes('FROM automation_cost_ledger'));
+    const day = budgetLockDay();
+    expect(locks[0]?.params[0]).toBe(`dataforseo|${day}`);
+    expect(locks[1]?.params[0]).toBe(`dataforseo|customer|42|${day}`);
+    expect(seen.findIndex((call) => call.sql.includes('pg_advisory_xact_lock'))).toBeLessThan(spendAt);
+    const zero = await traced.reserve({
+      executionId: String(execution.rows[0].id), nodeKey: 'work', provider: 'dataforseo', costUsd: 0,
+      customerId: '42', projectId: null, caps,
+    });
+    expect(zero.allow).toBe(true);
+    expect(zero.ledgerId).toBeNull();
   });
 
   it('loads the latest technical score for the drop alert', async () => {

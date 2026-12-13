@@ -15,6 +15,7 @@ import { buildSeoExport, buildImportTemplate, parseSeoWorkbook, SeoImportBundle 
 import { GEO_PROMPT_CATALOG } from './data/geo-prompts.catalog';
 import { renderWeeklyReportPdf, renderWeeklyReportPptx } from './seo-report-file';
 import { buildWeeklyReport } from './seo-report.util';
+import { AutomationEngineRepository } from '../automation-engine/automation-engine.repository';
 import { SeoAgentRepository } from './seo-agent.repository';
 import { SeoLinkRepository } from './seo-link.repository';
 import { SeoResultsRepository } from './seo-results.repository';
@@ -33,6 +34,7 @@ export class SeoAgentService {
     private readonly repo: SeoAgentRepository,
     private readonly results?: SeoResultsRepository,
     private readonly links?: SeoLinkRepository,
+    private readonly engine?: AutomationEngineRepository,
   ) {}
 
   private unavailable(err: unknown): never {
@@ -67,12 +69,14 @@ export class SeoAgentService {
       // project_id is the UUID spend scope. seo_project_id is the seo_aeo.seo_projects SERIAL the UI picker sends.
       if (query.project_id && !isRecordUuid(query.project_id)) throw new BadRequestException({ error: 'invalid_uuid', field: 'project_id' });
       if (query.seo_project_id && !/^[1-9]\d*$/.test(query.seo_project_id)) throw new BadRequestException({ error: 'invalid_seo_project_id' });
+      if (query.customer_id && !/^\d+$/.test(query.customer_id)) throw new BadRequestException({ error: 'invalid_customer_id' });
       if (!this.links) {
         await this.repo.expireDue(ids);
         const rows = await this.repo.listItems(ids, query.status || null);
         const counts = await this.repo.itemCounts(ids);
         return { rows, counts, total: rows.length, limit: 25, offset: 0 };
       }
+      await this.links.expireTogether({ notify: false });
       const limit = Math.min(100, Math.max(1, Math.trunc(Number(query.limit)) || 25));
       const offset = Math.max(0, Math.trunc(Number(query.offset)) || 0);
       const listed = await this.links.listItems({
@@ -98,9 +102,19 @@ export class SeoAgentService {
     } catch (err) { this.unavailable(err); }
   }
 
-  async itemCounts(scope: ClientScope) {
+  async itemCounts(scope: ClientScope, query: Record<string, string | undefined> = {}) {
+    if (query.project_id && !isRecordUuid(query.project_id)) throw new BadRequestException({ error: 'invalid_uuid', field: 'project_id' });
+    if (query.site_id && !isRecordUuid(query.site_id)) throw new BadRequestException({ error: 'invalid_uuid', field: 'site_id' });
+    if (query.seo_project_id && !/^[1-9]\d*$/.test(query.seo_project_id)) throw new BadRequestException({ error: 'invalid_seo_project_id' });
+    if (query.customer_id && !/^\d+$/.test(query.customer_id)) throw new BadRequestException({ error: 'invalid_customer_id' });
     if (!this.links) return { pending: { total: 0, by_type: {} }, expiring_soon: { count: 0 }, critical_7d: { count: 0, warning_count: 0 }, decided_month: { approved: 0, rejected: 0, expired: 0 }, tabs: { pending: 0, alerts: 0, reports: 0, done: 0 } };
-    return this.links.itemCounts(scope.restricted ? scope.allowedClientIds : null);
+    await this.links.expireTogether({ notify: false });
+    return this.links.itemCounts(scope.restricted ? scope.allowedClientIds : null, {
+      siteId: query.site_id || null,
+      customerId: query.customer_id || null,
+      projectId: query.project_id || null,
+      seoProjectId: query.seo_project_id || null,
+    });
   }
 
   async itemEvents(id: string, scope: ClientScope) {
@@ -141,8 +155,9 @@ export class SeoAgentService {
       note,
     });
     if (!result.ok) {
-      if (result.nextStatus === 'expired') {
-        await this.repo.decideItem(id, 'expired', actor, 'ttl');
+      if (result.nextStatus === 'expired' && result.error === 'item_expired') {
+        if (this.links) await this.links.expireTogether({ notify: false, itemId: id });
+        else await this.repo.decideItem(id, 'expired', actor, 'ttl');
       }
       if (result.httpStatus === 403) throw new ForbiddenException({ error: result.error });
       if (result.httpStatus === 400) throw new BadRequestException({ error: result.error });
@@ -155,12 +170,14 @@ export class SeoAgentService {
     try {
       const linked = await this.links.decideLinked({
         itemId: id,
-        decision: selection?.selectedIds || selection?.excludedIds ? 'approved_partial' : (result.nextStatus === 'rejected' ? 'rejected' : 'approved'),
+        decision: result.nextStatus === 'rejected' ? 'rejected' : 'approved',
         note,
         actor,
         selectedIds: selection?.selectedIds,
         excludedIds: selection?.excludedIds,
       });
+      if (linked.status === 'expired') throw new ConflictException({ error: 'item_expired' });
+      if (linked.resumed && linked.executionId) await this.engine?.enqueue(linked.executionId, 0);
       return { id: linked.itemId, status: linked.status, site_mutated: false as const, item: await this.getItem(id, scope) };
     } catch (err) {
       const code = (err as { code?: string }).code;

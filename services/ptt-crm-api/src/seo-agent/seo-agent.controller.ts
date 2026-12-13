@@ -66,8 +66,8 @@ export class SeoAgentController {
   }
 
   @Get('items/counts')
-  async itemCounts(@Req() req: StaffScopedRequest) {
-    return { data: await this.seo.itemCounts(await this.scope(req)), errors: [] };
+  async itemCounts(@Req() req: StaffScopedRequest, @Query() query: Record<string, string>) {
+    return { data: await this.seo.itemCounts(await this.scope(req), query), errors: [] };
   }
 
   @Get('items/:id/events')
