@@ -1,5 +1,6 @@
 import { BudgetProvider } from '../automation-engine/budget-guard.util';
 import { readGscServiceAccount } from './seo-gsc';
+import { OPENAI_WEB_SEARCH_USD_PER_CALL, openaiEstimateUsd } from './seo-pricing';
 
 /** Names only. No default values. A missing key is provider_not_configured. */
 export const SEO_ENV_KEYS = {
@@ -55,7 +56,8 @@ export function providerConfigured(env: SeoEnv, provider: BudgetProvider | strin
 
 /** Estimates used only after a key exists. They are not invoices. */
 export const SEO_ESTIMATE_USD: Record<string, number> = {
-  openai: 0.02,
+  /** One GEO OpenAI call: token estimate plus the web_search tool fee. */
+  openai: openaiEstimateUsd(500, 400) + OPENAI_WEB_SEARCH_USD_PER_CALL,
   gemini: 0.01,
   perplexity: 0.01,
   dataforseo: 0.01,

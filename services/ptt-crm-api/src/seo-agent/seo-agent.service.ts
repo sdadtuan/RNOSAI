@@ -602,15 +602,24 @@ export class SeoAgentService {
     } catch (err) { this.unavailable(err); }
   }
 
-  async updateSiteConfig(siteId: string, scope: ClientScope, body: { max_urls?: number; brand_domains?: string[]; competitors?: unknown[]; url_pattern?: string; sitemap_hosts?: string[] }) {
+  async updateSiteConfig(siteId: string, scope: ClientScope, body: { max_urls?: number; brand_domains?: string[]; competitors?: unknown[]; url_pattern?: string; sitemap_hosts?: string[] }, actor: string | null = null) {
     await this.requireSiteData(siteId, scope);
+    const hosts = body.sitemap_hosts == null ? null : assertHostList(body.sitemap_hosts, 'invalid_sitemap_hosts', 'invalid_sitemap_host');
+    const maxUrls = body.max_urls == null ? null : assertMaxUrls(body.max_urls);
+    const brandDomains = body.brand_domains == null ? null : assertHostList(body.brand_domains, 'invalid_brand_domains', 'invalid_brand_domain');
+    const urlPattern = body.url_pattern == null ? null : assertUrlPattern(body.url_pattern);
+    const competitors = body.competitors == null ? null : assertCompetitors(body.competitors);
     try {
       const row = await this.repo.updateSiteConfig(siteId, {
-        maxUrls: body.max_urls == null ? null : Number(body.max_urls),
-        brandDomains: body.brand_domains ?? null,
-        competitors: body.competitors ?? null,
-        urlPattern: body.url_pattern ?? null,
-        sitemapHosts: body.sitemap_hosts ?? null,
+        maxUrls,
+        brandDomains,
+        competitors,
+        urlPattern,
+        sitemapHosts: hosts,
+        audit: {
+          actor,
+          diff: { max_urls: maxUrls, sitemap_hosts: hosts, brand_domains: brandDomains, url_pattern: urlPattern, competitors },
+        },
       });
       if (!row) throw new NotFoundException({ error: 'site_not_found' });
       return row;
@@ -640,6 +649,28 @@ export class SeoAgentService {
     catch (err) { this.unavailable(err); }
   }
 
+  async geoSummary(siteId: string, scope: ClientScope, daysRaw?: string) {
+    await this.requireSiteData(siteId, scope);
+    const days = Math.min(90, Math.max(1, Math.trunc(Number(daysRaw)) || 7));
+    try { return await this.resultsRepo().geoSummary(siteId, days); }
+    catch (err) { this.unavailable(err); }
+  }
+
+  async listClusters(siteId: string, scope: ClientScope, status: string | null, limitRaw?: string, offsetRaw?: string) {
+    await this.requireSiteData(siteId, scope);
+    const window = pageWindow(limitRaw, offsetRaw);
+    try {
+      const listed = await this.resultsRepo().listClusters(siteId, status, window.limit, window.offset);
+      return { rows: listed.rows, total: listed.total, ...window };
+    } catch (err) { this.unavailable(err); }
+  }
+
+  async listRankKeywords(siteId: string, scope: ClientScope) {
+    await this.requireSiteData(siteId, scope);
+    try { return await this.resultsRepo().listRankKeywords(siteId); }
+    catch (err) { this.unavailable(err); }
+  }
+
   async rankHistory(siteId: string, scope: ClientScope, limitRaw?: string, offsetRaw?: string) {
     await this.requireSiteData(siteId, scope);
     const window = pageWindow(limitRaw, offsetRaw);
@@ -665,6 +696,49 @@ export class SeoAgentService {
     if (!assertClientAllowed(clientId, scope)) throw new NotFoundException({ error: 'site_not_found' });
     return site;
   }
+}
+
+function assertMaxUrls(value: number): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 5000) {
+    throw new BadRequestException({ error: 'invalid_max_urls' });
+  }
+  return value;
+}
+
+function assertHostList(hosts: string[], listError: string, itemError: string): string[] {
+  if (!Array.isArray(hosts) || hosts.length > 20) throw new BadRequestException({ error: listError });
+  return hosts.map((host) => assertHostname(host, itemError));
+}
+
+function assertHostname(host: string, error: string): string {
+  const name = String(host || '').trim().toLowerCase().replace(/\.$/, '');
+  if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(name)) {
+    throw new BadRequestException({ error, host });
+  }
+  return name;
+}
+
+function assertUrlPattern(value: string): string {
+  const pattern = String(value || '').trim();
+  if (!pattern.startsWith('/') || pattern.length > 120 || pattern.includes('..') || pattern.includes('://') || /[\s?]/.test(pattern)) {
+    throw new BadRequestException({ error: 'invalid_url_pattern' });
+  }
+  return pattern;
+}
+
+function assertCompetitors(value: unknown[]): Array<{ name: string; aliases: string[]; domains: string[] }> {
+  if (!Array.isArray(value) || value.length > 30) throw new BadRequestException({ error: 'invalid_competitors' });
+  return value.map((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new BadRequestException({ error: 'invalid_competitors' });
+    const row = item as { name?: unknown; aliases?: unknown; domains?: unknown; domain?: unknown };
+    const name = String(row.name || '').trim();
+    if (!name || name.length > 120) throw new BadRequestException({ error: 'invalid_competitors' });
+    const rawDomains = Array.isArray(row.domains) ? row.domains.map(String) : row.domain ? [String(row.domain)] : [];
+    if (rawDomains.length > 10) throw new BadRequestException({ error: 'invalid_competitor_domain' });
+    const domains = rawDomains.map((host) => assertHostname(host, 'invalid_competitor_domain'));
+    const aliases = Array.isArray(row.aliases) ? row.aliases.map((alias) => String(alias).trim()).filter(Boolean).slice(0, 20) : [];
+    return { name, aliases, domains };
+  });
 }
 
 function pageWindow(limitRaw: unknown, offsetRaw: unknown): { limit: number; offset: number } {

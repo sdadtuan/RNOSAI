@@ -16,6 +16,46 @@ function domainOf(url: string): string {
   try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }
 }
 
+export interface GeoSummaryRow {
+  brandMentioned: boolean | null;
+  ownDomainCited: boolean | null;
+  citationDomains?: string[];
+  competitorsMentioned?: string[];
+  sentiment?: string | null;
+}
+
+export function summariseGeo(rows: GeoSummaryRow[]): {
+  results: number;
+  mention_rate: number;
+  own_domain_citation_rate: number;
+  share_of_voice: Array<{ name: string; share: number }>;
+  top_domains: Array<{ domain: string; count: number }>;
+  sentiment: { positive: number; neutral: number; negative: number };
+} {
+  const total = rows.length;
+  const mentioned = rows.filter((row) => row.brandMentioned === true).length;
+  const cited = rows.filter((row) => row.ownDomainCited === true).length;
+  const sentiment = { positive: 0, neutral: 0, negative: 0 };
+  const domains = new Map<string, number>();
+  const voices = new Map<string, number>();
+  if (mentioned) voices.set('brand', mentioned);
+  for (const row of rows) {
+    if (row.sentiment === 'positive' || row.sentiment === 'neutral' || row.sentiment === 'negative') sentiment[row.sentiment] += 1;
+    for (const domain of row.citationDomains || []) domains.set(domain, (domains.get(domain) || 0) + 1);
+    for (const name of row.competitorsMentioned || []) voices.set(name, (voices.get(name) || 0) + 1);
+  }
+  const voiceTotal = [...voices.values()].reduce((sum, count) => sum + count, 0) || 1;
+  const rate = (count: number) => total ? Math.round((count / total) * 1000) / 1000 : 0;
+  return {
+    results: total,
+    mention_rate: rate(mentioned),
+    own_domain_citation_rate: rate(cited),
+    share_of_voice: [...voices.entries()].map(([name, count]) => ({ name, share: Math.round((count / voiceTotal) * 1000) / 1000 })).sort((a, b) => b.share - a.share),
+    top_domains: [...domains.entries()].map(([domain, count]) => ({ domain, count })).sort((a, b) => b.count - a.count).slice(0, 10),
+    sentiment,
+  };
+}
+
 export function detectBrandMention(input: {
   answer: string;
   citations?: string[];

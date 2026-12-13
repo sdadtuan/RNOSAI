@@ -198,7 +198,8 @@ export class SeoAgentController {
     @Param('id') id: string,
     @Body() body: { max_urls?: number; brand_domains?: string[]; competitors?: unknown[]; url_pattern?: string; sitemap_hosts?: string[] },
   ) {
-    return { data: await this.seo.updateSiteConfig(id, await this.scope(req), body), errors: [] };
+    const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
+    return { data: await this.seo.updateSiteConfig(id, await this.scope(req), body, me?.email ?? null), errors: [] };
   }
 
   @Patch('sites/:id/pages/:pageId')
@@ -220,6 +221,22 @@ export class SeoAgentController {
   @Get('sites/:id/gsc/daily')
   async gscDaily(@Req() req: StaffScopedRequest, @Param('id') id: string, @Query('from') from?: string, @Query('to') to?: string) {
     return { data: await this.seo.gscDaily(id, await this.scope(req), from || null, to || null), errors: [] };
+  }
+
+  @Get('sites/:id/geo/summary')
+  async geoSummary(@Req() req: StaffScopedRequest, @Param('id') id: string, @Query('days') days?: string) {
+    return { data: await this.seo.geoSummary(id, await this.scope(req), days), errors: [] };
+  }
+
+  @Get('sites/:id/clusters')
+  async clusters(@Req() req: StaffScopedRequest, @Param('id') id: string, @Query('status') status?: string, @Query('limit') limit?: string, @Query('offset') offset?: string) {
+    const listed = await this.seo.listClusters(id, await this.scope(req), status || null, limit, offset);
+    return { data: listed?.rows ?? [], errors: [], meta: { total: listed?.total ?? 0, limit: listed?.limit ?? 25, offset: listed?.offset ?? 0 } };
+  }
+
+  @Get('sites/:id/rank-keywords')
+  async rankKeywords(@Req() req: StaffScopedRequest, @Param('id') id: string) {
+    return { data: await this.seo.listRankKeywords(id, await this.scope(req)), errors: [] };
   }
 
   @Get('sites/:id/rank-history')

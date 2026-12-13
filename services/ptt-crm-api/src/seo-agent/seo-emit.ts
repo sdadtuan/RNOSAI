@@ -188,7 +188,7 @@ function onpageItem(domain: string, output: Record<string, unknown>): EmittedIte
     title: `On-page ${domain}`,
     summary: `${issues.length} gợi ý`,
     fingerprint: null,
-    payload: { pages: [{ url: String((issues[0]?.url as string) || output.url || ''), issues }] },
+    payload: { pages: Array.isArray(output.pages) && output.pages.length ? output.pages : [{ url: String((issues[0]?.url as string) || output.url || ''), issues }] },
   };
 }
 

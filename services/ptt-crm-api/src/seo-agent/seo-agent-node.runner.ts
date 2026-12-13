@@ -45,17 +45,21 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       ownerAuthorized: siteRow.owner_authorized === true,
       maxUrls: Number(siteRow.max_urls || 500),
       name: String(siteRow.project_name || siteRow.domain),
+      urlPattern: siteRow.url_pattern ? String(siteRow.url_pattern) : null,
       sitemapHosts: (siteRow.sitemap_hosts as string[]) || [],
     } : null;
     const store = buildStore(loaded);
     const caps = await this.caps();
     const reserved: Array<{ id: string; provider: BudgetProvider }> = [];
     const providers = providersFor(request.nodeType, request.config);
+    const skipped = new Set<BudgetProvider>();
+    let deniedReason = 'waiting_budget';
     for (const provider of providers) {
       const rawEstimate = request.config.estimated_cost_usd;
       const fallback = Number(SEO_ESTIMATE_USD[provider] ?? 0);
       const parsedEstimate = rawEstimate == null || rawEstimate === '' ? fallback : Number(rawEstimate);
-      const estimate = Number.isFinite(parsedEstimate) && parsedEstimate > 0 ? parsedEstimate : fallback;
+      let estimate = Number.isFinite(parsedEstimate) && parsedEstimate > 0 ? parsedEstimate : fallback;
+      if (request.nodeType === 'seo_geo_visibility' && provider === 'openai') estimate = Math.max(estimate, fallback);
       if (!this.links || !request.execution.id) break;
       const hold = await this.links.reserve({
         executionId: request.execution.id,
@@ -67,6 +71,12 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
         caps,
       });
       if (!hold.allow) {
+        if (request.nodeType === 'seo_geo_visibility') {
+          skipped.add(provider);
+          deniedReason = hold.reason ?? 'waiting_budget';
+          if (site) await this.budgetAlert(site, siteRow, request, `waiting_budget: ${provider}`, `budget-wait|${provider}`);
+          continue;
+        }
         for (const row of reserved) await this.links.release(row.id);
         if (site) await this.budgetAlert(site, siteRow, request, `waiting_budget: ${provider}`, `budget-wait|${provider}`);
         return { status: 'waiting_budget', error: hold.reason ?? 'waiting_budget', output: { provider, reason: hold.reason } };
@@ -74,6 +84,14 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       if (hold.ledgerId) reserved.push({ id: hold.ledgerId, provider });
       if (hold.warn && site) await this.budgetAlert(site, siteRow, request, `Ngân sách đạt 80% ${provider}`, `budget-80|${provider}|${vnDay()}`);
     }
+    if (request.nodeType === 'seo_geo_visibility' && providers.length && skipped.size === providers.length) {
+      const provider = providers[0];
+      return { status: 'waiting_budget', error: deniedReason, output: { provider, reason: deniedReason } };
+    }
+    if (skipped.size) {
+      request.config = { ...request.config, engines: providers.filter((provider) => !skipped.has(provider)) };
+    }
+    const gateSeen = new Set<string>();
     const result = await executeSeoNode({
       nodeType: request.nodeType,
       config: request.config,
@@ -81,12 +99,40 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       store,
       env: this.env,
       http: this.http,
-      budget: () => ({ allow: true, warn: false }),
+      budget: async (provider, costUsd) => {
+        if (!this.links || !request.execution.id) return { allow: true, warn: false };
+        if (!gateSeen.has(provider) && reserved.some((row) => row.provider === provider)) {
+          gateSeen.add(provider);
+          return { allow: true, warn: false };
+        }
+        gateSeen.add(provider);
+        const hold = await this.links.reserve({
+          executionId: request.execution.id,
+          nodeKey: request.nodeKey,
+          provider,
+          costUsd,
+          customerId: request.execution.customer_id,
+          projectId: request.execution.project_id,
+          caps,
+        });
+        if (hold.ledgerId) reserved.push({ id: hold.ledgerId, provider });
+        const reason = hold.reason === 'monthly' || hold.reason === 'unconfigured' ? hold.reason : 'daily';
+        if (!hold.allow) {
+          if (site) await this.budgetAlert(site, siteRow, request, `waiting_budget: ${provider}`, `budget-wait|${provider}`);
+          return { allow: false as const, reason, tier: 'global' as const };
+        }
+        if (hold.warn && site) await this.budgetAlert(site, siteRow, request, `Ngân sách đạt 80% ${provider}`, `budget-80|${provider}|${vnDay()}`);
+        return { allow: true, warn: hold.warn };
+      },
     });
     if (this.links) {
-      if (result.status === 'ok') {
+      if (result.status === 'ok' || result.status === 'waiting_budget') {
         const settled = new Set<string>();
         for (const row of reserved) {
+          if (settled.has(row.provider)) {
+            await this.links.settle(row.id, 0);
+            continue;
+          }
           const actual = result.costs.filter((cost) => cost.provider === row.provider).reduce((sum, cost) => sum + (Number(cost.costUsd) || 0), 0);
           await this.links.settle(row.id, actual);
           settled.add(row.provider);
@@ -104,13 +150,17 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
           settled.add(cost.provider);
         }
       } else if (result.status === 'error' && request.execution.id) {
-        await this.recordSpent(request, result.costs);
-        for (const row of reserved) await this.links.release(row.id);
+        try {
+          await this.recordSpent(request, result.costs);
+        } finally {
+          for (const row of reserved) await this.links.release(row.id);
+        }
       } else {
         for (const row of reserved) await this.links.release(row.id);
       }
     }
-    if (result.status === 'ok' && site && PERSISTED_NODE_TYPES.has(request.nodeType)) {
+    const keepPartial = result.status === 'ok' || (result.status === 'waiting_budget' && Boolean(result.output.persist));
+    if (keepPartial && site && PERSISTED_NODE_TYPES.has(request.nodeType)) {
       const payload = isPersist(result.output.persist) ? result.output.persist : null;
       await this.results.persist({
         siteId: site.id,
@@ -137,7 +187,7 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
     }
     const proposalIds: string[] = [];
     const workflowCode = workflowOf(request.nodeType);
-    if (result.status === 'ok' && site && workflowCode) {
+    if ((result.status === 'ok' || result.status === 'waiting_budget') && site && workflowCode) {
       const hours = approvalTtlHours(await this.seo.approvalTtlHours());
       const knownCritical = (store.issues || []).filter((issue) => issue.severity === 'critical').map((issue) => `${issue.code}|${(issue as { url?: string }).url ?? ''}`);
       const emitted = emitSeoItems({
@@ -315,6 +365,7 @@ function buildStore(loaded: Record<string, unknown> | null): SeoWorkStore {
     pages: pages.map((page) => ({
       url: String(page.url),
       title: page.title ? String(page.title) : undefined,
+      metaDesc: page.meta_desc ? String(page.meta_desc) : undefined,
       h1: page.h1 ? String(page.h1) : undefined,
       excerpt: page.text_excerpt ? String(page.text_excerpt) : undefined,
       textExcerpt: page.text_excerpt ? String(page.text_excerpt) : undefined,
@@ -393,6 +444,23 @@ function buildStore(loaded: Record<string, unknown> | null): SeoWorkStore {
     })),
     ledgerSpendWeekUsd: Number(loaded?.ledgerSpendWeek || 0),
     technicalScore: loaded?.technicalScore == null || loaded.technicalScore === '' ? null : Number(loaded.technicalScore),
+    gscQueries: ((loaded?.gscQueries as Array<Record<string, unknown>>) || []).map((row) => ({
+      query: String(row.query),
+      impressions: Number(row.impressions || 0),
+      page: row.page ? String(row.page) : null,
+    })),
+    freshKeywords: ((loaded?.freshKeywords as Array<Record<string, unknown>>) || []).map((row) => String(row.keyword)),
+    cachedMetrics: ((loaded?.freshKeywords as Array<Record<string, unknown>>) || []).map((row) => ({
+      keyword: String(row.keyword),
+      searchVolume: row.search_volume == null || row.search_volume === '' ? null : Number(row.search_volume),
+      keywordDifficulty: row.keyword_difficulty == null || row.keyword_difficulty === '' ? null : Number(row.keyword_difficulty),
+    })),
+    cachedEmbeddings: ((loaded?.cachedEmbeddings as Array<Record<string, unknown>>) || []).map((row) => ({
+      refKey: String(row.ref_key),
+      embedding: Array.isArray(row.embedding) ? row.embedding.map(Number) : [],
+      contentHash: row.content_hash ? String(row.content_hash) : null,
+    })),
+    measuredToday: ((loaded?.measuredToday as Array<Record<string, unknown>>) || []).map((row) => String(row.keyword)),
   };
 }
 

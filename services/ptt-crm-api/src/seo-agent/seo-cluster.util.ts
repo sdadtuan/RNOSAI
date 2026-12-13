@@ -25,7 +25,7 @@ export interface KeywordCluster {
   avgDifficulty: number | null;
   gscImpressions: number;
   targetUrl: string;
-  action: 'create' | 'optimize';
+  action: 'create' | 'optimise';
   pageType: string;
   priorityScore: number;
   method: 'embedding' | 'lexical';
@@ -154,7 +154,7 @@ export function clusterKeywords(rows: KeywordRow[], urlPattern?: Record<string, 
       avgDifficulty: difficulty,
       gscImpressions: impressions,
       targetUrl: existing ? existing[0] : `${base}${pattern.replace('{slug}', slug(main.keyword))}`,
-      action: existing ? 'optimize' : 'create',
+      action: existing ? 'optimise' : 'create',
       pageType: intent === 'informational' ? 'blog' : 'pseo',
       priorityScore: Math.round((volume || impressions || 1) * (1 - (difficulty === null ? 50 : difficulty) / 100) * multiplier * 10) / 10,
       method: cluster.cn ? 'embedding' : 'lexical',

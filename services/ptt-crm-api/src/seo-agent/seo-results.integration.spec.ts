@@ -342,9 +342,23 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
       },
       costs: [],
     });
-    const volume = await query(`SELECT search_volume FROM seo_agent_keyword_metrics WHERE keyword = 'spa'`);
+    const volume = await query(`SELECT search_volume, keyword_difficulty, fetched_at FROM seo_agent_keyword_metrics WHERE keyword = 'spa'`);
     expect(volume.rows).toHaveLength(1);
     expect(Number(volume.rows[0].search_volume)).toBe(120);
+    await results.persist({
+      siteId, executionId, customerId: '42', projectId: null, nodeKey: 'work_1', runId: 'kw-null',
+      payload: {
+        kind: 'keywords',
+        metrics: [{ keyword: 'spa', locationCode: 2704, languageCode: 'vi', searchVolume: null, keywordDifficulty: null }],
+        embeddings: [],
+        clusters: [],
+      },
+      costs: [],
+    });
+    const kept = await query(`SELECT search_volume, keyword_difficulty, fetched_at FROM seo_agent_keyword_metrics WHERE keyword = 'spa'`);
+    expect(Number(kept.rows[0].search_volume)).toBe(120);
+    expect(Number(kept.rows[0].keyword_difficulty)).toBe(10);
+    expect(String(kept.rows[0].fetched_at)).toBe(String(volume.rows[0].fetched_at));
     const clusters = await query(`SELECT COUNT(*)::int AS n FROM seo_agent_keyword_clusters WHERE site_id = $1::uuid AND run_id = 'kw-1'`, [siteId]);
     expect(clusters.rows[0].n).toBe(1);
 

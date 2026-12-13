@@ -3,6 +3,7 @@ import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { PersistIssue, PersistPage, SeoPersist } from './seo-persist';
+import { summariseGeo } from './seo-geo.util';
 
 type Sql = Pool | PoolClient;
 
@@ -263,6 +264,48 @@ export class SeoResultsRepository implements OnModuleDestroy {
     };
   }
 
+  async geoSummary(siteId: string, days: number): Promise<Record<string, unknown>> {
+    const result = await this.db.query(
+      `SELECT brand_mentioned, own_domain_cited, citation_domains, competitors_mentioned, sentiment
+         FROM seo_agent_geo_results
+        WHERE site_id = $1::uuid AND ran_at >= NOW() - ($2::int * INTERVAL '1 day')`,
+      [siteId, days],
+    );
+    const summary = summariseGeo(result.rows.map((row) => ({
+      brandMentioned: row.brand_mentioned === true,
+      ownDomainCited: row.own_domain_cited === true,
+      citationDomains: (row.citation_domains as string[]) || [],
+      competitorsMentioned: (row.competitors_mentioned as string[]) || [],
+      sentiment: row.sentiment == null ? null : String(row.sentiment),
+    })));
+    return { days, ...summary };
+  }
+
+  async listClusters(siteId: string, status: string | null, limit: number, offset: number): Promise<{ rows: Array<Record<string, unknown>>; total: number }> {
+    const total = await this.db.query(
+      `SELECT COUNT(*)::int AS n FROM seo_agent_keyword_clusters WHERE site_id = $1::uuid AND ($2::text IS NULL OR status = $2)`,
+      [siteId, status],
+    );
+    const result = await this.db.query(
+      `SELECT id::text, cluster_key, label, main_keyword, intent, keyword_count, total_volume, target_url, action, priority_score, status
+         FROM seo_agent_keyword_clusters
+        WHERE site_id = $1::uuid AND ($2::text IS NULL OR status = $2)
+        ORDER BY priority_score DESC NULLS LAST
+        LIMIT $3 OFFSET $4`,
+      [siteId, status, limit, offset],
+    );
+    return { total: Number(total.rows[0]?.n ?? 0), rows: result.rows };
+  }
+
+  async listRankKeywords(siteId: string): Promise<Array<Record<string, unknown>>> {
+    const result = await this.db.query(
+      `SELECT id::text, keyword, target_url, device, depth, location_code, language_code, priority, active
+         FROM seo_agent_rank_keywords WHERE site_id = $1::uuid AND active IS TRUE ORDER BY priority, keyword`,
+      [siteId],
+    );
+    return result.rows;
+  }
+
   private async writePayload(client: Sql, input: PersistInput, payload: SeoPersist): Promise<void> {
     if (payload.kind === 'crawl') {
       for (const page of payload.pages) await upsertPage(client, input.siteId, page);
@@ -330,11 +373,14 @@ export class SeoResultsRepository implements OnModuleDestroy {
     }
     if (payload.kind === 'keywords') {
       for (const row of payload.metrics) {
+        if (row.searchVolume == null || !Number.isFinite(Number(row.searchVolume))) continue;
         await client.query(
           `INSERT INTO seo_agent_keyword_metrics (keyword, location_code, language_code, search_volume, keyword_difficulty, source)
            VALUES ($1, $2, $3, $4, $5, 'dataforseo')
            ON CONFLICT (keyword, location_code, language_code) DO UPDATE
-             SET search_volume = EXCLUDED.search_volume, keyword_difficulty = EXCLUDED.keyword_difficulty, fetched_at = NOW()`,
+             SET search_volume = COALESCE(EXCLUDED.search_volume, seo_agent_keyword_metrics.search_volume),
+                 keyword_difficulty = COALESCE(EXCLUDED.keyword_difficulty, seo_agent_keyword_metrics.keyword_difficulty),
+                 fetched_at = CASE WHEN EXCLUDED.search_volume IS NOT NULL THEN NOW() ELSE seo_agent_keyword_metrics.fetched_at END`,
           [row.keyword, row.locationCode, row.languageCode, row.searchVolume, row.keywordDifficulty],
         );
       }
@@ -421,6 +467,12 @@ export class SeoResultsRepository implements OnModuleDestroy {
                serp_summary = EXCLUDED.serp_summary, status = EXCLUDED.status`,
         [input.siteId, payload.clusterId, input.runId, JSON.stringify(payload.brief), payload.draftMd, JSON.stringify(payload.serpSummary), status(payload.draftMd)],
       );
+      if (payload.clusterId) {
+        await client.query(
+          `UPDATE seo_agent_keyword_clusters SET status = 'briefed' WHERE id = $1::uuid AND site_id = $2::uuid`,
+          [payload.clusterId, input.siteId],
+        );
+      }
       return;
     }
     for (const row of payload.suggestions) {
