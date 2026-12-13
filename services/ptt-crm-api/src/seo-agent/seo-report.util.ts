@@ -37,10 +37,19 @@ export interface ReportProject {
   domain: string | null;
 }
 
-function dayOf(value: unknown): string {
-  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString().slice(0, 10);
+/** Calendar date in the process timezone. node-pg DATE values are local midnight, so UTC ISO shifts them back a day in Asia/Saigon. */
+export function calendarDay(value: unknown): string {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    const month = String(value.getMonth() + 1).padStart(2, '0');
+    const day = String(value.getDate()).padStart(2, '0');
+    return `${value.getFullYear()}-${month}-${day}`;
+  }
   const match = /^(\d{4}-\d{2}-\d{2})/.exec(String(value ?? ''));
   return match ? match[1] : '';
+}
+
+function dayOf(value: unknown): string {
+  return calendarDay(value);
 }
 
 export function isoWeekLabel(fromIso: string): string {
@@ -76,6 +85,14 @@ export function isoWeekBounds(iso: string): { iso: string; from: string; to: str
 export function saigonIsoWeek(now = new Date()): string {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Saigon', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
   return isoWeekLabel(parts);
+}
+
+/** The ISO week that ended before the current Asia/Saigon week. Monday 08:00 jobs report this week. */
+export function previousSaigonIsoWeek(now = new Date()): string {
+  const start = isoWeekBounds(saigonIsoWeek(now)).from;
+  const [year, month, day] = start.split('-').map(Number);
+  const previousSunday = new Date(Date.UTC(year, month - 1, day - 1));
+  return isoWeekLabel(previousSunday.toISOString().slice(0, 10));
 }
 
 export function reportUiStatus(status: string | null | undefined): 'pending_approval' | 'approved' | 'rejected' | 'expired' {
@@ -179,7 +196,12 @@ export function modelFromStored(row: Record<string, unknown>, shaped: Record<str
     critical: Number(stored.critical ?? 0),
     high: Number(stored.high ?? 0),
     alerts,
-    ranks: [],
+    ranks: Array.isArray(stored.ranks)
+      ? stored.ranks.map((rank) => {
+        const item = asRecord(rank);
+        return { keyword: String(item.keyword ?? ''), rank: item.rank == null || item.rank === '' ? null : Number(item.rank) };
+      }).filter((rank) => rank.keyword && rank.keyword !== 'trung bình')
+      : [],
   };
 }
 

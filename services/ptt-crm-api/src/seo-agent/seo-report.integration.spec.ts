@@ -45,14 +45,16 @@ const KEY_B = '44444444-4444-4444-8444-444444444444';
         decision_note TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
-      INSERT INTO seo_agent_items (customer_id, site_id, proposal_type, title, status, created_at) VALUES
-        (42, '${SITE_A}', 'schema_jsonld', 'keep', 'pending', '2026-12-08T02:00:00Z'),
-        (42, '${SITE_A}', 'schema_jsonld', 'approved-one', 'approved', '2026-12-09T02:00:00Z'),
-        (42, '${SITE_A}', 'schema_jsonld', 'rejected-one', 'rejected', '2026-12-09T02:00:00Z'),
-        (42, '${SITE_A}', 'schema_jsonld', 'expired-one', 'expired', '2026-12-09T02:00:00Z'),
-        (42, '${SITE_A}', 'schema_jsonld', 'outside', 'pending', '2026-12-01T02:00:00Z'),
-        (99, '${SITE_B}', 'schema_jsonld', 'other-customer', 'pending', '2026-12-08T02:00:00Z'),
-        (42, '${SITE_A}', 'alert', 'canh bao', 'pending', '2026-12-10T02:00:00Z');
+      INSERT INTO seo_agent_items (customer_id, site_id, proposal_type, title, status, created_at, decided_at) VALUES
+        (42, '${SITE_A}', 'schema_jsonld', 'keep', 'pending', '2026-12-08T02:00:00Z', NULL),
+        (42, '${SITE_A}', 'schema_jsonld', 'approved-one', 'approved', '2026-12-09T02:00:00Z', '2026-12-09T03:00:00Z'),
+        (42, '${SITE_A}', 'schema_jsonld', 'approved-earlier', 'approved', '2026-12-01T02:00:00Z', '2026-12-10T03:00:00Z'),
+        (42, '${SITE_A}', 'schema_jsonld', 'approved-after', 'approved', '2026-12-08T02:00:00Z', '2026-12-14T03:00:00Z'),
+        (42, '${SITE_A}', 'schema_jsonld', 'rejected-one', 'rejected', '2026-12-09T02:00:00Z', NULL),
+        (42, '${SITE_A}', 'schema_jsonld', 'expired-one', 'expired', '2026-12-09T02:00:00Z', NULL),
+        (42, '${SITE_A}', 'schema_jsonld', 'outside', 'pending', '2026-12-01T02:00:00Z', NULL),
+        (99, '${SITE_B}', 'schema_jsonld', 'other-customer', 'pending', '2026-12-08T02:00:00Z', NULL),
+        (42, '${SITE_A}', 'alert', 'canh bao', 'pending', '2026-12-10T02:00:00Z', NULL);
       CREATE TABLE seo_agent_rank_keywords (
         id UUID PRIMARY KEY,
         site_id UUID NOT NULL,
@@ -98,8 +100,9 @@ const KEY_B = '44444444-4444-4444-8444-444444444444';
   it('counts pending proposals and averages rank only for that customer inside an exclusive end', async () => {
     const facts = await repo.reportFacts('42', '2026-12-07T00:00:00+07:00', '2026-12-14T00:00:00+07:00', ['7']);
     expect(facts.pending).toBe(1);
-    expect(facts.approved).toBe(1);
-    expect(facts.total).toBe(4);
+    expect(facts.approved).toBe(2);
+    expect(facts.total).toBe(5);
+    expect(facts.ranks.map((row) => row.keyword)).toEqual(['ptt ads']);
     expect(facts.alerts.map((alert) => alert.text)).toEqual(['canh bao']);
     expect(facts.avgPosition).toBe(4);
     expect(facts.top10).toBe(1);

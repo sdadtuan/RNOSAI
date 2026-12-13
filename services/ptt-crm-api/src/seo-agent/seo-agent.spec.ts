@@ -3,6 +3,7 @@ import { ForbiddenException } from '@nestjs/common';
 import { ExecutionContext } from '@nestjs/common';
 import { StaffAutomationApproverGuard } from '../automation-engine/guards/staff-automation-approver.guard';
 import { readFileSync } from 'fs';
+import { spawnSync } from 'child_process';
 import { join } from 'path';
 import { decideAgentItem, approvalTtlHours, itemExpiresAt } from './seo-approval.util';
 import { assertNotMarketplace, assertPaidUrl } from './seo-http';
@@ -242,10 +243,12 @@ describe('SEO agent nodes', () => {
     expect(result.costs[0].costUsd).toBeCloseTo(0.003);
   });
 
-  it('seo_weekly_report happy path summarizes stored CRM data', async () => {
-    const result = await executeSeoNode({ nodeType: 'seo_weekly_report', config: {}, site, store: store(), env: {}, http: async () => { throw new Error('no http'); }, budget: allow });
+  it('seo_weekly_report happy path summarizes stored CRM data for the previous Saigon week', async () => {
+    const result = await executeSeoNode({ nodeType: 'seo_weekly_report', config: {}, site, store: store(), env: {}, now: new Date('2026-12-14T01:00:00Z'), http: async () => { throw new Error('no http'); }, budget: allow });
     expect(result.status).toBe('ok');
     expect(String(result.output.markdown)).toContain('Top 10 Google');
+    expect(String(result.output.markdown)).toContain('2026-12-07 – 2026-12-13');
+    expect(result.output.week).toBe('2026-W50');
     expect(result.costs).toEqual([]);
   });
 
@@ -479,6 +482,22 @@ describe('SEO weekly report files', () => {
     expect(new Date(`${bounds.from}T00:00:00Z`).getUTCDay()).toBe(1);
     expect(resolveReportFont('Regular')).toMatch(/BeVietnamPro-Regular\.ttf$/);
     expect(() => resolveReportFont('Regular', ['/tmp/seo-fonts-missing'])).toThrow(/assets\/fonts/);
+  });
+
+  it('keeps a local-midnight DATE on 2026-W50 when TZ is Asia/Saigon', () => {
+    const result = spawnSync(process.execPath, ['--experimental-strip-types', '-e', `
+      const { calendarDay, shapeWeeklyReport } = require(${JSON.stringify(join(__dirname, 'seo-report.util.ts'))});
+      const from = new Date(2026, 11, 7);
+      const to = new Date(2026, 11, 13);
+      const shaped = shapeWeeklyReport({ id: 'a', period_from: from, period_to: to, kpis: {}, customer_id: '42', customer_name: 'PTT', projects: [] });
+      const week = shaped.week;
+      if (calendarDay(from) !== '2026-12-07' || week.iso !== '2026-W50' || week.from !== '2026-12-07' || week.to !== '2026-12-13') {
+        console.error(JSON.stringify({ day: calendarDay(from), iso: from.toISOString(), week }));
+        process.exit(1);
+      }
+    `], { env: { ...process.env, TZ: 'Asia/Saigon' }, encoding: 'utf8' });
+    if (result.status !== 0) throw new Error(result.stderr || result.stdout || 'Asia/Saigon date check failed');
+    expect(result.status).toBe(0);
   });
 });
 

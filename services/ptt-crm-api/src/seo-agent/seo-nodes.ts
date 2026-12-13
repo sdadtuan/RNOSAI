@@ -13,7 +13,7 @@ import { detectBrandMention } from './seo-geo.util';
 import { sameSiteHost, SeoHttp } from './seo-http';
 import { suggestInternalLinks } from './seo-links.util';
 import { nodeTimeoutMs, providerConfigured, requiredProviders, SEO_ENV_KEYS, SEO_ESTIMATE_USD, SeoEnv } from './seo-providers';
-import { buildWeeklyReport, WeeklyReportInput } from './seo-report.util';
+import { buildWeeklyReport, isoWeekBounds, previousSaigonIsoWeek, WeeklyReportInput } from './seo-report.util';
 import { buildSchemaProposals, EntityProfile } from './seo-schema.util';
 
 export interface SeoSiteContext {
@@ -486,19 +486,18 @@ async function runRanks(input: ExecuteSeoInput): Promise<SeoNodeResult> {
 }
 
 function runReport(input: ExecuteSeoInput): SeoNodeResult {
-  const now = input.now ?? new Date();
-  const from = new Date(now.getTime() - 7 * 86400000);
+  const bounds = isoWeekBounds(previousSaigonIsoWeek(input.now ?? new Date()));
   const report = buildWeeklyReport({
     customerName: input.store.customerName || input.site?.domain || 'Khách hàng',
     domain: input.site?.domain || 'site',
-    periodFrom: from.toISOString().slice(0, 10),
-    periodTo: now.toISOString().slice(0, 10),
+    periodFrom: bounds.from,
+    periodTo: bounds.to,
     issues: input.store.issues,
     ranks: input.store.ranks,
     geo: input.store.geo,
     proposalsPending: input.store.proposalsPending,
   });
-  return { status: 'ok', output: { ...report, seo_approval_title: report.title }, costs: [] };
+  return { status: 'ok', output: { ...report, week: bounds.iso, seo_approval_title: report.title }, costs: [] };
 }
 
 export function budgetFromCaps(input: {

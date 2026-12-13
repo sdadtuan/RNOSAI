@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
   Optional,
   ServiceUnavailableException,
@@ -18,7 +19,7 @@ import { parseSeoImport } from './seo-excel-import';
 import { itemMatchesExport } from './seo-export-filter';
 import { GEO_PROMPT_CATALOG } from './data/geo-prompts.catalog';
 import { renderWeeklyReportPdf, renderWeeklyReportPptx } from './seo-report-file';
-import { buildWeeklyReport, isoWeekBounds, isoWeekLabel, modelFromStored, reportUiStatus, saigonIsoWeek, shapeWeeklyReport } from './seo-report.util';
+import { buildWeeklyReport, calendarDay, isoWeekBounds, isoWeekLabel, modelFromStored, reportUiStatus, saigonIsoWeek, shapeWeeklyReport } from './seo-report.util';
 import { SeoAgentRepository } from './seo-agent.repository';
 import { StaffNotificationsRepository } from '../staff-notifications/staff-notifications.repository';
 import { findSeoTemplate, instantiateSeoTemplate, SEO_TEMPLATES } from './seo-templates';
@@ -40,6 +41,8 @@ function isoWeek(date: Date): number {
 
 @Injectable()
 export class SeoAgentService {
+  private readonly logger = new Logger(SeoAgentService.name);
+
   constructor(
     private readonly repo: SeoAgentRepository,
     @Optional() @Inject(StaffNotificationsRepository) private readonly notifications?: StaffNotificationsRepository,
@@ -116,23 +119,37 @@ export class SeoAgentService {
     return { id, status: result.nextStatus, site_mutated: result.siteMutated };
   }
 
-  private async notifyApprovedReport(item: { title: string; payload_json: Record<string, unknown> }, actorUserId: string | null) {
-    if (!this.notifications || !actorUserId) return;
+  private async notifyApprovedReport(item: { title: string; customer_id: string; payload_json: Record<string, unknown> }, actorUserId: string | null) {
+    if (!this.notifications) return;
     const reportId = String(item.payload_json.report_id ?? '');
     if (!reportId) return;
-    const userId = await this.notifications.resolveUserId(actorUserId);
-    if (!userId) return;
-    try {
-      await this.notifications.create({
-        user_id: userId,
-        kind: 'seo_weekly_report',
-        title: 'Báo cáo tuần đã được duyệt',
-        body: `${item.title}. Tải PDF trong CRM. Email sẽ gửi sau.`,
-        link_href: `/api/v1/seo-agent/reports/${reportId}/pdf`,
-        meta_json: { report_id: reportId },
-      });
-    } catch {
-      return;
+    const requestedBy = item.payload_json.requested_by == null ? null : String(item.payload_json.requested_by);
+    const projectIds = Array.isArray(item.payload_json.seo_project_ids)
+      ? item.payload_json.seo_project_ids.map(String).filter((id) => /^[1-9]\d*$/.test(id))
+      : [];
+    const owners = await this.repo.customerOwnerStaffIds(String(item.customer_id), projectIds).catch((err: unknown) => {
+      this.logger.error(`seo report owner lookup failed report=${reportId}: ${err instanceof Error ? err.message : err}`);
+      return [] as string[];
+    });
+    const recipients = [...new Set([actorUserId, requestedBy, ...owners].filter((id): id is string => Boolean(id)))];
+    const userIds = new Set<string>();
+    for (const recipient of recipients) {
+      const userId = await this.notifications.resolveUserId(recipient);
+      if (userId) userIds.add(userId);
+    }
+    for (const userId of userIds) {
+      try {
+        await this.notifications.create({
+          user_id: userId,
+          kind: 'seo_weekly_report',
+          title: 'Báo cáo tuần đã được duyệt',
+          body: `${item.title}. Mở báo cáo trong CRM để tải PDF. Email sẽ gửi sau.`,
+          link_href: `/seo/agent/reports/${reportId}`,
+          meta_json: { report_id: reportId },
+        });
+      } catch (err) {
+        this.logger.error(`seo report notification failed report=${reportId} user=${userId}: ${err instanceof Error ? err.message : err}`);
+      }
     }
   }
 
@@ -560,7 +577,7 @@ export class SeoAgentService {
     } catch (err) { this.unavailable(err); }
   }
 
-  async generateReport(input: { customerId: string; projectIds?: string[]; week?: string | null; clientId?: string | null; siteId?: string | null }, scope: ClientScope) {
+  async generateReport(input: { customerId: string; projectIds?: string[]; week?: string | null; clientId?: string | null; siteId?: string | null; requestedBy?: string | null }, scope: ClientScope) {
     if (!/^[1-9]\d*$/.test(input.customerId)) throw new BadRequestException({ error: 'customer_required' });
     await this.assertCustomerVisible(input.customerId, scope);
     const projectIds = (input.projectIds ?? []).filter((id) => /^[1-9]\d*$/.test(id));
@@ -571,6 +588,8 @@ export class SeoAgentService {
       if (err instanceof Error && err.message === 'invalid_week') throw new BadRequestException({ error: 'invalid_week' });
       throw err;
     }
+    const existingId = await this.repo.findWeeklyReport(input.customerId, bounds.from);
+    if (existingId) throw new ConflictException({ error: 'report_exists', id: existingId });
     const sites = await this.repo.customerSites(input.customerId, projectIds);
     const clientId = input.clientId ?? sites.find((site) => site.client_id)?.client_id ?? null;
     if (!assertClientAllowed(clientId, scope)) throw new ForbiddenException({ error: 'client_scope_denied' });
@@ -598,7 +617,9 @@ export class SeoAgentService {
       critical: model.critical,
       high: model.high,
       alerts: facts.alerts,
+      ranks: facts.ranks,
       seo_project_ids: projectIds,
+      requested_by: input.requestedBy ?? null,
       ...(facts.avgPosition == null ? {} : { avg_position: { value: facts.avgPosition } }),
       ...(facts.distribution ? { rank_distribution: facts.distribution } : {}),
     };
@@ -615,7 +636,7 @@ export class SeoAgentService {
         periodFrom: bounds.from,
         periodTo: bounds.to,
       });
-      await this.repo.insertItem({
+      const itemId = await this.repo.insertItem({
         customerId: input.customerId,
         clientId,
         projectId: null,
@@ -624,11 +645,11 @@ export class SeoAgentService {
         workflowCode: 'WF08',
         severity: 'info',
         title: model.title,
-        payload: { report_id: id, markdown: model.markdown, kpis },
+        payload: { report_id: id, markdown: model.markdown, kpis, requested_by: input.requestedBy ?? null, seo_project_ids: projectIds },
         evidence: {},
         expiresAt: itemExpiresAt(new Date(), hours),
       });
-      return { id, status: 'pending_approval', site_mutated: false };
+      return { id, item_id: itemId, status: 'pending_approval', site_mutated: false };
     } catch (err) { this.unavailable(err); }
   }
 
@@ -691,9 +712,7 @@ export class SeoAgentService {
 }
 
 function dayText(value: unknown): string {
-  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString().slice(0, 10);
-  const match = /^(\d{4}-\d{2}-\d{2})/.exec(String(value ?? ''));
-  return match ? match[1] : '';
+  return calendarDay(value);
 }
 
 function nextIsoDay(iso: string): string {

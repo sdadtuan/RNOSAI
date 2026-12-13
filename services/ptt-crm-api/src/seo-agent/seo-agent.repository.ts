@@ -583,7 +583,10 @@ export class SeoAgentRepository implements OnModuleDestroy {
     offset: number;
   }): Promise<{ rows: Array<Record<string, unknown>>; total: number }> {
     const result = await this.db.query(
-      `SELECT r.id::text, r.customer_id::text, r.client_id::text, r.title, r.period_from, r.period_to, r.created_at,
+      `SELECT r.id::text, r.customer_id::text, r.client_id::text, r.title,
+              to_char(r.period_from, 'YYYY-MM-DD') AS period_from,
+              to_char(r.period_to, 'YYYY-MM-DD') AS period_to,
+              to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at,
               c.name AS customer_name, i.status AS item_status,
               count(*) OVER()::int AS total
          FROM seo_agent_reports r
@@ -629,7 +632,9 @@ export class SeoAgentRepository implements OnModuleDestroy {
     toExclusive: string | null;
   }): Promise<Array<Record<string, unknown>>> {
     const result = await this.db.query(
-      `SELECT r.id::text, r.client_id::text, r.title, r.period_from, r.period_to, r.kpis,
+      `SELECT r.id::text, r.client_id::text, r.title,
+              to_char(r.period_from, 'YYYY-MM-DD') AS period_from,
+              to_char(r.period_to, 'YYYY-MM-DD') AS period_to, r.kpis,
               i.status AS item_status, s.project_name, s.domain
          FROM seo_agent_reports r
          LEFT JOIN seo_agent_sites s ON s.id = r.site_id
@@ -657,6 +662,32 @@ export class SeoAgentRepository implements OnModuleDestroy {
     return result.rows;
   }
 
+  async findWeeklyReport(customerId: string, periodFrom: string): Promise<string | null> {
+    const result = await this.db.query(
+      `SELECT id::text FROM seo_agent_reports WHERE customer_id = $1::bigint AND period_from = $2::date LIMIT 1`,
+      [customerId, periodFrom],
+    );
+    return result.rows[0]?.id == null ? null : String(result.rows[0].id);
+  }
+
+  async customerOwnerStaffIds(customerId: string, seoProjectIds: string[]): Promise<string[]> {
+    try {
+      const result = await this.db.query(
+        `SELECT DISTINCT owner_staff_id::text AS owner_staff_id
+           FROM seo_aeo.seo_projects
+          WHERE customer_id = $1::int
+            AND owner_staff_id IS NOT NULL
+            AND ($2::int[] IS NULL OR id = ANY($2::int[]))`,
+        [customerId, seoProjectIds.length ? seoProjectIds : null],
+      );
+      return result.rows.map((row) => String(row.owner_staff_id)).filter(Boolean);
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      if (code === '42P01' || code === '3F000' || code === '42703') return [];
+      throw err;
+    }
+  }
+
   async customerSites(customerId: string, seoProjectIds: string[]): Promise<Array<{ id: string; domain: string; project_name: string; client_id: string | null; seo_project_id: string | null }>> {
     const result = await this.db.query(
       `SELECT id::text, domain, project_name, client_id::text, seo_project_id::text
@@ -682,17 +713,20 @@ export class SeoAgentRepository implements OnModuleDestroy {
     alerts: Array<{ severity: string; text: string; workflow_code: string | null; site: string | null }>;
     avgPosition: number | null;
     top10: number | null;
+    ranks: Array<{ keyword: string; rank: number | null }>;
     distribution: { top3: number; top4_10: number; top11_20: number; out20: number; tracked_total: number; source: 'wf15' } | null;
   }> {
     const projects = seoProjectIds.length ? seoProjectIds : null;
     const counts = await this.db.query(
-      `SELECT count(*) FILTER (WHERE i.proposal_type NOT IN ('alert', 'report'))::int AS total,
-              count(*) FILTER (WHERE i.proposal_type NOT IN ('alert', 'report') AND i.status = 'approved')::int AS approved,
-              count(*) FILTER (WHERE i.proposal_type NOT IN ('alert', 'report') AND i.status = 'pending')::int AS pending
+      `SELECT count(*) FILTER (WHERE i.proposal_type NOT IN ('alert', 'report') AND i.created_at >= $2::timestamptz AND i.created_at < $3::timestamptz)::int AS total,
+              count(*) FILTER (WHERE i.proposal_type NOT IN ('alert', 'report') AND i.status = 'approved' AND i.decided_at >= $2::timestamptz AND i.decided_at < $3::timestamptz)::int AS approved,
+              count(*) FILTER (WHERE i.proposal_type NOT IN ('alert', 'report') AND i.status = 'pending' AND i.created_at >= $2::timestamptz AND i.created_at < $3::timestamptz)::int AS pending
          FROM seo_agent_items i
         WHERE i.customer_id = $1::bigint
-          AND i.created_at >= $2::timestamptz
-          AND i.created_at < $3::timestamptz
+          AND (
+            (i.created_at >= $2::timestamptz AND i.created_at < $3::timestamptz)
+            OR (i.status = 'approved' AND i.decided_at >= $2::timestamptz AND i.decided_at < $3::timestamptz)
+          )
           AND (
             $4::bigint[] IS NULL
             OR EXISTS (
@@ -720,11 +754,12 @@ export class SeoAgentRepository implements OnModuleDestroy {
     );
     let avgPosition: number | null = null;
     let top10: number | null = null;
+    let ranks: Array<{ keyword: string; rank: number | null }> = [];
     let distribution: { top3: number; top4_10: number; top11_20: number; out20: number; tracked_total: number; source: 'wf15' } | null = null;
     try {
       const rank = await this.db.query(
         `WITH latest AS (
-           SELECT DISTINCT ON (h.tracked_id) h.rank_absolute
+           SELECT DISTINCT ON (h.tracked_id) h.keyword, h.rank_absolute
              FROM seo_agent_rank_history h
              JOIN seo_agent_sites s ON s.id = h.site_id
             WHERE s.customer_id = $1::bigint
@@ -740,7 +775,8 @@ export class SeoAgentRepository implements OnModuleDestroy {
                 count(*) FILTER (WHERE rank_absolute BETWEEN 4 AND 10)::int AS top4_10,
                 count(*) FILTER (WHERE rank_absolute BETWEEN 11 AND 20)::int AS top11_20,
                 count(*) FILTER (WHERE rank_absolute > 20)::int AS out20,
-                count(*) FILTER (WHERE rank_absolute <= 10)::int AS top10
+                count(*) FILTER (WHERE rank_absolute <= 10)::int AS top10,
+                json_agg(json_build_object('keyword', keyword, 'rank', rank_absolute)) AS ranks
            FROM latest`,
         [customerId, projects, fromIso.slice(0, 10), toExclusiveIso.slice(0, 10)],
       );
@@ -749,6 +785,11 @@ export class SeoAgentRepository implements OnModuleDestroy {
         const value = rank.rows[0]?.avg;
         avgPosition = value == null ? null : Math.round(Number(value) * 10) / 10;
         top10 = Number(rank.rows[0]?.top10 ?? 0);
+        const rawRanks = rank.rows[0]?.ranks;
+        const parsed = typeof rawRanks === 'string' ? JSON.parse(rawRanks) as Array<{ keyword?: string; rank?: number | null }> : Array.isArray(rawRanks) ? rawRanks as Array<{ keyword?: string; rank?: number | null }> : [];
+        ranks = parsed
+          .map((row) => ({ keyword: String(row.keyword ?? ''), rank: row.rank == null ? null : Number(row.rank) }))
+          .filter((row) => row.keyword && row.keyword !== 'trung bình');
         distribution = {
           top3: Number(rank.rows[0]?.top3 ?? 0),
           top4_10: Number(rank.rows[0]?.top4_10 ?? 0),
@@ -774,6 +815,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
       })),
       avgPosition,
       top10,
+      ranks,
       distribution,
     };
   }
@@ -781,7 +823,10 @@ export class SeoAgentRepository implements OnModuleDestroy {
   async getReport(id: string): Promise<Record<string, unknown> | null> {
     const result = await this.db.query(
       `SELECT r.id::text, r.customer_id::text, r.client_id::text, r.project_id::text, r.site_id::text, r.title,
-              r.content_md, r.kpis, r.period_from, r.period_to, r.created_at,
+              r.content_md, r.kpis,
+              to_char(r.period_from, 'YYYY-MM-DD') AS period_from,
+              to_char(r.period_to, 'YYYY-MM-DD') AS period_to,
+              to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at,
               c.name AS customer_name,
               i.id::text AS item_id,
               i.status AS item_status

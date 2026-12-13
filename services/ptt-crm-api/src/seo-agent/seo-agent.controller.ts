@@ -296,6 +296,7 @@ export class SeoAgentController {
     @Req() req: StaffScopedRequest,
     @Body() body: { site_id?: string | null; customer_id?: string; client_id?: string | null; project_id?: string | null; project_ids?: string[]; week?: string | null; customer_name?: string; domain?: string },
   ) {
+    const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
     const projectIds = [...(body.project_ids ?? []), body.project_id].filter((id): id is string => Boolean(id));
     return {
       data: await this.seo.generateReport({
@@ -304,6 +305,7 @@ export class SeoAgentController {
         clientId: body.client_id ?? null,
         projectIds,
         week: body.week ?? null,
+        requestedBy: me.id,
       }, await this.scope(req)),
       errors: [],
     };
