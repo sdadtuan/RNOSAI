@@ -640,6 +640,28 @@ export class SeoAgentService {
     catch (err) { this.unavailable(err); }
   }
 
+  async geoSummary(siteId: string, scope: ClientScope, daysRaw?: string) {
+    await this.requireSiteData(siteId, scope);
+    const days = Math.min(90, Math.max(1, Math.trunc(Number(daysRaw)) || 7));
+    try { return await this.resultsRepo().geoSummary(siteId, days); }
+    catch (err) { this.unavailable(err); }
+  }
+
+  async listClusters(siteId: string, scope: ClientScope, status: string | null, limitRaw?: string, offsetRaw?: string) {
+    await this.requireSiteData(siteId, scope);
+    const window = pageWindow(limitRaw, offsetRaw);
+    try {
+      const listed = await this.resultsRepo().listClusters(siteId, status, window.limit, window.offset);
+      return { rows: listed.rows, total: listed.total, ...window };
+    } catch (err) { this.unavailable(err); }
+  }
+
+  async listRankKeywords(siteId: string, scope: ClientScope) {
+    await this.requireSiteData(siteId, scope);
+    try { return await this.resultsRepo().listRankKeywords(siteId); }
+    catch (err) { this.unavailable(err); }
+  }
+
   async rankHistory(siteId: string, scope: ClientScope, limitRaw?: string, offsetRaw?: string) {
     await this.requireSiteData(siteId, scope);
     const window = pageWindow(limitRaw, offsetRaw);

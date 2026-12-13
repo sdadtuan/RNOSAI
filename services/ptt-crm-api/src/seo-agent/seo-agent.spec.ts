@@ -210,7 +210,7 @@ describe('SEO agent nodes', () => {
       nodeType: 'seo_content_brief',
       config: {},
       site,
-      store: store(),
+      store: store({ clusters: [{ id: '11111111-1111-4111-8111-111111111111', clusterKey: 'spa', label: 'spa', mainKeyword: 'thiết kế website spa', intent: 'commercial', keywords: [], targetUrl: null, status: 'proposed', priorityScore: 9 }] }),
       env: keys,
       budget: allow,
       http: async (req) => {

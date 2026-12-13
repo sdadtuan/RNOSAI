@@ -662,6 +662,29 @@ export class SeoAgentRepository implements OnModuleDestroy {
         ORDER BY priority_score DESC NULLS LAST`,
       [siteId],
     );
+    const gscQueries = await this.db.query(
+      `SELECT query, SUM(impressions)::int AS impressions, MAX(page) AS page
+         FROM seo_agent_gsc_queries
+        WHERE site_id = $1::uuid
+          AND window_end >= ((NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 90)
+        GROUP BY query
+       HAVING SUM(impressions) >= 5`,
+      [siteId],
+    );
+    const freshKeywords = await this.db.query(
+      `SELECT keyword FROM seo_agent_keyword_metrics
+        WHERE location_code = 2704 AND language_code = 'vi' AND fetched_at >= NOW() - INTERVAL '30 days'`,
+    );
+    const cachedEmbeddings = await this.db.query(
+      `SELECT ref_key, embedding, content_hash FROM seo_agent_embeddings
+        WHERE site_id = $1::uuid AND kind = 'keyword'`,
+      [siteId],
+    );
+    const measuredToday = await this.db.query(
+      `SELECT DISTINCT keyword FROM seo_agent_rank_history
+        WHERE site_id = $1::uuid AND check_date = (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date`,
+      [siteId],
+    );
     const technical = await this.db.query(
       `SELECT score FROM seo_agent_audits
         WHERE site_id = $1::uuid AND audit_type = 'technical'
@@ -701,6 +724,10 @@ export class SeoAgentRepository implements OnModuleDestroy {
       ledgerSpendWeek: Number(spend.rows[0]?.n ?? 0),
       customerName: customer.rows[0]?.name ? String(customer.rows[0].name) : '',
       technicalScore: technical.rows[0]?.score ?? null,
+      gscQueries: gscQueries.rows,
+      freshKeywords: freshKeywords.rows,
+      cachedEmbeddings: cachedEmbeddings.rows,
+      measuredToday: measuredToday.rows,
     };
   }
 

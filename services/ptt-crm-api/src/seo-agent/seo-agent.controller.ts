@@ -222,6 +222,22 @@ export class SeoAgentController {
     return { data: await this.seo.gscDaily(id, await this.scope(req), from || null, to || null), errors: [] };
   }
 
+  @Get('sites/:id/geo/summary')
+  async geoSummary(@Req() req: StaffScopedRequest, @Param('id') id: string, @Query('days') days?: string) {
+    return { data: await this.seo.geoSummary(id, await this.scope(req), days), errors: [] };
+  }
+
+  @Get('sites/:id/clusters')
+  async clusters(@Req() req: StaffScopedRequest, @Param('id') id: string, @Query('status') status?: string, @Query('limit') limit?: string, @Query('offset') offset?: string) {
+    const listed = await this.seo.listClusters(id, await this.scope(req), status || null, limit, offset);
+    return { data: listed?.rows ?? [], errors: [], meta: { total: listed?.total ?? 0, limit: listed?.limit ?? 25, offset: listed?.offset ?? 0 } };
+  }
+
+  @Get('sites/:id/rank-keywords')
+  async rankKeywords(@Req() req: StaffScopedRequest, @Param('id') id: string) {
+    return { data: await this.seo.listRankKeywords(id, await this.scope(req)), errors: [] };
+  }
+
   @Get('sites/:id/rank-history')
   async rankHistory(@Req() req: StaffScopedRequest, @Param('id') id: string, @Query('limit') limit?: string, @Query('offset') offset?: string) {
     const listed = await this.seo.rankHistory(id, await this.scope(req), limit, offset);
