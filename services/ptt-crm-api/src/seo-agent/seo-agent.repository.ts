@@ -154,34 +154,46 @@ export class SeoAgentRepository implements OnModuleDestroy {
     return result.rows;
   }
 
-  async updateSiteConfig(id: string, input: { maxUrls?: number | null; brandDomains?: string[] | null; competitors?: unknown[] | null; urlPattern?: string | null; sitemapHosts?: string[] | null }): Promise<Record<string, unknown> | null> {
-    const result = await this.db.query(
-      `UPDATE seo_agent_sites
-          SET max_urls = COALESCE($2, max_urls),
-              brand_domains = COALESCE($3::text[], brand_domains),
-              competitors = COALESCE($4::jsonb, competitors),
-              url_pattern = COALESCE($5, url_pattern),
-              sitemap_hosts = COALESCE($6::text[], sitemap_hosts)
-        WHERE id = $1::uuid
-        RETURNING id::text, max_urls, brand_domains, competitors, url_pattern, sitemap_hosts`,
-      [id, input.maxUrls ?? null, input.brandDomains ?? null, input.competitors ? JSON.stringify(input.competitors) : null, input.urlPattern ?? null, input.sitemapHosts ?? null],
-    );
-    return result.rows[0] ?? null;
-  }
-
-  async recordConfigAudit(input: { siteId: string; actor: string | null; diff: Record<string, unknown> }): Promise<void> {
+  async updateSiteConfig(id: string, input: {
+    maxUrls?: number | null;
+    brandDomains?: string[] | null;
+    competitors?: unknown[] | null;
+    urlPattern?: string | null;
+    sitemapHosts?: string[] | null;
+    audit?: { actor: string | null; diff: Record<string, unknown> } | null;
+  }): Promise<Record<string, unknown> | null> {
+    const client = await this.db.connect();
     try {
-      const ready = await this.db.query(`SELECT to_regclass('public.admin_audit_log') AS name`);
-      if (!ready.rows[0]?.name) return;
-      await this.db.query(
-        `INSERT INTO admin_audit_log
-           (event_type, actor_email, category, severity, subject_label, subject_id, action, summary, diff_json)
-         VALUES ('seo_site_config_updated', $1, 'config', 'info', 'seo site config', $2, 'update', 'Updated SEO site config', $3::jsonb)`,
-        [input.actor || '', input.siteId, JSON.stringify(input.diff)],
+      await client.query('BEGIN');
+      const result = await client.query(
+        `UPDATE seo_agent_sites
+            SET max_urls = COALESCE($2, max_urls),
+                brand_domains = COALESCE($3::text[], brand_domains),
+                competitors = COALESCE($4::jsonb, competitors),
+                url_pattern = COALESCE($5, url_pattern),
+                sitemap_hosts = COALESCE($6::text[], sitemap_hosts)
+          WHERE id = $1::uuid
+          RETURNING id::text, max_urls, brand_domains, competitors, url_pattern, sitemap_hosts`,
+        [id, input.maxUrls ?? null, input.brandDomains ?? null, input.competitors ? JSON.stringify(input.competitors) : null, input.urlPattern ?? null, input.sitemapHosts ?? null],
       );
+      if (result.rows[0] && input.audit) {
+        const ready = await client.query(`SELECT to_regclass('public.admin_audit_log') AS name`);
+        if (ready.rows[0]?.name) {
+          await client.query(
+            `INSERT INTO admin_audit_log
+               (event_type, actor_email, category, severity, subject_label, subject_id, action, summary, diff_json)
+             VALUES ('seo_site_config_updated', $1, 'config', 'info', 'seo site config', $2, 'update', 'Updated SEO site config', $3::jsonb)`,
+            [input.audit.actor || '', id, JSON.stringify(input.audit.diff)],
+          );
+        }
+      }
+      await client.query('COMMIT');
+      return result.rows[0] ?? null;
     } catch (err) {
-      if ((err as { code?: string }).code === '42P01') return;
+      await client.query('ROLLBACK');
       throw err;
+    } finally {
+      client.release();
     }
   }
 
@@ -688,8 +700,23 @@ export class SeoAgentRepository implements OnModuleDestroy {
       [siteId],
     );
     const freshKeywords = await this.db.query(
-      `SELECT keyword, search_volume, keyword_difficulty FROM seo_agent_keyword_metrics
-        WHERE location_code = 2704 AND language_code = 'vi' AND fetched_at >= NOW() - INTERVAL '30 days'`,
+      `SELECT m.keyword, m.search_volume, m.keyword_difficulty
+         FROM seo_agent_keyword_metrics m
+        WHERE m.location_code = 2704 AND m.language_code = 'vi'
+          AND m.fetched_at >= NOW() - INTERVAL '30 days'
+          AND (
+            EXISTS (
+              SELECT 1 FROM seo_agent_seed_keywords s
+               WHERE s.site_id = $1::uuid AND lower(s.keyword) = lower(m.keyword)
+            )
+            OR EXISTS (
+              SELECT 1 FROM seo_agent_gsc_queries g
+               WHERE g.site_id = $1::uuid AND lower(g.query) = lower(m.keyword)
+            )
+          )
+        ORDER BY m.fetched_at DESC
+        LIMIT 1000`,
+      [siteId],
     );
     const cachedEmbeddings = await this.db.query(
       `SELECT ref_key, embedding, content_hash FROM seo_agent_embeddings

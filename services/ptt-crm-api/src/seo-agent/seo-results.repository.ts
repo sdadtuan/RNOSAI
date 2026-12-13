@@ -373,6 +373,7 @@ export class SeoResultsRepository implements OnModuleDestroy {
     }
     if (payload.kind === 'keywords') {
       for (const row of payload.metrics) {
+        if (row.searchVolume == null || !Number.isFinite(Number(row.searchVolume))) continue;
         await client.query(
           `INSERT INTO seo_agent_keyword_metrics (keyword, location_code, language_code, search_volume, keyword_difficulty, source)
            VALUES ($1, $2, $3, $4, $5, 'dataforseo')

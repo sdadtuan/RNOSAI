@@ -100,4 +100,20 @@ describe('runner cost ledger', () => {
     expect(order).toContain('release');
     expect(order.indexOf('release')).toBeGreaterThan(0);
   });
+
+  it('releases the reserve when recording the spent cost throws', async () => {
+    const release = jest.fn(async () => undefined);
+    const built = runner({
+      reserve: jest.fn(async () => ({ allow: true, warn: false, ledgerId: 'ledger-1' })),
+      release,
+      recordFinal: jest.fn(async () => { throw new Error('ledger down'); }),
+    });
+    built.http = async (req) => {
+      if (req.url.includes('embeddings')) return { status: 500, headers: {}, body: '' };
+      if (req.url.includes('bulk_keyword_difficulty')) return { status: 400, headers: {}, body: '' };
+      return { status: 200, headers: {}, body: JSON.stringify({ tasks: [{ cost: 0.004, result: [{ keyword: 'spa da nang', search_volume: 10 }] }] }) };
+    };
+    await expect(built.run(request(0.01))).rejects.toThrow('ledger down');
+    expect(release).toHaveBeenCalled();
+  });
 });

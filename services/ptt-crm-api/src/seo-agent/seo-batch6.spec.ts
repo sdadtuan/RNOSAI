@@ -2,8 +2,10 @@ import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
 import { summariseGeo } from './seo-geo.util';
 import { hostMatchesBrand, executeSeoNode, SeoSiteContext, SeoWorkStore } from './seo-nodes';
 import { SeoAgentService } from './seo-agent.service';
-import { dispatchSeoHttp } from './seo-http';
+import { dispatchSeoHttp, redactSecrets } from './seo-http';
 import { emitSeoItems } from './seo-emit';
+import { SeoAgentRepository } from './seo-agent.repository';
+import { SEO_ESTIMATE_USD } from './seo-providers';
 import { OPENAI_WEB_SEARCH_USD_PER_CALL, SEO_MODEL_OPENAI } from './seo-pricing';
 
 const site: SeoSiteContext = {
@@ -145,6 +147,32 @@ describe('batch 6 node correctness', () => {
     const openaiSpent = result.costs.filter((cost) => cost.provider === 'openai').reduce((sum, cost) => sum + cost.costUsd, 0);
     expect(openaiSpent).toBeGreaterThan(OPENAI_WEB_SEARCH_USD_PER_CALL);
     expect(bodies.some((body) => body.includes(SEO_MODEL_OPENAI))).toBe(true);
+  });
+
+  it('reserves at least the actual cost of one OpenAI GEO call', async () => {
+    const reserved: number[] = [];
+    const result = await executeSeoNode({
+      nodeType: 'seo_geo_visibility',
+      config: { engines: ['openai'] },
+      site,
+      store: store({ prompts: [{ id: 'p1', promptText: 'Spa nào?' }] }),
+      env: keys,
+      sleep: async () => undefined,
+      budget: (provider, costUsd) => {
+        if (provider === 'openai') reserved.push(costUsd);
+        return allow();
+      },
+      http: async () => ({
+        status: 200,
+        headers: {},
+        body: JSON.stringify({ output_text: 'mot cau tra loi', usage: { input_tokens: 500, output_tokens: 400 } }),
+      }),
+    });
+    const actual = result.costs.filter((cost) => cost.provider === 'openai').reduce((sum, cost) => sum + cost.costUsd, 0);
+    expect(actual).toBeGreaterThanOrEqual(OPENAI_WEB_SEARCH_USD_PER_CALL);
+    expect(reserved.length).toBeGreaterThan(0);
+    expect(Math.min(...reserved)).toBeGreaterThanOrEqual(actual);
+    expect(SEO_ESTIMATE_USD.openai).toBeGreaterThanOrEqual(actual);
   });
 
   it('keeps the other engines running when one engine is over its cap', async () => {
@@ -386,19 +414,56 @@ describe('batch 6 node correctness', () => {
 
   it('rejects a bad site config and writes an audit event for a valid one', async () => {
     const siteId = '11111111-1111-4111-8111-111111111111';
-    const audits: Array<{ actor: string | null }> = [];
+    const updates: Array<{ audit?: { actor: string | null; diff: Record<string, unknown> } }> = [];
     const repo = {
       getSite: async () => ({ id: siteId, client_id: null }),
-      updateSiteConfig: async () => ({ id: siteId, max_urls: 40 }),
-      recordConfigAudit: async (input: { actor: string | null }) => { audits.push(input); },
+      updateSiteConfig: async (_id: string, input: { audit?: { actor: string | null; diff: Record<string, unknown> } }) => {
+        updates.push(input);
+        return { id: siteId, max_urls: 40 };
+      },
     };
     const service = new SeoAgentService(repo as never);
     const scope = { restricted: false, allowedClientIds: [] as string[] };
     await expect(service.updateSiteConfig(siteId, scope, { max_urls: 0 }, 'ceo@ptt.test')).rejects.toBeInstanceOf(BadRequestException);
     await expect(service.updateSiteConfig(siteId, scope, { sitemap_hosts: ['https://cdn.partner.test/map'] }, 'ceo@ptt.test')).rejects.toBeInstanceOf(BadRequestException);
-    await service.updateSiteConfig(siteId, scope, { max_urls: 40, sitemap_hosts: ['cdn.partner.test'] }, 'ceo@ptt.test');
-    expect(audits).toHaveLength(1);
-    expect(audits[0].actor).toBe('ceo@ptt.test');
+    await expect(service.updateSiteConfig(siteId, scope, { brand_domains: ['https://pttstore.com/a'] }, 'ceo@ptt.test')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.updateSiteConfig(siteId, scope, { url_pattern: 'https://evil.test/{slug}' }, 'ceo@ptt.test')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.updateSiteConfig(siteId, scope, { competitors: [{ name: '' }] }, 'ceo@ptt.test')).rejects.toBeInstanceOf(BadRequestException);
+    await service.updateSiteConfig(siteId, scope, {
+      max_urls: 40,
+      sitemap_hosts: ['cdn.partner.test'],
+      brand_domains: ['pttstore.com'],
+      url_pattern: '/dich-vu/{slug}',
+      competitors: [{ name: 'Rival', domain: 'rival.test' }],
+    }, 'ceo@ptt.test');
+    expect(updates).toHaveLength(1);
+    expect(updates[0].audit?.actor).toBe('ceo@ptt.test');
+    expect(updates[0].audit?.diff.brand_domains).toEqual(['pttstore.com']);
+  });
+
+  it('commits the config change and the audit insert together', async () => {
+    const sql: string[] = [];
+    const client = {
+      query: async (text: string) => {
+        sql.push(text);
+        if (text.includes('to_regclass')) return { rows: [{ name: 'admin_audit_log' }] };
+        if (text.includes('UPDATE')) return { rows: [{ id: '11111111-1111-4111-8111-111111111111' }] };
+        return { rows: [] };
+      },
+      release() {},
+    };
+    const repo = new SeoAgentRepository({} as never);
+    repo.useQueryExecutor({ query: client.query, connect: async () => client } as never);
+    await repo.updateSiteConfig('11111111-1111-4111-8111-111111111111', {
+      maxUrls: 40,
+      audit: { actor: 'ceo@ptt.test', diff: { max_urls: 40 } },
+    });
+    const updateAt = sql.findIndex((line) => line.includes('UPDATE seo_agent_sites'));
+    const insertAt = sql.findIndex((line) => line.includes('INSERT INTO admin_audit_log'));
+    expect(sql[0]).toContain('BEGIN');
+    expect(updateAt).toBeGreaterThan(0);
+    expect(insertAt).toBeGreaterThan(updateAt);
+    expect(sql[sql.length - 1]).toContain('COMMIT');
   });
 });
 
@@ -414,6 +479,10 @@ describe('paid HTTP logs', () => {
       })).rejects.toThrow();
       expect(logs.join('\n')).not.toContain('super-secret-key');
       expect(logs.join('\n')).toContain('key=redacted');
+      const masked = redactSecrets('x-goog-api-key: super-secret-key sk-proj-abcdefghi');
+      expect(masked).not.toContain('super-secret-key');
+      expect(masked).not.toContain('sk-proj-abcdefghi');
+      expect(masked).toContain('sk-redacted');
     } finally {
       fetchSpy.mockRestore();
       warn.mockRestore();

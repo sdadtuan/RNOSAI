@@ -58,7 +58,8 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       const rawEstimate = request.config.estimated_cost_usd;
       const fallback = Number(SEO_ESTIMATE_USD[provider] ?? 0);
       const parsedEstimate = rawEstimate == null || rawEstimate === '' ? fallback : Number(rawEstimate);
-      const estimate = Number.isFinite(parsedEstimate) && parsedEstimate > 0 ? parsedEstimate : fallback;
+      let estimate = Number.isFinite(parsedEstimate) && parsedEstimate > 0 ? parsedEstimate : fallback;
+      if (request.nodeType === 'seo_geo_visibility' && provider === 'openai') estimate = Math.max(estimate, fallback);
       if (!this.links || !request.execution.id) break;
       const hold = await this.links.reserve({
         executionId: request.execution.id,
@@ -149,8 +150,11 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
           settled.add(cost.provider);
         }
       } else if (result.status === 'error' && request.execution.id) {
-        await this.recordSpent(request, result.costs);
-        for (const row of reserved) await this.links.release(row.id);
+        try {
+          await this.recordSpent(request, result.costs);
+        } finally {
+          for (const row of reserved) await this.links.release(row.id);
+        }
       } else {
         for (const row of reserved) await this.links.release(row.id);
       }

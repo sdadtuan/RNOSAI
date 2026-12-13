@@ -69,6 +69,8 @@ export type SeoHttp = (req: SeoHttpRequest) => Promise<SeoHttpResponse>;
 export function redactSecrets(value: string): string {
   return value
     .replace(/(^|[?&#\s])((?:key|token|access_token|api_key|apiKey)=)[^&#\s]+/gi, '$1$2redacted')
+    .replace(/x-goog-api-key['":\s=]+[^\s'",}]+/gi, 'x-goog-api-key redacted')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, 'sk-redacted')
     .replace(/\bBearer\s+\S+/gi, 'Bearer redacted');
 }
 

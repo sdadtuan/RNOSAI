@@ -97,7 +97,10 @@ function missing(provider: string): SeoNodeResult {
 }
 
 async function gateProvider(input: ExecuteSeoInput, provider: BudgetProvider): Promise<SeoNodeResult | null> {
-  const cost = Number(input.config.estimated_cost_usd ?? SEO_ESTIMATE_USD[provider] ?? 0);
+  const configured = Number(input.config.estimated_cost_usd);
+  const fallback = Number(SEO_ESTIMATE_USD[provider] ?? 0);
+  let cost = Number.isFinite(configured) && configured > 0 ? configured : fallback;
+  if (input.nodeType === 'seo_geo_visibility' && provider === 'openai') cost = Math.max(cost, fallback);
   const decision = await Promise.resolve(input.budget(provider, Number.isFinite(cost) ? cost : 0));
   if (!decision.allow) return blocked(decision, provider);
   if (!providerConfigured(input.env, provider)) return missing(provider);
@@ -502,7 +505,7 @@ async function runGeo(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   for (const engine of engines) {
     for (let index = 0; index < prompts.length; index += 1) {
       const prompt = prompts[index];
-      const estimate = engine === 'openai' ? openaiEstimateUsd(500, 400) : engine === 'gemini' ? GEMINI_USD_PER_1K : PERPLEXITY_USD_PER_CALL;
+      const estimate = engine === 'openai' ? SEO_ESTIMATE_USD.openai : engine === 'gemini' ? GEMINI_USD_PER_1K : PERPLEXITY_USD_PER_CALL;
       const decision = await budgetFor(input, engine, estimate);
       const allDecision = await budgetFor(input, 'all', estimate);
       if (!decision.allow || !allDecision.allow) {
@@ -944,7 +947,12 @@ async function runKeywords(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   });
   const clusters = clusterKeywords(rows, { commercial: pattern, transactional: pattern, informational: '/blog/{slug}', brand: pattern });
   if (method === 'lexical') clusters.forEach((cluster) => { cluster.method = cluster.method; });
-  const freshRows = rows.filter((row) => fetched.has(row.keyword.toLowerCase()) && (metrics.has(row.keyword) || metrics.has(row.keyword.toLowerCase()) || difficulty.has(row.keyword) || difficulty.has(row.keyword.toLowerCase())));
+  const freshRows = rows.filter((row) => {
+    const key = row.keyword.toLowerCase();
+    if (!fetched.has(key)) return false;
+    const metric = metrics.get(row.keyword) || metrics.get(key);
+    return metric != null && metric.search_volume != null && Number.isFinite(Number(metric.search_volume));
+  });
   return {
     status: 'ok',
     output: {
