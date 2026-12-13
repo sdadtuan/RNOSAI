@@ -96,6 +96,7 @@ export default function SeoOnboardingPage() {
   const [templatesLoading, setTemplatesLoading] = useState(false);
   const [clientQuery, setClientQuery] = useState('');
   const [clientOpen, setClientOpen] = useState(false);
+  const [clientLoading, setClientLoading] = useState(false);
   const [clientId, setClientId] = useState('');
   const [clientLabel, setClientLabel] = useState('');
   const [clientHits, setClientHits] = useState<Array<{ id: string; code: string; name: string }>>([]);
@@ -134,6 +135,8 @@ export default function SeoOnboardingPage() {
   const [submitting, setSubmitting] = useState(false);
   const [previewErrors, setPreviewErrors] = useState<Array<{ sheet: string; row: number; message: string }>>([]);
   const approver = isAutomationApprover(user);
+  const position = String(user?.position_code ?? '').trim().toLowerCase();
+  const canPreviewBudget = approver || position === 'super-admin' || position === 'super_admin';
   const workerOn = isAutomationWorkerEnabled(user);
   const keywordLines = keywords.split('\n').map((line) => line.trim()).filter(Boolean);
   const faqCount = faq.split('\n').map((line) => line.trim()).filter((line) => line.includes('|')).length;
@@ -148,6 +151,10 @@ export default function SeoOnboardingPage() {
       .then((out) => { setTemplates(out.data); setTemplatesError(''); })
       .catch((err: unknown) => { setTemplates([]); setTemplatesError(err instanceof Error ? err.message : 'Không tải được workflow.'); })
       .finally(() => setTemplatesLoading(false));
+  }, [token]);
+
+  useEffect(() => {
+    if (!token || !canPreviewBudget) return;
     void fetchSeoBudgetPreview(token)
       .then((out) => {
         const ai = out.data.ai_daily_cap_usd == null ? '' : String(out.data.ai_daily_cap_usd);
@@ -158,8 +165,11 @@ export default function SeoOnboardingPage() {
         setLoadedDfs(dfs);
         setBudgetError('');
       })
-      .catch((err: unknown) => setBudgetError(err instanceof Error ? err.message : 'Không tải được trần ngân sách.'));
-  }, [token]);
+      .catch((err: unknown) => {
+        if (err instanceof ApiError && err.status === 403) return;
+        setBudgetError(err instanceof Error ? err.message : 'Không tải được trần ngân sách.');
+      });
+  }, [token, canPreviewBudget]);
 
   useEffect(() => {
     if (!token || !customerOpen) return;
@@ -174,11 +184,15 @@ export default function SeoOnboardingPage() {
   }, [token, customerQuery, customerOpen]);
 
   useEffect(() => {
-    if (!token || !clientOpen) { setClientHits([]); return; }
+    if (!token || !clientOpen) { setClientHits([]); setClientLoading(false); return; }
     const term = clientQuery.trim();
-    if (!term) { setClientHits([]); return; }
+    if (!term) { setClientHits([]); setClientLoading(false); return; }
+    setClientLoading(true);
     const timer = window.setTimeout(() => {
-      void searchSeoClients(token, term).then((out) => setClientHits(out.data)).catch(() => setClientHits([]));
+      void searchSeoClients(token, term)
+        .then((out) => setClientHits(out.data))
+        .catch(() => setClientHits([]))
+        .finally(() => setClientLoading(false));
     }, 300);
     return () => window.clearTimeout(timer);
   }, [token, clientQuery, clientOpen]);
@@ -397,9 +411,9 @@ export default function SeoOnboardingPage() {
             <div className={styles.field}>Khách hàng *
               <div className={styles.comboPop}>
                 {customerOpen ? (
-                  <input autoFocus value={customerQuery} placeholder="Tìm khách hàng" onChange={(event) => setCustomerQuery(event.target.value)} onBlur={() => window.setTimeout(() => setCustomerOpen(false), 180)} />
+                  <input autoFocus role="combobox" aria-expanded={customerOpen} aria-controls="customer-list" aria-autocomplete="list" value={customerQuery} placeholder="Tìm khách hàng" onChange={(event) => setCustomerQuery(event.target.value)} onBlur={() => window.setTimeout(() => setCustomerOpen(false), 180)} onKeyDown={(event) => { if (event.key === 'Escape') setCustomerOpen(false); if (event.key === 'ArrowDown') { event.preventDefault(); document.getElementById('customer-option-0')?.focus(); } }} />
                 ) : (
-                  <button type="button" className={styles.comboClosed} onClick={() => { setCustomerOpen(true); setCustomerQuery(''); }}>
+                  <button type="button" className={styles.comboClosed} aria-haspopup="listbox" aria-expanded={false} onClick={() => { setCustomerOpen(true); setCustomerQuery(''); }}>
                     <span className={styles.avatar}>{(customerLabel || 'KH').slice(0, 3).toUpperCase()}</span>
                     <span>{customerLabel || 'Chọn khách hàng'}</span>
                   </button>
@@ -408,24 +422,26 @@ export default function SeoOnboardingPage() {
                   customersLoading ? <p className={styles.hint}>Đang tải…</p>
                     : customersError ? <p className={styles.errors}>{customersError}</p>
                       : customerHits.length === 0 ? <p className={styles.hint}>Không có khách hàng khớp.</p>
-                        : <ul className={styles.comboList}>{customerHits.map((hit) => (
-                          <li key={hit.id}><button type="button" className={styles.comboClosed} onMouseDown={() => { setCustomerId(hit.id); setCustomerLabel(hit.name); setCustomerOpen(false); setCustomerQuery(''); }}><span className={styles.avatar}>{hit.name.slice(0, 3).toUpperCase()}</span>{hit.name}</button></li>
+                        : <ul id="customer-list" role="listbox" className={styles.comboList}>{customerHits.map((hit, index) => (
+                          <li key={hit.id} role="option"><button id={`customer-option-${index}`} type="button" className={styles.comboClosed} onMouseDown={() => { setCustomerId(hit.id); setCustomerLabel(hit.name); setCustomerOpen(false); setCustomerQuery(''); }} onKeyDown={(event) => { if (event.key === 'Escape') setCustomerOpen(false); if (event.key === 'ArrowDown') document.getElementById(`customer-option-${index + 1}`)?.focus(); if (event.key === 'ArrowUp') document.getElementById(`customer-option-${index - 1}`)?.focus(); }}><span className={styles.avatar}>{hit.name.slice(0, 3).toUpperCase()}</span>{hit.name}</button></li>
                         ))}</ul>
                 ) : null}
               </div>
               <label className={styles.field}>Client *
                 <div className={styles.comboPop}>
                   {clientOpen ? (
-                    <input autoFocus value={clientQuery} placeholder="Gõ mã, ví dụ ptt" onChange={(event) => { setClientQuery(event.target.value); setClientId(''); setClientLabel(''); }} onBlur={() => window.setTimeout(() => setClientOpen(false), 180)} />
+                    <input autoFocus role="combobox" aria-expanded={clientOpen} aria-controls="client-list" aria-autocomplete="list" value={clientQuery} placeholder="Gõ mã, ví dụ ptt" onChange={(event) => { setClientQuery(event.target.value); setClientId(''); setClientLabel(''); }} onBlur={() => window.setTimeout(() => setClientOpen(false), 180)} onKeyDown={(event) => { if (event.key === 'Escape') setClientOpen(false); if (event.key === 'ArrowDown') { event.preventDefault(); document.getElementById('client-option-0')?.focus(); } }} />
                   ) : (
-                    <button type="button" className={styles.comboClosed} onClick={() => setClientOpen(true)}>
+                    <button type="button" className={styles.comboClosed} aria-haspopup="listbox" aria-expanded={false} onClick={() => setClientOpen(true)}>
                       <span className={styles.avatar}>{(clientLabel || 'CL').slice(0, 3).toUpperCase()}</span>
                       <span>{clientLabel || 'Chọn client'}</span>
                     </button>
                   )}
+                  {clientOpen && clientLoading ? <p className={styles.hint}>Đang tải client…</p> : null}
+                  {clientOpen && !clientLoading && clientQuery.trim() && clientHits.length === 0 ? <p className={styles.hint}>Không có client khớp.</p> : null}
                   {clientOpen && clientHits.length ? (
-                    <ul className={styles.comboList}>{clientHits.map((hit) => (
-                      <li key={hit.id}><button type="button" className={styles.comboClosed} onMouseDown={() => { setClientId(hit.id); setClientLabel(`${hit.code} · ${hit.name}`); setClientOpen(false); setClientQuery(''); }}><span className={styles.avatar}>{hit.code.slice(0, 3).toUpperCase()}</span>{hit.code} · {hit.name}</button></li>
+                    <ul id="client-list" role="listbox" className={styles.comboList}>{clientHits.map((hit, index) => (
+                      <li key={hit.id} role="option"><button id={`client-option-${index}`} type="button" className={styles.comboClosed} onMouseDown={() => { setClientId(hit.id); setClientLabel(`${hit.code} · ${hit.name}`); setClientOpen(false); setClientQuery(''); }} onKeyDown={(event) => { if (event.key === 'Escape') setClientOpen(false); if (event.key === 'ArrowDown') document.getElementById(`client-option-${index + 1}`)?.focus(); if (event.key === 'ArrowUp') document.getElementById(`client-option-${index - 1}`)?.focus(); }}><span className={styles.avatar}>{hit.code.slice(0, 3).toUpperCase()}</span>{hit.code} · {hit.name}</button></li>
                     ))}</ul>
                   ) : null}
                 </div>
@@ -483,8 +499,13 @@ export default function SeoOnboardingPage() {
             <div>
             <label className={styles.field}>Thương hiệu & sameAs<input value={brand} onChange={(event) => setBrand(event.target.value)} /></label>
             <div className={styles.chips}>
-              {['Facebook', 'Zalo OA', 'Google Business', 'YouTube'].map((label) => (
-                <button type="button" key={label} className={styles.chip} onClick={() => setSameAsInput(label)}>{label}</button>
+              {([
+                ['Facebook', 'https://facebook.com/'],
+                ['Zalo OA', 'https://zalo.me/'],
+                ['Google Business', 'https://www.google.com/maps'],
+                ['YouTube', 'https://youtube.com/'],
+              ] as const).map(([label, url]) => (
+                <button type="button" key={label} className={styles.chip} onClick={() => setSameAs((current) => current.includes(url) ? current : [...current, url])}>{label}</button>
               ))}
             </div>
             <label className={styles.field}>URL hồ sơ

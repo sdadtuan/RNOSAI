@@ -119,28 +119,30 @@ export class SeoAgentService {
     return this.repo.searchClients(query, scope.restricted ? scope.allowedClientIds : null);
   }
 
-  async searchCustomers(query: string, scope: ClientScope, positionCode: string | null) {
+  /**
+   * Unrestricted staff, and staff who may onboard (SEO settings configure/edit), search every customer.
+   * A restricted approver does not skip the client scope. Other scoped staff only see customers
+   * already linked through a site.
+   */
+  async searchCustomers(query: string, scope: ClientScope, canOnboard: boolean) {
     try {
-      if (!scope.restricted || isAutomationApprover(positionCode)) {
-        return await this.repo.searchCustomers(query, null, 'all');
-      }
-      const via = await this.repo.customerLinkMode();
-      return await this.repo.searchCustomers(query, scope.allowedClientIds, via);
+      if (!scope.restricted || canOnboard) return await this.repo.searchCustomers(query, null);
+      return await this.repo.searchCustomers(query, scope.allowedClientIds);
     } catch (err) { this.unavailable(err); }
   }
 
-  async customerProjects(customerId: string, scope: ClientScope, positionCode: string | null = null) {
+  async customerProjects(customerId: string, scope: ClientScope) {
     if (!/^[1-9]\d*$/.test(customerId)) throw new BadRequestException({ error: 'invalid_customer_id' });
-    await this.assertCustomerVisible(customerId, scope, positionCode);
+    await this.assertCustomerVisible(customerId, scope);
     try { return await this.repo.listCustomerProjects(customerId); }
     catch (err) { this.unavailable(err); }
   }
 
-  async createCustomerProject(customerId: string, name: string, scope: ClientScope, positionCode: string | null = null) {
+  async createCustomerProject(customerId: string, name: string, scope: ClientScope) {
     if (!/^[1-9]\d*$/.test(customerId)) throw new BadRequestException({ error: 'invalid_customer_id' });
     const projectName = name.trim();
     if (!projectName) throw new BadRequestException({ error: 'project_name_required' });
-    await this.assertCustomerVisible(customerId, scope, positionCode);
+    await this.assertCustomerVisible(customerId, scope);
     try { return await this.repo.insertCustomerProject(customerId, projectName); }
     catch (err) { this.unavailable(err); }
   }
@@ -158,10 +160,9 @@ export class SeoAgentService {
     } catch (err) { this.unavailable(err); }
   }
 
-  private async assertCustomerVisible(customerId: string, scope: ClientScope, positionCode: string | null = null) {
-    if (!scope.restricted || isAutomationApprover(positionCode)) return;
-    const via = await this.repo.customerLinkMode();
-    const rows = await this.repo.searchCustomers(customerId, scope.allowedClientIds, via);
+  private async assertCustomerVisible(customerId: string, scope: ClientScope) {
+    if (!scope.restricted) return;
+    const rows = await this.repo.searchCustomers(customerId, scope.allowedClientIds);
     if (!rows.some((row) => row.id === customerId)) throw new ForbiddenException({ error: 'client_scope_denied' });
   }
 

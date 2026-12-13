@@ -320,16 +320,17 @@ function bundle(domain: string, pattern: string | null, prompts: SeoImportBundle
     expect(Number(dfs.rows[0].n)).toBe(0);
   });
 
-  it('lets an approver see customers without a site and keeps the list at 30', async () => {
+  it('keeps a restricted approver inside site scope and lets an onboarder search every customer', async () => {
     const scopeLimited = { restricted: true, allowedClientIds: [CLIENT] };
-    const asCeo = await service.searchCustomers('', scopeLimited, 'ceo');
-    expect(asCeo?.some((row) => row.id === '99')).toBe(true);
-    const asSales = await service.searchCustomers('', scopeLimited, 'sales');
-    expect(asSales?.map((row) => row.id)).toEqual(['42']);
+    const approver = await service.searchCustomers('', scopeLimited, false);
+    expect(approver?.map((row) => row.id)).toEqual(['42']);
+    const onboarder = await service.searchCustomers('', scopeLimited, true);
+    expect(onboarder?.some((row) => row.id === '99')).toBe(true);
+    await expect(service.createCustomerProject('99', 'Moi', scopeLimited)).rejects.toMatchObject({ status: 403 });
     for (let index = 0; index < 40; index += 1) {
       await query(`INSERT INTO crm_customers (id, name) VALUES (${200 + index}, 'Khach ${index}')`);
     }
-    const page = await repo.searchCustomers('', null, 'all');
+    const page = await repo.searchCustomers('', null);
     expect(page).toHaveLength(30);
   });
 

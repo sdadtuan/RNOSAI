@@ -59,4 +59,11 @@ CREATE TABLE IF NOT EXISTS seo_agent_test_runs (
 CREATE INDEX IF NOT EXISTS idx_seo_agent_test_runs_site
   ON seo_agent_test_runs (site_id, created_at DESC);
 
+DO $$
+BEGIN
+  IF to_regclass('seo_aeo.seo_projects') IS NOT NULL THEN
+    EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS uq_seo_projects_customer_name ON seo_aeo.seo_projects (customer_id, lower(name))';
+  END IF;
+END $$;
+
 COMMIT;

@@ -21,7 +21,7 @@ import { StaffAutomationApproverGuard } from '../automation-engine/guards/staff-
 import { isSuperAdminPositionCode } from '../staff-client-scope/staff-client-scope.util';
 import { StaffClientScopeService } from '../staff-client-scope/staff-client-scope.service';
 import { resolveStaffClientScope, StaffScopedRequest } from '../staff-client-scope/staff-client-scope.http.util';
-import { StaffSeoSettingsGuard, StaffSeoViewGuard } from '../seo-admin/guards/staff-seo-view.guard';
+import { staffHasSeoSettings, StaffSeoSettingsGuard, StaffSeoViewGuard } from '../seo-admin/guards/staff-seo-view.guard';
 import { SeoImportBundle } from './seo-excel';
 import { SeoAgentService } from './seo-agent.service';
 
@@ -101,20 +101,19 @@ export class SeoAgentController {
   @Get('customers')
   async customers(@Req() req: StaffScopedRequest, @Query('q') q?: string) {
     const me = req.staffUser ? await this.staffAuth.me(req.staffUser) : null;
-    return { data: await this.seo.searchCustomers(q || '', await this.scope(req), me?.position_code ?? null), errors: [] };
+    const canOnboard = me ? staffHasSeoSettings(me.caps ?? []) : false;
+    return { data: await this.seo.searchCustomers(q || '', await this.scope(req), canOnboard), errors: [] };
   }
 
   @Get('customers/:id/projects')
   async customerProjects(@Req() req: StaffScopedRequest, @Param('id') id: string) {
-    const me = req.staffUser ? await this.staffAuth.me(req.staffUser) : null;
-    return { data: await this.seo.customerProjects(id, await this.scope(req), me?.position_code ?? null), errors: [] };
+    return { data: await this.seo.customerProjects(id, await this.scope(req)), errors: [] };
   }
 
   @Post('customers/:id/projects')
   @UseGuards(StaffSeoSettingsGuard)
   async createProject(@Req() req: StaffScopedRequest, @Param('id') id: string, @Body() body: { name?: string }) {
-    const me = req.staffUser ? await this.staffAuth.me(req.staffUser) : null;
-    return { data: await this.seo.createCustomerProject(id, String(body.name || ''), await this.scope(req), me?.position_code ?? null), errors: [] };
+    return { data: await this.seo.createCustomerProject(id, String(body.name || ''), await this.scope(req)), errors: [] };
   }
 
   @Get('budget-preview')

@@ -185,40 +185,17 @@ export class SeoAgentRepository implements OnModuleDestroy {
   }
 
   /**
-   * Approvers and unscoped staff pass clientIds = null and see every match, capped at 30.
-   * Scoped staff use a CRM customer-client column when one exists
-   * (crm_customers.client_id, or clients.crm_customer_id / clients.customer_id).
-   * Without that column they only see customers that already have a site for an allowed client,
-   * so a brand-new customer stays visible to approvers and to anyone unrestricted.
+   * clientIds null: every match, still capped at 30.
+   * A list: only customers that already have a site for one of those clients.
+   * Callers decide who may pass null. There is no customer-client column to join.
    */
-  async customerLinkMode(): Promise<'crm_client' | 'clients.crm_customer_id' | 'clients.customer_id' | 'sites'> {
-    const columns = await this.db.query(
-      `SELECT table_name, column_name
-         FROM information_schema.columns
-        WHERE table_schema = 'public'
-          AND (
-            (table_name = 'crm_customers' AND column_name = 'client_id')
-            OR (table_name = 'clients' AND column_name IN ('crm_customer_id', 'customer_id'))
-          )`,
-    );
-    const names = columns.rows.map((row) => `${row.table_name}.${row.column_name}`);
-    if (names.includes('crm_customers.client_id')) return 'crm_client';
-    if (names.includes('clients.crm_customer_id')) return 'clients.crm_customer_id';
-    if (names.includes('clients.customer_id')) return 'clients.customer_id';
-    return 'sites';
-  }
-
-  async searchCustomers(query: string, clientIds: string[] | null, via: 'all' | 'sites' | 'crm_client' | 'clients.crm_customer_id' | 'clients.customer_id' = 'all'): Promise<Array<{ id: string; name: string }>> {
+  async searchCustomers(query: string, clientIds: string[] | null): Promise<Array<{ id: string; name: string }>> {
     const q = query.trim().replace(/[%_]/g, '');
     const params: unknown[] = [q, `%${q}%`];
     let link = '';
     if (clientIds) {
       params.push(clientIds);
-      if (via === 'crm_client') link = `AND c.client_id = ANY($3::uuid[])`;
-      else if (via === 'clients.crm_customer_id' || via === 'clients.customer_id') {
-        const column = via === 'clients.crm_customer_id' ? 'crm_customer_id' : 'customer_id';
-        link = `AND EXISTS (SELECT 1 FROM clients cl WHERE cl.id = ANY($3::uuid[]) AND cl.${column}::text = c.id::text)`;
-      } else link = `AND EXISTS (SELECT 1 FROM seo_agent_sites s WHERE s.customer_id = c.id AND s.client_id = ANY($3::uuid[]))`;
+      link = `AND EXISTS (SELECT 1 FROM seo_agent_sites s WHERE s.customer_id = c.id AND s.client_id = ANY($3::uuid[]))`;
     }
     const result = await this.db.query(
       `SELECT c.id::text, c.name
@@ -395,6 +372,24 @@ export class SeoAgentRepository implements OnModuleDestroy {
     const client = await this.db.connect();
     try {
       await client.query('BEGIN');
+      if (seoProjectId) {
+        let owned: { rows: Array<Record<string, unknown>> };
+        try {
+          owned = await client.query(
+            `SELECT 1 FROM seo_aeo.seo_projects WHERE id = $1::int AND customer_id = $2::int`,
+            [seoProjectId, bundle.customerId],
+          );
+        } catch (err) {
+          const code = (err as { code?: string }).code;
+          if (code === '42P01' || code === '3F000') {
+            throw new BadRequestException({ error: 'seo_project_customer_mismatch', message: 'Dự án không thuộc khách hàng này.' });
+          }
+          throw err;
+        }
+        if (!owned.rows[0]) {
+          throw new BadRequestException({ error: 'seo_project_customer_mismatch', message: 'Dự án không thuộc khách hàng này.' });
+        }
+      }
       const inserted = await client.query(
         `INSERT INTO seo_agent_sites (
            customer_id, client_id, project_id, project_name, domain, base_url, sitemap_url, gsc_property,
