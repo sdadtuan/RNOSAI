@@ -43,7 +43,7 @@ export function decideAgentItem(input: AgentDecisionInput): AgentDecisionResult 
     return { ok: false, httpStatus: 409, error: 'item_not_pending', siteMutated: false };
   }
   if (input.decision === 'rejected' && !String(input.note ?? '').trim()) {
-    return { ok: false, httpStatus: 400, error: 'decision_note_required', siteMutated: false };
+    return { ok: false, httpStatus: 400, error: 'reject_note_required', siteMutated: false };
   }
   return { ok: true, httpStatus: 200, nextStatus: input.decision, siteMutated: false };
 }

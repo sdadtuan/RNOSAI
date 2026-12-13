@@ -3,6 +3,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -15,7 +16,9 @@ import { buildSeoExport, buildImportTemplate, parseSeoWorkbook, SeoImportBundle 
 import { GEO_PROMPT_CATALOG } from './data/geo-prompts.catalog';
 import { renderWeeklyReportPdf, renderWeeklyReportPptx } from './seo-report-file';
 import { buildWeeklyReport } from './seo-report.util';
+import { AutomationEngineRepository } from '../automation-engine/automation-engine.repository';
 import { SeoAgentRepository } from './seo-agent.repository';
+import { SeoLinkRepository } from './seo-link.repository';
 import { SeoResultsRepository } from './seo-results.repository';
 import { findSeoTemplate, instantiateSeoTemplate, SEO_TEMPLATES } from './seo-templates';
 import { BudgetCap, BudgetProvider, BudgetScope } from '../automation-engine/budget-guard.util';
@@ -28,9 +31,13 @@ function missingTable(err: unknown): boolean {
 
 @Injectable()
 export class SeoAgentService {
+  private readonly logger = new Logger(SeoAgentService.name);
+
   constructor(
     private readonly repo: SeoAgentRepository,
     private readonly results?: SeoResultsRepository,
+    private readonly links?: SeoLinkRepository,
+    private readonly engine?: AutomationEngineRepository,
   ) {}
 
   private unavailable(err: unknown): never {
@@ -59,17 +66,77 @@ export class SeoAgentService {
     return rows;
   }
 
-  async listItems(scope: ClientScope, status: string | null) {
+  async listItems(scope: ClientScope, query: Record<string, string | undefined>) {
     try {
-      await this.repo.expireDue(scope.restricted ? scope.allowedClientIds : null);
       const ids = scope.restricted ? scope.allowedClientIds : null;
-      const rows = await this.repo.listItems(ids, status);
+      // project_id is the UUID spend scope. seo_project_id is the seo_aeo.seo_projects SERIAL the UI picker sends.
+      if (query.project_id && !isRecordUuid(query.project_id)) throw new BadRequestException({ error: 'invalid_uuid', field: 'project_id' });
+      if (query.seo_project_id && !/^[1-9]\d*$/.test(query.seo_project_id)) throw new BadRequestException({ error: 'invalid_seo_project_id' });
+      if (query.customer_id && !/^\d+$/.test(query.customer_id)) throw new BadRequestException({ error: 'invalid_customer_id' });
+      if (!this.links) {
+        await this.repo.expireDue(ids);
+        const rows = await this.repo.listItems(ids, query.status || null);
+        const counts = await this.repo.itemCounts(ids);
+        return { rows, counts, total: rows.length, limit: 25, offset: 0 };
+      }
+      await this.links.expireTogether({ notify: false });
+      const limit = Math.min(100, Math.max(1, Math.trunc(Number(query.limit)) || 25));
+      const offset = Math.max(0, Math.trunc(Number(query.offset)) || 0);
+      const listed = await this.links.listItems({
+        clientIds: ids,
+        tab: query.tab || null,
+        kind: query.kind || null,
+        status: query.status || null,
+        siteId: query.site_id || null,
+        customerId: query.customer_id || null,
+        projectId: query.project_id || null,
+        seoProjectId: query.seo_project_id || null,
+        proposalType: query.proposal_type || null,
+        severityGroup: query.severity_group || null,
+        from: query.from || null,
+        to: query.to || null,
+        q: query.q || null,
+        sort: query.sort || null,
+        limit,
+        offset,
+      });
       const counts = await this.repo.itemCounts(ids);
-      return { rows, counts };
+      return { rows: listed.rows, counts, total: listed.total, limit, offset };
     } catch (err) { this.unavailable(err); }
   }
 
+  async itemCounts(scope: ClientScope, query: Record<string, string | undefined> = {}) {
+    if (query.project_id && !isRecordUuid(query.project_id)) throw new BadRequestException({ error: 'invalid_uuid', field: 'project_id' });
+    if (query.site_id && !isRecordUuid(query.site_id)) throw new BadRequestException({ error: 'invalid_uuid', field: 'site_id' });
+    if (query.seo_project_id && !/^[1-9]\d*$/.test(query.seo_project_id)) throw new BadRequestException({ error: 'invalid_seo_project_id' });
+    if (query.customer_id && !/^\d+$/.test(query.customer_id)) throw new BadRequestException({ error: 'invalid_customer_id' });
+    if (!this.links) return { pending: { total: 0, by_type: {} }, expiring_soon: { count: 0 }, critical_7d: { count: 0, warning_count: 0 }, decided_month: { approved: 0, rejected: 0, expired: 0 }, tabs: { pending: 0, alerts: 0, reports: 0, done: 0 } };
+    await this.links.expireTogether({ notify: false });
+    return this.links.itemCounts(scope.restricted ? scope.allowedClientIds : null, {
+      siteId: query.site_id || null,
+      customerId: query.customer_id || null,
+      projectId: query.project_id || null,
+      seoProjectId: query.seo_project_id || null,
+    });
+  }
+
+  async itemEvents(id: string, scope: ClientScope) {
+    await this.getItem(id, scope);
+    if (!this.links) return [];
+    return this.links.listEvents(id);
+  }
+
+  async itemLinks(id: string, scope: ClientScope, query: { limit?: string; offset?: string; q?: string }) {
+    await this.getItem(id, scope);
+    if (!this.links) return { rows: [], total: 0, selectedTotal: 0, targetPages: 0, limit: 25, offset: 0 };
+    const limit = Math.min(100, Math.max(1, Math.trunc(Number(query.limit)) || 25));
+    const offset = Math.max(0, Math.trunc(Number(query.offset)) || 0);
+    const listed = await this.links.listLinks(id, limit, offset, query.q || '');
+    return { ...listed, limit, offset };
+  }
+
   async getItem(id: string, scope: ClientScope) {
+    if (!isRecordUuid(id)) throw new BadRequestException({ error: 'invalid_uuid', field: 'id' });
     try {
       const item = await this.repo.getItem(id);
       if (!item) throw new NotFoundException({ error: 'item_not_found' });
@@ -78,27 +145,51 @@ export class SeoAgentService {
     } catch (err) { this.unavailable(err); }
   }
 
-  async decide(id: string, scope: ClientScope, positionCode: string | null, decision: 'approved' | 'rejected', note: string | null, actor: string) {
+  async decide(id: string, scope: ClientScope, positionCode: string | null, decision: 'approved' | 'rejected', note: string | null, actor: string, selection?: { selectedIds?: string[]; excludedIds?: string[] }) {
     const item = await this.getItem(id, scope);
     if (!item) throw new NotFoundException({ error: 'item_not_found' });
+    if (item.kind === 'alert') throw new BadRequestException({ error: 'alert_not_decided' });
     const result = decideAgentItem({
       positionCode,
       status: item.status,
-      expiresAt: new Date(item.expires_at),
+      expiresAt: item.expires_at ? new Date(item.expires_at) : new Date(Date.now() + 3600_000),
       now: new Date(),
       decision,
       note,
     });
     if (!result.ok) {
-      if (result.nextStatus === 'expired') {
-        await this.repo.decideItem(id, 'expired', actor, 'ttl');
+      if (result.nextStatus === 'expired' && result.error === 'item_expired') {
+        if (this.links) await this.links.expireTogether({ notify: false, itemId: id });
+        else await this.repo.decideItem(id, 'expired', actor, 'ttl');
       }
       if (result.httpStatus === 403) throw new ForbiddenException({ error: result.error });
       if (result.httpStatus === 400) throw new BadRequestException({ error: result.error });
       throw new ConflictException({ error: result.error });
     }
-    await this.repo.decideItem(id, result.nextStatus === 'rejected' ? 'rejected' : 'approved', actor, note);
-    return { id, status: result.nextStatus, site_mutated: result.siteMutated };
+    if (!this.links) {
+      await this.repo.decideItem(id, result.nextStatus === 'rejected' ? 'rejected' : 'approved', actor, note);
+      return { id, status: result.nextStatus, site_mutated: result.siteMutated, item };
+    }
+    try {
+      const linked = await this.links.decideLinked({
+        itemId: id,
+        decision: result.nextStatus === 'rejected' ? 'rejected' : 'approved',
+        note,
+        actor,
+        selectedIds: selection?.selectedIds,
+        excludedIds: selection?.excludedIds,
+      });
+      if (linked.status === 'expired') throw new ConflictException({ error: 'item_expired' });
+      if (linked.resumed && linked.executionId && this.engine) {
+        const queued = await this.engine.enqueue(linked.executionId, 0);
+        if (!queued.queued) this.logger.warn(`enqueue skipped for ${linked.executionId}: ${queued.reason || 'not_queued'}`);
+      }
+      return { id: linked.itemId, status: linked.status, site_mutated: false as const, item: await this.getItem(id, scope) };
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      if (code === 'link_selection_empty' || code === 'link_selection_conflict') throw new BadRequestException({ error: code });
+      throw err;
+    }
   }
 
   async previewImport(buffer: Buffer) {
@@ -297,6 +388,7 @@ export class SeoAgentService {
         clientId: stamped.clientId,
         siteId: null,
         requestedStatus: 'active',
+        maxUrls: 500,
       });
     });
     if (workflows.some((workflow) => workflow.status !== 'draft' || workflow.activates)) {
@@ -313,7 +405,12 @@ export class SeoAgentService {
     if (!template) throw new NotFoundException({ error: 'template_not_found', code });
     const clientId = await this.repo.resolveExistingClient(input.clientId);
     if (!assertClientAllowed(clientId, scope)) throw new ForbiddenException({ error: 'client_scope_denied' });
-    const workflow = instantiateSeoTemplate(template, { ...input, clientId, requestedStatus: 'active' });
+    let maxUrls = 500;
+    if (input.siteId && isRecordUuid(input.siteId)) {
+      const site = await this.repo.getSite(input.siteId);
+      if (site?.max_urls != null) maxUrls = Number(site.max_urls) || 500;
+    }
+    const workflow = instantiateSeoTemplate(template, { ...input, clientId, requestedStatus: 'active', maxUrls });
     if (workflow.status !== 'draft') throw new ConflictException({ error: 'template_must_stay_draft' });
     try {
       const id = await this.repo.insertDraftWorkflow(workflow, input.customerId, input.projectId, clientId, actor);
@@ -322,33 +419,34 @@ export class SeoAgentService {
   }
 
   async exportWorkbook(scope: ClientScope, customerName: string) {
-    const data = await this.listItems(scope, null);
-    const rows = data?.rows ?? [];
+    const data = await this.listItems(scope, {});
+    const rows = (data?.rows ?? []) as Array<Record<string, unknown>>;
+    const text = (value: unknown) => value == null ? '' : String(value);
     const proposals = rows.filter((row) => row.proposal_type !== 'alert' && row.proposal_type !== 'report').map((row) => ({
-      client_id: row.client_id ?? '',
+      client_id: text(row.client_id),
       khach_hang: customerName,
-      du_an: row.domain ?? '',
-      external_ref: row.id,
-      workflow: row.workflow_code ?? '',
-      loai: row.proposal_type,
-      site: row.domain ?? '',
-      tieu_de: row.title,
-      muc_do: row.severity,
-      trang_thai: row.status,
-      tao_luc: row.created_at,
-      het_han: row.expires_at,
+      du_an: text(row.domain),
+      external_ref: text(row.external_ref || row.id),
+      workflow: text(row.workflow_code),
+      loai: text(row.proposal_type),
+      site: text(row.domain),
+      tieu_de: text(row.title),
+      muc_do: text(row.severity),
+      trang_thai: text(row.status),
+      tao_luc: text(row.created_at),
+      het_han: text(row.expires_at),
     }));
     const alerts = rows.filter((row) => row.severity === 'critical' || row.proposal_type === 'alert').map((row) => ({
-      client_id: row.client_id ?? '',
+      client_id: text(row.client_id),
       khach_hang: customerName,
-      du_an: row.domain ?? '',
-      external_ref: row.id,
-      workflow: row.workflow_code ?? '',
-      site: row.domain ?? '',
-      noi_dung: row.title,
-      muc_do: row.severity,
-      trang_thai: row.status,
-      tao_luc: row.created_at,
+      du_an: text(row.domain),
+      external_ref: text(row.external_ref || row.id),
+      workflow: text(row.workflow_code),
+      site: text(row.domain),
+      noi_dung: text(row.title),
+      muc_do: text(row.severity),
+      trang_thai: text(row.status),
+      tao_luc: text(row.created_at),
     }));
     let prompts: Array<Record<string, string>> = [];
     try {
@@ -371,13 +469,14 @@ export class SeoAgentService {
       ranks: [],
       clusters: [],
       links: rows.filter((row) => row.proposal_type === 'internal_links').flatMap((row) => {
-        const suggestions = (row.payload_json.suggestions as Array<Record<string, unknown>>) || [];
+        const payload = (row.payload_json ?? row.payload ?? {}) as Record<string, unknown>;
+        const suggestions = (payload.suggestions as Array<Record<string, unknown>>) || [];
         return suggestions.map((item) => ({
           'trang_mo_coi (dich)': String(item.orphanUrl ?? ''),
           trang_nguon_de_xuat: String(item.sourceUrl ?? ''),
           anchor_text: String(item.anchorText ?? ''),
           do_lien_quan: String(item.similarity ?? ''),
-          trang_thai: row.status,
+          trang_thai: text(row.status),
         }));
       }),
       history: [],
@@ -449,7 +548,7 @@ export class SeoAgentService {
         siteId: input.siteId,
         proposalType: 'report',
         workflowCode: 'WF08',
-        severity: 'info',
+        severity: model.kpis.critical && Number(model.kpis.critical) > 0 ? 'high' : 'low',
         title: model.title,
         payload: { report_id: id, markdown: model.markdown, kpis: model.kpis },
         evidence: {},

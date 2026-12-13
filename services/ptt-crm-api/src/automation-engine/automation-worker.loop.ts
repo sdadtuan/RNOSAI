@@ -1,7 +1,10 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import PgBoss from 'pg-boss';
 import { AppConfigService } from '../config/app-config.service';
-import { cronMatchesVn } from './cron-vn.util';
+import { evaluateBudget, BudgetCap, BudgetProvider } from './budget-guard.util';
+import { cronMatchesVn, vnClock } from './cron-vn.util';
+import { SeoLinkRepository } from '../seo-agent/seo-link.repository';
+import { StaffNotificationsRepository } from '../staff-notifications/staff-notifications.repository';
 import { executionIdempotencyKey } from './engine-policy.util';
 import { AUTOMATION_QUEUE, AutomationEngineRepository } from './automation-engine.repository';
 import { AutomationRunnerService } from './automation-runner.service';
@@ -16,6 +19,8 @@ export class AutomationWorkerLoop implements OnModuleInit, OnModuleDestroy {
     private readonly config: AppConfigService,
     private readonly repo: AutomationEngineRepository,
     private readonly runner: AutomationRunnerService,
+    private readonly links: SeoLinkRepository,
+    private readonly notifications: StaffNotificationsRepository,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -48,9 +53,51 @@ export class AutomationWorkerLoop implements OnModuleInit, OnModuleDestroy {
     await this.boss?.stop({ graceful: true, timeout: 10_000 });
   }
 
-  private async tick(): Promise<void> {
+  private async tick(now = new Date()): Promise<void> {
+    const expired = await this.links.expireTogether();
+    const users = await this.repo.approverUserIds();
+    for (const item of expired.expiring) {
+      for (const userId of users) {
+        await this.notifications.create({
+          user_id: userId,
+          kind: 'seo_item_expiring',
+          title: item.title,
+          body: 'Đề xuất còn dưới 12 giờ.',
+          link_href: `/seo/agent/items/${item.id}`,
+          meta_json: { item_id: item.id },
+        });
+      }
+    }
     await this.repo.expireApprovals();
-    const now = new Date();
+    const clock = vnClock(now);
+    if (clock.hour === 0 && clock.minute === 5) {
+      const waiting = await this.links.listWaitingBudget();
+      const caps = (await this.repo.listCaps()).map((row) => ({
+        scope: String(row.scope) as BudgetCap['scope'],
+        scopeId: row.scope_id == null || row.scope_id === '' ? null : String(row.scope_id),
+        provider: String(row.provider) as BudgetProvider,
+        dailyCapUsd: row.daily_cap_usd == null ? null : Number(row.daily_cap_usd),
+        monthlyCapUsd: row.monthly_cap_usd == null ? null : Number(row.monthly_cap_usd),
+        active: row.active !== false,
+      }));
+      for (const row of waiting) {
+        const decision = evaluateBudget({
+          provider: row.provider as BudgetProvider,
+          costUsd: row.costUsd,
+          customerId: row.customerId,
+          projectId: row.projectId,
+          caps,
+          spend: {
+            global: await this.repo.spend('global', null, row.provider),
+            customer: row.customerId ? await this.repo.spend('customer', row.customerId, row.provider) : null,
+            project: row.projectId ? await this.repo.spend('project', row.projectId, row.provider) : null,
+          },
+        });
+        if (!decision.allow) continue;
+        await this.links.markRequeued(row.id);
+        await this.repo.enqueue(row.id, 0);
+      }
+    }
     const minute = now.toISOString().slice(0, 16);
     const workflows = await this.repo.listActiveSchedules();
     for (const workflow of workflows) {

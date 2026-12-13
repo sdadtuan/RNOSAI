@@ -52,6 +52,7 @@ export interface SeoWorkStore {
   rankKeywords?: Array<{ id: string; keyword: string; targetUrl: string | null; device: string; depth: number; locationCode: number; languageCode: string }>;
   clusters?: Array<{ id: string; clusterKey: string; label: string; mainKeyword: string; intent: string | null; keywords: unknown; targetUrl: string | null; status: string; priorityScore: number | null }>;
   ledgerSpendWeekUsd?: number;
+  technicalScore?: number | null;
 }
 
 export interface SeoNodeResult {

@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, OnModuleDestroy, Un
 import { Pool, PoolClient } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { classifyClientRef } from './seo-client-ref';
+import { severityGroup } from './seo-emit';
 import { normalizeSiteDomain, requireOnboardingProject } from './seo-onboarding.util';
 import { SeoImportBundle } from './seo-excel';
 import { InstantiatedSeoWorkflow } from './seo-templates';
@@ -16,12 +17,17 @@ export interface SeoItemRow {
   proposal_type: string;
   workflow_code: string | null;
   severity: string;
+  severity_group: string;
   title: string;
   status: string;
   payload_json: Record<string, unknown>;
   evidence_json: Record<string, unknown>;
   approval_id: string | null;
   expires_at: string;
+  kind?: string;
+  external_ref?: string | null;
+  summary?: string | null;
+  parent_item_id?: string | null;
   decided_by: string | null;
   decided_at: string | null;
   decision_note: string | null;
@@ -60,9 +66,10 @@ export class SeoAgentRepository implements OnModuleDestroy {
   async listItems(clientIds: string[] | null, status: string | null): Promise<SeoItemRow[]> {
     const result = await this.db.query(
       `SELECT i.id::text, i.customer_id::text, i.client_id::text, i.project_id::text, i.site_id::text,
-              s.domain, i.proposal_type, i.workflow_code, i.severity, i.title, i.status,
+              s.domain, i.proposal_type, i.workflow_code, i.severity, i.title, i.summary, i.status,
+              CASE WHEN i.severity = 'critical' THEN 'critical' WHEN i.severity IN ('high', 'medium') THEN 'warning' ELSE 'info' END AS severity_group,
               i.payload_json, i.evidence_json, i.approval_id::text, i.expires_at, i.decided_by,
-              i.decided_at, i.decision_note, i.created_at
+              i.decided_at, i.decision_note, i.created_at, i.kind, i.external_ref, i.parent_item_id::text
          FROM seo_agent_items i
          LEFT JOIN seo_agent_sites s ON s.id = i.site_id
         WHERE ($1::uuid[] IS NULL OR i.client_id = ANY($1::uuid[]))
@@ -77,9 +84,10 @@ export class SeoAgentRepository implements OnModuleDestroy {
   async getItem(id: string): Promise<SeoItemRow | null> {
     const result = await this.db.query(
       `SELECT i.id::text, i.customer_id::text, i.client_id::text, i.project_id::text, i.site_id::text,
-              s.domain, i.proposal_type, i.workflow_code, i.severity, i.title, i.status,
+              s.domain, i.proposal_type, i.workflow_code, i.severity, i.title, i.summary, i.status,
+              CASE WHEN i.severity = 'critical' THEN 'critical' WHEN i.severity IN ('high', 'medium') THEN 'warning' ELSE 'info' END AS severity_group,
               i.payload_json, i.evidence_json, i.approval_id::text, i.expires_at, i.decided_by,
-              i.decided_at, i.decision_note, i.created_at
+              i.decided_at, i.decision_note, i.created_at, i.kind, i.external_ref, i.parent_item_id::text
          FROM seo_agent_items i
          LEFT JOIN seo_agent_sites s ON s.id = i.site_id
         WHERE i.id = $1::uuid`,
@@ -639,6 +647,12 @@ export class SeoAgentRepository implements OnModuleDestroy {
         ORDER BY priority_score DESC NULLS LAST`,
       [siteId],
     );
+    const technical = await this.db.query(
+      `SELECT score FROM seo_agent_audits
+        WHERE site_id = $1::uuid AND audit_type = 'technical'
+        ORDER BY started_at DESC LIMIT 1`,
+      [siteId],
+    );
     const pending = await this.db.query(
       `SELECT COUNT(*)::int AS n FROM seo_agent_items WHERE site_id = $1::uuid AND status = 'pending'`,
       [siteId],
@@ -671,7 +685,25 @@ export class SeoAgentRepository implements OnModuleDestroy {
       proposalsPending: Number(pending.rows[0]?.n ?? 0),
       ledgerSpendWeek: Number(spend.rows[0]?.n ?? 0),
       customerName: customer.rows[0]?.name ? String(customer.rows[0].name) : '',
+      technicalScore: technical.rows[0]?.score ?? null,
     };
+  }
+
+  async nextRef(): Promise<number> {
+    const result = await this.db.query(`SELECT nextval('seo_agent_ref_seq')::int AS n`);
+    return Number(result.rows[0].n);
+  }
+
+  async openAlertExists(siteId: string, workflowCode: string, fingerprint: string): Promise<boolean> {
+    const result = await this.db.query(
+      `SELECT 1 FROM seo_agent_items
+        WHERE site_id = $1::uuid AND workflow_code = $2 AND kind = 'alert' AND status = 'open'
+          AND payload_json->>'fingerprint' = $3
+          AND created_at >= NOW() - INTERVAL '24 hours'
+        LIMIT 1`,
+      [siteId, workflowCode, fingerprint],
+    );
+    return Boolean(result.rows[0]);
   }
 
   async insertItem(input: {
@@ -686,16 +718,32 @@ export class SeoAgentRepository implements OnModuleDestroy {
     payload: Record<string, unknown>;
     evidence: Record<string, unknown>;
     expiresAt: Date;
+    kind?: string;
+    status?: string;
+    summary?: string | null;
+    runId?: string | null;
+    executionId?: string | null;
+    parentItemId?: string | null;
+    externalRef?: string | null;
+    reportId?: string | null;
   }): Promise<string> {
+    const kind = input.kind || (input.proposalType === 'report' ? 'report' : input.proposalType === 'alert' ? 'alert' : 'proposal');
+    const status = input.status || (kind === 'alert' ? 'open' : 'pending');
     const result = await this.db.query(
       `INSERT INTO seo_agent_items (
          customer_id, client_id, project_id, site_id, proposal_type, workflow_code, severity, title,
-         payload_json, evidence_json, expires_at
-       ) VALUES ($1::bigint, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11)
+         payload_json, evidence_json, expires_at, kind, status, summary, run_id, execution_id,
+         parent_item_id, external_ref, report_id
+       ) VALUES (
+         $1::bigint, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11,
+         $12, $13, $14, $15, $16::uuid, $17::uuid, $18, $19::uuid
+       )
        RETURNING id::text`,
       [
         input.customerId, input.clientId, input.projectId, input.siteId, input.proposalType, input.workflowCode,
         input.severity, input.title, JSON.stringify(input.payload), JSON.stringify(input.evidence), input.expiresAt,
+        kind, status, input.summary ?? null, input.runId ?? null, input.executionId ?? null, input.parentItemId ?? null,
+        input.externalRef ?? null, input.reportId ?? null,
       ],
     );
     const id = String(result.rows[0].id);
@@ -768,12 +816,17 @@ function mapItem(row: Record<string, unknown>): SeoItemRow {
     proposal_type: String(row.proposal_type),
     workflow_code: row.workflow_code ? String(row.workflow_code) : null,
     severity: String(row.severity),
+    severity_group: row.severity_group ? String(row.severity_group) : severityGroup(String(row.severity)),
     title: String(row.title),
     status: String(row.status),
     payload_json: (row.payload_json as Record<string, unknown>) ?? {},
     evidence_json: (row.evidence_json as Record<string, unknown>) ?? {},
     approval_id: row.approval_id ? String(row.approval_id) : null,
-    expires_at: String(row.expires_at),
+    expires_at: row.expires_at ? String(row.expires_at) : '',
+    kind: row.kind ? String(row.kind) : 'proposal',
+    external_ref: row.external_ref ? String(row.external_ref) : null,
+    summary: row.summary == null ? null : String(row.summary),
+    parent_item_id: row.parent_item_id ? String(row.parent_item_id) : null,
     decided_by: row.decided_by ? String(row.decided_by) : null,
     decided_at: row.decided_at ? String(row.decided_at) : null,
     decision_note: row.decision_note ? String(row.decision_note) : null,

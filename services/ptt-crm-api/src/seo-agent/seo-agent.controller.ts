@@ -56,9 +56,39 @@ export class SeoAgentController {
   }
 
   @Get('items')
-  async items(@Req() req: StaffScopedRequest, @Query('status') status?: string) {
-    const data = await this.seo.listItems(await this.scope(req), status || null);
-    return { data, errors: [] };
+  async items(@Req() req: StaffScopedRequest, @Query() query: Record<string, string>) {
+    const listed = await this.seo.listItems(await this.scope(req), query);
+    return {
+      data: { rows: listed?.rows ?? [], counts: listed?.counts ?? {} },
+      errors: [],
+      meta: { total: listed?.total ?? 0, limit: listed?.limit ?? 25, offset: listed?.offset ?? 0 },
+    };
+  }
+
+  @Get('items/counts')
+  async itemCounts(@Req() req: StaffScopedRequest, @Query() query: Record<string, string>) {
+    return { data: await this.seo.itemCounts(await this.scope(req), query), errors: [] };
+  }
+
+  @Get('items/:id/events')
+  async itemEvents(@Req() req: StaffScopedRequest, @Param('id') id: string) {
+    return { data: await this.seo.itemEvents(id, await this.scope(req)), errors: [] };
+  }
+
+  @Get('items/:id/links')
+  async itemLinks(
+    @Req() req: StaffScopedRequest,
+    @Param('id') id: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('q') q?: string,
+  ) {
+    const listed = await this.seo.itemLinks(id, await this.scope(req), { limit, offset, q });
+    return {
+      data: listed?.rows ?? [],
+      errors: [],
+      meta: { total: listed?.total ?? 0, selected_total: listed?.selectedTotal ?? 0, target_pages: listed?.targetPages ?? 0, limit: listed?.limit ?? 25, offset: listed?.offset ?? 0 },
+    };
   }
 
   @Get('items/:id')
@@ -68,16 +98,21 @@ export class SeoAgentController {
 
   @Post('items/:id/approve')
   @UseGuards(StaffAutomationApproverGuard)
-  async approve(@Req() req: StaffScopedRequest, @Param('id') id: string, @Body() body: { note?: string }) {
+  async approve(@Req() req: StaffScopedRequest, @Param('id') id: string, @Body() body: { note?: string; selected_ids?: string[]; excluded_ids?: string[] }) {
     const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
-    return { data: await this.seo.decide(id, await this.scope(req), me.position_code ?? null, 'approved', body.note ?? null, me.email), errors: [] };
+    const decided = await this.seo.decide(id, await this.scope(req), me.position_code ?? null, 'approved', body.note ?? null, me.email, {
+      selectedIds: body.selected_ids,
+      excludedIds: body.excluded_ids,
+    });
+    return { data: { item: decided?.item ?? { id, status: decided?.status }, site_mutated: false }, errors: [] };
   }
 
   @Post('items/:id/reject')
   @UseGuards(StaffAutomationApproverGuard)
   async reject(@Req() req: StaffScopedRequest, @Param('id') id: string, @Body() body: { note?: string }) {
     const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
-    return { data: await this.seo.decide(id, await this.scope(req), me.position_code ?? null, 'rejected', body.note ?? null, me.email), errors: [] };
+    const decided = await this.seo.decide(id, await this.scope(req), me.position_code ?? null, 'rejected', body.note ?? null, me.email);
+    return { data: { item: decided?.item ?? { id, status: decided?.status }, site_mutated: false }, errors: [] };
   }
 
   @Get('sites')

@@ -3,7 +3,8 @@ import { BudgetCap, BudgetProvider, evaluateBudget, statusAfterBudget } from './
 import { retryDelayMs } from './engine-policy.util';
 import { estimatedCostUsd, isBillableNode, planNode } from './node-plan.util';
 import { StaffNotificationsRepository } from '../staff-notifications/staff-notifications.repository';
-import { AutomationEngineRepository } from './automation-engine.repository';
+import { SeoLinkRepository } from '../seo-agent/seo-link.repository';
+import { AutomationEngineRepository, EngineExecutionRow } from './automation-engine.repository';
 import { SEO_NODE_EXECUTOR, SeoNodeExecutor } from './seo-node.port';
 import { webhookHostAllowed } from './webhook-url.util';
 
@@ -17,6 +18,7 @@ export class AutomationRunnerService {
     private readonly repo: AutomationEngineRepository,
     private readonly notifications: StaffNotificationsRepository,
     @Optional() @Inject(SEO_NODE_EXECUTOR) private readonly seoNodes?: SeoNodeExecutor,
+    @Optional() private readonly links?: SeoLinkRepository,
   ) {}
 
   async run(executionId: string): Promise<void> {
@@ -105,26 +107,43 @@ export class AutomationRunnerService {
         const hours = await this.repo.approvalTtlHours();
         const expires = new Date(Date.now() + hours * 3600 * 1000);
         const userIds = await this.repo.approverUserIds();
-        const approvalId = await this.repo.insertApproval({
-          executionId,
-          nodeKey: node.node_key,
-          customerId: execution.customer_id,
-          projectId: execution.project_id,
-          title: plan.title,
-          summary: plan.summary,
-          payload: execution.context_json,
-          requestedBy: null,
-          expiresAt: expires,
-        });
-        for (const userId of userIds) {
-          await this.notifications.create({
-            user_id: userId,
-            kind: 'automation_approval',
+        const proposalIds = Array.isArray(execution.context_json.seo_proposal_ids) ? execution.context_json.seo_proposal_ids.map(String) : [];
+        const approvalIds: string[] = [];
+        if (this.links) {
+          for (const itemId of proposalIds) {
+            const kind = await this.links.itemKind(itemId);
+            if (kind !== 'proposal' && kind !== 'report') continue;
+            const approvalId = await this.links.ensureApproval(itemId, node.node_key);
+            if (approvalId) approvalIds.push(approvalId);
+          }
+        }
+        if (!approvalIds.length) {
+          const payload = { ...execution.context_json };
+          const pointed = payload.seo_item_id ? String(payload.seo_item_id) : '';
+          if (pointed && this.links && (await this.links.itemKind(pointed)) === 'alert') delete payload.seo_item_id;
+          approvalIds.push(await this.repo.insertApproval({
+            executionId,
+            nodeKey: node.node_key,
+            customerId: execution.customer_id,
+            projectId: execution.project_id,
             title: plan.title,
-            body: plan.summary,
-            link_href: '/crm/automation/approvals',
-            meta_json: { approval_id: approvalId, execution_id: executionId },
-          });
+            summary: plan.summary,
+            payload,
+            requestedBy: null,
+            expiresAt: expires,
+          }));
+        }
+        for (const approvalId of approvalIds) {
+          for (const userId of userIds) {
+            await this.notifications.create({
+              user_id: userId,
+              kind: 'automation_approval',
+              title: plan.title,
+              body: plan.summary,
+              link_href: '/crm/automation/approvals',
+              meta_json: { approval_id: approvalId, execution_id: executionId },
+            });
+          }
         }
         await this.repo.insertStep({
           executionId,
@@ -133,7 +152,7 @@ export class AutomationRunnerService {
           attempt,
           status: 'waiting',
           input: node.config_json,
-          output: { approval_id: approvalId },
+          output: { approval_id: approvalIds[0] ?? null, approval_ids: approvalIds },
         });
         await this.repo.markExecution(executionId, { status: 'waiting', currentNodeKey: plan.nextKey });
         return;
@@ -324,7 +343,7 @@ export class AutomationRunnerService {
   }
 
   private async failOrRetry(
-    execution: { id: string },
+    execution: EngineExecutionRow,
     nodeKey: string,
     nodeType: string,
     config: Record<string, unknown>,
@@ -351,7 +370,48 @@ export class AutomationRunnerService {
     await this.finish(execution.id, 'failed', nodeKey, error);
   }
 
+  private async failureAlert(execution: EngineExecutionRow, error: string): Promise<void> {
+    if (!this.links || !execution.customer_id) return;
+    const siteId = execution.context_json.site_id ? String(execution.context_json.site_id) : null;
+    const fingerprint = `failed|${execution.id}|${error}`;
+    if (await this.links.alertExists(siteId, fingerprint)) return;
+    await this.links.insertLinkedItem({
+      customerId: execution.customer_id,
+      clientId: execution.client_id,
+      projectId: execution.project_id,
+      siteId,
+      proposalType: 'alert',
+      workflowCode: 'WF09',
+      severity: 'high',
+      title: `Bước lỗi: ${error}`,
+      summary: error,
+      payload: { detail: error, fingerprint },
+      evidence: { execution_id: execution.id },
+      expiresAt: null,
+      kind: 'alert',
+      runId: execution.id,
+      executionId: execution.id,
+      parentItemId: null,
+      externalRef: null,
+      nodeKey: 'failed',
+    });
+    const users = await this.repo.approverUserIds();
+    for (const userId of users) {
+      await this.notifications.create({
+        user_id: userId,
+        kind: 'seo_agent_alert',
+        title: `Bước lỗi: ${error}`,
+        body: error,
+        link_href: '/seo/agent',
+        meta_json: { execution_id: execution.id },
+      });
+    }
+  }
+
   private async finish(id: string, status: string, nodeKey: string | null, error: string | null): Promise<void> {
     await this.repo.markExecution(id, { status, currentNodeKey: nodeKey, error, ended: true });
+    if (status !== 'failed' || !error) return;
+    const execution = await this.repo.getExecution(id);
+    if (execution) await this.failureAlert(execution, error);
   }
 }
