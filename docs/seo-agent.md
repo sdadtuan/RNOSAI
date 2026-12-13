@@ -10,6 +10,14 @@ Worker automation vẫn tắt mặc định (`AUTOMATION_WORKER_ENABLED` không 
 - Trước mọi lệnh gọi API trả phí, `evaluateBudget` kiểm tra trần theo thứ tự global → customer → project. Chưa cấu hình trần, hoặc `daily_cap_usd` NULL, thì bước dừng ở `waiting_budget`. Không có số tiền mặc định.
 - Chi phí ước tính chỉ ghi `automation_cost_ledger` sau khi đã có khóa và trần cho phép. Thiếu khóa thì node dừng với `provider_not_configured`, không ghi nhận thành công và không bịa số liệu.
 - Đầu ra nằm ở `seo_agent_items` (pending / approved / rejected / expired), kèm `seo_agent_item_events`. Payload và evidence là JSON. Khi duyệt qua cổng automation, `mirrorSeoItemDecision` cập nhật item nếu payload có `seo_item_id`. Việc đó không gọi HTTP tới site khách.
+
+## Luồng dữ liệu
+
+`SeoAgentNodeRunner.run` tải store → chạy node (hàm thuần, HTTP tiêm vào) → **ghi** bảng dữ liệu trong **cùng một transaction** với `automation_cost_ledger` → tạo item → trả output kèm `seo_item_id`. Node lỗi hoặc `waiting_budget` không ghi bảng dữ liệu và không ghi ledger. Chạy lại cùng node trong cùng ngày upsert theo khóa của từng bảng (trang theo `(site_id, url)`, GSC theo ngày hoặc query×page, thứ hạng theo `tracked_id + check_date`, từ khoá theo keyword/location/language). Provider miễn phí (PageSpeed, GSC) ghi dòng chi phí 0 khi node trả cost; crawl không trả cost thì không ghi dòng.
+
+`loadStore` đọc site, seed, prompt đang bật (theo priority), đủ cột entity, trang, mã audit GEO on-site mới nhất, issue kỹ thuật mới nhất, 2 lần đo thứ hạng gần nhất mỗi từ khoá, GEO 7 ngày, GSC 56 ngày, page metrics mới nhất mỗi URL, từ khoá theo dõi, cụm `proposed` chưa có brief, số đề xuất pending, chi tiêu tuần, và tên khách từ `crm_customers`.
+
+Đọc cho UI: `GET /sites/:id/data-status`, `/pages`, `/audits/latest`, `/gsc/daily`, `/rank-history`. `PATCH /sites/:id/pages/:pageId` (`is_key`) chỉ approver. Site ngoài phạm vi staff trả 404.
 - Hết hạn dùng đúng setting wave 1: `automation_settings.approval_ttl_hours`, sửa tại `/admin/automation/budget`. Khi chưa lưu setting, mã dùng `DEFAULT_APPROVAL_TTL_HOURS` = 48.
 - Khách hàng là `crm_customers`. Site nằm ở `seo_agent_sites` (khóa `customer_id`). `project_id` là UUID nullable, không khóa ngoại, vì production chưa có `seo_aeo.seo_projects`. `client_id` UUID dùng cho `staff-client-scope`: nhân sự bị giới hạn chỉ thấy dòng có `client_id` nằm trong danh sách của họ; dòng `client_id` null bị ẩn.
 - Template WF01–WF15 nằm trong code (`seo-templates.ts`), không được migration ghi thành workflow active. Bấm khởi tạo hoặc nhập Excel chỉ tạo workflow `status = draft`. Bật workflow vẫn đi qua `isAutomationApprover` (ceo, ceo-*, ceo_*, mkl). `admin`, `super-admin`, `mkt-01` không duyệt và không bật.

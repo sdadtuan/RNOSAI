@@ -136,6 +136,52 @@ export class SeoAgentController {
     return { data: await this.seo.listKeywords(id, await this.scope(req)), errors: [] };
   }
 
+  @Get('sites/:id/data-status')
+  async dataStatus(@Req() req: StaffScopedRequest, @Param('id') id: string) {
+    return { data: await this.seo.dataStatus(id, await this.scope(req)), errors: [] };
+  }
+
+  @Get('sites/:id/pages')
+  async pages(
+    @Req() req: StaffScopedRequest,
+    @Param('id') id: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('q') q?: string,
+    @Query('orphan') orphan?: string,
+    @Query('key') key?: string,
+  ) {
+    const listed = await this.seo.listSitePages(id, await this.scope(req), { limit, offset, q, orphan, key });
+    return { data: listed?.rows ?? [], errors: [], meta: { total: listed?.total ?? 0, limit: listed?.limit ?? 25, offset: listed?.offset ?? 0 } };
+  }
+
+  @Patch('sites/:id/pages/:pageId')
+  @UseGuards(StaffAutomationApproverGuard)
+  async setPageKey(
+    @Req() req: StaffScopedRequest,
+    @Param('id') id: string,
+    @Param('pageId') pageId: string,
+    @Body() body: { is_key?: boolean },
+  ) {
+    return { data: await this.seo.setPageKey(id, pageId, await this.scope(req), body.is_key === true), errors: [] };
+  }
+
+  @Get('sites/:id/audits/latest')
+  async latestAudit(@Req() req: StaffScopedRequest, @Param('id') id: string, @Query('type') type?: string) {
+    return { data: await this.seo.latestAudit(id, await this.scope(req), type || 'technical'), errors: [] };
+  }
+
+  @Get('sites/:id/gsc/daily')
+  async gscDaily(@Req() req: StaffScopedRequest, @Param('id') id: string, @Query('from') from?: string, @Query('to') to?: string) {
+    return { data: await this.seo.gscDaily(id, await this.scope(req), from || null, to || null), errors: [] };
+  }
+
+  @Get('sites/:id/rank-history')
+  async rankHistory(@Req() req: StaffScopedRequest, @Param('id') id: string, @Query('limit') limit?: string, @Query('offset') offset?: string) {
+    const listed = await this.seo.rankHistory(id, await this.scope(req), limit, offset);
+    return { data: listed?.rows ?? [], errors: [], meta: { total: listed?.total ?? 0, limit: listed?.limit ?? 25, offset: listed?.offset ?? 0 } };
+  }
+
   @Get('sites/:id/prompts')
   async prompts(@Req() req: StaffScopedRequest, @Param('id') id: string) {
     return { data: await this.seo.listPrompts(id, await this.scope(req)), errors: [] };

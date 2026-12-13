@@ -16,6 +16,7 @@ import { GEO_PROMPT_CATALOG } from './data/geo-prompts.catalog';
 import { renderWeeklyReportPdf, renderWeeklyReportPptx } from './seo-report-file';
 import { buildWeeklyReport } from './seo-report.util';
 import { SeoAgentRepository } from './seo-agent.repository';
+import { SeoResultsRepository } from './seo-results.repository';
 import { findSeoTemplate, instantiateSeoTemplate, SEO_TEMPLATES } from './seo-templates';
 import { BudgetCap, BudgetProvider, BudgetScope } from '../automation-engine/budget-guard.util';
 import { decideTestRun, requireOnboardingProject, workerEnabledFromEnv } from './seo-onboarding.util';
@@ -27,7 +28,10 @@ function missingTable(err: unknown): boolean {
 
 @Injectable()
 export class SeoAgentService {
-  constructor(private readonly repo: SeoAgentRepository) {}
+  constructor(
+    private readonly repo: SeoAgentRepository,
+    private readonly results?: SeoResultsRepository,
+  ) {}
 
   private unavailable(err: unknown): never {
     if (missingTable(err)) {
@@ -478,6 +482,86 @@ export class SeoAgentService {
   newProjectId(): string {
     return randomUUID();
   }
+
+  async dataStatus(siteId: string, scope: ClientScope) {
+    await this.requireSiteData(siteId, scope);
+    try { return await this.resultsRepo().dataStatus(siteId); }
+    catch (err) { this.unavailable(err); }
+  }
+
+  async listSitePages(siteId: string, scope: ClientScope, query: { limit?: string; offset?: string; q?: string; orphan?: string; key?: string }) {
+    await this.requireSiteData(siteId, scope);
+    const window = pageWindow(query.limit, query.offset);
+    try {
+      const listed = await this.resultsRepo().listPages(siteId, {
+        ...window,
+        q: String(query.q || '').trim(),
+        orphan: query.orphan === '1' || query.orphan === 'true',
+        key: query.key === '1' || query.key === 'true',
+      });
+      return { rows: listed.rows, ...window, total: listed.total };
+    } catch (err) { this.unavailable(err); }
+  }
+
+  async setPageKey(siteId: string, pageId: string, scope: ClientScope, isKey: boolean) {
+    if (!isRecordUuid(pageId)) throw new NotFoundException({ error: 'page_not_found' });
+    await this.requireSiteData(siteId, scope);
+    try {
+      const row = await this.resultsRepo().setPageKey(siteId, pageId, isKey === true);
+      if (!row) throw new NotFoundException({ error: 'page_not_found' });
+      return row;
+    } catch (err) { this.unavailable(err); }
+  }
+
+  async latestAudit(siteId: string, scope: ClientScope, type: string) {
+    if (type !== 'technical' && type !== 'geo_onsite') throw new BadRequestException({ error: 'invalid_audit_type' });
+    await this.requireSiteData(siteId, scope);
+    try { return await this.resultsRepo().latestAudit(siteId, type); }
+    catch (err) { this.unavailable(err); }
+  }
+
+  async gscDaily(siteId: string, scope: ClientScope, from: string | null, to: string | null) {
+    await this.requireSiteData(siteId, scope);
+    try { return await this.resultsRepo().gscDaily(siteId, dayOrNull(from), dayOrNull(to)); }
+    catch (err) { this.unavailable(err); }
+  }
+
+  async rankHistory(siteId: string, scope: ClientScope, limitRaw?: string, offsetRaw?: string) {
+    await this.requireSiteData(siteId, scope);
+    const window = pageWindow(limitRaw, offsetRaw);
+    try {
+      const listed = await this.resultsRepo().rankHistory(siteId, window.limit, window.offset);
+      return { rows: listed.rows, total: listed.total, ...window };
+    } catch (err) { this.unavailable(err); }
+  }
+
+  private resultsRepo(): SeoResultsRepository {
+    if (!this.results) throw new ServiceUnavailableException({ error: 'seo_agent_not_ready' });
+    return this.results;
+  }
+
+  /** Unknown and out-of-scope sites are both 404 so a scoped user cannot tell them apart. */
+  private async requireSiteData(siteId: string, scope: ClientScope) {
+    if (!isRecordUuid(siteId)) throw new NotFoundException({ error: 'site_not_found' });
+    let site: Record<string, unknown> | null;
+    try { site = await this.repo.getSite(siteId); }
+    catch (err) { this.unavailable(err); }
+    if (!site) throw new NotFoundException({ error: 'site_not_found' });
+    const clientId = site.client_id ? String(site.client_id) : null;
+    if (!assertClientAllowed(clientId, scope)) throw new NotFoundException({ error: 'site_not_found' });
+    return site;
+  }
+}
+
+function pageWindow(limitRaw: unknown, offsetRaw: unknown): { limit: number; offset: number } {
+  const limit = Math.min(100, Math.max(1, Math.trunc(Number(limitRaw)) || 25));
+  const offset = Math.max(0, Math.trunc(Number(offsetRaw)) || 0);
+  return { limit, offset };
+}
+
+function dayOrNull(value: string | null): string | null {
+  if (!value) return null;
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
 }
 
 function mapBudgetCap(row: Record<string, unknown>): BudgetCap {

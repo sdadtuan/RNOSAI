@@ -67,9 +67,11 @@ describe('onboarding site and test-run rules', () => {
     expect(decision.message).toContain('không xếp hàng');
   });
 
-  it('requires an approver on the test-run route', () => {
-    const guards = Reflect.getMetadata(GUARDS_METADATA, SeoAgentController.prototype.testRun) as unknown[];
-    expect(guards).toContain(StaffAutomationApproverGuard);
+  it('requires an approver on the test-run route and on key-page edits', () => {
+    const testRun = Reflect.getMetadata(GUARDS_METADATA, SeoAgentController.prototype.testRun) as unknown[];
+    const setKey = Reflect.getMetadata(GUARDS_METADATA, SeoAgentController.prototype.setPageKey) as unknown[];
+    expect(testRun).toContain(StaffAutomationApproverGuard);
+    expect(setKey).toContain(StaffAutomationApproverGuard);
   });
 
   it('rejects a non-approver and an internal key', async () => {

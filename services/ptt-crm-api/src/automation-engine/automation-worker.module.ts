@@ -3,6 +3,7 @@ import { ConfigModule } from '../config/config.module';
 import { StaffNotificationsModule } from '../staff-notifications/staff-notifications.module';
 import { SeoAgentNodeRunner } from '../seo-agent/seo-agent-node.runner';
 import { SeoAgentRepository } from '../seo-agent/seo-agent.repository';
+import { SeoResultsRepository } from '../seo-agent/seo-results.repository';
 import { AutomationEngineRepository } from './automation-engine.repository';
 import { AutomationRunnerService } from './automation-runner.service';
 import { AutomationWorkerLoop } from './automation-worker.loop';
@@ -14,6 +15,7 @@ import { SEO_NODE_EXECUTOR } from './seo-node.port';
   providers: [
     AutomationEngineRepository,
     SeoAgentRepository,
+    SeoResultsRepository,
     SeoAgentNodeRunner,
     { provide: SEO_NODE_EXECUTOR, useExisting: SeoAgentNodeRunner },
     AutomationRunnerService,

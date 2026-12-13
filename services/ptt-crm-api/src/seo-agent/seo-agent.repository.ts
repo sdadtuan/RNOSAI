@@ -548,10 +548,130 @@ export class SeoAgentRepository implements OnModuleDestroy {
   async loadStore(siteId: string): Promise<Record<string, unknown>> {
     const site = await this.getSite(siteId);
     const seeds = await this.db.query(`SELECT keyword, industry FROM seo_agent_seed_keywords WHERE site_id = $1::uuid AND active IS TRUE`, [siteId]);
-    const prompts = await this.db.query(`SELECT id::text, prompt_text FROM seo_agent_geo_prompts WHERE site_id = $1::uuid AND active IS TRUE ORDER BY priority`, [siteId]);
-    const entity = await this.db.query(`SELECT * FROM seo_agent_entity_profiles WHERE site_id = $1::uuid`, [siteId]);
-    const pages = await this.db.query(`SELECT url, title, h1, text_excerpt, inlinks, is_orphan FROM seo_agent_pages WHERE site_id = $1::uuid`, [siteId]);
-    return { site, seeds: seeds.rows, prompts: prompts.rows, entity: entity.rows[0] ?? null, pages: pages.rows };
+    const prompts = await this.db.query(
+      `SELECT id::text, prompt_text, priority, industry, intent
+         FROM seo_agent_geo_prompts
+        WHERE site_id = $1::uuid AND active IS TRUE
+        ORDER BY priority ASC, prompt_text ASC`,
+      [siteId],
+    );
+    const entity = await this.db.query(
+      `SELECT org_type, legal_name, alternate_names, logo_url, description, telephone, email,
+              street_address, address_locality, address_region, postal_code, address_country,
+              same_as, faq, faq_page_url
+         FROM seo_agent_entity_profiles WHERE site_id = $1::uuid`,
+      [siteId],
+    );
+    const pages = await this.db.query(
+      `SELECT url, title, meta_desc, h1, text_excerpt, inlinks, is_orphan, content_hash, word_count, status_code, is_key
+         FROM seo_agent_pages WHERE site_id = $1::uuid`,
+      [siteId],
+    );
+    const auditCodes = await this.db.query(
+      `SELECT i.code
+         FROM seo_agent_issues i
+         JOIN seo_agent_audits a ON a.id = i.audit_id
+        WHERE a.site_id = $1::uuid AND a.audit_type = 'geo_onsite'
+          AND a.id = (
+            SELECT id FROM seo_agent_audits
+             WHERE site_id = $1::uuid AND audit_type = 'geo_onsite'
+             ORDER BY started_at DESC LIMIT 1
+          )`,
+      [siteId],
+    );
+    const issues = await this.db.query(
+      `SELECT i.severity, i.code, i.message, i.url
+         FROM seo_agent_issues i
+         JOIN seo_agent_audits a ON a.id = i.audit_id
+        WHERE a.site_id = $1::uuid AND a.audit_type = 'technical'
+          AND a.id = (
+            SELECT id FROM seo_agent_audits
+             WHERE site_id = $1::uuid AND audit_type = 'technical'
+             ORDER BY started_at DESC LIMIT 1
+          )`,
+      [siteId],
+    );
+    const ranks = await this.db.query(
+      `SELECT keyword, check_date::text AS check_date, rank_absolute, tracked_id::text AS tracked_id
+         FROM (
+           SELECT keyword, check_date, rank_absolute, tracked_id,
+                  ROW_NUMBER() OVER (PARTITION BY tracked_id ORDER BY check_date DESC) AS rn
+             FROM seo_agent_rank_history
+            WHERE site_id = $1::uuid
+         ) ranked
+        WHERE rn <= 2
+        ORDER BY tracked_id, check_date DESC`,
+      [siteId],
+    );
+    const geo = await this.db.query(
+      `SELECT engine, brand_mentioned, own_domain_cited, sentiment, ran_at
+         FROM seo_agent_geo_results
+        WHERE site_id = $1::uuid AND ran_at >= NOW() - INTERVAL '7 days'
+        ORDER BY ran_at DESC`,
+      [siteId],
+    );
+    const gscDaily = await this.db.query(
+      `SELECT day::text AS day, clicks, impressions, ctr, position
+         FROM seo_agent_gsc_daily
+        WHERE site_id = $1::uuid
+          AND day >= ((NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 55)
+        ORDER BY day`,
+      [siteId],
+    );
+    const pageMetrics = await this.db.query(
+      `SELECT DISTINCT ON (url) url, perf_score, lcp_ms, cls, crux_available
+         FROM seo_agent_page_metrics
+        WHERE site_id = $1::uuid
+        ORDER BY url, measured_at DESC`,
+      [siteId],
+    );
+    const rankKeywords = await this.db.query(
+      `SELECT id::text, keyword, target_url, device, depth, location_code, language_code
+         FROM seo_agent_rank_keywords
+        WHERE site_id = $1::uuid AND active IS TRUE
+        ORDER BY priority, keyword`,
+      [siteId],
+    );
+    const clusters = await this.db.query(
+      `SELECT id::text, cluster_key, label, main_keyword, intent, keywords, target_url, status, priority_score
+         FROM seo_agent_keyword_clusters
+        WHERE site_id = $1::uuid AND status = 'proposed' AND brief_id IS NULL
+        ORDER BY priority_score DESC NULLS LAST`,
+      [siteId],
+    );
+    const pending = await this.db.query(
+      `SELECT COUNT(*)::int AS n FROM seo_agent_items WHERE site_id = $1::uuid AND status = 'pending'`,
+      [siteId],
+    );
+    const customer = await this.db.query(
+      `SELECT c.name FROM crm_customers c JOIN seo_agent_sites s ON s.customer_id = c.id WHERE s.id = $1::uuid`,
+      [siteId],
+    );
+    const spend = await this.db.query(
+      `SELECT COALESCE(SUM(cost_usd), 0)::float AS n
+         FROM automation_cost_ledger
+        WHERE customer_id = (SELECT customer_id FROM seo_agent_sites WHERE id = $1::uuid)
+          AND created_at >= date_trunc('week', NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh'`,
+      [siteId],
+    );
+    return {
+      site,
+      seeds: seeds.rows,
+      prompts: prompts.rows,
+      entity: entity.rows[0] ?? null,
+      pages: pages.rows,
+      auditCodes: auditCodes.rows.map((row) => String(row.code)),
+      issues: issues.rows,
+      ranks: ranks.rows,
+      geo: geo.rows,
+      gscDaily: gscDaily.rows,
+      pageMetrics: pageMetrics.rows,
+      rankKeywords: rankKeywords.rows,
+      clusters: clusters.rows,
+      proposalsPending: Number(pending.rows[0]?.n ?? 0),
+      ledgerSpendWeek: Number(spend.rows[0]?.n ?? 0),
+      customerName: customer.rows[0]?.name ? String(customer.rows[0].name) : '',
+    };
   }
 
   async insertItem(input: {
