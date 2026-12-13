@@ -1,8 +1,11 @@
 import {
   Body,
   Controller,
+  Delete,
+  ForbiddenException,
   Get,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -13,10 +16,12 @@ import { Response } from 'express';
 import { StaffAuthService } from '../staff-auth/staff-auth.service';
 import { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import { StaffOrInternalKeyGuard } from '../staff-auth/staff-or-internal-key.guard';
+import { isAutomationApprover } from '../automation-engine/automation-approver.util';
 import { StaffAutomationApproverGuard } from '../automation-engine/guards/staff-automation-approver.guard';
+import { isSuperAdminPositionCode } from '../staff-client-scope/staff-client-scope.util';
 import { StaffClientScopeService } from '../staff-client-scope/staff-client-scope.service';
 import { resolveStaffClientScope, StaffScopedRequest } from '../staff-client-scope/staff-client-scope.http.util';
-import { StaffSeoSettingsGuard, StaffSeoViewGuard } from '../seo-admin/guards/staff-seo-view.guard';
+import { staffHasSeoSettings, StaffSeoSettingsGuard, StaffSeoViewGuard } from '../seo-admin/guards/staff-seo-view.guard';
 import { SeoImportBundle } from './seo-excel';
 import { SeoAgentService } from './seo-agent.service';
 
@@ -93,11 +98,107 @@ export class SeoAgentController {
     return { data: await this.seo.searchClients(q || '', await this.scope(req)), errors: [] };
   }
 
+  @Get('customers')
+  async customers(@Req() req: StaffScopedRequest, @Query('q') q?: string) {
+    const me = req.staffUser ? await this.staffAuth.me(req.staffUser) : null;
+    const canOnboard = me ? staffHasSeoSettings(me.caps ?? []) : false;
+    return { data: await this.seo.searchCustomers(q || '', await this.scope(req), canOnboard), errors: [] };
+  }
+
+  @Get('customers/:id/projects')
+  async customerProjects(@Req() req: StaffScopedRequest, @Param('id') id: string) {
+    return { data: await this.seo.customerProjects(id, await this.scope(req)), errors: [] };
+  }
+
+  @Post('customers/:id/projects')
+  @UseGuards(StaffSeoSettingsGuard)
+  async createProject(@Req() req: StaffScopedRequest, @Param('id') id: string, @Body() body: { name?: string }) {
+    return { data: await this.seo.createCustomerProject(id, String(body.name || ''), await this.scope(req)), errors: [] };
+  }
+
+  @Get('budget-preview')
+  async budgetPreview(@Req() req: StaffScopedRequest) {
+    const me = req.staffUser ? await this.staffAuth.me(req.staffUser) : null;
+    const code = me?.position_code ?? null;
+    if (!isAutomationApprover(code) && !isSuperAdminPositionCode(code)) {
+      throw new ForbiddenException({ error: 'budget_preview_denied', message: 'Chỉ CEO, Marketing Leader hoặc super-admin xem được trần.' });
+    }
+    return { data: await this.seo.budgetPreview(), errors: [] };
+  }
+
+  @Get('sites/:id/keywords')
+  async keywords(@Req() req: StaffScopedRequest, @Param('id') id: string) {
+    return { data: await this.seo.listKeywords(id, await this.scope(req)), errors: [] };
+  }
+
+  @Get('sites/:id/prompts')
+  async prompts(@Req() req: StaffScopedRequest, @Param('id') id: string) {
+    return { data: await this.seo.listPrompts(id, await this.scope(req)), errors: [] };
+  }
+
+  @Post('sites/:id/prompts')
+  @UseGuards(StaffSeoSettingsGuard)
+  async addPrompt(
+    @Req() req: StaffScopedRequest,
+    @Param('id') id: string,
+    @Body() body: { prompt_text?: string; industry?: string | null; intent?: string | null; priority?: number },
+  ) {
+    return {
+      data: await this.seo.savePrompt(id, await this.scope(req), {
+        promptText: String(body.prompt_text || ''),
+        industry: body.industry ?? null,
+        intent: body.intent ?? null,
+        priority: Number(body.priority || 2),
+      }),
+      errors: [],
+    };
+  }
+
+  @Patch('sites/:id/prompts/:promptId')
+  @UseGuards(StaffSeoSettingsGuard)
+  async editPrompt(
+    @Req() req: StaffScopedRequest,
+    @Param('id') id: string,
+    @Param('promptId') promptId: string,
+    @Body() body: { prompt_text?: string; industry?: string | null; intent?: string | null; priority?: number },
+  ) {
+    return {
+      data: await this.seo.editPrompt(id, promptId, await this.scope(req), {
+        promptText: String(body.prompt_text || ''),
+        industry: body.industry ?? null,
+        intent: body.intent ?? null,
+        priority: Number(body.priority || 2),
+      }),
+      errors: [],
+    };
+  }
+
+  @Delete('sites/:id/prompts/:promptId')
+  @UseGuards(StaffSeoSettingsGuard)
+  async removePrompt(@Req() req: StaffScopedRequest, @Param('id') id: string, @Param('promptId') promptId: string) {
+    return { data: await this.seo.removePrompt(id, promptId, await this.scope(req)), errors: [] };
+  }
+
+  @Get('sites/:id/test-runs')
+  async testRuns(@Req() req: StaffScopedRequest, @Param('id') id: string) {
+    return { data: await this.seo.listTestRuns(id, await this.scope(req)), errors: [] };
+  }
+
+  @Post('sites/:id/test-run')
+  @UseGuards(StaffAutomationApproverGuard)
+  async testRun(@Req() req: StaffScopedRequest, @Param('id') id: string, @Body() body: { workflow_code?: string }) {
+    const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
+    return {
+      data: await this.seo.testRun(id, String(body.workflow_code || ''), await this.scope(req), me.email),
+      errors: [],
+    };
+  }
+
   @Post('onboarding')
   @UseGuards(StaffSeoSettingsGuard)
   async onboard(@Req() req: StaffScopedRequest, @Body() body: SeoImportBundle) {
     const me = req.staffUser ? await this.staffAuth.me(req.staffUser) : null;
-    return { data: await this.seo.onboard(body, await this.scope(req), me?.email ?? null), errors: [] };
+    return { data: await this.seo.onboard(body, await this.scope(req), me?.email ?? null, me?.position_code ?? null), errors: [] };
   }
 
   @Post('templates/:code/instantiate')

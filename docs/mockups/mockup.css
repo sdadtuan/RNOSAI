@@ -1,0 +1,64 @@
+/* Mockup-only additions on top of the real ops-web CSS (globals + bitrix-theme + @rnosai/ui theme).
+   Reference for /seo/agent/onboarding. The page itself uses the CRM shell, not this file. */
+html, body { height: 900px; overflow: hidden; }
+button, input, select, textarea { font-family: inherit; }
+.sa-main { margin-left: var(--sidebar-width); padding: calc(var(--ops-chrome-h) + 0.4rem) 1rem 1.5rem; background: var(--page-bg); min-height: 900px; }
+.ops-nav-link--button { font-family: inherit; }
+.sa-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; margin: 0.35rem 0 0.8rem; }
+.sa-head h1 { margin: 0; font-size: 1.25rem; font-weight: 700; color: var(--forest); display: flex; align-items: center; gap: 0.6rem; }
+.sa-head .sub { margin: 0.25rem 0 0; color: var(--muted); font-size: 0.85rem; }
+.sa-bc { font-size: 0.72rem; color: var(--muted); margin-top: 0.2rem; }
+.sa-bc a { color: var(--muted); text-decoration: none; }
+.sa-mock { display: inline-flex; align-items: center; gap: 0.3rem; border: 1px dashed #b9a77a; background: #fbf6e8; color: #8a6a1a; font-size: 0.66rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; padding: 0.12rem 0.5rem; border-radius: 999px; }
+.sa-actions { display: flex; gap: 0.5rem; align-items: center; }
+.btn.sm { min-height: 32px; padding: 0.3rem 0.75rem; font-size: 0.78rem; border-radius: 6px; }
+.btn-danger { background: var(--paper); color: #b42318; border: 1px solid #f0c4c0; }
+.btn-danger:hover { background: #fff1f0; }
+.btn-ghost { background: transparent; color: var(--ptt); }
+.card2 { background: var(--paper); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow-green-sm); }
+.card2 .ch { display: flex; align-items: center; justify-content: space-between; padding: 0.65rem 0.95rem; border-bottom: 1px solid var(--border); }
+.card2 .ch h3 { margin: 0; font-size: 0.9rem; font-weight: 700; color: var(--forest); }
+.card2 .cb { padding: 0.8rem 0.95rem; }
+.stepper { display: flex; align-items: center; gap: 0.6rem; background: var(--paper); border: 1px solid var(--border); border-radius: 8px; padding: 0.5rem 0.9rem; margin-bottom: 0.7rem; }
+.stp { display: flex; align-items: center; gap: 0.5rem; }
+.stp .num { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 0.78rem; background: var(--surface-soft); color: var(--muted); border: 1px solid var(--border); }
+.stp b { display: block; font-size: 0.82rem; color: var(--text); }
+.stp small { display: block; font-size: 0.7rem; color: var(--muted); }
+.stp.done .num { background: var(--mist); color: var(--ptt); border-color: #cfe0d2; }
+.stp.cur .num { background: var(--ptt); color: #fff; border-color: var(--ptt); }
+.stp.cur b { color: var(--ptt); }
+.stpline { flex: 1; height: 2px; background: var(--border); }
+.stpline.done { background: #9cc3a6; }
+.sn { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--surface-soft); color: var(--muted); font-size: 0.66rem; margin-right: 0.25rem; }
+.sn.done { background: var(--mist); color: var(--ptt); } .sn.cur { background: var(--ptt); color: #fff; }
+.fl { display: block; font-size: 0.74rem; font-weight: 600; color: var(--text); margin-bottom: 0.22rem; }
+.req { color: #be123c; }
+.fi { width: 100%; min-height: 32px; padding: 0.3rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: #fff; font-size: 0.8rem; color: var(--text); font-family: inherit; }
+.hint { font-size: 0.7rem; color: var(--muted); margin-top: 0.25rem; }
+.s1grid { display: grid; grid-template-columns: 1.3fr 1.3fr 1fr 1.2fr 0.8fr 0.8fr; gap: 0.6rem; }
+.step1 { margin-bottom: 0.7rem; }
+.wiz2 { display: grid; grid-template-columns: 1fr 372px; gap: 0.7rem; align-items: start; }
+.g3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.6rem; }
+.g3 > div { min-width: 0; }
+.fgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+.wfgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.35rem 0.6rem; }
+.wfg-t { font-size: 0.66rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 0.15rem; }
+.wfitem { display: flex; align-items: center; gap: 0.3rem; font-size: 0.72rem; padding: 0.1rem 0; }
+.wf { display: inline-block; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.72rem; font-weight: 700; padding: 0.08rem 0.4rem; border-radius: 5px; background: var(--mist); color: var(--forest); border: 1px solid #cfe0d2; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.chip2 { display: inline-block; border: 1px solid var(--border); background: #fff; border-radius: 999px; padding: 0.1rem 0.5rem; font-size: 0.72rem; }
+.filechip { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.72rem; border: 1px solid #cfe0d2; background: var(--mist); border-radius: 6px; padding: 0.15rem 0.45rem; white-space: nowrap; }
+.st { display: inline-block; padding: 0.12rem 0.5rem; border-radius: 999px; font-size: 0.7rem; font-weight: 700; white-space: nowrap; }
+.st.approved { background: rgba(5,150,105,.14); color: #047857; }
+.note-safe { display: flex; gap: 0.5rem; align-items: flex-start; background: var(--mist); border: 1px solid #cfe0d2; color: var(--forest); border-radius: 8px; padding: 0.5rem 0.7rem; font-size: 0.75rem; line-height: 1.35; }
+table.sa-table { width: 100%; border-collapse: collapse; background: var(--paper); }
+table.sa-table thead th { background: var(--surface-column); text-align: left; font-size: 0.72rem; font-weight: 700; padding: 0.6rem 0.7rem; border-bottom: 1px solid var(--border); }
+table.mini tbody td, table.mini thead th { padding: 0.3rem 0.5rem; font-size: 0.74rem; }
+textarea.ta2 { min-height: 92px; resize: none; line-height: 1.45; font-size: 0.78rem; }
+.faq { border: 1px solid var(--border); border-radius: 6px; background: #fff; padding: 0.35rem 0.55rem; font-size: 0.76rem; line-height: 1.55; }
+.scopebar { display: flex; align-items: center; gap: 0.5rem; }
+.scope-lbl { font-size: 0.74rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+.scope-sel { display: inline-flex; align-items: center; gap: 0.4rem; min-height: 30px; padding: 0 0.6rem; border: 1px solid var(--border); border-radius: 6px; background: #fff; font-size: 0.8rem; font-weight: 600; color: var(--forest); }
+.av { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 5px; background: var(--ptt); color: #fff; font-size: 0.55rem; font-weight: 800; }
+.bcrow { display: flex; align-items: center; justify-content: space-between; }
+.muted { color: var(--muted); }

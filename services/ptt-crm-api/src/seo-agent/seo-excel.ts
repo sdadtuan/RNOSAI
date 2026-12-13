@@ -18,6 +18,7 @@ export interface SeoImportBundle {
   sitemapUrl: string | null;
   gscProperty: string | null;
   industry: string | null;
+  urlPattern?: string | null;
   language: string;
   market: string;
   competitors: Array<{ name: string; domain: string; aliases: string[] }>;
@@ -45,6 +46,12 @@ export interface SeoImportBundle {
   }>;
   prompts: Array<{ industry: string | null; intent: string | null; promptText: string; priority: number }>;
   workflows: string[];
+  /** SERIAL id from seo_aeo.seo_projects. Not the spend-scope project_id UUID. */
+  seoProjectId?: string | null;
+  channel?: 'crm' | 'pdf' | null;
+  instantiateWorkflows?: boolean;
+  aiDailyCapUsd?: number | null;
+  dataforseoDailyCapUsd?: number | null;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -269,6 +276,7 @@ export interface ExportTables {
   clusters: Array<Record<string, string>>;
   links: Array<Record<string, string>>;
   history: Array<Record<string, string>>;
+  prompts?: Array<Record<string, string>>;
 }
 
 function addTable(sheet: ExcelJS.Worksheet, title: string, headers: string[], rows: Array<Record<string, string>>) {
@@ -292,5 +300,6 @@ export async function buildSeoExport(tables: ExportTables): Promise<Buffer> {
   addTable(workbook.addWorksheet('Cụm từ khoá'), 'Cụm từ khoá', ['cluster_key', 'ten_cum', 'tu_khoa_chinh', 'y_dinh', 'so_tu_khoa', 'trang_dich_de_xuat', 'hanh_dong', 'trang_thai'], tables.clusters);
   addTable(workbook.addWorksheet('Link nội bộ'), 'Link nội bộ', ['trang_mo_coi (dich)', 'trang_nguon_de_xuat', 'anchor_text', 'do_lien_quan', 'trang_thai'], tables.links);
   addTable(workbook.addWorksheet('Lịch sử duyệt'), 'Lịch sử duyệt', ['external_ref', 'su_kien', 'nguoi_thuc_hien', 'thoi_gian', 'ghi_chu_quyet_dinh'], tables.history);
+  addTable(workbook.addWorksheet('GEO prompts'), 'GEO prompts', ['industry', 'intent', 'prompt_text', 'priority'], tables.prompts ?? []);
   return Buffer.from(await workbook.xlsx.writeBuffer());
 }

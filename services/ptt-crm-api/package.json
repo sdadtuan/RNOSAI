@@ -10,7 +10,7 @@
     "start:dev": "nest start --watch",
     "start:prod": "node dist/main",
     "test": "jest",
-    "test:automation-sql": "NODE_OPTIONS='--experimental-vm-modules' jest src/automation-engine/budget-sql.integration.spec.ts src/seo-agent/seo-client-resolve.integration.spec.ts --forceExit",
+    "test:automation-sql": "NODE_OPTIONS='--experimental-vm-modules' jest src/automation-engine/budget-sql.integration.spec.ts src/seo-agent/seo-client-resolve.integration.spec.ts src/seo-agent/seo-onboarding.integration.spec.ts --forceExit",
     "test:revops": "jest src/revops",
     "test:e2e": "jest --config ./test/jest-e2e.config.js",
     "p13:catalog-import": "node dist/p13/cli/catalog-import.js",

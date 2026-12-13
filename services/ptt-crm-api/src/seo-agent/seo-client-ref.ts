@@ -8,6 +8,10 @@ export type ClientRef =
   | { kind: 'uuid'; value: string }
   | { kind: 'code'; value: string };
 
+export function isRecordUuid(value: string | null | undefined): boolean {
+  return UUID_RE.test(String(value ?? '').trim());
+}
+
 export function classifyClientRef(raw: string | null | undefined): ClientRef {
   const value = String(raw ?? '').trim();
   if (!value) return { kind: 'empty' };
