@@ -53,6 +53,7 @@ import {
   type ClaimRoundMode,
 } from '../lead-fr-sla/lead-claim-round.util';
 import { leadReturnNote } from './ingest/lead-return-note';
+import { AutomationEventBus } from '../automation-engine/automation-event-bus';
 
 @Injectable()
 export class LeadsWriteService {
@@ -75,6 +76,7 @@ export class LeadsWriteService {
     private readonly leadSlaSettings: LeadSlaSettingsService,
     @Optional() private readonly notifications?: StaffNotificationsRepository,
     @Optional() private readonly teamSla?: TeamSlaService,
+    @Optional() private readonly automationBus?: AutomationEventBus,
   ) {}
 
 
@@ -185,6 +187,13 @@ export class LeadsWriteService {
           canonical_event: 'tenant.lead.created',
         },
       );
+      this.automationBus?.publish({
+        name: 'lead.created',
+        entityType: 'lead',
+        entityId: String(lead.id),
+        clientId: lead.client_id ?? null,
+        payload: { lead_id: lead.id, status: lead.status, dedupe: String(lead.id) },
+      });
       await this.timeline.recordLeadCreatedFromV1(lead);
       const duplicateOf = Number(enriched.meta?.duplicate_of_id);
       if (enriched.is_duplicate && Number.isFinite(duplicateOf) && duplicateOf > 0) {
@@ -527,6 +536,18 @@ export class LeadsWriteService {
           newStatus: body.status,
           receivedAt: result.lead.received_at,
           createdAt: result.lead.created_at,
+        });
+        this.automationBus?.publish({
+          name: 'lead.status_changed',
+          entityType: 'lead',
+          entityId: String(leadId),
+          clientId: result.lead.client_id ?? null,
+          payload: {
+            lead_id: leadId,
+            from: result.previous_status ?? null,
+            to: body.status,
+            dedupe: `${result.previous_status ?? ''}->${body.status}`,
+          },
         });
         await this.timeline.recordStatusChange({
           leadId,

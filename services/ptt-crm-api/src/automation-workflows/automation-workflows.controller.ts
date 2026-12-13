@@ -1,5 +1,9 @@
-import { Body, Controller, Get, Headers, Param, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { Request } from 'express';
+import { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import { StaffOrInternalKeyGuard } from '../staff-auth/staff-or-internal-key.guard';
+import { StaffClientScopeService } from '../staff-client-scope/staff-client-scope.service';
+import { StaffAutomationApproverGuard } from '../automation-engine/guards/staff-automation-approver.guard';
 import { AutomationWorkflowsService } from './automation-workflows.service';
 import {
   CreateWorkflowBody,
@@ -16,11 +20,20 @@ import {
 @Controller('api/v1/automation-workflows')
 @UseGuards(StaffOrInternalKeyGuard)
 export class AutomationWorkflowsController {
-  constructor(private readonly workflows: AutomationWorkflowsService) {}
+  constructor(
+    private readonly workflows: AutomationWorkflowsService,
+    private readonly clientScope: StaffClientScopeService,
+  ) {}
+
+  private async clientFilter(req: Request & { staffUser?: StaffJwtPayload; staffAuthVia?: 'internal' | 'jwt' }) {
+    const scope = await this.clientScope.resolveForRequest(req);
+    return scope.restricted ? scope.allowedClientIds : null;
+  }
 
   @Get()
   @UseGuards(StaffAutomationViewGuard)
-  list(
+  async list(
+    @Req() req: Request & { staffUser?: StaffJwtPayload; staffAuthVia?: 'internal' | 'jwt' },
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
     @Headers('x-request-id') requestId?: string,
@@ -30,17 +43,19 @@ export class AutomationWorkflowsController {
       limit ? Number(limit) : undefined,
       offset ? Number(offset) : undefined,
       correlationId?.trim() || requestId?.trim(),
+      await this.clientFilter(req),
     );
   }
 
   @Get(':id')
   @UseGuards(StaffAutomationViewGuard)
-  getById(
+  async getById(
+    @Req() req: Request & { staffUser?: StaffJwtPayload; staffAuthVia?: 'internal' | 'jwt' },
     @Param('id') id: string,
     @Headers('x-request-id') requestId?: string,
     @Headers('x-correlation-id') correlationId?: string,
   ) {
-    return this.workflows.getById(id, correlationId?.trim() || requestId?.trim());
+    return this.workflows.getById(id, correlationId?.trim() || requestId?.trim(), await this.clientFilter(req));
   }
 
   @Post()
@@ -76,7 +91,7 @@ export class AutomationWorkflowsController {
   }
 
   @Post(':id/activate')
-  @UseGuards(StaffAutomationConfigureGuard)
+  @UseGuards(StaffAutomationApproverGuard)
   activate(
     @Param('id') id: string,
     @Headers('x-request-id') requestId?: string,
@@ -98,12 +113,18 @@ export class AutomationWorkflowsController {
   /** RNOS-15 — dry-run simulate; does not mutate ai_scores or production entities. */
   @Post(':id/simulate')
   @UseGuards(StaffAutomationSimulateGuard)
-  simulate(
+  async simulate(
+    @Req() req: Request & { staffUser?: StaffJwtPayload; staffAuthVia?: 'internal' | 'jwt' },
     @Param('id') id: string,
     @Body() body: SimulateWorkflowBody,
     @Headers('x-request-id') requestId?: string,
     @Headers('x-correlation-id') correlationId?: string,
   ) {
-    return this.workflows.simulate(id, body, correlationId?.trim() || requestId?.trim());
+    return this.workflows.simulate(
+      id,
+      body,
+      correlationId?.trim() || requestId?.trim(),
+      await this.clientFilter(req),
+    );
   }
 }

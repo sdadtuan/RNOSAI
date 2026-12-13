@@ -21,6 +21,8 @@ describe('AutomationWorkflowsService simulate', () => {
       version: 1,
       definition_json: { trigger_event: 'lead.created' },
       client_id: null,
+      customer_id: null,
+      project_id: null,
       created_by: null,
       created_at: '',
       updated_at: '',

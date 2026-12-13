@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   ServiceUnavailableException,
@@ -7,6 +8,7 @@ import {
 import { randomUUID } from 'crypto';
 import { LeadScoreContextRepository } from '../ai-intelligence/lead-score-context.repository';
 import { computeLeadScoreV1 } from '../ai-intelligence/lead-score.engine';
+import { workflowInClientScope } from '../automation-engine/engine-policy.util';
 import { AutomationWorkflowsRepository } from './automation-workflows.repository';
 import {
   AutomationNodeType,
@@ -40,11 +42,16 @@ export class AutomationWorkflowsService {
     }
   }
 
-  async list(limit?: number, offset?: number, requestId?: string): Promise<WorkflowListResponse> {
+  async list(
+    limit?: number,
+    offset?: number,
+    requestId?: string,
+    clientIds?: string[] | null,
+  ): Promise<WorkflowListResponse> {
     await this.assertReady();
     const lim = limit ?? 50;
     const off = offset ?? 0;
-    const { rows, total } = await this.repo.list({ limit: lim, offset: off });
+    const { rows, total } = await this.repo.list({ limit: lim, offset: off, clientIds });
     return {
       data: { rows, total, limit: lim, offset: off },
       meta: { request_id: requestId?.trim() || this.newRequestId() },
@@ -52,11 +59,14 @@ export class AutomationWorkflowsService {
     };
   }
 
-  async getById(id: string, requestId?: string): Promise<WorkflowDetailResponse> {
+  async getById(id: string, requestId?: string, clientIds?: string[] | null): Promise<WorkflowDetailResponse> {
     await this.assertReady();
     const workflow = await this.repo.findById(id);
     if (!workflow) {
       throw new NotFoundException({ error: 'workflow_not_found', id });
+    }
+    if (clientIds && !workflowInClientScope(workflow, clientIds)) {
+      throw new ForbiddenException({ error: 'client_scope_denied' });
     }
     const nodes = await this.repo.listNodes(id);
     return {
@@ -166,9 +176,14 @@ export class AutomationWorkflowsService {
     return this.update(id, { status: 'paused' }, requestId);
   }
 
-  async simulate(id: string, body: SimulateWorkflowBody, requestId?: string): Promise<SimulateWorkflowResponse> {
+  async simulate(
+    id: string,
+    body: SimulateWorkflowBody,
+    requestId?: string,
+    clientIds?: string[] | null,
+  ): Promise<SimulateWorkflowResponse> {
     await this.assertReady();
-    const detail = await this.getById(id, requestId);
+    const detail = await this.getById(id, requestId, clientIds);
     const leadId = body.lead_id ?? (body.entity_type === 'lead' ? Number(body.entity_id) : NaN);
     if (!Number.isFinite(leadId) || leadId <= 0) {
       throw new BadRequestException({
