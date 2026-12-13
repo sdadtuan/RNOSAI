@@ -88,7 +88,6 @@ function SeoOnboardingPage() {
   const [customerLabel, setCustomerLabel] = useState('');
   const [customerHits, setCustomerHits] = useState<Array<{ id: string; name: string; code: string | null }>>([]);
   const [customerCode, setCustomerCode] = useState<string | null>(null);
-  const [projectError, setProjectError] = useState('');
   const [customersLoading, setCustomersLoading] = useState(false);
   const [customersError, setCustomersError] = useState('');
   const [projects, setProjects] = useState<Array<{ id: string; name: string; status: string }>>([]);
@@ -312,11 +311,9 @@ function SeoOnboardingPage() {
     if (projectError) return;
     if (!token) return;
     if (!projectPick && !projectName.trim()) {
-      setProjectError('Chọn hoặc nhập tên dự án.');
       setFormError('Chọn hoặc nhập tên dự án.');
       return;
     }
-    setProjectError('');
     if (approver && ((aiCap.trim() && !Number.isFinite(capNumber)) || (dfsCap.trim() && !Number.isFinite(dfsNumber)) || (capNumber != null && capNumber < 0) || (dfsNumber != null && dfsNumber < 0))) {
       setFormError('Trần phải là số không âm. Để trống nếu chưa cấu hình.');
       return;
@@ -542,20 +539,19 @@ function SeoOnboardingPage() {
               {projectsLoading ? <span className={styles.hint}>Đang tải dự án…</span> : null}
               {projectsError ? <span className={styles.errors}>{projectsError}</span> : null}
               {projectError ? <span className={styles.errors}>{projectError}</span> : null}
-              <select aria-label="Dự án" value={projectPick} onChange={(event) => { const picked = projects.find((row) => row.id === event.target.value); setProjectPick(event.target.value); setProjectName(picked?.name || ''); setNewProject(false); setProjectError(''); }}>
+              <select aria-label="Dự án" value={projectPick} onChange={(event) => { const picked = projects.find((row) => row.id === event.target.value); setProjectPick(event.target.value); setProjectName(picked?.name || ''); setNewProject(false); }}>
                 <option value="">{projects.length ? 'Chọn dự án' : 'Chưa có dự án'}</option>
                 {projects.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
               </select>
               <ul className="scope-list" role="listbox" aria-label="Danh sách dự án" style={{ position: 'relative', maxHeight: 180 }}>
                 {projects.map((row) => (
                   <li key={row.id}>
-                    <button type="button" role="option" aria-selected={projectPick === row.id} className={`combo-opt${projectPick === row.id ? ' sel' : ''}`} onClick={() => { setProjectPick(row.id); setProjectName(row.name); setProjectError(''); }}>
+                    <button type="button" role="option" aria-selected={projectPick === row.id} className={`combo-opt${projectPick === row.id ? ' sel' : ''}`} onClick={() => { setProjectPick(row.id); setProjectName(row.name); }}>
                       <span><b>{row.name}</b><small className="combo-sub" data-sa="project-sub">{row.status === 'active' ? 'Đang chạy' : row.status}</small></span>
                     </button>
                   </li>
                 ))}
               </ul>
-              {projectError ? <span className="hint" role="alert" style={{ color: '#be123c' }}>{projectError}</span> : null}
               <button type="button" className="btn" onClick={() => setNewProject(true)}>＋ Tạo dự án mới</button>
               {newProject ? (
                 <span className={styles.actions}>
