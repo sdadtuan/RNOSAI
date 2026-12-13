@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, OnModuleDestroy, Un
 import { Pool, PoolClient } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { classifyClientRef } from './seo-client-ref';
+import { normalizeSiteDomain } from './seo-onboarding.util';
 import { SeoImportBundle } from './seo-excel';
 import { InstantiatedSeoWorkflow } from './seo-templates';
 
@@ -135,7 +136,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
   async listSites(clientIds: string[] | null): Promise<Array<Record<string, unknown>>> {
     const result = await this.db.query(
       `SELECT id::text, customer_id::text, client_id::text, project_id::text, project_name, domain, base_url,
-              sitemap_url, gsc_property, industry, owner_authorized, max_urls
+              sitemap_url, gsc_property, industry, url_pattern, owner_authorized, max_urls
          FROM seo_agent_sites
         WHERE active IS TRUE
           AND ($1::uuid[] IS NULL OR client_id = ANY($1::uuid[]))
@@ -148,7 +149,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
   async getSite(id: string): Promise<Record<string, unknown> | null> {
     const result = await this.db.query(
       `SELECT id::text, customer_id::text, client_id::text, project_id::text, project_name, domain, base_url,
-              sitemap_url, gsc_property, industry, brand_names, brand_domains, competitors,
+              sitemap_url, gsc_property, industry, url_pattern, brand_names, brand_domains, competitors,
               owner_authorized, max_urls
          FROM seo_agent_sites WHERE id = $1::uuid`,
       [id],
@@ -183,47 +184,151 @@ export class SeoAgentRepository implements OnModuleDestroy {
     return result.rows.map((row) => ({ id: String(row.id), code: String(row.code), name: String(row.name) }));
   }
 
-  async saveOnboarding(bundle: SeoImportBundle, workflows: InstantiatedSeoWorkflow[], actor: string | null): Promise<{ siteId: string; workflowIds: string[] }> {
+  async searchCustomers(query: string): Promise<Array<{ id: string; name: string }>> {
+    const q = query.trim().replace(/[%_]/g, '');
+    const result = await this.db.query(
+      `SELECT id::text, name FROM crm_customers
+        WHERE ($1 = '' OR name ILIKE $2)
+        ORDER BY name
+        LIMIT 30`,
+      [q, `%${q}%`],
+    );
+    return result.rows.map((row) => ({ id: String(row.id), name: String(row.name ?? '') }));
+  }
+
+  async listGeoPrompts(clientIds: string[] | null): Promise<Array<Record<string, unknown>>> {
+    const result = await this.db.query(
+      `SELECT p.industry, p.intent, p.prompt_text, p.priority::text AS priority, s.domain
+         FROM seo_agent_geo_prompts p
+         JOIN seo_agent_sites s ON s.id = p.site_id
+        WHERE p.active IS TRUE
+          AND ($1::uuid[] IS NULL OR s.client_id = ANY($1::uuid[]))
+        ORDER BY s.domain, p.priority, p.prompt_text`,
+      [clientIds],
+    );
+    return result.rows;
+  }
+
+  async listPrompts(siteId: string): Promise<Array<Record<string, unknown>>> {
+    const result = await this.db.query(
+      `SELECT id::text, site_id::text, industry, intent, prompt_text, priority, active
+         FROM seo_agent_geo_prompts WHERE site_id = $1::uuid ORDER BY priority, prompt_text`,
+      [siteId],
+    );
+    return result.rows;
+  }
+
+  async insertPrompt(siteId: string, input: { industry: string | null; intent: string | null; promptText: string; priority: number }): Promise<string> {
+    const result = await this.db.query(
+      `INSERT INTO seo_agent_geo_prompts (site_id, industry, intent, prompt_text, priority)
+       VALUES ($1::uuid, $2, $3, $4, $5)
+       ON CONFLICT (site_id, prompt_text) DO UPDATE
+         SET industry = EXCLUDED.industry, intent = EXCLUDED.intent, priority = EXCLUDED.priority, active = TRUE
+       RETURNING id::text`,
+      [siteId, input.industry, input.intent, input.promptText, input.priority],
+    );
+    return String(result.rows[0].id);
+  }
+
+  async updatePrompt(siteId: string, promptId: string, input: { promptText: string; industry: string | null; intent: string | null; priority: number }): Promise<boolean> {
+    const result = await this.db.query(
+      `UPDATE seo_agent_geo_prompts
+          SET prompt_text = $3, industry = $4, intent = $5, priority = $6
+        WHERE site_id = $1::uuid AND id = $2::uuid`,
+      [siteId, promptId, input.promptText, input.industry, input.intent, input.priority],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async deletePrompt(siteId: string, promptId: string): Promise<boolean> {
+    const result = await this.db.query(
+      `DELETE FROM seo_agent_geo_prompts WHERE site_id = $1::uuid AND id = $2::uuid`,
+      [siteId, promptId],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async listBudgetCaps(): Promise<Array<Record<string, unknown>>> {
+    const result = await this.db.query(
+      `SELECT scope, scope_id, provider, daily_cap_usd, monthly_cap_usd, active FROM automation_budget_caps WHERE active IS TRUE`,
+    );
+    return result.rows;
+  }
+
+  async insertTestRun(input: {
+    siteId: string;
+    workflowCode: string;
+    status: string;
+    message: string;
+    result: Record<string, unknown>;
+    actor: string | null;
+  }): Promise<string> {
+    const result = await this.db.query(
+      `INSERT INTO seo_agent_test_runs (site_id, workflow_code, status, message, result_json, actor)
+       VALUES ($1::uuid, $2, $3, $4, $5::jsonb, $6)
+       RETURNING id::text`,
+      [input.siteId, input.workflowCode, input.status, input.message, JSON.stringify(input.result), input.actor],
+    );
+    return String(result.rows[0].id);
+  }
+
+  async listTestRuns(siteId: string): Promise<Array<Record<string, unknown>>> {
+    const result = await this.db.query(
+      `SELECT id::text, workflow_code, status, message, result_json, actor, created_at
+         FROM seo_agent_test_runs WHERE site_id = $1::uuid ORDER BY created_at DESC LIMIT 20`,
+      [siteId],
+    );
+    return result.rows;
+  }
+
+  async saveOnboarding(bundle: SeoImportBundle, workflows: InstantiatedSeoWorkflow[], actor: string | null): Promise<{ siteId: string; projectId: string; workflowIds: string[] }> {
     const client = await this.db.connect();
+    const domain = normalizeSiteDomain(bundle.domain);
+    const pattern = bundle.urlPattern?.trim() || null;
     try {
       await client.query('BEGIN');
-      const site = await client.query(
-        `INSERT INTO seo_agent_sites (
-           customer_id, client_id, project_id, project_name, domain, base_url, sitemap_url, gsc_property,
-           industry, language_code, market_code, brand_names, brand_domains, competitors, owner_authorized
-         ) VALUES (
-           $1::bigint, $2::uuid, COALESCE($3::uuid, gen_random_uuid()), $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, FALSE
-         )
-         ON CONFLICT (customer_id, domain) DO UPDATE
-           SET client_id = EXCLUDED.client_id,
-               project_name = EXCLUDED.project_name,
-               base_url = EXCLUDED.base_url,
-               sitemap_url = EXCLUDED.sitemap_url,
-               gsc_property = EXCLUDED.gsc_property,
-               industry = EXCLUDED.industry,
-               brand_names = EXCLUDED.brand_names,
-               competitors = EXCLUDED.competitors
-         RETURNING id::text, project_id::text, client_id::text`,
-        [
-          bundle.customerId,
-          bundle.clientId,
-          bundle.projectId,
-          bundle.projectName,
-          bundle.domain,
-          bundle.baseUrl,
-          bundle.sitemapUrl,
-          bundle.gscProperty,
-          bundle.industry,
-          bundle.language,
-          bundle.market,
-          bundle.brandNames,
-          [bundle.domain],
-          JSON.stringify(bundle.competitors),
-        ],
+      const existing = await client.query(
+        `SELECT id::text FROM seo_agent_sites WHERE client_id = $1::uuid AND domain = $2`,
+        [bundle.clientId, domain],
       );
-      const siteId = String(site.rows[0].id);
-      const projectId = String(site.rows[0].project_id);
-      const clientId = site.rows[0].client_id ? String(site.rows[0].client_id) : null;
+      let siteId: string;
+      if (existing.rows[0]) {
+        siteId = String(existing.rows[0].id);
+        await client.query(
+          `UPDATE seo_agent_sites
+              SET project_id = COALESCE(project_id, id),
+                  project_name = $2,
+                  base_url = $3,
+                  sitemap_url = $4,
+                  gsc_property = $5,
+                  industry = $6,
+                  brand_names = $7,
+                  brand_domains = $8,
+                  competitors = $9::jsonb,
+                  url_pattern = COALESCE($10, url_pattern)
+            WHERE id = $1::uuid`,
+          [siteId, bundle.projectName, bundle.baseUrl, bundle.sitemapUrl, bundle.gscProperty, bundle.industry, bundle.brandNames, [domain], JSON.stringify(bundle.competitors), pattern],
+        );
+      } else {
+        const inserted = await client.query(
+          `INSERT INTO seo_agent_sites (
+             customer_id, client_id, project_name, domain, base_url, sitemap_url, gsc_property,
+             industry, language_code, market_code, brand_names, brand_domains, competitors, owner_authorized, url_pattern
+           ) VALUES (
+             $1::bigint, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, FALSE, $14
+           )
+           RETURNING id::text`,
+          [
+            bundle.customerId, bundle.clientId, bundle.projectName, domain, bundle.baseUrl, bundle.sitemapUrl,
+            bundle.gscProperty, bundle.industry, bundle.language, bundle.market, bundle.brandNames, [domain],
+            JSON.stringify(bundle.competitors), pattern,
+          ],
+        );
+        siteId = String(inserted.rows[0].id);
+        await client.query(`UPDATE seo_agent_sites SET project_id = id WHERE id = $1::uuid AND project_id IS NULL`, [siteId]);
+      }
+      const projectId = siteId;
+      const clientId = bundle.clientId;
       for (const seed of bundle.seeds) {
         await client.query(
           `INSERT INTO seo_agent_seed_keywords (site_id, industry, keyword, source, active)
@@ -251,16 +356,22 @@ export class SeoAgentRepository implements OnModuleDestroy {
         await client.query(
           `INSERT INTO seo_agent_geo_prompts (site_id, industry, intent, prompt_text, priority)
            VALUES ($1::uuid, $2, $3, $4, $5)
-           ON CONFLICT (site_id, prompt_text) DO NOTHING`,
+           ON CONFLICT (site_id, prompt_text) DO UPDATE
+             SET industry = EXCLUDED.industry, intent = EXCLUDED.intent, priority = EXCLUDED.priority, active = TRUE`,
           [siteId, prompt.industry, prompt.intent, prompt.promptText, prompt.priority],
         );
       }
       const workflowIds: string[] = [];
       for (const workflow of workflows) {
+        workflow.definition.site_id = siteId;
+        workflow.definition.project_id = projectId;
+        for (const node of workflow.nodes) {
+          node.config = { ...node.config, site_id: siteId, project_id: projectId, customer_id: bundle.customerId };
+        }
         workflowIds.push(await insertDraftWorkflow(client, workflow, bundle.customerId, projectId, clientId, actor));
       }
       await client.query('COMMIT');
-      return { siteId, workflowIds };
+      return { siteId, projectId, workflowIds };
     } catch (err) {
       await client.query('ROLLBACK');
       throw err;

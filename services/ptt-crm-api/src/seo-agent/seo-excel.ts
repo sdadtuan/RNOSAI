@@ -18,6 +18,7 @@ export interface SeoImportBundle {
   sitemapUrl: string | null;
   gscProperty: string | null;
   industry: string | null;
+  urlPattern?: string | null;
   language: string;
   market: string;
   competitors: Array<{ name: string; domain: string; aliases: string[] }>;
@@ -200,6 +201,7 @@ export async function parseSeoWorkbook(buffer: Buffer): Promise<{ errors: Import
       sitemapUrl: site.sitemap_url || null,
       gscProperty: site.gsc_property || null,
       industry: site.industry || null,
+      urlPattern: site.url_pattern || null,
       language: site.ngon_ngu || 'vi',
       market: site.thi_truong || 'VN',
       competitors,
@@ -227,7 +229,7 @@ export async function buildImportTemplate(): Promise<Buffer> {
   const site = workbook.addWorksheet('Khách hàng & Dự án');
   site.addRow(['Khách hàng & Dự án']);
   site.addRow(['Điền một dòng cho một website. Không nhập API key.']);
-  site.addRow(['client_id', 'khach_hang_crm', 'customer_id (CRM)', 'du_an', 'project_id (seo_projects)', 'domain', 'base_url', 'sitemap_url', 'gsc_property', 'industry', 'ngon_ngu', 'thi_truong']);
+  site.addRow(['client_id', 'khach_hang_crm', 'customer_id (CRM)', 'du_an', 'project_id (seo_projects)', 'domain', 'base_url', 'sitemap_url', 'gsc_property', 'industry', 'ngon_ngu', 'thi_truong', 'url_pattern']);
   const seeds = workbook.addWorksheet('Từ khoá gốc');
   seeds.addRow(['Từ khoá gốc']);
   seeds.addRow(['Mỗi dòng một từ khoá']);
@@ -269,6 +271,7 @@ export interface ExportTables {
   clusters: Array<Record<string, string>>;
   links: Array<Record<string, string>>;
   history: Array<Record<string, string>>;
+  prompts?: Array<Record<string, string>>;
 }
 
 function addTable(sheet: ExcelJS.Worksheet, title: string, headers: string[], rows: Array<Record<string, string>>) {
@@ -292,5 +295,6 @@ export async function buildSeoExport(tables: ExportTables): Promise<Buffer> {
   addTable(workbook.addWorksheet('Cụm từ khoá'), 'Cụm từ khoá', ['cluster_key', 'ten_cum', 'tu_khoa_chinh', 'y_dinh', 'so_tu_khoa', 'trang_dich_de_xuat', 'hanh_dong', 'trang_thai'], tables.clusters);
   addTable(workbook.addWorksheet('Link nội bộ'), 'Link nội bộ', ['trang_mo_coi (dich)', 'trang_nguon_de_xuat', 'anchor_text', 'do_lien_quan', 'trang_thai'], tables.links);
   addTable(workbook.addWorksheet('Lịch sử duyệt'), 'Lịch sử duyệt', ['external_ref', 'su_kien', 'nguoi_thuc_hien', 'thoi_gian', 'ghi_chu_quyet_dinh'], tables.history);
+  addTable(workbook.addWorksheet('GEO prompts'), 'GEO prompts', ['industry', 'intent', 'prompt_text', 'priority'], tables.prompts ?? []);
   return Buffer.from(await workbook.xlsx.writeBuffer());
 }

@@ -80,6 +80,64 @@ export function searchSeoClients(token: string, q: string) {
   );
 }
 
+export function searchSeoCustomers(token: string, q = '') {
+  return seoFetch<{ data: Array<{ id: string; name: string }> }>(
+    token,
+    `/api/v1/seo-agent/customers?q=${encodeURIComponent(q)}`,
+  );
+}
+
+export interface SeoGeoPrompt {
+  id: string;
+  site_id: string;
+  industry: string | null;
+  intent: string | null;
+  prompt_text: string;
+  priority: number;
+  active: boolean;
+}
+
+export function fetchSeoPrompts(token: string, siteId: string) {
+  return seoFetch<{ data: SeoGeoPrompt[] }>(token, `/api/v1/seo-agent/sites/${siteId}/prompts`);
+}
+
+export function saveSeoPrompt(token: string, siteId: string, body: { prompt_text: string; industry: string | null; intent: string | null; priority: number }, promptId?: string) {
+  const path = promptId
+    ? `/api/v1/seo-agent/sites/${siteId}/prompts/${promptId}`
+    : `/api/v1/seo-agent/sites/${siteId}/prompts`;
+  return seoFetch<{ data: { id: string } }>(token, path, {
+    method: promptId ? 'PATCH' : 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function deleteSeoPrompt(token: string, siteId: string, promptId: string) {
+  return seoFetch<{ data: { id: string; deleted: boolean } }>(token, `/api/v1/seo-agent/sites/${siteId}/prompts/${promptId}`, {
+    method: 'DELETE',
+  });
+}
+
+export interface SeoTestRun {
+  id: string;
+  workflow_code: string;
+  status: string;
+  message: string;
+  result_json?: Record<string, unknown>;
+  result?: Record<string, unknown>;
+  created_at?: string;
+}
+
+export function fetchSeoTestRuns(token: string, siteId: string) {
+  return seoFetch<{ data: SeoTestRun[] }>(token, `/api/v1/seo-agent/sites/${siteId}/test-runs`);
+}
+
+export function startSeoTestRun(token: string, siteId: string, workflowCode: string) {
+  return seoFetch<{ data: SeoTestRun }>(token, `/api/v1/seo-agent/sites/${siteId}/test-run`, {
+    method: 'POST',
+    body: JSON.stringify({ workflow_code: workflowCode }),
+  });
+}
+
 export function saveSeoOnboarding(token: string, body: Record<string, unknown>) {
   return seoFetch<{ data: { siteId: string; status: string; site_mutated: boolean } }>(token, '/api/v1/seo-agent/onboarding', {
     method: 'POST',

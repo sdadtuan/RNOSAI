@@ -15,9 +15,12 @@ import { renderWeeklyReportPdf, renderWeeklyReportPptx } from './seo-report-file
 import { buildWeeklyReport } from './seo-report.util';
 import { SeoAgentRepository } from './seo-agent.repository';
 import { findSeoTemplate, instantiateSeoTemplate, SEO_TEMPLATES } from './seo-templates';
+import { BudgetCap, BudgetProvider, BudgetScope } from '../automation-engine/budget-guard.util';
+import { decideTestRun, workerEnabledFromEnv } from './seo-onboarding.util';
 
 function missingTable(err: unknown): boolean {
-  return (err as { code?: string }).code === '42P01';
+  const code = (err as { code?: string }).code;
+  return code === '42P01' || code === '42703';
 }
 
 @Injectable()
@@ -26,7 +29,7 @@ export class SeoAgentService {
 
   private unavailable(err: unknown): never {
     if (missingTable(err)) {
-      throw new ServiceUnavailableException({ error: 'seo_agent_not_ready', message: 'Apply deploy/sql/seo-agent.sql' });
+      throw new ServiceUnavailableException({ error: 'seo_agent_not_ready', message: 'Apply deploy/sql/seo-agent.sql and deploy/sql/seo-agent-batch2.sql' });
     }
     throw err;
   }
@@ -113,6 +116,99 @@ export class SeoAgentService {
     return this.repo.searchClients(query, scope.restricted ? scope.allowedClientIds : null);
   }
 
+  async searchCustomers(query: string) {
+    try { return await this.repo.searchCustomers(query); }
+    catch (err) { this.unavailable(err); }
+  }
+
+  private async requireSite(siteId: string, scope: ClientScope) {
+    const site = await this.repo.getSite(siteId);
+    if (!site) throw new NotFoundException({ error: 'site_not_found' });
+    const clientId = site.client_id ? String(site.client_id) : null;
+    if (!assertClientAllowed(clientId, scope)) throw new ForbiddenException({ error: 'client_scope_denied' });
+    return site;
+  }
+
+  async listPrompts(siteId: string, scope: ClientScope) {
+    try {
+      await this.requireSite(siteId, scope);
+      return await this.repo.listPrompts(siteId);
+    } catch (err) { this.unavailable(err); }
+  }
+
+  async savePrompt(siteId: string, scope: ClientScope, input: { promptText: string; industry: string | null; intent: string | null; priority: number }) {
+    const promptText = input.promptText.trim();
+    if (!promptText) throw new BadRequestException({ error: 'prompt_text_required' });
+    try {
+      await this.requireSite(siteId, scope);
+      const id = await this.repo.insertPrompt(siteId, { ...input, promptText, priority: input.priority || 2 });
+      return { id };
+    } catch (err) { this.unavailable(err); }
+  }
+
+  async editPrompt(siteId: string, promptId: string, scope: ClientScope, input: { promptText: string; industry: string | null; intent: string | null; priority: number }) {
+    const promptText = input.promptText.trim();
+    if (!promptText) throw new BadRequestException({ error: 'prompt_text_required' });
+    try {
+      await this.requireSite(siteId, scope);
+      const updated = await this.repo.updatePrompt(siteId, promptId, { ...input, promptText });
+      if (!updated) throw new NotFoundException({ error: 'prompt_not_found' });
+      return { id: promptId };
+    } catch (err) { this.unavailable(err); }
+  }
+
+  async removePrompt(siteId: string, promptId: string, scope: ClientScope) {
+    try {
+      await this.requireSite(siteId, scope);
+      const removed = await this.repo.deletePrompt(siteId, promptId);
+      if (!removed) throw new NotFoundException({ error: 'prompt_not_found' });
+      return { id: promptId, deleted: true };
+    } catch (err) { this.unavailable(err); }
+  }
+
+  async listTestRuns(siteId: string, scope: ClientScope) {
+    try {
+      await this.requireSite(siteId, scope);
+      return await this.repo.listTestRuns(siteId);
+    } catch (err) { this.unavailable(err); }
+  }
+
+  /** One dry-run. No outbound HTTP. A disabled worker is recorded, not queued. */
+  async testRun(siteId: string, workflowCode: string, scope: ClientScope, actor: string | null) {
+    const template = findSeoTemplate(workflowCode);
+    if (!template) throw new NotFoundException({ error: 'template_not_found', code: workflowCode });
+    try {
+      const site = await this.requireSite(siteId, scope);
+      const work = template.nodes.find((node) => typeof node.config.provider === 'string');
+      const provider = work ? String(work.config.provider) : null;
+      const costUsd = work ? Number(work.config.estimated_cost_usd ?? 0) || 0 : 0;
+      const caps = (await this.repo.listBudgetCaps()).map(mapBudgetCap);
+      const decision = decideTestRun({
+        workerEnabled: workerEnabledFromEnv(process.env),
+        provider,
+        costUsd,
+        customerId: site.customer_id ? String(site.customer_id) : null,
+        caps,
+      });
+      const result = {
+        dry_run: decision.status === 'dry_run',
+        workflow_code: template.code,
+        site_id: siteId,
+        provider,
+        cost_usd: costUsd,
+      };
+      const id = await this.repo.insertTestRun({
+        siteId,
+        workflowCode: template.code,
+        status: decision.status,
+        message: decision.message,
+        result,
+        actor,
+      });
+      return { id, site_id: siteId, workflow_code: template.code, status: decision.status, message: decision.message, result };
+    } catch (err) { this.unavailable(err); }
+  }
+
   private async saveBundle(bundle: SeoImportBundle, scope: ClientScope, actor: string | null) {
     const clientId = await this.repo.resolveExistingClient(bundle.clientId);
     if (!assertClientAllowed(clientId, scope)) {
@@ -182,11 +278,24 @@ export class SeoAgentService {
       trang_thai: row.status,
       tao_luc: row.created_at,
     }));
+    let prompts: Array<Record<string, string>> = [];
+    try {
+      const rows = await this.repo.listGeoPrompts(scope.restricted ? scope.allowedClientIds : null);
+      prompts = rows.map((row) => ({
+        industry: String(row.industry ?? ''),
+        intent: String(row.intent ?? ''),
+        prompt_text: String(row.prompt_text ?? ''),
+        priority: String(row.priority ?? ''),
+      }));
+    } catch (err) {
+      if (!missingTable(err)) throw err;
+    }
     return buildSeoExport({
       customerName,
       period: new Date().toISOString().slice(0, 10),
       proposals,
       alerts,
+      prompts,
       ranks: [],
       clusters: [],
       links: rows.filter((row) => row.proposal_type === 'internal_links').flatMap((row) => {
@@ -294,4 +403,17 @@ export class SeoAgentService {
   newProjectId(): string {
     return randomUUID();
   }
+}
+
+function mapBudgetCap(row: Record<string, unknown>): BudgetCap {
+  const daily = row.daily_cap_usd == null || row.daily_cap_usd === '' ? null : Number(row.daily_cap_usd);
+  const monthly = row.monthly_cap_usd == null || row.monthly_cap_usd === '' ? null : Number(row.monthly_cap_usd);
+  return {
+    scope: String(row.scope) as BudgetScope,
+    scopeId: row.scope_id == null || row.scope_id === '' ? null : String(row.scope_id),
+    provider: String(row.provider) as BudgetProvider,
+    dailyCapUsd: daily != null && Number.isFinite(daily) ? daily : null,
+    monthlyCapUsd: monthly != null && Number.isFinite(monthly) ? monthly : null,
+    active: row.active !== false,
+  };
 }

@@ -22,6 +22,14 @@ label.field { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.
 .errors { color: #9f1239; background: #fff1f2; border: 1px solid #fecdd3; border-radius: 8px; padding: 0.55rem 0.7rem; }
 .wfOption { display: flex; align-items: center; gap: 0.45rem; margin: 0.28rem 0; font-size: 0.92rem; }
 .clientHits { list-style: none; margin: 0 0 0.6rem; padding: 0; display: flex; flex-direction: column; gap: 0.3rem; }
+.hint { margin: 0.2rem 0 0.55rem; color: #5b6570; font-size: 0.82rem; }
+.promptList { list-style: none; margin: 0.4rem 0 0.6rem; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+.promptRow { display: grid; grid-template-columns: 1fr auto auto; gap: 0.35rem; align-items: center; }
+.runList { list-style: none; margin: 0.4rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.45rem; }
+.runItem { border: 1px solid #eee6d8; border-radius: 8px; padding: 0.5rem 0.65rem; background: #fbf9f4; }
+.statusOk { color: #17692f; font-weight: 700; }
+.statusWait { color: #9a6700; font-weight: 700; }
+.statusOff { color: #9f1239; font-weight: 700; }
 .codeBadge {
   display: inline-flex;
   align-items: center;
@@ -34,5 +42,5 @@ label.field { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.
   letter-spacing: 0.04em;
 }
 @media (max-width: 900px) {
-  .stats, .grid { grid-template-columns: 1fr; }
+  .stats, .grid, .promptRow { grid-template-columns: 1fr; }
 }

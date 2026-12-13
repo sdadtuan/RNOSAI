@@ -1,8 +1,10 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -91,6 +93,74 @@ export class SeoAgentController {
   @Get('clients')
   async clients(@Req() req: StaffScopedRequest, @Query('q') q?: string) {
     return { data: await this.seo.searchClients(q || '', await this.scope(req)), errors: [] };
+  }
+
+  @Get('customers')
+  async customers(@Query('q') q?: string) {
+    return { data: await this.seo.searchCustomers(q || ''), errors: [] };
+  }
+
+  @Get('sites/:id/prompts')
+  async prompts(@Req() req: StaffScopedRequest, @Param('id') id: string) {
+    return { data: await this.seo.listPrompts(id, await this.scope(req)), errors: [] };
+  }
+
+  @Post('sites/:id/prompts')
+  @UseGuards(StaffSeoSettingsGuard)
+  async addPrompt(
+    @Req() req: StaffScopedRequest,
+    @Param('id') id: string,
+    @Body() body: { prompt_text?: string; industry?: string | null; intent?: string | null; priority?: number },
+  ) {
+    return {
+      data: await this.seo.savePrompt(id, await this.scope(req), {
+        promptText: String(body.prompt_text || ''),
+        industry: body.industry ?? null,
+        intent: body.intent ?? null,
+        priority: Number(body.priority || 2),
+      }),
+      errors: [],
+    };
+  }
+
+  @Patch('sites/:id/prompts/:promptId')
+  @UseGuards(StaffSeoSettingsGuard)
+  async editPrompt(
+    @Req() req: StaffScopedRequest,
+    @Param('id') id: string,
+    @Param('promptId') promptId: string,
+    @Body() body: { prompt_text?: string; industry?: string | null; intent?: string | null; priority?: number },
+  ) {
+    return {
+      data: await this.seo.editPrompt(id, promptId, await this.scope(req), {
+        promptText: String(body.prompt_text || ''),
+        industry: body.industry ?? null,
+        intent: body.intent ?? null,
+        priority: Number(body.priority || 2),
+      }),
+      errors: [],
+    };
+  }
+
+  @Delete('sites/:id/prompts/:promptId')
+  @UseGuards(StaffSeoSettingsGuard)
+  async removePrompt(@Req() req: StaffScopedRequest, @Param('id') id: string, @Param('promptId') promptId: string) {
+    return { data: await this.seo.removePrompt(id, promptId, await this.scope(req)), errors: [] };
+  }
+
+  @Get('sites/:id/test-runs')
+  async testRuns(@Req() req: StaffScopedRequest, @Param('id') id: string) {
+    return { data: await this.seo.listTestRuns(id, await this.scope(req)), errors: [] };
+  }
+
+  @Post('sites/:id/test-run')
+  @UseGuards(StaffAutomationApproverGuard)
+  async testRun(@Req() req: StaffScopedRequest, @Param('id') id: string, @Body() body: { workflow_code?: string }) {
+    const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
+    return {
+      data: await this.seo.testRun(id, String(body.workflow_code || ''), await this.scope(req), me.email),
+      errors: [],
+    };
   }
 
   @Post('onboarding')
