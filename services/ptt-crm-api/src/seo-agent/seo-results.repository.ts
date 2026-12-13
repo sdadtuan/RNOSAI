@@ -377,7 +377,9 @@ export class SeoResultsRepository implements OnModuleDestroy {
           `INSERT INTO seo_agent_keyword_metrics (keyword, location_code, language_code, search_volume, keyword_difficulty, source)
            VALUES ($1, $2, $3, $4, $5, 'dataforseo')
            ON CONFLICT (keyword, location_code, language_code) DO UPDATE
-             SET search_volume = EXCLUDED.search_volume, keyword_difficulty = EXCLUDED.keyword_difficulty, fetched_at = NOW()`,
+             SET search_volume = COALESCE(EXCLUDED.search_volume, seo_agent_keyword_metrics.search_volume),
+                 keyword_difficulty = COALESCE(EXCLUDED.keyword_difficulty, seo_agent_keyword_metrics.keyword_difficulty),
+                 fetched_at = CASE WHEN EXCLUDED.search_volume IS NOT NULL THEN NOW() ELSE seo_agent_keyword_metrics.fetched_at END`,
           [row.keyword, row.locationCode, row.languageCode, row.searchVolume, row.keywordDifficulty],
         );
       }

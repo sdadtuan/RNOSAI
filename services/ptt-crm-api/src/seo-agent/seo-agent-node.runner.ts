@@ -52,6 +52,8 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
     const caps = await this.caps();
     const reserved: Array<{ id: string; provider: BudgetProvider }> = [];
     const providers = providersFor(request.nodeType, request.config);
+    const skipped = new Set<BudgetProvider>();
+    let deniedReason = 'waiting_budget';
     for (const provider of providers) {
       const rawEstimate = request.config.estimated_cost_usd;
       const fallback = Number(SEO_ESTIMATE_USD[provider] ?? 0);
@@ -68,12 +70,25 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
         caps,
       });
       if (!hold.allow) {
+        if (request.nodeType === 'seo_geo_visibility') {
+          skipped.add(provider);
+          deniedReason = hold.reason ?? 'waiting_budget';
+          if (site) await this.budgetAlert(site, siteRow, request, `waiting_budget: ${provider}`, `budget-wait|${provider}`);
+          continue;
+        }
         for (const row of reserved) await this.links.release(row.id);
         if (site) await this.budgetAlert(site, siteRow, request, `waiting_budget: ${provider}`, `budget-wait|${provider}`);
         return { status: 'waiting_budget', error: hold.reason ?? 'waiting_budget', output: { provider, reason: hold.reason } };
       }
       if (hold.ledgerId) reserved.push({ id: hold.ledgerId, provider });
       if (hold.warn && site) await this.budgetAlert(site, siteRow, request, `Ngân sách đạt 80% ${provider}`, `budget-80|${provider}|${vnDay()}`);
+    }
+    if (request.nodeType === 'seo_geo_visibility' && providers.length && skipped.size === providers.length) {
+      const provider = providers[0];
+      return { status: 'waiting_budget', error: deniedReason, output: { provider, reason: deniedReason } };
+    }
+    if (skipped.size) {
+      request.config = { ...request.config, engines: providers.filter((provider) => !skipped.has(provider)) };
     }
     const gateSeen = new Set<string>();
     const result = await executeSeoNode({
@@ -431,6 +446,11 @@ function buildStore(loaded: Record<string, unknown> | null): SeoWorkStore {
       page: row.page ? String(row.page) : null,
     })),
     freshKeywords: ((loaded?.freshKeywords as Array<Record<string, unknown>>) || []).map((row) => String(row.keyword)),
+    cachedMetrics: ((loaded?.freshKeywords as Array<Record<string, unknown>>) || []).map((row) => ({
+      keyword: String(row.keyword),
+      searchVolume: row.search_volume == null || row.search_volume === '' ? null : Number(row.search_volume),
+      keywordDifficulty: row.keyword_difficulty == null || row.keyword_difficulty === '' ? null : Number(row.keyword_difficulty),
+    })),
     cachedEmbeddings: ((loaded?.cachedEmbeddings as Array<Record<string, unknown>>) || []).map((row) => ({
       refKey: String(row.ref_key),
       embedding: Array.isArray(row.embedding) ? row.embedding.map(Number) : [],

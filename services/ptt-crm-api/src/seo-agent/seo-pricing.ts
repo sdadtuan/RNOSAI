@@ -12,6 +12,8 @@ export const OPENAI_OUTPUT_USD_PER_1K = 0.0006;
 export const GEMINI_USD_PER_1K = 0.0001;
 export const PERPLEXITY_USD_PER_CALL = 0.005;
 export const DATAFORSEO_USD_PER_TASK = 0.002;
+/** OpenAI web_search tool fee per call, on top of token usage. */
+export const OPENAI_WEB_SEARCH_USD_PER_CALL = 0.01;
 
 export function openaiEstimateUsd(inputTokens: number, outputTokens: number): number {
   const input = Number.isFinite(inputTokens) && inputTokens > 0 ? inputTokens : 0;

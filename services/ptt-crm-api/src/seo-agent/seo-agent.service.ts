@@ -602,17 +602,20 @@ export class SeoAgentService {
     } catch (err) { this.unavailable(err); }
   }
 
-  async updateSiteConfig(siteId: string, scope: ClientScope, body: { max_urls?: number; brand_domains?: string[]; competitors?: unknown[]; url_pattern?: string; sitemap_hosts?: string[] }) {
+  async updateSiteConfig(siteId: string, scope: ClientScope, body: { max_urls?: number; brand_domains?: string[]; competitors?: unknown[]; url_pattern?: string; sitemap_hosts?: string[] }, actor: string | null = null) {
     await this.requireSiteData(siteId, scope);
+    const hosts = body.sitemap_hosts == null ? null : assertSitemapHosts(body.sitemap_hosts);
+    const maxUrls = body.max_urls == null ? null : assertMaxUrls(body.max_urls);
     try {
       const row = await this.repo.updateSiteConfig(siteId, {
-        maxUrls: body.max_urls == null ? null : Number(body.max_urls),
+        maxUrls,
         brandDomains: body.brand_domains ?? null,
         competitors: body.competitors ?? null,
         urlPattern: body.url_pattern ?? null,
-        sitemapHosts: body.sitemap_hosts ?? null,
+        sitemapHosts: hosts,
       });
       if (!row) throw new NotFoundException({ error: 'site_not_found' });
+      await this.repo.recordConfigAudit({ siteId, actor, diff: { max_urls: maxUrls, sitemap_hosts: hosts, brand_domains: body.brand_domains ?? null, url_pattern: body.url_pattern ?? null } });
       return row;
     } catch (err) { this.unavailable(err); }
   }
@@ -687,6 +690,24 @@ export class SeoAgentService {
     if (!assertClientAllowed(clientId, scope)) throw new NotFoundException({ error: 'site_not_found' });
     return site;
   }
+}
+
+function assertMaxUrls(value: number): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 5000) {
+    throw new BadRequestException({ error: 'invalid_max_urls' });
+  }
+  return value;
+}
+
+function assertSitemapHosts(hosts: string[]): string[] {
+  if (!Array.isArray(hosts) || hosts.length > 20) throw new BadRequestException({ error: 'invalid_sitemap_hosts' });
+  return hosts.map((host) => {
+    const name = String(host || '').trim().toLowerCase().replace(/\.$/, '');
+    if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(name)) {
+      throw new BadRequestException({ error: 'invalid_sitemap_host', host });
+    }
+    return name;
+  });
 }
 
 function pageWindow(limitRaw: unknown, offsetRaw: unknown): { limit: number; offset: number } {

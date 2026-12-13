@@ -14,9 +14,9 @@ import { PersistIssue, PersistPage, SeoPersist } from './seo-persist';
 import { normalizeContentBrief } from './seo-brief.util';
 import { clusterKeywords, KeywordRow } from './seo-cluster.util';
 import { detectBrandMention } from './seo-geo.util';
-import { costFromUsage, DATAFORSEO_USD_PER_TASK, GEMINI_USD_PER_1K, openaiEstimateUsd, PERPLEXITY_USD_PER_CALL, SEO_EMBEDDING_DIMS, SEO_MODEL_EMBEDDING, SEO_MODEL_GEMINI, SEO_MODEL_OPENAI, SEO_MODEL_PERPLEXITY } from './seo-pricing';
+import { costFromUsage, DATAFORSEO_USD_PER_TASK, GEMINI_USD_PER_1K, openaiEstimateUsd, OPENAI_WEB_SEARCH_USD_PER_CALL, PERPLEXITY_USD_PER_CALL, SEO_EMBEDDING_DIMS, SEO_MODEL_EMBEDDING, SEO_MODEL_GEMINI, SEO_MODEL_OPENAI, SEO_MODEL_PERPLEXITY } from './seo-pricing';
 import { cannibalizedQueries, clickDropAlert, gscAccessToken, gscDateRange, resetGscTokenCache } from './seo-gsc';
-import { hostOf, sameSiteHost, SeoHttp } from './seo-http';
+import { hostOf, redactSecrets, sameSiteHost, SeoHttp } from './seo-http';
 import { suggestInternalLinks } from './seo-links.util';
 import { nodeTimeoutMs, providerConfigured, requiredProviders, SEO_ENV_KEYS, SEO_ESTIMATE_USD, SeoEnv } from './seo-providers';
 import { buildWeeklyReport, WeeklyReportInput } from './seo-report.util';
@@ -60,6 +60,8 @@ export interface SeoWorkStore {
   technicalScore?: number | null;
   gscQueries?: Array<{ query: string; impressions: number; page?: string | null }>;
   freshKeywords?: string[];
+  /** Volume and difficulty already stored for freshKeywords, used when WF12 does not refetch. */
+  cachedMetrics?: Array<{ keyword: string; searchVolume: number | null; keywordDifficulty: number | null }>;
   cachedEmbeddings?: Array<{ refKey: string; embedding: number[]; contentHash: string | null }>;
   measuredToday?: string[];
 }
@@ -94,15 +96,37 @@ function missing(provider: string): SeoNodeResult {
   return { status: 'provider_not_configured', error: 'provider_not_configured', output: { provider }, costs: [] };
 }
 
+async function gateProvider(input: ExecuteSeoInput, provider: BudgetProvider): Promise<SeoNodeResult | null> {
+  const cost = Number(input.config.estimated_cost_usd ?? SEO_ESTIMATE_USD[provider] ?? 0);
+  const decision = await Promise.resolve(input.budget(provider, Number.isFinite(cost) ? cost : 0));
+  if (!decision.allow) return blocked(decision, provider);
+  if (!providerConfigured(input.env, provider)) return missing(provider);
+  return null;
+}
+
 async function gate(input: ExecuteSeoInput): Promise<SeoNodeResult | null> {
   const providers = requiredProviders(input.nodeType, input.config);
+  if (input.nodeType === 'seo_geo_visibility') {
+    const allowed: BudgetProvider[] = [];
+    let denied: SeoNodeResult | null = null;
+    for (const provider of providers) {
+      const outcome = await gateProvider(input, provider);
+      if (outcome) denied = outcome;
+      else allowed.push(provider);
+    }
+    if (!allowed.length) return denied ?? missing('openai');
+    input.config.engines = allowed;
+    return null;
+  }
   for (const provider of providers) {
-    const cost = Number(input.config.estimated_cost_usd ?? SEO_ESTIMATE_USD[provider] ?? 0);
-    const decision = await Promise.resolve(input.budget(provider, Number.isFinite(cost) ? cost : 0));
-    if (!decision.allow) return blocked(decision, provider);
-    if (!providerConfigured(input.env, provider)) return missing(provider);
+    const outcome = await gateProvider(input, provider);
+    if (outcome) return outcome;
   }
   return null;
+}
+
+function readJson<T>(body: string): T | null {
+  try { return JSON.parse(body) as T; } catch { return null; }
 }
 
 async function budgetFor(input: ExecuteSeoInput, provider: BudgetProvider, costUsd: number): Promise<BudgetDecision> {
@@ -408,7 +432,8 @@ async function runGsc(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   if (dailyResponse.status === 401) resetGscTokenCache();
   if (dailyResponse.status === 403) return gscSkipped(site.domain);
   if (dailyResponse.status >= 400) return { status: 'error', error: `http_${dailyResponse.status}`, output: {}, costs: [] };
-  const dailyJson = JSON.parse(dailyResponse.body) as { rows?: Array<{ keys?: string[]; clicks?: number; impressions?: number; ctr?: number; position?: number }> };
+  const dailyJson = readJson<{ rows?: Array<{ keys?: string[]; clicks?: number; impressions?: number; ctr?: number; position?: number }> }>(dailyResponse.body);
+  if (!dailyJson) return { status: 'error', error: 'gsc_invalid_json', output: {}, costs: [] };
   const daily = (dailyJson.rows || []).map((row) => ({
     day: String(row.keys?.[0] || ''),
     clicks: row.clicks ?? 0,
@@ -434,7 +459,8 @@ async function runGsc(input: ExecuteSeoInput): Promise<SeoNodeResult> {
     if (response.status === 401) resetGscTokenCache();
     if (response.status === 403) return gscSkipped(site.domain);
     if (response.status >= 400) return { status: 'error', error: `http_${response.status}`, output: {}, costs: [] };
-    const json = JSON.parse(response.body) as { rows?: typeof queryRows };
+    const json = readJson<{ rows?: typeof queryRows }>(response.body);
+    if (!json) return { status: 'error', error: 'gsc_invalid_json', output: {}, costs: [] };
     const rows = json.rows || [];
     queryRows.push(...rows);
     if (rows.length < 25000) break;
@@ -473,9 +499,7 @@ async function runGeo(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   const results: Array<Record<string, unknown>> = [];
   const costs: SeoNodeResult['costs'] = [];
   let capReached = false;
-  let stopped = false;
   for (const engine of engines) {
-    if (stopped) break;
     for (let index = 0; index < prompts.length; index += 1) {
       const prompt = prompts[index];
       const estimate = engine === 'openai' ? openaiEstimateUsd(500, 400) : engine === 'gemini' ? GEMINI_USD_PER_1K : PERPLEXITY_USD_PER_CALL;
@@ -483,7 +507,6 @@ async function runGeo(input: ExecuteSeoInput): Promise<SeoNodeResult> {
       const allDecision = await budgetFor(input, 'all', estimate);
       if (!decision.allow || !allDecision.allow) {
         capReached = true;
-        stopped = true;
         break;
       }
       if (index > 0) await pause(input, 1000);
@@ -574,16 +597,24 @@ async function askEngine(input: ExecuteSeoInput, engine: BudgetProvider, prompt:
         timeoutMs,
       });
       if (response.status >= 400) return { ...empty, error: `[API_ERROR] http_${response.status}` };
-      const json = JSON.parse(response.body) as { usage?: { input_tokens?: number; output_tokens?: number }; output_text?: string; choices?: Array<{ message?: { content?: string } }>; output?: Array<{ content?: Array<{ text?: string }> }> };
+      const json = readJson<{ usage?: { input_tokens?: number; output_tokens?: number }; output_text?: string; choices?: Array<{ message?: { content?: string } }>; output?: Array<{ content?: Array<{ text?: string; annotations?: Array<{ type?: string; url?: string; title?: string }> }> }> }>(response.body);
+      if (!json) return { ...empty, error: '[API_ERROR] invalid_json' };
       const text = readModelText(json);
-      return { text, citations: extractUrls(text), titles: [], costUsd: costFromUsage(json.usage, openaiEstimateUsd(500, 400)), webSearch: true, error: null };
+      const cited = openAiCitations(json);
+      return {
+        text,
+        citations: cited.urls.length ? cited.urls : extractUrls(text),
+        titles: cited.titles,
+        costUsd: costFromUsage(json.usage, openaiEstimateUsd(500, 400)) + OPENAI_WEB_SEARCH_USD_PER_CALL,
+        webSearch: true,
+        error: null,
+      };
     }
     if (engine === 'gemini') {
-      const key = encodeURIComponent(String(input.env[SEO_ENV_KEYS.gemini] || ''));
       const response = await input.http({
-        url: `https://generativelanguage.googleapis.com/v1beta/models/${SEO_MODEL_GEMINI}:generateContent?key=${key}`,
+        url: `https://generativelanguage.googleapis.com/v1beta/models/${SEO_MODEL_GEMINI}:generateContent`,
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': String(input.env[SEO_ENV_KEYS.gemini] || '') },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
           tools: [{ google_search: {} }],
@@ -591,7 +622,8 @@ async function askEngine(input: ExecuteSeoInput, engine: BudgetProvider, prompt:
         timeoutMs,
       });
       if (response.status >= 400) return { ...empty, error: `[API_ERROR] http_${response.status}` };
-      const json = JSON.parse(response.body) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> }; groundingMetadata?: { groundingChunks?: Array<{ web?: { uri?: string; title?: string } }> } }> };
+      const json = readJson<{ candidates?: Array<{ content?: { parts?: Array<{ text?: string }> }; groundingMetadata?: { groundingChunks?: Array<{ web?: { uri?: string; title?: string } }> } }> }>(response.body);
+      if (!json) return { ...empty, error: '[API_ERROR] invalid_json' };
       const text = json.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('\n') || '';
       const chunks = json.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
       const citations = chunks.map((chunk) => chunk.web?.uri || '').filter(Boolean);
@@ -606,12 +638,28 @@ async function askEngine(input: ExecuteSeoInput, engine: BudgetProvider, prompt:
       timeoutMs,
     });
     if (response.status >= 400) return { ...empty, error: `[API_ERROR] http_${response.status}` };
-    const json = JSON.parse(response.body) as { citations?: string[]; choices?: Array<{ message?: { content?: string } }> };
+    const json = readJson<{ citations?: string[]; choices?: Array<{ message?: { content?: string } }> }>(response.body);
+    if (!json) return { ...empty, error: '[API_ERROR] invalid_json' };
     const text = json.choices?.[0]?.message?.content || '';
     return { text, citations: json.citations?.length ? json.citations : extractUrls(text), titles: [], costUsd: PERPLEXITY_USD_PER_CALL, webSearch: true, error: null };
   } catch (err) {
-    return { ...empty, error: `[API_ERROR] ${err instanceof Error ? err.message : 'engine_failed'}` };
+    return { ...empty, error: `[API_ERROR] ${redactSecrets(err instanceof Error ? err.message : 'engine_failed')}` };
   }
+}
+
+function openAiCitations(json: { output?: Array<{ content?: Array<{ annotations?: Array<{ type?: string; url?: string; title?: string }> }> }> }): { urls: string[]; titles: string[] } {
+  const urls: string[] = [];
+  const titles: string[] = [];
+  for (const item of json.output || []) {
+    for (const content of item.content || []) {
+      for (const note of content.annotations || []) {
+        if (note.type !== 'url_citation' || !note.url) continue;
+        urls.push(note.url);
+        if (note.title) titles.push(note.title);
+      }
+    }
+  }
+  return { urls, titles };
 }
 
 function readModelText(json: { output_text?: string; choices?: Array<{ message?: { content?: string } }>; output?: Array<{ content?: Array<{ text?: string }> }> }): string {
@@ -814,8 +862,12 @@ async function runKeywords(input: ExecuteSeoInput): Promise<SeoNodeResult> {
     timeoutMs: nodeTimeoutMs(input.config),
   });
   if (response.status >= 400) return { status: 'error', error: `http_${response.status}`, output: {}, costs: [] };
-  const json = JSON.parse(response.body) as { cost?: number; tasks?: Array<{ cost?: number; result?: Array<{ keyword: string; search_volume: number; keyword_difficulty?: number }> }> };
-  for (const row of json.tasks?.[0]?.result || []) metrics.set(row.keyword, row);
+  const json = readJson<{ cost?: number; tasks?: Array<{ cost?: number; result?: Array<{ keyword: string; search_volume: number; keyword_difficulty?: number }> }> }>(response.body);
+  if (!json) return { status: 'error', error: 'dataforseo_invalid_json', output: {}, costs: [{ provider: 'dataforseo', costUsd: DATAFORSEO_USD_PER_TASK }] };
+  for (const row of json.tasks?.[0]?.result || []) {
+    metrics.set(row.keyword, row);
+    metrics.set(row.keyword.toLowerCase(), row);
+  }
   const volumeCost = Number(json.tasks?.[0]?.cost ?? json.cost ?? DATAFORSEO_USD_PER_TASK);
   costs.push({ provider: 'dataforseo', costUsd: volumeCost });
   let difficultyCost = 0;
@@ -830,10 +882,19 @@ async function runKeywords(input: ExecuteSeoInput): Promise<SeoNodeResult> {
         timeoutMs: nodeTimeoutMs(input.config),
       });
       if (kd.status < 400) {
-        const kdJson = JSON.parse(kd.body) as { cost?: number; tasks?: Array<{ cost?: number; result?: Array<{ items?: Array<{ keyword: string; keyword_difficulty: number }> }> }> };
-        difficultyCost = Number(kdJson.tasks?.[0]?.cost ?? kdJson.cost ?? DATAFORSEO_USD_PER_TASK);
-        const items = kdJson.tasks?.[0]?.result?.[0]?.items || kdJson.tasks?.[0]?.result || [];
-        difficulty = new Map((items as Array<{ keyword: string; keyword_difficulty: number }>).filter((item) => item.keyword).map((item) => [item.keyword, item.keyword_difficulty]));
+        const kdJson = readJson<{ cost?: number; tasks?: Array<{ cost?: number; result?: Array<{ items?: Array<{ keyword: string; keyword_difficulty: number }> }> }> }>(kd.body);
+        if (kdJson) {
+          difficultyCost = Number(kdJson.tasks?.[0]?.cost ?? kdJson.cost ?? DATAFORSEO_USD_PER_TASK);
+          const items = kdJson.tasks?.[0]?.result?.[0]?.items || kdJson.tasks?.[0]?.result || [];
+          difficulty = new Map();
+          for (const item of items as Array<{ keyword: string; keyword_difficulty: number }>) {
+            if (!item.keyword) continue;
+            difficulty.set(item.keyword, item.keyword_difficulty);
+            difficulty.set(item.keyword.toLowerCase(), item.keyword_difficulty);
+          }
+        } else {
+          difficultyCost = DATAFORSEO_USD_PER_TASK;
+        }
       }
       costs.push({ provider: 'dataforseo', costUsd: difficultyCost });
     }
@@ -849,7 +910,9 @@ async function runKeywords(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   const uncached = keywords.filter((keyword) => !embedByKeyword.has(keyword));
   if (uncached.length && providerConfigured(input.env, 'openai')) {
     const embedDecision = await budgetFor(input, 'openai', openaiEstimateUsd(uncached.length * 8, 0));
-    if (!embedDecision.allow) return blocked(embedDecision, 'openai');
+    if (!embedDecision.allow) {
+      return { status: 'waiting_budget', error: embedDecision.reason, output: { provider: 'openai', reason: embedDecision.reason, tier: embedDecision.tier }, costs };
+    }
     const embed = await input.http({
       url: 'https://api.openai.com/v1/embeddings',
       method: 'POST',
@@ -858,23 +921,30 @@ async function runKeywords(input: ExecuteSeoInput): Promise<SeoNodeResult> {
       timeoutMs: nodeTimeoutMs(input.config),
     });
     if (embed.status >= 400) return { status: 'error', error: `http_${embed.status}`, output: {}, costs };
-    const embedJson = JSON.parse(embed.body) as { data?: Array<{ embedding: number[] }> };
+    const embedJson = readJson<{ data?: Array<{ embedding: number[] }> }>(embed.body) || { data: [] };
     (embedJson.data || []).forEach((row, index) => { if (uncached[index]) embedByKeyword.set(uncached[index], row.embedding); });
     method = 'embedding';
     costs.push({ provider: 'openai', costUsd: openaiEstimateUsd(uncached.length * 8, 0) || 0.002 });
   }
   const pattern = site.urlPattern || '/{slug}';
-  const rows: KeywordRow[] = limited.map((row) => ({
-    ...row,
-    searchVolume: metrics.get(row.keyword)?.search_volume ?? null,
-    keywordDifficulty: difficulty.get(row.keyword) ?? metrics.get(row.keyword)?.keyword_difficulty ?? null,
-    embedding: embedByKeyword.get(row.keyword) || null,
-    brandNames: site.brandNames,
-    domain: site.domain,
-    baseUrl: site.baseUrl,
-  }));
+  const cachedMetrics = new Map((input.store.cachedMetrics || []).map((row) => [row.keyword.toLowerCase(), row]));
+  const fetched = new Set(keywords.map((keyword) => keyword.toLowerCase()));
+  const rows: KeywordRow[] = limited.map((row) => {
+    const freshMetric = metrics.get(row.keyword) || metrics.get(row.keyword.toLowerCase());
+    const stored = cachedMetrics.get(row.keyword.toLowerCase());
+    return {
+      ...row,
+      searchVolume: freshMetric?.search_volume ?? stored?.searchVolume ?? null,
+      keywordDifficulty: difficulty.get(row.keyword) ?? difficulty.get(row.keyword.toLowerCase()) ?? freshMetric?.keyword_difficulty ?? stored?.keywordDifficulty ?? null,
+      embedding: embedByKeyword.get(row.keyword) || null,
+      brandNames: site.brandNames,
+      domain: site.domain,
+      baseUrl: site.baseUrl,
+    };
+  });
   const clusters = clusterKeywords(rows, { commercial: pattern, transactional: pattern, informational: '/blog/{slug}', brand: pattern });
   if (method === 'lexical') clusters.forEach((cluster) => { cluster.method = cluster.method; });
+  const freshRows = rows.filter((row) => fetched.has(row.keyword.toLowerCase()) && (metrics.has(row.keyword) || metrics.has(row.keyword.toLowerCase()) || difficulty.has(row.keyword) || difficulty.has(row.keyword.toLowerCase())));
   return {
     status: 'ok',
     output: {
@@ -882,14 +952,14 @@ async function runKeywords(input: ExecuteSeoInput): Promise<SeoNodeResult> {
       method: clusters[0]?.method || method,
       persist: {
         kind: 'keywords',
-        metrics: rows.map((row) => ({
+        metrics: freshRows.map((row) => ({
           keyword: row.keyword,
           locationCode: 2704,
           languageCode: 'vi',
           searchVolume: row.searchVolume ?? null,
           keywordDifficulty: row.keywordDifficulty ?? null,
         })),
-        embeddings: rows.filter((row) => row.embedding && row.embedding.length).map((row) => ({
+        embeddings: rows.filter((row) => fetched.has(row.keyword.toLowerCase()) && row.embedding && row.embedding.length && !cached.get(row.keyword)?.embedding?.length).map((row) => ({
           kind: 'keyword' as const,
           refKey: row.keyword,
           model: 'text-embedding-3-small',
@@ -940,10 +1010,15 @@ async function runBrief(input: ExecuteSeoInput): Promise<SeoNodeResult> {
     timeoutMs: nodeTimeoutMs(input.config),
   });
   if (serp.status >= 400) return { status: 'error', error: `http_${serp.status}`, output: {}, costs: [] };
-  const serpJson = JSON.parse(serp.body) as { cost?: number; tasks?: Array<{ cost?: number }> };
+  const serpJson = readJson<{ cost?: number; tasks?: Array<{ cost?: number }> }>(serp.body);
+  if (!serpJson) return { status: 'error', error: 'serp_invalid_json', output: {}, costs: [{ provider: 'dataforseo', costUsd: DATAFORSEO_USD_PER_TASK }] };
   const serpCost = Number(serpJson.tasks?.[0]?.cost ?? serpJson.cost ?? DATAFORSEO_USD_PER_TASK);
-  const briefBudget = await budgetFor(input, 'openai', openaiEstimateUsd(800, 600));
-  if (!briefBudget.allow) return blocked(briefBudget, 'openai');
+  const briefEstimate = openaiEstimateUsd(800, 600);
+  const briefBudget = await budgetFor(input, 'openai', briefEstimate);
+  if (!briefBudget.allow) {
+    return { status: 'waiting_budget', error: briefBudget.reason, output: { provider: 'openai', reason: briefBudget.reason, tier: briefBudget.tier }, costs: [{ provider: 'dataforseo', costUsd: serpCost }] };
+  }
+  const serpSlice = JSON.stringify(serpJson).slice(0, 1500);
   const briefCall = await input.http({
     url: 'https://api.openai.com/v1/chat/completions',
     method: 'POST',
@@ -951,31 +1026,40 @@ async function runBrief(input: ExecuteSeoInput): Promise<SeoNodeResult> {
     body: JSON.stringify({
       model: SEO_MODEL_OPENAI,
       response_format: { type: 'json_object' },
-      messages: [{ role: 'user', content: `Viết JSON {"brief":{"title":"","meta":"","h1":"","outline":[],"faq":[],"entities":[],"internal_links":[],"gaps":[],"to_verify":[]}} cho "${keyword}". Trang thật: ${pages.join(', ')}. SERP: ${JSON.stringify(serpJson).slice(0, 1500)}. Link nội bộ chỉ từ trang thật.` }],
+      messages: [{ role: 'user', content: `Viết JSON {"brief":{"title":"","meta":"","h1":"","outline":[],"faq":[],"entities":[],"internal_links":[],"gaps":[],"to_verify":[]}} cho "${keyword}". Trang thật: ${pages.join(', ')}. SERP: ${serpSlice}. Link nội bộ chỉ từ trang thật.` }],
     }),
     timeoutMs: nodeTimeoutMs(input.config),
   });
   if (briefCall.status >= 400) return { status: 'error', error: `http_${briefCall.status}`, output: {}, costs: [{ provider: 'dataforseo', costUsd: serpCost }] };
-  const draftBudget = await budgetFor(input, 'openai', openaiEstimateUsd(800, 900));
-  if (!draftBudget.allow) return blocked(draftBudget, 'openai');
+  const briefJson = readJson<{ choices?: Array<{ message?: { content?: string } }> }>(briefCall.body);
+  let briefRaw: Record<string, unknown>;
+  try { briefRaw = JSON.parse(briefJson?.choices?.[0]?.message?.content || '') as Record<string, unknown>; }
+  catch { return { status: 'error', error: 'brief_invalid_json', output: {}, costs: [{ provider: 'dataforseo', costUsd: serpCost }, { provider: 'openai', costUsd: briefEstimate }] }; }
+  if (!briefRaw || typeof briefRaw !== 'object') {
+    return { status: 'error', error: 'brief_invalid_json', output: {}, costs: [{ provider: 'dataforseo', costUsd: serpCost }, { provider: 'openai', costUsd: briefEstimate }] };
+  }
+  const draftEstimate = openaiEstimateUsd(800, 900);
+  const draftBudget = await budgetFor(input, 'openai', draftEstimate);
+  if (!draftBudget.allow) {
+    return { status: 'waiting_budget', error: draftBudget.reason, output: { provider: 'openai', reason: draftBudget.reason, tier: draftBudget.tier }, costs: [{ provider: 'dataforseo', costUsd: serpCost }, { provider: 'openai', costUsd: briefEstimate }] };
+  }
   const draftCall = await input.http({
     url: 'https://api.openai.com/v1/chat/completions',
     method: 'POST',
     headers: { authorization: `Bearer ${input.env[SEO_ENV_KEYS.openai]}`, 'content-type': 'application/json' },
     body: JSON.stringify({
       model: SEO_MODEL_OPENAI,
-      messages: [{ role: 'user', content: `Viết JSON {"draft_md":""} cho "${keyword}". Đánh dấu [CẦN XÁC MINH] cho link ngoài danh sách: ${pages.join(', ')}. Không nói đã đăng.` }],
+      response_format: { type: 'json_object' },
+      messages: [{ role: 'user', content: `Viết JSON {"draft_md":""} cho "${keyword}" từ brief ${JSON.stringify(briefRaw)} và SERP ${serpSlice}. Trang thật: ${pages.join(', ')}. Đánh dấu [CẦN XÁC MINH] cho link ngoài danh sách. Không nói đã đăng.` }],
     }),
     timeoutMs: nodeTimeoutMs(input.config),
   });
-  if (draftCall.status >= 400) return { status: 'error', error: `http_${draftCall.status}`, output: {}, costs: [{ provider: 'dataforseo', costUsd: serpCost }, { provider: 'openai', costUsd: openaiEstimateUsd(800, 600) }] };
-  const briefJson = JSON.parse(briefCall.body) as { choices?: Array<{ message?: { content?: string } }> };
-  const draftJson = JSON.parse(draftCall.body) as { choices?: Array<{ message?: { content?: string } }> };
-  let briefRaw: unknown;
-  let draftRaw: unknown;
-  try { briefRaw = JSON.parse(briefJson.choices?.[0]?.message?.content || ''); } catch { briefRaw = {}; }
-  try { draftRaw = JSON.parse(draftJson.choices?.[0]?.message?.content || ''); } catch { draftRaw = {}; }
-  const merged = { ...(briefRaw as Record<string, unknown>), ...(draftRaw as Record<string, unknown>) };
+  if (draftCall.status >= 400) return { status: 'error', error: `http_${draftCall.status}`, output: {}, costs: [{ provider: 'dataforseo', costUsd: serpCost }, { provider: 'openai', costUsd: briefEstimate }] };
+  const draftJson = readJson<{ choices?: Array<{ message?: { content?: string } }> }>(draftCall.body);
+  let draftRaw: Record<string, unknown>;
+  try { draftRaw = JSON.parse(draftJson?.choices?.[0]?.message?.content || '') as Record<string, unknown>; }
+  catch { return { status: 'error', error: 'draft_invalid_json', output: {}, costs: [{ provider: 'dataforseo', costUsd: serpCost }, { provider: 'openai', costUsd: briefEstimate + draftEstimate }] }; }
+  const merged = { ...briefRaw, ...draftRaw };
   const draft = normalizeContentBrief({ targetKeyword: keyword, raw: merged, knownPages: pages, serpSnapshot: serpJson });
   return {
     status: 'ok',
@@ -993,7 +1077,7 @@ async function runBrief(input: ExecuteSeoInput): Promise<SeoNodeResult> {
       seo_approval_title: `Brief: ${keyword}`,
       seo_approval_summary: 'Bản nháp cần xác minh. Không đăng.',
     },
-    costs: [{ provider: 'dataforseo', costUsd: serpCost }, { provider: 'openai', costUsd: openaiEstimateUsd(1600, 1500) }],
+    costs: [{ provider: 'dataforseo', costUsd: serpCost }, { provider: 'openai', costUsd: briefEstimate + draftEstimate }],
   };
 }
 
@@ -1061,7 +1145,8 @@ function runLinks(input: ExecuteSeoInput): SeoNodeResult {
 async function runRanks(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   const site = input.site!;
   const measured = new Set((input.store.measuredToday || []).map((item) => item.toLowerCase()));
-  const tracked = (input.store.rankKeywords?.length ? input.store.rankKeywords : input.store.seeds.map((seed) => ({
+  const RANK_SEED_CAP = 100;
+  const tracked = (input.store.rankKeywords?.length ? input.store.rankKeywords : input.store.seeds.slice(0, RANK_SEED_CAP).map((seed) => ({
     id: seed.keyword,
     keyword: seed.keyword,
     targetUrl: null as string | null,
@@ -1091,7 +1176,11 @@ async function runRanks(input: ExecuteSeoInput): Promise<SeoNodeResult> {
       timeoutMs: nodeTimeoutMs(input.config),
     });
     if (response.status >= 400) continue;
-    const json = JSON.parse(response.body) as { tasks?: Array<{ data?: { keyword?: string }; result?: Array<{ items?: Array<{ type?: string; rank_absolute?: number; url?: string }>; cost?: number }> }> };
+    const json = readJson<{ tasks?: Array<{ data?: { keyword?: string }; result?: Array<{ items?: Array<{ type?: string; rank_absolute?: number; url?: string }>; cost?: number }> }> }>(response.body);
+    if (!json) {
+      costs.push({ provider: 'dataforseo', costUsd: DATAFORSEO_USD_PER_TASK });
+      continue;
+    }
     const task = json.tasks?.[0];
     const items = task?.result?.[0]?.items || [];
     const organic = items.filter((item) => item.type === 'organic');

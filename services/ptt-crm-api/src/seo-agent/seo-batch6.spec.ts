@@ -1,8 +1,10 @@
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
 import { summariseGeo } from './seo-geo.util';
 import { hostMatchesBrand, executeSeoNode, SeoSiteContext, SeoWorkStore } from './seo-nodes';
 import { SeoAgentService } from './seo-agent.service';
-import { SEO_MODEL_OPENAI } from './seo-pricing';
+import { dispatchSeoHttp } from './seo-http';
+import { emitSeoItems } from './seo-emit';
+import { OPENAI_WEB_SEARCH_USD_PER_CALL, SEO_MODEL_OPENAI } from './seo-pricing';
 
 const site: SeoSiteContext = {
   id: 'site-1',
@@ -119,9 +121,11 @@ describe('batch 6 node correctness', () => {
       http: async (req) => {
         bodies.push(req.body || '');
         if (req.url.includes('openai.com/v1/responses')) {
-          return { status: 200, headers: {}, body: JSON.stringify({ output_text: 'PTT được nhắc https://pttstore.com/a', usage: { input_tokens: 10, output_tokens: 10 } }) };
+          return { status: 200, headers: {}, body: JSON.stringify({ output_text: 'PTT được nhắc', usage: { input_tokens: 10, output_tokens: 10 }, output: [{ content: [{ annotations: [{ type: 'url_citation', url: 'https://pttstore.com/cited', title: 'PTT' }] }] }] }) };
         }
         if (req.url.includes('generativelanguage')) {
+          expect(req.url).not.toContain('key=');
+          expect(req.headers?.['x-goog-api-key']).toBe('k');
           return { status: 200, headers: {}, body: JSON.stringify({ candidates: [{ content: { parts: [{ text: 'PTT' }] }, groundingMetadata: { groundingChunks: [{ web: { uri: 'https://pttstore.com/b', title: 'PTT' } }] } }] }) };
         }
         if (req.url.includes('perplexity')) {
@@ -137,7 +141,32 @@ describe('batch 6 node correctness', () => {
     expect(rows.find((row) => row.engine === 'perplexity')?.citationUrls).toEqual(['https://rival.test/x']);
     expect(rows.every((row) => row.webSearchUsed)).toBe(true);
     expect(rows.find((row) => row.engine === 'openai')?.sentiment).toBe('negative');
+    expect(rows.find((row) => row.engine === 'openai')?.citationUrls).toEqual(['https://pttstore.com/cited']);
+    const openaiSpent = result.costs.filter((cost) => cost.provider === 'openai').reduce((sum, cost) => sum + cost.costUsd, 0);
+    expect(openaiSpent).toBeGreaterThan(OPENAI_WEB_SEARCH_USD_PER_CALL);
     expect(bodies.some((body) => body.includes(SEO_MODEL_OPENAI))).toBe(true);
+  });
+
+  it('keeps the other engines running when one engine is over its cap', async () => {
+    const calls: string[] = [];
+    const result = await executeSeoNode({
+      nodeType: 'seo_geo_visibility',
+      config: { engines: ['openai', 'perplexity'] },
+      site,
+      store: store(),
+      env: keys,
+      sleep: async () => undefined,
+      budget: (provider) => provider === 'openai' ? { allow: false, reason: 'daily', tier: 'global' } : allow(),
+      http: async (req) => {
+        calls.push(req.url);
+        return { status: 200, headers: {}, body: JSON.stringify({ citations: ['https://rival.test/x'], choices: [{ message: { content: 'Rival' } }] }) };
+      },
+    });
+    expect(calls.some((url) => url.includes('perplexity'))).toBe(true);
+    expect(calls.some((url) => url.includes('openai.com/v1/responses'))).toBe(false);
+    const rows = result.output.results as Array<{ engine: string }>;
+    expect(rows.some((row) => row.engine === 'perplexity')).toBe(true);
+    expect(rows.some((row) => row.engine === 'openai')).toBe(false);
   });
 
   it('does not call an engine when its cap is missing', async () => {
@@ -237,13 +266,157 @@ describe('batch 6 node correctness', () => {
     });
     expect(result.status).toBe('ok');
     expect(calls).toBe(0);
-    const cluster = (result.output.clusters as Array<{ targetUrl: string; action: string }>)[0];
+    const cluster = (result.output.clusters as Array<{ targetUrl: string; action: string; totalVolume: number | null }>)[0];
     expect(cluster.action).toBe('create');
     expect(cluster.targetUrl).toContain('/dich-vu/');
+  });
+
+  it('persists only freshly fetched keyword metrics and keeps cached volume for priority', async () => {
+    const sent: string[][] = [];
+    const result = await executeSeoNode({
+      nodeType: 'seo_keyword_research',
+      config: {},
+      site,
+      store: store({
+        freshKeywords: ['spa da nang'],
+        cachedMetrics: [{ keyword: 'spa da nang', searchVolume: 900, keywordDifficulty: 20 }],
+        seeds: [{ keyword: 'spa da nang' }, { keyword: 'massage da nang' }],
+      }),
+      env: keys,
+      budget: allow,
+      http: async (req) => {
+        if (req.url.includes('embeddings')) return { status: 200, headers: {}, body: JSON.stringify({ data: [] }) };
+        const body = JSON.parse(req.body || '[]') as Array<{ keywords?: string[] }>;
+        if (body[0]?.keywords) sent.push(body[0].keywords);
+        if (req.url.includes('bulk_keyword_difficulty')) {
+          return { status: 200, headers: {}, body: JSON.stringify({ tasks: [{ cost: 0.002, result: [{ items: [{ keyword: 'massage da nang', keyword_difficulty: 15 }] }] }] }) };
+        }
+        return { status: 200, headers: {}, body: JSON.stringify({ tasks: [{ cost: 0.002, result: [{ keyword: 'massage da nang', search_volume: 30 }] }] }) };
+      },
+    });
+    expect(sent[0]).toEqual(['massage da nang']);
+    const metrics = (result.output.persist as { metrics: Array<{ keyword: string; searchVolume: number | null }> }).metrics;
+    expect(metrics.map((row) => row.keyword)).toEqual(['massage da nang']);
+    expect(metrics[0].searchVolume).toBe(30);
+    const packed = (result.output.clusters as Array<{ keywords: Array<{ keyword: string; volume: number | null }> }>).flatMap((cluster) => cluster.keywords);
+    expect(packed.find((row) => row.keyword === 'spa da nang')?.volume).toBe(900);
+  });
+
+  it('feeds the brief into the draft and errors when the draft is not JSON', async () => {
+    const prompts: string[] = [];
+    const result = await executeSeoNode({
+      nodeType: 'seo_content_brief',
+      config: {},
+      site,
+      store: store({ clusters: [{ id: 'c1', clusterKey: 'spa', label: 'Spa', mainKeyword: 'spa da nang', intent: 'commercial', keywords: [], targetUrl: null, status: 'proposed', priorityScore: 1 }] }),
+      env: keys,
+      budget: allow,
+      http: async (req) => {
+        if (req.url.includes('dataforseo')) {
+          return { status: 200, headers: {}, body: JSON.stringify({ tasks: [{ cost: 0.002, result: [{ items: [{ type: 'organic', url: 'https://serp.example/a' }] }] }] }) };
+        }
+        const body = JSON.parse(req.body || '{}') as { response_format?: { type?: string }; messages?: Array<{ content?: string }> };
+        prompts.push(body.messages?.[0]?.content || '');
+        expect(body.response_format?.type).toBe('json_object');
+        if (prompts.length === 1) {
+          return { status: 200, headers: {}, body: JSON.stringify({ choices: [{ message: { content: '{"brief":{"title":"Spa Đà Nẵng","outline":["Mở"]}}' } }] }) };
+        }
+        return { status: 200, headers: {}, body: JSON.stringify({ choices: [{ message: { content: 'not-json' } }] }) };
+      },
+    });
+    expect(prompts[1]).toContain('Spa Đà Nẵng');
+    expect(prompts[1]).toContain('serp.example');
+    expect(result.status).toBe('error');
+    expect(result.error).toBe('draft_invalid_json');
+    expect(result.costs.some((cost) => cost.provider === 'dataforseo' && cost.costUsd > 0)).toBe(true);
+  });
+
+  it('caps seed rank checks and keeps a cost when the SERP body is not JSON', async () => {
+    const calls: string[] = [];
+    const seeds = Array.from({ length: 101 }, (_item, index) => ({ keyword: `kw ${index}` }));
+    const capped = await executeSeoNode({
+      nodeType: 'seo_rank_tracking',
+      config: {},
+      site,
+      store: store({ seeds, rankKeywords: [], ranks: [] }),
+      env: keys,
+      sleep: async () => undefined,
+      budget: allow,
+      http: async () => {
+        calls.push('ok');
+        return { status: 200, headers: {}, body: JSON.stringify({ tasks: [{ result: [{ cost: 0.002, items: [] }] }] }) };
+      },
+    });
+    expect(calls).toHaveLength(100);
+    expect(capped.status).toBe('ok');
+    const broken = await executeSeoNode({
+      nodeType: 'seo_rank_tracking',
+      config: {},
+      site,
+      store: store({ seeds: [{ keyword: 'spa' }], rankKeywords: [], ranks: [] }),
+      env: keys,
+      budget: allow,
+      http: async () => ({ status: 200, headers: {}, body: 'not-json' }),
+    });
+    expect(broken.status).toBe('ok');
+    expect(broken.costs[0].costUsd).toBeGreaterThan(0);
+    expect((broken.output.rows as unknown[])).toHaveLength(0);
   });
 
   it('hides another client from the GEO summary', async () => {
     const service = new SeoAgentService({ getSite: async () => ({ id: '11111111-1111-4111-8111-111111111111', client_id: 'other' }) } as never, {} as never);
     await expect(service.geoSummary('11111111-1111-4111-8111-111111111111', { restricted: true, allowedClientIds: ['mine'] }, '7')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('emits a brief and a draft approval, and a top-10 drop alert', () => {
+    const brief = emitSeoItems({ workflowCode: 'WF11', domain: site.domain, previousScore: null, knownCritical: [] }, {
+      targetKeyword: 'spa da nang',
+      brief: { outline: ['Mở'], faq: [] },
+      draftMd: 'bản nháp cần xem',
+    });
+    expect(brief.map((item) => item.proposalType)).toEqual(['content_brief', 'content_draft']);
+    expect(brief[1].parent).toBe('brief');
+    const drop = emitSeoItems({ workflowCode: 'WF15', domain: site.domain, previousScore: null, knownCritical: [] }, {
+      rows: [{ keyword: 'spa da nang', previous: 2, rank: 14 }],
+    });
+    expect(drop[0].kind).toBe('alert');
+    expect(drop[0].title).toContain('top 10');
+    expect(drop[0].severity).toBe('high');
+  });
+
+  it('rejects a bad site config and writes an audit event for a valid one', async () => {
+    const siteId = '11111111-1111-4111-8111-111111111111';
+    const audits: Array<{ actor: string | null }> = [];
+    const repo = {
+      getSite: async () => ({ id: siteId, client_id: null }),
+      updateSiteConfig: async () => ({ id: siteId, max_urls: 40 }),
+      recordConfigAudit: async (input: { actor: string | null }) => { audits.push(input); },
+    };
+    const service = new SeoAgentService(repo as never);
+    const scope = { restricted: false, allowedClientIds: [] as string[] };
+    await expect(service.updateSiteConfig(siteId, scope, { max_urls: 0 }, 'ceo@ptt.test')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.updateSiteConfig(siteId, scope, { sitemap_hosts: ['https://cdn.partner.test/map'] }, 'ceo@ptt.test')).rejects.toBeInstanceOf(BadRequestException);
+    await service.updateSiteConfig(siteId, scope, { max_urls: 40, sitemap_hosts: ['cdn.partner.test'] }, 'ceo@ptt.test');
+    expect(audits).toHaveLength(1);
+    expect(audits[0].actor).toBe('ceo@ptt.test');
+  });
+});
+
+describe('paid HTTP logs', () => {
+  it('redacts a key in the query string', async () => {
+    const logs: string[] = [];
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation((message?: unknown) => { logs.push(String(message ?? '')); });
+    const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('boom key=super-secret-key'));
+    try {
+      await expect(dispatchSeoHttp({
+        url: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=super-secret-key',
+        timeoutMs: 1000,
+      })).rejects.toThrow();
+      expect(logs.join('\n')).not.toContain('super-secret-key');
+      expect(logs.join('\n')).toContain('key=redacted');
+    } finally {
+      fetchSpy.mockRestore();
+      warn.mockRestore();
+    }
   });
 });

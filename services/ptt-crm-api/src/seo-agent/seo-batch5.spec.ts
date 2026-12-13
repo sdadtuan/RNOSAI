@@ -402,6 +402,64 @@ describe('WF04 GSC', () => {
     warn.mockRestore();
     error.mockRestore();
   });
+
+  it('clears the GSC token cache on 401 and rejects a non-JSON body', async () => {
+    const { env } = accountEnv();
+    resetGscTokenCache();
+    let tokens = 0;
+    const http: SeoHttp = async (req): Promise<SeoHttpResponse> => {
+      if (req.url.includes('oauth2.googleapis.com/token')) {
+        tokens += 1;
+        return { status: 200, headers: {}, body: JSON.stringify({ access_token: `tok-${tokens}`, expires_in: 3600 }) };
+      }
+      if (tokens === 1) return { status: 401, headers: {}, body: 'nope' };
+      return { status: 200, headers: {}, body: 'not-json' };
+    };
+    const denied = await executeSeoNode({ nodeType: 'seo_gsc_pull', config: {}, site, store: emptyStore(), env, now: fixedNow, budget: allow, http });
+    expect(denied.status).toBe('error');
+    expect(denied.error).toBe('http_401');
+    const invalid = await executeSeoNode({ nodeType: 'seo_gsc_pull', config: {}, site, store: emptyStore(), env, now: new Date(fixedNow.getTime() + 60_000), budget: allow, http });
+    expect(tokens).toBe(2);
+    expect(invalid.error).toBe('gsc_invalid_json');
+  });
+});
+
+describe('sitemap and pagespeed failures', () => {
+  it('alerts when the sitemap yields no URLs', async () => {
+    const result = await executeSeoNode({
+      nodeType: 'seo_site_crawl',
+      config: {},
+      site,
+      store: emptyStore(),
+      env: {},
+      budget: allow,
+      sleep: async () => undefined,
+      http: async (req): Promise<SeoHttpResponse> => {
+        if (req.url.endsWith('/robots.txt')) return { status: 200, headers: {}, body: 'User-agent: *\nAllow: /\n' };
+        return { status: 404, headers: {}, body: '' };
+      },
+    });
+    expect(result.output.skipped).toBe('sitemap_unreachable');
+    expect(result.output.score).toBeNull();
+    const items = emitSeoItems({ workflowCode: 'WF01', domain: site.domain, previousScore: null, knownCritical: [] }, result.output);
+    expect(items[0].fingerprint).toBe(`sitemap-unreachable|${site.domain}`);
+  });
+
+  it('skips a PageSpeed page whose body is not JSON', async () => {
+    const result = await executeSeoNode({
+      nodeType: 'seo_pagespeed',
+      config: {},
+      site,
+      store: emptyStore(),
+      env: { SEO_PAGESPEED_API_KEY: 'psi-key' },
+      budget: allow,
+      sleep: async () => undefined,
+      http: async (): Promise<SeoHttpResponse> => ({ status: 200, headers: {}, body: 'not-json' }),
+    });
+    expect(result.status).toBe('ok');
+    expect((result.output.fetch_errors as unknown[])).toHaveLength(1);
+    expect((result.output.persist as { rows: unknown[] }).rows).toHaveLength(0);
+  });
 });
 
 function enumerateFor(start: string, count: number, clicks: number): Array<{ day: string; clicks: number }> {

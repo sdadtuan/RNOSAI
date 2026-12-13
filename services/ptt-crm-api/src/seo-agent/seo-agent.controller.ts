@@ -198,7 +198,8 @@ export class SeoAgentController {
     @Param('id') id: string,
     @Body() body: { max_urls?: number; brand_domains?: string[]; competitors?: unknown[]; url_pattern?: string; sitemap_hosts?: string[] },
   ) {
-    return { data: await this.seo.updateSiteConfig(id, await this.scope(req), body), errors: [] };
+    const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
+    return { data: await this.seo.updateSiteConfig(id, await this.scope(req), body, me?.email ?? null), errors: [] };
   }
 
   @Patch('sites/:id/pages/:pageId')

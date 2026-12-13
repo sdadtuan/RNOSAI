@@ -73,7 +73,8 @@ describe('runner cost ledger', () => {
     built.http = async () => ({ status: 200, headers: {}, body: JSON.stringify({ tasks: [{ result: [{ keyword: 'spa da nang', search_volume: 10 }] }], data: [{ embedding: [1, 0] }] }) });
     await built.run(request(0));
     await built.run(request(null));
-    expect(reserved).toEqual([
+    const upfront = reserved.filter((row) => row.provider === 'dataforseo' && row.costUsd === SEO_ESTIMATE_USD.dataforseo);
+    expect(upfront).toEqual([
       { provider: 'dataforseo', costUsd: SEO_ESTIMATE_USD.dataforseo },
       { provider: 'dataforseo', costUsd: SEO_ESTIMATE_USD.dataforseo },
     ]);
@@ -89,12 +90,13 @@ describe('runner cost ledger', () => {
     const built = runner({ reserve, release, recordFinal });
     built.http = async (req) => {
       if (req.url.includes('embeddings')) return { status: 500, headers: {}, body: '' };
-      return { status: 200, headers: {}, body: JSON.stringify({ tasks: [{ result: [{ keyword: 'spa da nang', search_volume: 10 }] }] }) };
+      if (req.url.includes('bulk_keyword_difficulty')) return { status: 400, headers: {}, body: '' };
+      return { status: 200, headers: {}, body: JSON.stringify({ tasks: [{ cost: 0.004, result: [{ keyword: 'spa da nang', search_volume: 10 }] }] }) };
     };
     const result = await built.run(request(0.01));
     expect(result.status).toBe('error');
-    expect(recordFinal).toHaveBeenCalledWith(expect.objectContaining({ provider: 'dataforseo', costUsd: 0.01 }));
-    expect(order[0]).toBe('final:dataforseo:0.01');
+    expect(recordFinal).toHaveBeenCalledWith(expect.objectContaining({ provider: 'dataforseo', costUsd: 0.004 }));
+    expect(order[0]).toBe('final:dataforseo:0.004');
     expect(order).toContain('release');
     expect(order.indexOf('release')).toBeGreaterThan(0);
   });

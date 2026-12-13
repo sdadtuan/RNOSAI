@@ -211,6 +211,16 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
     const status = new Map(rows.rows.map((row) => [String(row.id), String(row.status)]));
     expect(status.get(first.itemId)).toBe('rejected');
     expect(status.get(second.itemId)).toBe('rejected');
+    const sibling = await query(`SELECT decided_by, decision_note FROM seo_agent_items WHERE id = $1::uuid`, [second.itemId]);
+    expect(sibling.rows[0].decided_by).toBe('system');
+    expect(sibling.rows[0].decision_note).toBe('sibling_rejected');
+    const approvalEvent = await query(
+      `SELECT e.action FROM automation_approval_events e
+         JOIN seo_agent_items i ON i.approval_id = e.approval_id
+        WHERE i.id = $1::uuid AND e.note = 'sibling_rejected'`,
+      [second.itemId],
+    );
+    expect(approvalEvent.rows).toHaveLength(1);
   });
 
   it('expires proposals with their approvals and notifies once inside 12 hours', async () => {

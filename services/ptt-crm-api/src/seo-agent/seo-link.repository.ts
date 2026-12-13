@@ -617,7 +617,7 @@ export class SeoLinkRepository implements OnModuleDestroy {
     if (mode === 'cancel' && updated.rows.length) {
       const siblings = await client.query(
         `UPDATE seo_agent_items
-            SET status = 'rejected', decided_at = NOW(), decision_note = 'sibling_rejected'
+            SET status = 'rejected', decided_by = 'system', decided_at = NOW(), decision_note = 'sibling_rejected'
           WHERE execution_id = $1::uuid AND id <> $2::uuid AND status = 'pending' AND kind IN ('proposal', 'report')
           RETURNING id::text, approval_id::text`,
         [executionId, itemId],
@@ -625,7 +625,11 @@ export class SeoLinkRepository implements OnModuleDestroy {
       for (const row of siblings.rows) {
         if (row.approval_id) {
           await client.query(
-            `UPDATE automation_approvals SET status = 'rejected', decided_at = NOW(), decision_note = 'sibling_rejected' WHERE id = $1::uuid AND status = 'pending'`,
+            `UPDATE automation_approvals SET status = 'rejected', decided_by = 'system', decided_at = NOW(), decision_note = 'sibling_rejected' WHERE id = $1::uuid AND status = 'pending'`,
+            [row.approval_id],
+          );
+          await client.query(
+            `INSERT INTO automation_approval_events (approval_id, action, note) VALUES ($1::uuid, 'rejected', 'sibling_rejected')`,
             [row.approval_id],
           );
         }

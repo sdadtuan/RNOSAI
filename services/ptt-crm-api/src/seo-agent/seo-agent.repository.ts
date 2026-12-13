@@ -169,6 +169,22 @@ export class SeoAgentRepository implements OnModuleDestroy {
     return result.rows[0] ?? null;
   }
 
+  async recordConfigAudit(input: { siteId: string; actor: string | null; diff: Record<string, unknown> }): Promise<void> {
+    try {
+      const ready = await this.db.query(`SELECT to_regclass('public.admin_audit_log') AS name`);
+      if (!ready.rows[0]?.name) return;
+      await this.db.query(
+        `INSERT INTO admin_audit_log
+           (event_type, actor_email, category, severity, subject_label, subject_id, action, summary, diff_json)
+         VALUES ('seo_site_config_updated', $1, 'config', 'info', 'seo site config', $2, 'update', 'Updated SEO site config', $3::jsonb)`,
+        [input.actor || '', input.siteId, JSON.stringify(input.diff)],
+      );
+    } catch (err) {
+      if ((err as { code?: string }).code === '42P01') return;
+      throw err;
+    }
+  }
+
   async getSite(id: string): Promise<Record<string, unknown> | null> {
     const result = await this.db.query(
       `SELECT id::text, customer_id::text, client_id::text, project_id::text, project_name, domain, base_url,
@@ -672,7 +688,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
       [siteId],
     );
     const freshKeywords = await this.db.query(
-      `SELECT keyword FROM seo_agent_keyword_metrics
+      `SELECT keyword, search_volume, keyword_difficulty FROM seo_agent_keyword_metrics
         WHERE location_code = 2704 AND language_code = 'vi' AND fetched_at >= NOW() - INTERVAL '30 days'`,
     );
     const cachedEmbeddings = await this.db.query(
