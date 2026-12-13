@@ -151,10 +151,11 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       const code = body.error == null ? (err instanceof Error ? err.message : 'seo_report_failed') : String(body.error);
       if (code === 'report_exists') {
         const reportId = body.id == null ? '' : String(body.id);
+        const itemId = body.item_id == null ? null : String(body.item_id);
         return {
           status: 'ok',
-          output: { report_id: reportId, seo_approval_title: 'Báo cáo tuần', already_exists: true },
-          contextPatch: { report_id: reportId, seo_approval_title: 'Báo cáo tuần' },
+          output: { report_id: reportId, seo_item_id: itemId, seo_approval_title: 'Báo cáo tuần', already_exists: true },
+          contextPatch: { report_id: reportId, seo_item_id: itemId, seo_approval_title: 'Báo cáo tuần' },
         };
       }
       return { status: 'error', error: code, output: body };

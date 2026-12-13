@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Injectable, Logger, OnModuleDes
 import { Pool, PoolClient } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { classifyClientRef } from './seo-client-ref';
-import { sameSeoProjectSet } from './seo-report.util';
+import { sameWeeklyReportScope } from './seo-report.util';
 import { normalizeSiteDomain } from './seo-onboarding.util';
 import { SeoImportBundle } from './seo-excel';
 import { InstantiatedSeoWorkflow } from './seo-templates';
@@ -664,14 +664,24 @@ export class SeoAgentRepository implements OnModuleDestroy {
     return result.rows;
   }
 
-  async findWeeklyReport(customerId: string, periodFrom: string, seoProjectIds: string[]): Promise<string | null> {
+  async findWeeklyReport(customerId: string, periodFrom: string, seoProjectIds: string[], siteId: string | null): Promise<{ id: string; itemId: string | null } | null> {
     const result = await this.db.query(
-      `SELECT id::text, kpis FROM seo_agent_reports WHERE customer_id = $1::bigint AND period_from = $2::date`,
+      `SELECT r.id::text, r.site_id::text AS site_id, r.kpis, i.id::text AS item_id
+         FROM seo_agent_reports r
+         LEFT JOIN LATERAL (
+           SELECT id FROM seo_agent_items
+            WHERE proposal_type = 'report' AND payload_json->>'report_id' = r.id::text
+            ORDER BY created_at DESC
+            LIMIT 1
+         ) i ON TRUE
+        WHERE r.customer_id = $1::bigint AND r.period_from = $2::date`,
       [customerId, periodFrom],
     );
     for (const row of result.rows) {
       const kpis = typeof row.kpis === 'string' ? JSON.parse(row.kpis) as Record<string, unknown> : (row.kpis ?? {}) as Record<string, unknown>;
-      if (sameSeoProjectSet(kpis.seo_project_ids, seoProjectIds)) return String(row.id);
+      const storedSite = Object.prototype.hasOwnProperty.call(kpis, 'site_id') ? kpis.site_id : row.site_id;
+      if (!sameWeeklyReportScope({ projectIds: kpis.seo_project_ids, siteId: storedSite }, { projectIds: seoProjectIds, siteId })) continue;
+      return { id: String(row.id), itemId: row.item_id == null ? null : String(row.item_id) };
     }
     return null;
   }

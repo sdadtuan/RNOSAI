@@ -68,7 +68,13 @@ function ReportInner() {
     try {
       await decideSeoAgentItem(token, report.item_id, action, { note: note.trim() || undefined });
       const next = action === 'approve' ? 'approved' : 'rejected';
-      setReport({ ...report, status: next });
+      const pdfPath = `/api/v1/seo-agent/reports/${report.id}/pdf`;
+      const pptxPath = `/api/v1/seo-agent/reports/${report.id}/pptx`;
+      setReport({
+        ...report,
+        status: next,
+        ...(next === 'approved' ? { pdf_url: report.pdf_url ?? pdfPath, pptx_url: report.pptx_url ?? pptxPath } : {}),
+      });
       setFormError('');
       try {
         const out = await loadWeeklyReport(token, params.id);
@@ -156,13 +162,13 @@ function ReportInner() {
                     <textarea id="report-note" className={`ta${formError ? ' bad' : ''}`} value={note} onChange={(event) => setNote(event.target.value)} />
                     <div className="hint">Từ chối sẽ không lưu được nếu chưa có ghi chú.</div>
                     {formError ? <p className="error-card" role="alert">{formError}</p> : null}
-                    {savedNote ? <p className="hint" role="status">{savedNote}</p> : null}
                     <div className="decide">
                       <button type="button" className="btn sm" disabled={busy} onClick={() => void decide('approve')}>✓ Duyệt</button>
                       <button type="button" className="btn btn-danger sm" disabled={busy} onClick={() => void decide('reject')}>✕ Từ chối</button>
                     </div>
                   </>
                 ) : <p data-sa="approver-only">{approver ? statusLabel(report.status) : 'Chỉ CEO / MKL được duyệt'}</p>}
+                {savedNote ? <p className="hint" role="status">{savedNote}</p> : null}
                 <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>
                   <button type="button" className="btn btn-secondary sm" disabled={!report.pdf_url || !token} onClick={() => { if (token && report.pdf_url) void downloadSeoFile(token, report.pdf_url, 'bao-cao-tuan.pdf'); }}>Tải PDF</button>
                   <button type="button" className="btn btn-secondary sm" disabled={!report.pptx_url || !token} onClick={() => { if (token && report.pptx_url) void downloadSeoFile(token, report.pptx_url, 'bao-cao-tuan.pptx'); }}>Tải PPTX</button>

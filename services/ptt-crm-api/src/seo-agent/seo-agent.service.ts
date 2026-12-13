@@ -588,9 +588,14 @@ export class SeoAgentService {
       if (err instanceof Error && err.message === 'invalid_week') throw new BadRequestException({ error: 'invalid_week' });
       throw err;
     }
-    const existingId = await this.repo.findWeeklyReport(input.customerId, bounds.from, projectIds);
-    if (existingId) throw new ConflictException({ error: 'report_exists', id: existingId });
-    const sites = await this.repo.customerSites(input.customerId, projectIds);
+    const scopeSiteId = projectIds.length ? null : (input.siteId ?? null);
+    const existing = await this.repo.findWeeklyReport(input.customerId, bounds.from, projectIds, scopeSiteId);
+    if (existing) throw new ConflictException({ error: 'report_exists', id: existing.id, item_id: existing.itemId });
+    let sites = await this.repo.customerSites(input.customerId, projectIds);
+    if (input.siteId) {
+      const match = sites.find((row) => row.id === input.siteId);
+      if (match) sites = [match];
+    }
     const clientId = input.clientId ?? sites.find((site) => site.client_id)?.client_id ?? null;
     if (!assertClientAllowed(clientId, scope)) throw new ForbiddenException({ error: 'client_scope_denied' });
     const site = input.siteId ? sites.find((row) => row.id === input.siteId) ?? null : sites.length === 1 ? sites[0] : null;
@@ -619,6 +624,7 @@ export class SeoAgentService {
       alerts: facts.alerts,
       ranks: facts.ranks,
       seo_project_ids: projectIds,
+      site_id: scopeSiteId,
       requested_by: input.requestedBy ?? null,
       ...(facts.avgPosition == null ? {} : { avg_position: { value: facts.avgPosition } }),
       ...(facts.distribution ? { rank_distribution: facts.distribution } : {}),

@@ -105,6 +105,19 @@ export function sameSeoProjectSet(stored: unknown, wanted: unknown): boolean {
   return sortedSeoProjectIds(stored).join(',') === sortedSeoProjectIds(wanted).join(',');
 }
 
+/** Project set wins. With no projects, a site report matches that site only, and a customer-wide report matches only other customer-wide reports. */
+export function sameWeeklyReportScope(
+  stored: { projectIds: unknown; siteId: unknown },
+  wanted: { projectIds: unknown; siteId: unknown },
+): boolean {
+  const wantedProjects = sortedSeoProjectIds(wanted.projectIds);
+  const storedProjects = sortedSeoProjectIds(stored.projectIds);
+  if (wantedProjects.length || storedProjects.length) return wantedProjects.join(',') === storedProjects.join(',');
+  const wantedSite = wanted.siteId == null || wanted.siteId === '' ? null : String(wanted.siteId);
+  const storedSite = stored.siteId == null || stored.siteId === '' ? null : String(stored.siteId);
+  return wantedSite === storedSite;
+}
+
 export function reportUiStatus(status: string | null | undefined): 'pending_approval' | 'approved' | 'rejected' | 'expired' {
   if (status === 'approved') return 'approved';
   if (status === 'rejected') return 'rejected';
