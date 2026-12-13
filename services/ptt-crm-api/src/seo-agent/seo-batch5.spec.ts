@@ -3,7 +3,7 @@ import { Logger } from '@nestjs/common';
 import { evaluateBudget } from '../automation-engine/budget-guard.util';
 import { emitSeoItems } from './seo-emit';
 import { buildGscJwt, cannibalizedQueries, clickDropAlert, gscDateRange, resetGscTokenCache } from './seo-gsc';
-import { SeoHttp } from './seo-http';
+import { SeoHttp, SeoHttpResponse } from './seo-http';
 import { executeSeoNode, registrableDomain, SeoSiteContext, SeoWorkStore } from './seo-nodes';
 import { crawlNodeTimeoutMs, findSeoTemplate, instantiateSeoTemplate } from './seo-templates';
 
@@ -53,7 +53,7 @@ function accountEnv() {
 describe('WF01 crawl', () => {
   it('records a 301 and does not follow it', async () => {
     const calls: string[] = [];
-    const http: SeoHttp = async (req) => {
+    const http: SeoHttp = async (req): Promise<SeoHttpResponse> => {
       calls.push(req.url);
       expect(req.redirect).toBe('manual');
       expect(req.headers?.['user-agent']).toBe('PTT-SEO-Agent/1.0 (+https://pttads.vn)');
