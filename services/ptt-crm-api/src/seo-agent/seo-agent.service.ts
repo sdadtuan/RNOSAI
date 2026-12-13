@@ -208,6 +208,12 @@ export class SeoAgentService {
     }
   }
 
+  /** Used after a linked (item or approval side) decision, where only the item id is known. */
+  async notifyApprovedReportById(itemId: string, actorUserId: string | null) {
+    const item = await this.repo.getItem(itemId);
+    if (item && item.proposal_type === 'report' && item.status === 'approved') await this.notifyApprovedReport(item, actorUserId);
+  }
+
   async notifyApprovedReport(item: { title: string; customer_id: string; payload_json: Record<string, unknown> }, actorUserId: string | null) {
     if (!this.notifications) return;
     const reportId = String(item.payload_json.report_id ?? '');
@@ -673,7 +679,7 @@ export class SeoAgentService {
     } catch (err) { this.unavailable(err); }
   }
 
-  async generateReport(input: { customerId: string; projectIds?: string[]; week?: string | null; clientId?: string | null; siteId?: string | null; requestedBy?: string | null }, scope: ClientScope) {
+  async generateReport(input: { customerId: string; projectIds?: string[]; week?: string | null; clientId?: string | null; siteId?: string | null; requestedBy?: string | null; executionId?: string | null }, scope: ClientScope) {
     if (!/^[1-9]\d*$/.test(input.customerId)) throw new BadRequestException({ error: 'customer_required' });
     await this.assertCustomerVisible(input.customerId, scope);
     const projectIds = sortedSeoProjectIds(input.projectIds);
@@ -745,6 +751,7 @@ export class SeoAgentService {
         siteId: site?.id ?? null,
         proposalType: 'report',
         workflowCode: 'WF08',
+        executionId: input.executionId ?? null,
         severity: Number(kpis.critical) > 0 ? 'high' : 'low',
         title: model.title,
         payload: { report_id: id, markdown: model.markdown, kpis, requested_by: input.requestedBy ?? null, seo_project_ids: projectIds },

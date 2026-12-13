@@ -299,11 +299,13 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
         clientId: request.execution.client_id,
         siteId: site?.id ?? null,
         requestedBy: null,
+        executionId: request.execution.id || null,
       }, { restricted: false, allowedClientIds: [] });
       return {
         status: 'ok',
         output: { report_id: created.id, seo_item_id: created.item_id, seo_approval_title: 'Báo cáo tuần' },
-        contextPatch: { seo_item_id: created.item_id, report_id: created.id, seo_approval_title: 'Báo cáo tuần' },
+        // The approval node links this item to its approval through seo_proposal_ids (batch 4).
+        contextPatch: { seo_item_id: created.item_id, seo_proposal_ids: [created.item_id], report_id: created.id, seo_approval_title: 'Báo cáo tuần' },
       };
     } catch (err) {
       const response = err && typeof err === 'object' && 'getResponse' in err && typeof (err as { getResponse: () => unknown }).getResponse === 'function'

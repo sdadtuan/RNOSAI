@@ -260,6 +260,7 @@ export class AutomationEngineController {
       const linked = await this.links.decideLinked({ approvalId: id, decision: status, note, actor: me.email });
       if (linked.status === 'expired') throw new ConflictException({ error: 'item_expired' });
       if (linked.resumed && linked.executionId) await this.noteEnqueue(await this.repo.enqueue(linked.executionId, 0), linked.executionId);
+      if (linked.status === 'approved') await this.reports?.notifyApprovedReportById(linked.itemId, me.id);
       return { data: { id, status: linked.status, site_mutated: false }, errors: [] };
     } catch (err) {
       const code = (err as { code?: string }).code;
