@@ -189,7 +189,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
    * A list: only customers that already have a site for one of those clients.
    * Callers decide who may pass null. There is no customer-client column to join.
    */
-  async searchCustomers(query: string, clientIds: string[] | null): Promise<Array<{ id: string; name: string }>> {
+  async searchCustomers(query: string, clientIds: string[] | null): Promise<Array<{ id: string; name: string; code: string | null }>> {
     const q = query.trim().replace(/[%_]/g, '');
     const params: unknown[] = [q, `%${q}%`];
     let link = '';
@@ -197,16 +197,24 @@ export class SeoAgentRepository implements OnModuleDestroy {
       params.push(clientIds);
       link = `AND EXISTS (SELECT 1 FROM seo_agent_sites s WHERE s.customer_id = c.id AND s.client_id = ANY($3::uuid[]))`;
     }
+    const column = await this.db.query(
+      `SELECT 1 FROM information_schema.columns WHERE table_name = 'crm_customers' AND column_name = 'code' LIMIT 1`,
+    );
+    const codeSql = column.rows.length ? 'c.code' : 'NULL::text';
     const result = await this.db.query(
-      `SELECT c.id::text, c.name
+      `SELECT c.id::text, c.name, ${codeSql} AS code
          FROM crm_customers c
-        WHERE ($1 = '' OR c.name ILIKE $2 OR c.id::text = $1)
+        WHERE ($1 = '' OR c.name ILIKE $2 OR c.id::text = $1${column.rows.length ? ' OR c.code ILIKE $2' : ''})
           ${link}
         ORDER BY c.name
         LIMIT 30`,
       params,
     );
-    return result.rows.map((row) => ({ id: String(row.id), name: String(row.name ?? '') }));
+    return result.rows.map((row) => ({
+      id: String(row.id),
+      name: String(row.name ?? ''),
+      code: row.code == null || String(row.code).trim() === '' ? null : String(row.code),
+    }));
   }
 
   async listCustomerProjects(customerId: string): Promise<{ available: boolean; projectCount: number; tier: string | null; projects: Array<{ id: string; name: string; status: string }> }> {

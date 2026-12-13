@@ -1,5 +1,6 @@
 # Next.js
 .next/
+.mockup-render/
 out/
 node_modules/
 .env.local

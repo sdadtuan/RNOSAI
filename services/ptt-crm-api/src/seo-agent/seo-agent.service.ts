@@ -12,6 +12,7 @@ import { ClientScope, assertClientAllowed } from './seo-scope.util';
 import { isRecordUuid } from './seo-client-ref';
 import { decideAgentItem, approvalTtlHours, itemExpiresAt } from './seo-approval.util';
 import { buildSeoExport, buildImportTemplate, parseSeoWorkbook, SeoImportBundle } from './seo-excel';
+import { parseSeoImport } from './seo-excel-import';
 import { GEO_PROMPT_CATALOG } from './data/geo-prompts.catalog';
 import { renderWeeklyReportPdf, renderWeeklyReportPptx } from './seo-report-file';
 import { buildWeeklyReport } from './seo-report.util';
@@ -98,8 +99,8 @@ export class SeoAgentService {
   }
 
   async previewImport(buffer: Buffer) {
-    const parsed = await parseSeoWorkbook(buffer);
-    return parsed;
+    const parsed = await parseSeoImport(buffer);
+    return { ...parsed, bundle: parsed.errors.length ? null : parsed.bundles[0] ?? null };
   }
 
   async commitImport(buffer: Buffer, scope: ClientScope, actor: string | null) {

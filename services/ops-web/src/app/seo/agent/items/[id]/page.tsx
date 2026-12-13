@@ -1,128 +1,387 @@
 'use client';
 
+import type { ReactNode } from 'react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useParams, useRouter } from 'next/navigation';
+import { Suspense, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { SeoPageShell } from '@/components/seo';
 import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
-import { type StoredStaffUser } from '@/lib/auth';
 import { isAutomationApprover } from '@/lib/automation-approver';
 import { canViewSeoHub } from '@/lib/seo/caps';
-import { decideSeoAgentItem, fetchSeoAgentItem, type SeoAgentItem } from '@/lib/seo-agent-api';
-import styles from '../../seo-agent.module.css';
+import { isUnavailable, type ItemEvent, type LinkRow, type SeoItem } from '@/lib/seo-agent-contract';
+import { loadItemEvents, loadItemLinks, loadSeoItem } from '@/lib/seo-agent-adapter';
+import { MarkdownLite } from '@/lib/seo/markdown-lite';
+import { formatDetailTime, formatListTime, typeLabel, workflowName } from '@/lib/seo/vi-format';
+import { SeoScopeBar } from '@/components/seo-agent/SeoScopeBar';
+import { useSeoScope } from '@/components/seo-agent/useSeoScope';
+import { DecisionPanel } from '@/components/seo-agent/DecisionPanel';
+import { JsonLdBlock } from '@/components/seo-agent/JsonLdBlock';
+import { EmptyState, ErrorCard, SeverityBadge, SkeletonRows, WorkflowBadge } from '@/components/seo-agent/bits';
+import { ExportDialog } from '@/components/seo-agent/ExportDialog';
 
-export default function SeoAgentItemPage() {
+function asArray<T>(value: unknown): T[] {
+  return Array.isArray(value) ? value as T[] : [];
+}
+
+function InfoCard({ item, extra }: { item: SeoItem; extra?: Array<[string, string]> }) {
+  return (
+    <div className="card2">
+      <div className="ch"><h3>Thông tin</h3></div>
+      <div className="cb">
+        <dl className="kv">
+          <dt>Mã tham chiếu</dt><dd>{item.external_ref ? <span className="ref" style={{ display: 'inline' }}>{item.external_ref}</span> : '—'}</dd>
+          <dt>Loại</dt><dd>Đề xuất · {typeLabel(item.proposal_type)}</dd>
+          <dt>Site</dt><dd>{item.site?.domain || item.domain || '—'}</dd>
+          <dt>Workflow</dt><dd>{workflowName(item.workflow_code)}</dd>
+          <dt>Mức độ</dt><dd><SeverityBadge severity={item.severity} group={item.severity_group} /></dd>
+          {(extra ?? []).map(([label, value]) => <span key={label} style={{ display: 'contents' }}><dt>{label}</dt><dd>{value}</dd></span>)}
+          <dt>Tạo lúc</dt><dd>{formatDetailTime(item.created_at)}</dd>
+          <dt>Hết hạn</dt><dd>{formatDetailTime(item.expires_at)}</dd>
+          <dt>Người quyết định</dt><dd>{item.decided_by || '—'}</dd>
+        </dl>
+      </div>
+    </div>
+  );
+}
+
+function Timeline({ events, missing }: { events: ItemEvent[] | null; missing: string }) {
+  const label: Record<string, string> = {
+    created: 'Tạo',
+    viewed: 'Đã mở xem',
+    approved: 'Duyệt',
+    approved_partial: 'Duyệt một phần',
+    rejected: 'Từ chối',
+    expired: 'Hết hạn',
+    note: 'Ghi chú',
+  };
+  return (
+    <div className="card2">
+      <div className="ch"><h3>Lịch sử sự kiện</h3></div>
+      <div className="cb">
+        {missing ? <p className="hint">{missing}</p> : null}
+        {!missing && events && events.length === 0 ? <EmptyState>Chưa có sự kiện.</EmptyState> : null}
+        <ul className="tl">
+          {(events ?? []).map((event) => (
+            <li key={event.id} className={event.action === 'created' ? '' : 'muted-dot'}>
+              <div className="e">{label[event.action] ?? 'Ghi chú'}{event.actor ? ` · ${event.actor}` : ''}</div>
+              {event.note ? <div>{event.note}</div> : null}
+              <div className="t">{formatListTime(event.created_at)}</div>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+function SchemaBody({ item }: { item: SeoItem }) {
+  const reason = (item.payload.reason ?? {}) as { text?: string; codes?: string[] };
+  const validation = (item.payload.validation ?? {}) as { passed?: number; total?: number; checks?: Array<{ key?: string; label?: string; ok?: boolean; level?: string; detail?: string }> };
+  const checks = validation.checks ?? [];
+  return (
+    <>
+      <div className="card2"><div className="ch"><h3>Tóm tắt đề xuất</h3><WorkflowBadge code={item.workflow_code} /></div><div className="cb" style={{ fontSize: '0.83rem', lineHeight: 1.5 }}>{item.summary || 'Chưa có tóm tắt.'}</div></div>
+      <div className="card2"><div className="ch"><h3>Lý do (từ WF06 – audit GEO/thực thể)</h3></div><div className="cb">{reason.text ? <p>{reason.text}</p> : <p className="hint">Chưa có lý do.</p>}{reason.codes?.length ? <p className="ref">{reason.codes.join(' · ')}</p> : null}</div></div>
+      <JsonLdBlock value={item.payload.jsonld ?? {}} />
+      <div className="card2">
+        <div className="ch"><h3>Checklist kiểm tra hợp lệ</h3>{validation.total != null ? <span className="st approved" data-sa="checklist">{validation.passed ?? 0}/{validation.total} đạt</span> : null}</div>
+        <div className="cb">
+          {checks.length === 0 ? <p className="hint">Chưa có checklist.</p> : (
+            <ul className="check">
+              {checks.map((check) => (
+                <li key={check.key || check.label} data-sa="check-row"><span className={check.level === 'warn' || check.ok === false ? 'warn' : 'ok'}>{check.level === 'warn' || check.ok === false ? '!' : '✓'}</span>{check.label}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function BriefCard({ payload, draftLink }: { payload: Record<string, unknown>; draftLink?: string | null }) {
+  const cluster = (payload.cluster ?? {}) as { label?: string; keywords?: string[]; main_keyword?: string; intent?: string; target_url?: string };
+  return (
+    <div className="card2 brief">
+      <div className="ch"><h3>Brief nội dung</h3><WorkflowBadge code="WF11" /></div>
+      <div className="cb">
+        <dl>
+          <dt>Cụm từ khoá</dt><dd>{(cluster.keywords ?? []).map((word) => <span key={word} className="tag">{word}</span>)}{cluster.label && !(cluster.keywords ?? []).length ? cluster.label : null}</dd>
+          <dt>Từ khoá chính</dt><dd><b>{cluster.main_keyword || '—'}</b></dd>
+          <dt>Ý định tìm kiếm</dt><dd>{cluster.intent ? <span className="intent">{cluster.intent}</span> : '—'}</dd>
+          <dt>Trang đích đề xuất</dt><dd><span className="ref" style={{ display: 'inline' }}>{cluster.target_url || '—'}</span></dd>
+          <dt>Dàn ý</dt><dd><ol>{asArray<string>(payload.outline).map((line) => <li key={line}>{line}</li>)}</ol></dd>
+          <dt>FAQ cần trả lời</dt><dd><ul>{asArray<string>(payload.faq).map((line) => <li key={line}>{line}</li>)}</ul></dd>
+          <dt>Link nội bộ gợi ý</dt><dd><ul>{asArray<string>(payload.internal_links).map((line) => <li key={line}>{line}</li>)}</ul></dd>
+          {asArray<string>(payload.to_verify).length ? <><dt>Cần xác minh</dt><dd><ul>{asArray<string>(payload.to_verify).map((line) => <li key={line}>{line}</li>)}</ul></dd></> : null}
+        </dl>
+        {draftLink ? <p><Link href={draftLink}>Bản nháp: {String(payload.draft_ref || 'content_draft')} →</Link></p> : null}
+      </div>
+    </div>
+  );
+}
+
+function DraftBody({ item, side }: { item: SeoItem; side: ReactNode }) {
+  const payload = item.payload;
+  const [raw, setRaw] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const markdown = String(payload.draft_md ?? '');
+  const briefId = item.parent_item_id || (payload.brief_item_id as string | undefined);
+  return (
+    <div className="grid-draft" data-sa="screen-03">
+      <BriefCard payload={payload} draftLink={typeof payload.draft_item_id === 'string' ? `/seo/agent/items/${payload.draft_item_id}` : null} />
+      <div className="card2">
+        <div className="ch">
+          <h3>Bản nháp nội dung</h3>
+          <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap' }}>
+            <span className="hint">{payload.word_count != null ? `≈ ${String(payload.word_count)} từ` : ''}{payload.read_minutes != null ? ` · đã đọc ~${String(payload.read_minutes)} phút` : ''}</span>
+            <button type="button" className="copybtn" onClick={() => setRaw((value) => !value)}>{raw ? 'Xem bài' : 'Xem Markdown'}</button>
+            <button type="button" className="copybtn" onClick={() => { void navigator.clipboard.writeText(markdown).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1200); }); }}>{copied ? 'Đã copy' : '⧉ Copy'}</button>
+          </div>
+        </div>
+        <div className="cb">
+          {briefId ? <p><Link href={`/seo/agent/items/${briefId}`}>Brief gốc: {String(payload.brief_ref || briefId)} →</Link></p> : null}
+          {raw ? <pre className="code"><code>{markdown}</code></pre> : <MarkdownLite source={markdown} />}
+        </div>
+        <div className="pager"><span>Bản nháp chỉ để duyệt nội dung, không tự đăng lên website.</span></div>
+      </div>
+      {side}
+    </div>
+  );
+}
+
+function LinksBody({
+  token, item, excluded, setExcluded,
+}: {
+  token: string;
+  item: SeoItem;
+  excluded: Set<string>;
+  setExcluded: Dispatch<SetStateAction<Set<string>>>;
+}) {
+  const [page, setPage] = useState<{ rows: LinkRow[]; meta: { total: number; selected_total: number; target_pages: number; limit: number; offset: number } } | null>(null);
+  const [missing, setMissing] = useState('');
+  const [q, setQ] = useState('');
+  const [offset, setOffset] = useState(0);
+  const [exportOpen, setExportOpen] = useState(false);
+  const seenOff = useRef(new Set<string>());
+  const limit = 8;
+
+  const load = () => {
+    void loadItemLinks(token, item.id, { limit, offset, q }).then((out) => {
+      if (isUnavailable(out)) { setMissing(out.message); setPage(null); return; }
+      setMissing('');
+      setPage(out);
+      setExcluded((current) => {
+        const next = new Set(current);
+        out.rows.forEach((row) => {
+          if (!row.selected && !seenOff.current.has(row.id)) next.add(row.id);
+          seenOff.current.add(row.id);
+        });
+        return next;
+      });
+    }).catch((err: unknown) => setMissing(err instanceof Error ? err.message : 'Không tải được link.'));
+  };
+  useEffect(() => { load(); }, [token, item.id, offset, q]);
+
+  const rows = page?.rows ?? [];
+  const chosen = (row: LinkRow) => !excluded.has(row.id);
+  const visibleChosen = rows.filter(chosen).length;
+  const copy = () => {
+    const text = rows.filter(chosen).map((row) => `${row.target_url} ← ${row.source_url} | ${row.anchor_text}`).join('\n');
+    void navigator.clipboard.writeText(text);
+  };
+  const pages = Math.max(1, Math.ceil((page?.meta.total ?? 0) / limit));
+
+  return (
+    <div data-sa="screen-04">
+      <div className="card2 table-scroll">
+        <div className="ch">
+          <h3>Đề xuất link nội bộ</h3>
+          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+            <span className="hint">Đã chọn <b>{visibleChosen}</b>/{rows.length} đề xuất hiển thị</span>
+            <button type="button" className="copybtn" onClick={() => setExcluded(new Set())}>Chọn tất cả</button>
+            <button type="button" className="copybtn" onClick={copy}>⧉ Copy danh sách</button>
+          </div>
+        </div>
+        <div className="cb" style={{ paddingTop: 0 }}>
+          <input className="fi" aria-label="Tìm link" placeholder="Tìm URL hoặc anchor" value={q} onChange={(event) => { setQ(event.target.value); setOffset(0); }} />
+        </div>
+        {missing ? <p className="hint">{missing}</p> : null}
+        <table className="sa-table">
+          <thead><tr><th></th><th>Trang mồ côi (đích)</th><th></th><th>Trang nguồn đề xuất</th><th>Anchor text</th><th>Độ liên quan</th></tr></thead>
+          <tbody>
+            {rows.map((row, index) => (
+              <tr key={row.id}>
+                <td><input type="checkbox" aria-label={`Chọn ${row.anchor_text}`} checked={chosen(row)} onChange={(event) => {
+                  const next = new Set(excluded);
+                  if (event.target.checked) next.delete(row.id); else next.add(row.id);
+                  setExcluded(next);
+                }} /></td>
+                <td>{row.same_target && index > 0 ? <span className="hint">↳ cùng trang</span> : <span className="ref" style={{ display: 'inline', color: 'var(--text)' }}>{row.target_url}</span>}</td>
+                <td style={{ color: 'var(--muted)' }}>→</td>
+                <td><span className="ref" style={{ display: 'inline', color: 'var(--forest)' }}>{row.source_url}</span></td>
+                <td>{row.anchor_text}</td>
+                <td><div className="rel" data-sa="link-bar"><div className="bar"><i style={{ width: `${Math.round(row.relevance * 100)}%` }} /></div><b>{Math.round(row.relevance * 100)}%</b></div></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div className="pager">
+          <span>Hiển thị {rows.length} / {page?.meta.total ?? 0} đề xuất link cho {String(page?.meta.target_pages ?? item.payload.orphan_count ?? '—')} trang mồ côi</span>
+          <span>Trang {Math.floor(offset / limit) + 1} / {pages}</span>
+          <span className="pager-btns">
+            <button type="button" className="btn btn-secondary sm" disabled={offset === 0} onClick={() => setOffset((value) => Math.max(0, value - limit))}>Trước</button>
+            <button type="button" className="btn btn-secondary sm" disabled={offset + limit >= (page?.meta.total ?? 0)} onClick={() => setOffset((value) => value + limit)}>Sau</button>
+          </span>
+        </div>
+      </div>
+      <div className="card2" style={{ marginTop: '0.6rem' }}>
+        <div className="ch"><h3>Cách xác định</h3><WorkflowBadge code="WF14" /></div>
+        <div className="cb">Trang mồ côi = trang không có link nội bộ nào trỏ tới, lấy từ dữ liệu crawl WF01. WF14 tìm các trang nguồn liên quan và gợi ý anchor text. Độ liên quan là độ tương đồng nội dung.</div>
+      </div>
+      <button type="button" className="btn btn-secondary sm" style={{ marginTop: 8 }} onClick={() => setExportOpen(true)}>⇩ Xuất Excel</button>
+      <ExportDialog token={token} open={exportOpen} onClose={() => setExportOpen(false)} initialCustomerId={item.customer_id} />
+    </div>
+  );
+}
+
+function GenericBody({ item }: { item: SeoItem }) {
+  const type = item.proposal_type;
+  if (type === 'technical_fix') {
+    const groups = asArray<{ code?: string; severity?: string; count?: number; sample_urls?: string[]; suggestion?: string }>(item.payload.issue_groups);
+    return (
+      <div className="card2 table-scroll"><div className="ch"><h3>Nhóm lỗi kỹ thuật</h3></div>
+        <table className="sa-table"><thead><tr><th>Mã</th><th>Mức độ</th><th>Số trang</th><th>Gợi ý</th><th>Mẫu URL</th></tr></thead>
+          <tbody>{groups.map((group) => <tr key={group.code}><td>{group.code}</td><td><SeverityBadge severity={group.severity} /></td><td>{group.count ?? '—'}</td><td>{group.suggestion}</td><td>{(group.sample_urls ?? []).join(', ')}</td></tr>)}</tbody>
+        </table>
+        {groups.length === 0 ? <EmptyState>Chưa có nhóm lỗi.</EmptyState> : null}
+      </div>
+    );
+  }
+  if (type === 'onpage') {
+    const pages = asArray<{ url?: string; issues?: Array<{ field?: string; current?: string; suggested?: string; reason?: string }> }>(item.payload.pages);
+    return (
+      <div>{pages.map((page) => (
+        <div key={page.url} className="card2" style={{ marginBottom: 8 }}>
+          <div className="ch"><h3>{page.url}</h3></div>
+          <table className="sa-table"><thead><tr><th>Trường</th><th>Hiện tại</th><th>Đề xuất</th><th>Lý do</th></tr></thead>
+            <tbody>{(page.issues ?? []).map((issue) => <tr key={issue.field}><td>{issue.field}</td><td>{issue.current}</td><td>{issue.suggested}</td><td>{issue.reason}</td></tr>)}</tbody>
+          </table>
+        </div>
+      ))}{pages.length === 0 ? <EmptyState>Chưa có trang on-page.</EmptyState> : null}</div>
+    );
+  }
+  if (type === 'keyword_cluster') {
+    const clusters = asArray<Record<string, unknown>>(item.payload.clusters);
+    return (
+      <div className="card2 table-scroll"><div className="ch"><h3>Cụm từ khoá</h3></div>
+        <table className="sa-table"><thead><tr><th>Cụm</th><th>Từ khoá chính</th><th>Ý định</th><th>Số từ</th><th>Lượt tìm</th><th>Trang đích</th><th>Hành động</th></tr></thead>
+          <tbody>{clusters.map((row) => <tr key={String(row.cluster_key)}><td>{String(row.label ?? '')}</td><td>{String(row.main_keyword ?? '')}</td><td>{String(row.intent ?? '')}</td><td>{String(row.keyword_count ?? '')}</td><td>{String(row.total_volume ?? '')}</td><td>{String(row.target_url ?? '')}</td><td>{row.action === 'create' ? 'Tạo mới' : 'Tối ưu'}</td></tr>)}</tbody>
+        </table>
+      </div>
+    );
+  }
+  if (type === 'alert') {
+    const payload = item.payload;
+    return <div className="card2"><div className="ch"><h3>Chi tiết cảnh báo</h3></div><div className="cb"><p>{item.summary || item.title}</p><dl className="kv">{['metric', 'before', 'after', 'delta_pct', 'detail'].filter((key) => payload[key] != null).map((key) => <span key={key} style={{ display: 'contents' }}><dt>{key === 'delta_pct' ? 'Thay đổi' : key === 'detail' ? 'Chi tiết' : key === 'metric' ? 'Chỉ số' : key === 'before' ? 'Trước' : 'Sau'}</dt><dd>{String(payload[key])}</dd></span>)}</dl></div></div>;
+  }
+  const entries = Object.entries(item.payload).filter(([, value]) => value == null || ['string', 'number', 'boolean'].includes(typeof value));
+  return <div className="card2"><div className="ch"><h3>Nội dung</h3></div><div className="cb"><dl className="kv">{entries.map(([key, value]) => <span key={key} style={{ display: 'contents' }}><dt>{key}</dt><dd>{String(value)}</dd></span>)}{entries.length === 0 ? <dd>Chưa có trường hiển thị.</dd> : null}</dl></div></div>;
+}
+
+function ItemInner() {
   const params = useParams<{ id: string }>();
+  const router = useRouter();
   const { user, token, loading, error, logout } = useAdminCrmAuth((staff) => canViewSeoHub(staff));
-  const [item, setItem] = useState<SeoAgentItem | null>(null);
-  const [note, setNote] = useState('');
-  const [message, setMessage] = useState('');
+  const { scope, setScope } = useSeoScope();
+  const [item, setItem] = useState<SeoItem | null>(null);
+  const [missing, setMissing] = useState('');
+  const [events, setEvents] = useState<ItemEvent[] | null>(null);
+  const [eventsMissing, setEventsMissing] = useState('');
+  const [excluded, setExcluded] = useState<Set<string>>(new Set());
+  const [reloadKey, setReloadKey] = useState(0);
+  const approver = isAutomationApprover(user);
 
   useEffect(() => {
     if (!token || !params.id) return;
-    void fetchSeoAgentItem(token, params.id)
-      .then((out) => setItem(out.data))
-      .catch((err: unknown) => setMessage(err instanceof Error ? err.message : 'Không tải được'));
-  }, [token, params.id]);
+    setItem(null);
+    setMissing('');
+    void loadSeoItem(token, params.id).then((out) => {
+      if (isUnavailable(out)) { setMissing(out.message); return; }
+      if (out.proposal_type === 'report') {
+        const reportId = String(out.payload.report_id || out.id);
+        router.replace(`/seo/agent/reports/${reportId}`);
+        return;
+      }
+      setItem(out);
+    }).catch((err: unknown) => setMissing(err instanceof Error ? err.message : 'Không tải được đề xuất.'));
+    void loadItemEvents(token, params.id).then((out) => {
+      if (isUnavailable(out)) { setEventsMissing(out.message); setEvents([]); return; }
+      setEvents(out);
+    }).catch(() => setEventsMissing('Không tải được lịch sử.'));
+  }, [token, params.id, reloadKey, router]);
 
-  const canDecide = isAutomationApprover(user as StoredStaffUser);
-
-  const decide = async (action: 'approve' | 'reject') => {
-    if (!token || !item) return;
-    if (action === 'reject' && !note.trim()) {
-      setMessage('Từ chối cần ghi chú.');
-      return;
-    }
-    const out = await decideSeoAgentItem(token, item.id, action, note.trim() || undefined);
-    setMessage(out.data.site_mutated ? 'Lỗi: website bị đổi.' : 'Đã ghi nhận. Website không bị sửa.');
-    const fresh = await fetchSeoAgentItem(token, item.id);
-    setItem(fresh.data);
-  };
-
-  const payload = item?.payload_json ?? {};
-  const type = item?.proposal_type;
+  const selectedCount = useMemo(() => Math.max(0, Number(item?.payload.suggestion_total ?? 0) - excluded.size), [item, excluded]);
 
   return (
-    <SeoPageShell user={user} onLogout={logout} title={item?.title || 'Đề xuất SEO'} subtitle="Chi tiết đề xuất">
-      <div className={styles.page}>
-        <div className={styles.actions}><Link className="btn" href="/seo/agent">← Danh sách</Link></div>
-        {loading ? <p>Đang tải…</p> : null}
-        {error ? <p>{error}</p> : null}
-        {message ? <p>{message}</p> : null}
+    <SeoPageShell user={user} onLogout={logout} title="Chi tiết đề xuất" showModuleNav={false} hideToolbar breadcrumb={[{ label: 'SEO / AEO', href: '/seo/hub' }, { label: 'SEO Agent', href: '/seo/agent' }, { label: item?.external_ref || 'Chi tiết' }]} breadcrumbExtra={token ? <SeoScopeBar token={token} value={scope} onChange={setScope} /> : null}>
+      <div className="seo-agent-page" data-sa="screen-detail">
+        {loading ? <SkeletonRows count={4} /> : null}
+        {error ? <ErrorCard message={error} /> : null}
+        {missing ? <ErrorCard message={missing} onRetry={() => setReloadKey((value) => value + 1)} /> : null}
+        {!item && !missing && token ? <SkeletonRows count={4} /> : null}
         {item ? (
-          <div className={styles.grid}>
-            <div className={styles.card}>
-              <h1>{item.title}</h1>
-              <p className={styles.sub}>{item.proposal_type} · {item.domain || '—'} · {item.workflow_code || '—'} · {item.severity}</p>
-              {type === 'schema_jsonld' ? <SchemaView payload={payload} /> : null}
-              {type === 'content_brief' || type === 'content_draft' ? <DraftView payload={payload} /> : null}
-              {type === 'internal_links' ? <LinksView payload={payload} /> : null}
-              {type !== 'schema_jsonld' && type !== 'content_brief' && type !== 'content_draft' && type !== 'internal_links' ? (
-                <pre className={styles.pre}>{JSON.stringify(payload, null, 2)}</pre>
-              ) : null}
+          <>
+            <div className="sa-head">
+              <div>
+                <h1 data-sa="title">{item.title}</h1>
+                <p className="sub" data-sa="subtitle">Đề xuất · {typeLabel(item.proposal_type)} · {item.site?.domain || item.domain || '—'} · <WorkflowBadge code={item.workflow_code} /> · <SeverityBadge severity={item.severity} group={item.severity_group} /></p>
+              </div>
+              <div className="sa-actions"><Link className="btn btn-secondary sm" href="/seo/agent">← Danh sách</Link></div>
             </div>
-            <div className={styles.card}>
-              <h2>Quyết định</h2>
-              <p>Hết hạn {item.expires_at ? new Date(item.expires_at).toLocaleString('vi-VN') : '—'}. Mặc định 48 giờ, sửa ở Trần chi phí.</p>
-              <label className={styles.field}>Ghi chú (bắt buộc khi từ chối)
-                <textarea value={note} onChange={(event) => setNote(event.target.value)} rows={4} placeholder="Nhập ghi chú cho quyết định…" />
-              </label>
-              {canDecide && item.status === 'pending' ? (
-                <div className={styles.actions}>
-                  <button type="button" className="btn btn-primary" onClick={() => void decide('approve')}>✓ Duyệt</button>
-                  <button type="button" className="btn" onClick={() => void decide('reject')}>✕ Từ chối</button>
+            {item.proposal_type === 'content_draft' && token ? (
+              <DraftBody item={item} side={<div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}><DecisionPanel token={token} item={item} approver={approver} approveLabel="✓ Duyệt bản nháp" onDecided={setItem} /><InfoCard item={item} /><Timeline events={events} missing={eventsMissing} /></div>} />
+            ) : item.proposal_type === 'content_brief' ? (
+              <div className="grid-detail">
+                <BriefCard payload={item.payload} draftLink={typeof item.payload.draft_item_id === 'string' ? `/seo/agent/items/${item.payload.draft_item_id}` : null} />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
+                  {token ? <DecisionPanel token={token} item={item} approver={approver} onDecided={setItem} /> : null}
+                  <InfoCard item={item} />
+                  <Timeline events={events} missing={eventsMissing} />
                 </div>
-              ) : <p>Chỉ xem. Trạng thái: {item.status}</p>}
-              <p className={styles.note}>Duyệt chỉ ghi nhận. Không đẩy thay đổi lên website.</p>
-            </div>
-          </div>
+              </div>
+            ) : (
+              <div className="grid-detail">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
+                  {item.proposal_type === 'schema_jsonld' ? <SchemaBody item={item} /> : null}
+                  {item.proposal_type === 'internal_links' && token ? <LinksBody token={token} item={item} excluded={excluded} setExcluded={setExcluded} /> : null}
+                  {!['schema_jsonld', 'internal_links'].includes(item.proposal_type) ? <GenericBody item={item} /> : null}
+                  {item.proposal_type === 'internal_links' ? <Timeline events={events} missing={eventsMissing} /> : null}
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
+                  {token ? (
+                    <DecisionPanel
+                      token={token}
+                      item={item}
+                      approver={approver}
+                      approveLabel={item.proposal_type === 'internal_links' ? `✓ Duyệt ${selectedCount} mục đã chọn` : '✓ Duyệt'}
+                      approveDisabled={item.proposal_type === 'internal_links' && selectedCount === 0}
+                      extra={item.proposal_type === 'internal_links' ? { excluded_ids: [...excluded] } : undefined}
+                      onDecided={setItem}
+                    />
+                  ) : null}
+                  <InfoCard item={item} extra={item.proposal_type === 'internal_links' ? [['Trang mồ côi', String(item.payload.orphan_count ?? '—')]] : undefined} />
+                  {item.proposal_type !== 'internal_links' ? <Timeline events={events} missing={eventsMissing} /> : null}
+                </div>
+              </div>
+            )}
+          </>
         ) : null}
       </div>
     </SeoPageShell>
   );
 }
 
-function SchemaView({ payload }: { payload: Record<string, unknown> }) {
-  const proposals = (payload.proposals as Array<Record<string, unknown>>) || [];
-  return (
-    <div>
-      {proposals.map((proposal, index) => (
-        <section key={index}>
-          <h3>{String(proposal.schemaType)} · {proposal.valid ? 'hợp lệ' : 'invalid'}</h3>
-          <p>{String(proposal.reason || '')}</p>
-          <pre className={styles.pre}>{JSON.stringify(proposal.jsonld, null, 2)}</pre>
-        </section>
-      ))}
-      {Array.isArray(payload.notes) ? <p>{(payload.notes as string[]).join(' · ')}</p> : null}
-    </div>
-  );
-}
-
-function DraftView({ payload }: { payload: Record<string, unknown> }) {
-  return (
-    <div>
-      <p>Từ khoá: {String(payload.targetKeyword || '')}</p>
-      <pre className={styles.pre}>{String(payload.draftMd || '')}</pre>
-      <pre className={styles.pre}>{JSON.stringify(payload.brief || {}, null, 2)}</pre>
-    </div>
-  );
-}
-
-function LinksView({ payload }: { payload: Record<string, unknown> }) {
-  const rows = (payload.suggestions as Array<Record<string, unknown>>) || [];
-  return (
-    <table className={styles.table}>
-      <thead><tr><th>Trang mồ côi</th><th>Trang nguồn</th><th>Anchor</th><th>Độ liên quan</th></tr></thead>
-      <tbody>
-        {rows.map((row, index) => (
-          <tr key={index}>
-            <td>{String(row.orphanUrl || '')}</td>
-            <td>{String(row.sourceUrl || '')}</td>
-            <td>{String(row.anchorText || '')}</td>
-            <td>{String(row.similarity ?? '')}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
+export default function SeoItemPage() {
+  return <Suspense fallback={<SkeletonRows />}><ItemInner /></Suspense>;
 }

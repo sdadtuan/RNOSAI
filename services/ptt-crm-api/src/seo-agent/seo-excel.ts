@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { parseSeoImport } from './seo-excel-import';
 
 export interface ImportError {
   sheet: string;
@@ -46,6 +47,8 @@ export interface SeoImportBundle {
   }>;
   prompts: Array<{ industry: string | null; intent: string | null; promptText: string; priority: number }>;
   workflows: string[];
+  caps?: Array<{ provider: string; dailyCapUsd: number; enabled: boolean }>;
+  projectKind?: string | null;
   /** SERIAL id from seo_aeo.seo_projects. Not the spend-scope project_id UUID. */
   seoProjectId?: string | null;
   channel?: 'crm' | 'pdf' | null;
@@ -54,179 +57,10 @@ export interface SeoImportBundle {
   dataforseoDailyCapUsd?: number | null;
 }
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-function cellText(value: ExcelJS.CellValue): string {
-  if (value == null) return '';
-  if (typeof value === 'object' && 'text' in value && value.text) return String(value.text).trim();
-  if (typeof value === 'object' && 'richText' in value && Array.isArray(value.richText)) {
-    return value.richText.map((part) => part.text).join('').trim();
-  }
-  return String(value).trim();
-}
-
-function sheetRows(workbook: ExcelJS.Workbook, name: string): { headers: string[]; rows: Array<{ row: number; values: Record<string, string> }> } | null {
-  const sheet = workbook.getWorksheet(name);
-  if (!sheet) return null;
-  let headerRow = 0;
-  const headers: string[] = [];
-  sheet.eachRow((row, rowNumber) => {
-    if (headerRow) return;
-    const values = (row.values as ExcelJS.CellValue[]).slice(1).map(cellText);
-    if (values.some((value) => ['domain', 'keyword', 'workflow', 'cau_hoi', 'ten_doi_thu', 'prompt_text', 'legal_name'].includes(value))) {
-      headerRow = rowNumber;
-      headers.push(...values);
-    }
-  });
-  if (!headerRow) return { headers: [], rows: [] };
-  const rows: Array<{ row: number; values: Record<string, string> }> = [];
-  sheet.eachRow((row, rowNumber) => {
-    if (rowNumber <= headerRow) return;
-    const raw = (row.values as ExcelJS.CellValue[]).slice(1).map(cellText);
-    if (raw.every((value) => !value)) return;
-    const values: Record<string, string> = {};
-    headers.forEach((header, index) => { if (header) values[header] = raw[index] ?? ''; });
-    const blob = Object.values(values).join(' ').toLowerCase();
-    if (blob.includes('ví dụ') || blob.includes('vi du')) return;
-    rows.push({ row: rowNumber, values });
-  });
-  return { headers, rows };
-}
-
-function isUrl(value: string): boolean {
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
-
 export async function parseSeoWorkbook(buffer: Buffer): Promise<{ errors: ImportError[]; bundle: SeoImportBundle | null }> {
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
-  const errors: ImportError[] = [];
-  const siteSheet = sheetRows(workbook, 'Khách hàng & Dự án');
-  if (!siteSheet) errors.push({ sheet: 'Khách hàng & Dự án', row: 0, field: 'sheet', message: 'Thiếu sheet Khách hàng & Dự án' });
-  const site = siteSheet?.rows[0]?.values ?? {};
-  const siteRow = siteSheet?.rows[0]?.row ?? 4;
-  const customerId = site['customer_id (CRM)'] || site.customer_id || '';
-  if (siteSheet && !/^\d+$/.test(customerId)) {
-    errors.push({ sheet: 'Khách hàng & Dự án', row: siteRow, field: 'customer_id (CRM)', message: 'customer_id phải là số CRM' });
-  }
-  const domain = (site.domain || '').replace(/^https?:\/\//, '').replace(/\/$/, '').toLowerCase();
-  if (siteSheet && !domain) errors.push({ sheet: 'Khách hàng & Dự án', row: siteRow, field: 'domain', message: 'Thiếu domain' });
-  if (siteSheet && domain && !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain)) {
-    errors.push({ sheet: 'Khách hàng & Dự án', row: siteRow, field: 'domain', message: 'Domain không hợp lệ' });
-  }
-  const baseUrl = site.base_url || (domain ? `https://${domain}` : '');
-  if (siteSheet && baseUrl && !isUrl(baseUrl)) errors.push({ sheet: 'Khách hàng & Dự án', row: siteRow, field: 'base_url', message: 'base_url phải là http(s)' });
-  if (site.sitemap_url && !isUrl(site.sitemap_url)) errors.push({ sheet: 'Khách hàng & Dự án', row: siteRow, field: 'sitemap_url', message: 'sitemap_url không hợp lệ' });
-  const clientRaw = String(site.client_id || '').trim();
-  const projectRaw = site['project_id (seo_projects)'] || '';
-  if (projectRaw && !UUID_RE.test(projectRaw)) errors.push({ sheet: 'Khách hàng & Dự án', row: siteRow, field: 'project_id (seo_projects)', message: 'project_id phải là UUID hoặc để trống' });
-
-  const seeds: SeoImportBundle['seeds'] = [];
-  const seedSheet = sheetRows(workbook, 'Từ khoá gốc');
-  seedSheet?.rows.forEach((row) => {
-    if (!row.values.keyword) errors.push({ sheet: 'Từ khoá gốc', row: row.row, field: 'keyword', message: 'Thiếu từ khoá' });
-    else seeds.push({ industry: row.values.industry || null, keyword: row.values.keyword, source: row.values.source || 'manual', active: row.values.active !== 'FALSE' });
-  });
-
-  const competitors: SeoImportBundle['competitors'] = [];
-  sheetRows(workbook, 'Đối thủ')?.rows.forEach((row) => {
-    if (!row.values.domain) errors.push({ sheet: 'Đối thủ', row: row.row, field: 'domain', message: 'Thiếu domain đối thủ' });
-    else competitors.push({
-      name: row.values.ten_doi_thu || row.values.domain,
-      domain: row.values.domain,
-      aliases: (row.values['ten_khac (aliases)'] || '').split(/[|,]/).map((item) => item.trim()).filter(Boolean),
-    });
-  });
-
-  const brand = sheetRows(workbook, 'Thương hiệu & sameAs')?.rows[0];
-  const faq: Array<{ q: string; a: string }> = [];
-  let faqPage: string | null = null;
-  sheetRows(workbook, 'FAQ')?.rows.forEach((row) => {
-    if (!row.values.cau_hoi) errors.push({ sheet: 'FAQ', row: row.row, field: 'cau_hoi', message: 'Thiếu câu hỏi' });
-    if (!row.values.cau_tra_loi) errors.push({ sheet: 'FAQ', row: row.row, field: 'cau_tra_loi', message: 'Thiếu câu trả lời' });
-    if (row.values.cau_hoi && row.values.cau_tra_loi) faq.push({ q: row.values.cau_hoi, a: row.values.cau_tra_loi });
-    if (row.values.faq_page_url) faqPage = row.values.faq_page_url;
-  });
-
-  const tracked: SeoImportBundle['tracked'] = [];
-  sheetRows(workbook, 'Từ khoá theo dõi')?.rows.forEach((row) => {
-    if (!row.values.keyword) errors.push({ sheet: 'Từ khoá theo dõi', row: row.row, field: 'keyword', message: 'Thiếu từ khoá theo dõi' });
-    const device = (row.values.device || 'desktop').toLowerCase();
-    if (device !== 'desktop' && device !== 'mobile') errors.push({ sheet: 'Từ khoá theo dõi', row: row.row, field: 'device', message: 'device chỉ nhận desktop hoặc mobile' });
-    const depth = Number(row.values.depth || 30);
-    if (!Number.isFinite(depth) || depth <= 0) errors.push({ sheet: 'Từ khoá theo dõi', row: row.row, field: 'depth', message: 'depth phải là số dương' });
-    if (row.values.keyword && (device === 'desktop' || device === 'mobile') && depth > 0) {
-      tracked.push({
-        keyword: row.values.keyword,
-        targetUrl: row.values.target_url || null,
-        locationCode: Number(row.values.location_code || 2704),
-        languageCode: row.values.language_code || 'vi',
-        device,
-        depth,
-        priority: Number(row.values.priority || 2),
-        active: row.values.active !== 'FALSE',
-      });
-    }
-  });
-
-  const prompts: SeoImportBundle['prompts'] = [];
-  sheetRows(workbook, 'GEO prompts')?.rows.forEach((row) => {
-    if (!row.values.prompt_text) errors.push({ sheet: 'GEO prompts', row: row.row, field: 'prompt_text', message: 'Thiếu prompt' });
-    else prompts.push({ industry: row.values.industry || null, intent: row.values.intent || null, promptText: row.values.prompt_text, priority: Number(row.values.priority || 2) });
-  });
-
-  const workflows: string[] = [];
-  sheetRows(workbook, 'Workflow & Ngân sách')?.rows.forEach((row) => {
-    const code = (row.values.workflow || '').toUpperCase();
-    if (!code) return;
-    if (!/^WF(0[1-9]|1[0-5])$/.test(code)) errors.push({ sheet: 'Workflow & Ngân sách', row: row.row, field: 'workflow', message: 'Mã workflow phải là WF01–WF15' });
-    const flag = (row.values.bat_tat || '').toLowerCase();
-    if (flag && !['bật', 'bat', 'tắt', 'tat', 'true', 'false'].includes(flag)) {
-      errors.push({ sheet: 'Workflow & Ngân sách', row: row.row, field: 'bat_tat', message: 'bat_tat chỉ nhận Bật hoặc Tắt' });
-    }
-    if (/^WF(0[1-9]|1[0-5])$/.test(code) && !['tắt', 'tat', 'false'].includes(flag)) workflows.push(code);
-  });
-
-  if (errors.length || !siteSheet) return { errors, bundle: null };
-  const brandNames = (brand?.values.ten_thuong_hieu || domain).split(/[|,]/).map((item) => item.trim()).filter(Boolean);
-  return {
-    errors: [],
-    bundle: {
-      customerId,
-      customerName: site.khach_hang_crm || '',
-      clientId: clientRaw || null,
-      projectId: projectRaw || null,
-      projectName: site.du_an || domain,
-      domain,
-      baseUrl,
-      sitemapUrl: site.sitemap_url || null,
-      gscProperty: site.gsc_property || null,
-      industry: site.industry || null,
-      language: site.ngon_ngu || 'vi',
-      market: site.thi_truong || 'VN',
-      competitors,
-      seeds,
-      brandNames,
-      entity: {
-        orgType: brand?.values.org_type || 'Organization',
-        legalName: brand?.values.legal_name || brandNames[0] || domain,
-        alternateNames: (brand?.values.alternate_names || '').split(/[|,]/).map((item) => item.trim()).filter(Boolean),
-        logoUrl: brand?.values.logo_url || null,
-        sameAs: (brand?.values['same_as (URL hồ sơ chính thức)'] || '').split(/[\s,|]+/).map((item) => item.trim()).filter((item) => item.startsWith('http')),
-        addressCountry: brand?.values.address_country || 'VN',
-        faq,
-        faqPageUrl: faqPage,
-      },
-      tracked,
-      prompts,
-      workflows,
-    },
-  };
+  const parsed = await parseSeoImport(buffer);
+  if (parsed.errors.length || !parsed.bundles[0]) return { errors: parsed.errors, bundle: null };
+  return { errors: [], bundle: parsed.bundles[0] };
 }
 
 export async function buildImportTemplate(): Promise<Buffer> {

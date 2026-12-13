@@ -17,6 +17,7 @@ type SeoPageShellProps = {
   subtitle?: string;
   actions?: ReactNode;
   breadcrumb?: BreadcrumbItem[];
+  breadcrumbExtra?: ReactNode;
   showModuleNav?: boolean;
   hideToolbar?: boolean;
   width?: 'default' | 'wide' | 'narrow';
@@ -31,6 +32,7 @@ export function SeoPageShell({
   subtitle,
   actions,
   breadcrumb,
+  breadcrumbExtra,
   showModuleNav = true,
   hideToolbar = false,
   width = 'wide',
@@ -44,6 +46,7 @@ export function SeoPageShell({
       user={user}
       onLogout={onLogout}
       breadcrumb={breadcrumb ?? [{ label: 'SEO / AEO', href: '/seo/hub' }, { label: title }]}
+      breadcrumbExtra={breadcrumbExtra}
       width={width}
       loading={loading}
     >

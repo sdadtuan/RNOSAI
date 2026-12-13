@@ -1,111 +1,236 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useEffect, useState } from 'react';
 import { SeoPageShell } from '@/components/seo';
 import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
-import { AutomationWorkerNotice } from '@/components/automation/AutomationWorkerNotice';
-import { type StoredStaffUser } from '@/lib/auth';
-import { isAutomationApprover, isAutomationWorkerEnabled } from '@/lib/automation-approver';
+import { isAutomationApprover } from '@/lib/automation-approver';
 import { canViewSeoHub } from '@/lib/seo/caps';
-import { fetchSeoAgentItems, type SeoAgentItem } from '@/lib/seo-agent-api';
-import styles from './seo-agent.module.css';
+import { loadItemCounts, loadSeoItems } from '@/lib/seo-agent-adapter';
+import { seoFetch } from '@/lib/seo-agent-api';
+import { isUnavailable, type ItemCounts, type ItemTab, type SeoItem } from '@/lib/seo-agent-contract';
+import { expiryTone, formatHoursLeft, formatListTime, typeLabel } from '@/lib/seo/vi-format';
+import { SeoScopeBar } from '@/components/seo-agent/SeoScopeBar';
+import { useSeoScope } from '@/components/seo-agent/useSeoScope';
+import { EmptyState, ErrorCard, SeverityBadge, SkeletonRows, StatusChip, WorkflowBadge } from '@/components/seo-agent/bits';
+import { ExportDialog } from '@/components/seo-agent/ExportDialog';
 
-const TABS = [
-  { id: 'pending', label: 'Chờ duyệt' },
-  { id: 'alert', label: 'Cảnh báo' },
-  { id: 'report', label: 'Báo cáo' },
+const TABS: Array<{ id: ItemTab; label: string; hot?: boolean }> = [
+  { id: 'pending', label: 'Chờ duyệt', hot: true },
+  { id: 'alerts', label: 'Cảnh báo', hot: true },
+  { id: 'reports', label: 'Báo cáo' },
   { id: 'done', label: 'Đã xử lý' },
 ];
 
-function hoursLeft(iso: string): string {
-  const diff = new Date(iso).getTime() - Date.now();
-  if (!Number.isFinite(diff)) return '—';
-  if (diff <= 0) return 'hết hạn';
-  return `còn ${Math.ceil(diff / 3600000)} giờ`;
+const TYPE_BITS: Record<string, string> = {
+  content_brief: 'brief',
+  schema_jsonld: 'schema',
+  content_draft: 'bản nháp',
+  internal_links: 'link',
+  technical_fix: 'kỹ thuật',
+  onpage: 'on-page',
+  keyword_cluster: 'cụm từ khoá',
+  report: 'báo cáo',
+  alert: 'cảnh báo',
+};
+
+const PAGE = 25;
+
+function byTypeLine(counts: ItemCounts | null): string {
+  if (!counts) return '';
+  return Object.entries(counts.pending.by_type)
+    .filter(([, count]) => (count ?? 0) > 0)
+    .map(([type, count]) => `${count} ${TYPE_BITS[type] ?? typeLabel(type).toLowerCase()}`)
+    .join(' · ');
 }
 
-export default function SeoAgentListPage() {
+function ListInner() {
   const { user, token, loading, error, logout } = useAdminCrmAuth((staff) => canViewSeoHub(staff));
-  const [tab, setTab] = useState('pending');
-  const [rows, setRows] = useState<SeoAgentItem[]>([]);
-  const [counts, setCounts] = useState<Record<string, number>>({});
+  const params = useSearchParams();
+  const router = useRouter();
+  const { scope, setScope } = useSeoScope();
+  const tab = (params.get('tab') as ItemTab) || 'pending';
+  const offset = Number(params.get('offset') || '0') || 0;
+  const [rows, setRows] = useState<SeoItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [counts, setCounts] = useState<ItemCounts | null>(null);
+  const [countsMissing, setCountsMissing] = useState('');
+  const [sites, setSites] = useState<Array<{ id: string; domain: string }>>([]);
   const [message, setMessage] = useState('');
+  const [pending, setPending] = useState(true);
+  const [exportOpen, setExportOpen] = useState(false);
+  const approver = isAutomationApprover(user);
 
-  useEffect(() => {
+  const filters = {
+    tab,
+    site_id: params.get('site_id') ?? '',
+    proposal_type: params.get('proposal_type') ?? '',
+    severity_group: params.get('severity_group') ?? '',
+    from: params.get('from') ?? '',
+    to: params.get('to') ?? '',
+    q: params.get('q') ?? '',
+    customer_id: scope.customerId,
+    project_id: scope.projectId,
+    sort: 'created_desc',
+    limit: PAGE,
+    offset,
+  };
+
+  const replace = (patch: Record<string, string>) => {
+    const query = new URLSearchParams(params.toString());
+    Object.entries(patch).forEach(([key, value]) => {
+      if (value) query.set(key, value);
+      else query.delete(key);
+    });
+    if (!('offset' in patch)) query.delete('offset');
+    const search = query.toString();
+    router.replace(search ? `?${search}` : '?', { scroll: false });
+  };
+
+  const load = () => {
     if (!token) return;
-    const status = tab === 'done' ? undefined : tab === 'pending' ? 'pending' : undefined;
-    void fetchSeoAgentItems(token, status)
-      .then((out) => {
-        const all = out.data.rows;
-        const filtered = tab === 'alert'
-          ? all.filter((row) => row.severity === 'critical' || row.severity === 'high')
-          : tab === 'report'
-            ? all.filter((row) => row.proposal_type === 'report')
-            : tab === 'done'
-              ? all.filter((row) => row.status !== 'pending')
-              : all.filter((row) => row.status === 'pending');
-        setRows(filtered);
-        setCounts(out.data.counts);
-      })
-      .catch((err: unknown) => setMessage(err instanceof Error ? err.message : 'Không tải được'));
-  }, [token, tab]);
+    setPending(true);
+    setMessage('');
+    void loadSeoItems(token, filters)
+      .then((out) => { setRows(out.rows); setTotal(out.meta.total); })
+      .catch((err: unknown) => setMessage(err instanceof Error ? err.message : 'Không tải được'))
+      .finally(() => setPending(false));
+    void loadItemCounts(token, filters).then((out) => {
+      if (isUnavailable(out)) { setCounts(null); setCountsMissing(out.message); return; }
+      setCounts(out);
+      setCountsMissing('');
+    }).catch(() => setCountsMissing('Không tải được số liệu.'));
+    void seoFetch<{ data: Array<{ id: string; domain: string }> }>(token, '/api/v1/seo-agent/sites')
+      .then((out) => setSites(out.data ?? []))
+      .catch(() => setSites([]));
+  };
 
-  const canDecide = isAutomationApprover(user as StoredStaffUser);
+  useEffect(() => { load(); }, [token, params.toString()]);
+
+  const fromRow = total === 0 ? 0 : offset + 1;
+  const toRow = Math.min(offset + rows.length, total);
+  const pages = Math.max(1, Math.ceil(total / PAGE));
+  const pageIndex = Math.floor(offset / PAGE);
+  const typeLine = byTypeLine(counts);
 
   return (
-    <SeoPageShell user={user} onLogout={logout} title="SEO Agent" subtitle="Đề xuất, cảnh báo và báo cáo. Agent không sửa website.">
-      <div className={styles.page}>
-        <AutomationWorkerNotice enabled={isAutomationWorkerEnabled(user as StoredStaffUser)} />
-        <div className={styles.head}>
+    <SeoPageShell
+      user={user}
+      onLogout={logout}
+      title="SEO Agent"
+      showModuleNav={false}
+      hideToolbar
+      breadcrumb={[{ label: 'SEO / AEO', href: '/seo/hub' }, { label: 'SEO Agent' }]}
+      breadcrumbExtra={token ? <SeoScopeBar token={token} value={scope} onChange={setScope} /> : null}
+    >
+      <div className="seo-agent-page listpage" data-sa="screen-01">
+        <div className="sa-head">
           <div>
-            <h1>SEO Agent</h1>
-            <p className={styles.sub}>Kênh tiếp nhận đề xuất từ AI Agent SEO/GEO. Duyệt: CEO và Marketing Leader.</p>
+            <h1 data-sa="title">SEO Agent</h1>
+            <p className="sub" data-sa="subtitle">Kênh tiếp nhận đề xuất, cảnh báo và báo cáo từ AI Agent SEO/GEO. Chỉ CEO / MKL được duyệt.</p>
           </div>
-          <div className={styles.actions}>
-            <Link className="btn btn-primary" href="/seo/agent/onboarding">＋ Khởi tạo triển khai</Link>
-            <Link className="btn" href="/seo/agent/export">⇩ Xuất Excel</Link>
+          <div className="sa-actions">
+            <Link className="btn sm" href="/seo/agent/onboarding">＋ Khởi tạo triển khai</Link>
+            <button type="button" className="btn btn-secondary sm" data-sa="export" onClick={() => setExportOpen(true)}>⇩ Xuất Excel</button>
+            <Link className="btn btn-secondary sm" href="/seo/agent/reports">Báo cáo tuần</Link>
           </div>
         </div>
-        {loading ? <p>Đang tải…</p> : null}
-        {error ? <p>{error}</p> : null}
-        {message ? <p className={styles.errors}>{message}</p> : null}
-        <div className={styles.stats}>
-          <div className={styles.stat}><b>{counts.pending ?? 0}</b>Chờ duyệt</div>
-          <div className={styles.stat}><b>{counts.expired ?? 0}</b>Hết hạn</div>
-          <div className={styles.stat}><b>{counts.rejected ?? 0}</b>Từ chối</div>
-          <div className={styles.stat}><b>{counts.approved ?? 0}</b>Đã duyệt tháng này</div>
+        {loading || pending ? <SkeletonRows /> : null}
+        {error ? <ErrorCard message={error} /> : null}
+        {message ? <ErrorCard message={message} onRetry={load} /> : null}
+        {!pending && countsMissing && !counts ? <p className="hint">{countsMissing}</p> : null}
+        <div className="stats" data-sa="stats">
+          <div className="stat" style={{ borderTopColor: 'var(--gold)' }} data-sa="stat"><div className="v" data-sa="stat-value">{counts ? counts.pending.total : '—'}</div><div><div className="l" data-sa="stat-label">Chờ duyệt</div>{typeLine ? <div className="h" data-sa="stat-hint">{typeLine}</div> : null}</div></div>
+          <div className="stat" style={{ borderTopColor: 'var(--warm)' }}><div className="v" style={{ color: '#c2410c' }}>{counts ? counts.expiring_soon.count : '—'}</div><div><div className="l">Sắp hết hạn &lt; 12 giờ</div>{counts?.expiring_soon.ttl_hours ? <div className="h">Hết hạn sau {counts.expiring_soon.ttl_hours} giờ nếu chưa xử lý</div> : null}</div></div>
+          <div className="stat" style={{ borderTopColor: 'var(--hot)' }}><div className="v" style={{ color: '#be123c' }}>{counts ? counts.critical_7d.count : '—'}</div><div><div className="l">Cảnh báo critical 7 ngày</div>{counts ? <div className="h">+ {counts.critical_7d.warning_count} cảnh báo mức cảnh báo</div> : null}</div></div>
+          <div className="stat" style={{ borderTopColor: 'var(--won)' }}><div className="v" style={{ color: '#047857' }}>{counts ? counts.decided_month.approved : '—'}</div><div><div className="l">Đã duyệt tháng này</div>{counts ? <div className="h">{counts.decided_month.rejected} từ chối · {counts.decided_month.expired} hết hạn</div> : null}</div></div>
         </div>
-        <div className={styles.tabs}>
-          {TABS.map((item) => (
-            <button key={item.id} type="button" className={tab === item.id ? styles.tabOn : styles.tab} onClick={() => setTab(item.id)}>
-              {item.label}
-            </button>
-          ))}
+        <div className="toolbar">
+          <div className="rn-tabs" role="tablist">
+            {TABS.map((item) => {
+              const count = counts?.tabs[item.id];
+              const active = tab === item.id;
+              return (
+                <button key={item.id} type="button" role="tab" aria-selected={active} className={`rn-tabs__tab${active ? ' rn-tabs__tab--active' : ''}`} data-sa="tab" onClick={() => replace({ tab: item.id })}>
+                  {item.label}
+                  {item.id !== 'done' && count != null ? <span className={`tabcount${item.hot && active ? '' : ' soft'}`} data-sa="tabcount">{count}</span> : null}
+                </button>
+              );
+            })}
+          </div>
+          <div className="filters" data-sa="filters">
+            <span className="lbl">Lọc:</span>
+            <select aria-label="Site" value={filters.site_id} onChange={(event) => replace({ site_id: event.target.value })}>
+              <option value="">Site: Tất cả</option>
+              {sites.map((site) => <option key={site.id} value={site.id}>{site.domain}</option>)}
+            </select>
+            <select aria-label="Loại" value={filters.proposal_type} onChange={(event) => replace({ proposal_type: event.target.value })}>
+              <option value="">Loại: Tất cả</option>
+              {Object.entries(TYPE_BITS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+            </select>
+            <select aria-label="Mức độ" value={filters.severity_group} onChange={(event) => replace({ severity_group: event.target.value })}>
+              <option value="">Mức độ: Tất cả</option>
+              <option value="critical">Nghiêm trọng</option>
+              <option value="warning">Cảnh báo</option>
+              <option value="info">Thông tin</option>
+            </select>
+            <input aria-label="Từ ngày" type="date" value={filters.from} onChange={(event) => replace({ from: event.target.value })} />
+            <input aria-label="Đến ngày" type="date" value={filters.to} onChange={(event) => replace({ to: event.target.value })} />
+            <input aria-label="Tìm đề xuất" placeholder="Tìm tiêu đề" value={filters.q} onChange={(event) => replace({ q: event.target.value })} />
+          </div>
         </div>
-        <table className={styles.table}>
-          <thead>
-            <tr>
-              <th>Mức độ</th><th>Tiêu đề</th><th>Loại</th><th>Site</th><th>Workflow</th><th>Hết hạn</th><th>Trạng thái</th><th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.id}>
-                <td className={styles.sev}>{row.severity}</td>
-                <td><Link href={`/seo/agent/items/${row.id}`}>{row.title}</Link></td>
-                <td>{row.proposal_type}</td>
-                <td>{row.domain || '—'}</td>
-                <td>{row.workflow_code || '—'}</td>
-                <td>{hoursLeft(row.expires_at)}</td>
-                <td className={styles.pending}>{row.status === 'pending' ? 'Chờ duyệt' : row.status}</td>
-                <td><Link className="btn" href={`/seo/agent/items/${row.id}`}>Xem</Link></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <p className={styles.note}>Duyệt trong CRM chỉ ghi nhận quyết định, <b>không tự sửa website</b>. {canDecide ? 'Bạn có quyền duyệt.' : 'Tài khoản này chỉ xem.'}</p>
+        {!pending && rows.length === 0 ? <EmptyState>Chưa có đề xuất nào cho bộ lọc này.</EmptyState> : null}
+        {rows.length ? (
+          <div className="card2 table-scroll">
+            <table className="sa-table" data-sa="table">
+              <thead>
+                <tr>
+                  <th data-sa="th">Mức độ</th><th>Tiêu đề</th><th>Loại</th><th>Site</th><th>Workflow</th><th>Tạo lúc</th><th>Hết hạn</th><th>Trạng thái</th><th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => {
+                  const href = row.proposal_type === 'report' && row.payload.report_id
+                    ? `/seo/agent/reports/${String(row.payload.report_id)}`
+                    : `/seo/agent/items/${row.id}`;
+                  return (
+                    <tr key={row.id} className="row-link" onClick={() => router.push(href)}>
+                      <td data-sa="td"><SeverityBadge severity={row.severity} group={row.severity_group} /></td>
+                      <td><div className="ttl"><Link href={href} onClick={(event) => event.stopPropagation()}>{row.title}</Link></div>{row.external_ref ? <span className="ref">{row.external_ref}</span> : null}</td>
+                      <td className="cat">{typeLabel(row.proposal_type)}</td>
+                      <td className="site">{row.site?.domain || row.domain || '—'}</td>
+                      <td><WorkflowBadge code={row.workflow_code} /></td>
+                      <td>{formatListTime(row.created_at)}</td>
+                      <td>{row.kind === 'alert' || !row.expires_at ? '—' : <span className={`cd ${expiryTone(row.expires_at)}`}>{formatHoursLeft(row.expires_at)}</span>}</td>
+                      <td><StatusChip status={row.status} /></td>
+                      <td><Link className="btn btn-secondary sm" href={href} onClick={(event) => event.stopPropagation()}>Xem</Link></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            <div className="pager">
+              <span>Hiển thị {fromRow}–{toRow} / {total} · giờ UTC+7</span>
+              <span className="pager-btns">
+                <button type="button" className="btn btn-secondary sm" disabled={pageIndex === 0} onClick={() => replace({ offset: String(Math.max(0, offset - PAGE)) })}>Trước</button>
+                {Array.from({ length: pages }, (_, index) => (
+                  <button key={index} type="button" className={`btn sm${index === pageIndex ? '' : ' btn-secondary'}`} onClick={() => replace({ offset: String(index * PAGE) })}>{index + 1}</button>
+                )).slice(0, 8)}
+                <button type="button" className="btn btn-secondary sm" disabled={pageIndex + 1 >= pages} onClick={() => replace({ offset: String(offset + PAGE) })}>Sau</button>
+              </span>
+            </div>
+          </div>
+        ) : null}
+        <div style={{ marginTop: '0.7rem' }}>
+          <div className="note-safe"><span>ℹ</span><span>Duyệt trong CRM chỉ ghi nhận quyết định, <b>không tự sửa website</b>. Việc triển khai vẫn qua Cursor theo quy trình deploy và cần “OK deploy”. {approver ? '' : 'Chỉ CEO / MKL được duyệt.'}</span></div>
+        </div>
+        {token ? <ExportDialog token={token} open={exportOpen} onClose={() => setExportOpen(false)} initialCustomerId={scope.customerId} /> : null}
       </div>
     </SeoPageShell>
   );
+}
+
+export default function SeoAgentListPage() {
+  return <Suspense fallback={<p className="hint">Đang tải…</p>}><ListInner /></Suspense>;
 }
