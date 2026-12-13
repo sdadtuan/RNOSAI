@@ -152,12 +152,12 @@ export class SeoLinkRepository implements OnModuleDestroy {
     return result.rows[0]?.kind ? String(result.rows[0].kind) : null;
   }
 
-  async decideLinked(input: DecideLinkedInput): Promise<{ itemId: string; approvalId: string | null; executionId: string | null; status: string; siteMutated: false }> {
+  async decideLinked(input: DecideLinkedInput): Promise<{ itemId: string; approvalId: string | null; executionId: string | null; status: string; resumed: boolean; siteMutated: false }> {
     const client = await this.db.connect();
     try {
       await client.query('BEGIN');
       const found = await client.query(
-        `SELECT id::text, kind, status, approval_id::text, execution_id::text, site_id::text, proposal_type, payload_json
+        `SELECT id::text, kind, status, approval_id::text, execution_id::text, site_id::text, proposal_type, payload_json, expires_at
            FROM seo_agent_items
           WHERE ($1::uuid IS NOT NULL AND id = $1::uuid)
              OR ($2::uuid IS NOT NULL AND approval_id = $2::uuid)
@@ -168,14 +168,19 @@ export class SeoLinkRepository implements OnModuleDestroy {
       if (!item) throw Object.assign(new Error('item_not_found'), { code: 'item_not_found' });
       if (item.kind === 'alert') throw Object.assign(new Error('alert_not_decided'), { code: 'alert_not_decided' });
       if (item.status !== 'pending') throw Object.assign(new Error('item_not_pending'), { code: 'item_not_pending' });
-      let action = input.decision === 'approved_partial' ? 'approved_partial' : input.decision;
+      if (item.expires_at && new Date(String(item.expires_at)).getTime() <= Date.now()) {
+        await this.markExpired(client, item);
+        await this.syncExecution(client, item.execution_id ? String(item.execution_id) : null, String(item.id), 'expire');
+        await client.query('COMMIT');
+        return { itemId: String(item.id), approvalId: item.approval_id ? String(item.approval_id) : null, executionId: item.execution_id ? String(item.execution_id) : null, status: 'expired', resumed: false, siteMutated: false };
+      }
+      let action = input.decision === 'rejected' ? 'rejected' : 'approved';
       let status = input.decision === 'rejected' ? 'rejected' : 'approved';
-      if (input.decision !== 'rejected' && String(item.proposal_type) === 'internal_links' && (input.selectedIds || input.excludedIds)) {
+      if (status === 'approved' && String(item.proposal_type) === 'internal_links' && (input.selectedIds || input.excludedIds)) {
         if (input.selectedIds && input.excludedIds) throw Object.assign(new Error('link_selection_conflict'), { code: 'link_selection_conflict' });
         const approved = await this.applyLinkSelection(client, String(item.id), String(item.site_id), item.payload_json as Record<string, unknown>, input.selectedIds, input.excludedIds);
         if (approved < 1) throw Object.assign(new Error('link_selection_empty'), { code: 'link_selection_empty' });
         action = 'approved_partial';
-        status = 'approved';
       }
       await client.query(
         `UPDATE seo_agent_items
@@ -199,25 +204,9 @@ export class SeoLinkRepository implements OnModuleDestroy {
         `INSERT INTO seo_agent_item_events (item_id, action, actor, note, payload) VALUES ($1::uuid, $2, $3, $4, $5::jsonb)`,
         [item.id, action, input.actor, input.note, JSON.stringify({ site_mutated: false })],
       );
-      if (item.execution_id) {
-        if (status === 'approved') {
-          await client.query(
-            `UPDATE automation_workflow_executions
-                SET status = 'pending', error_message = NULL, updated_at = NOW()
-              WHERE id = $1::uuid`,
-            [item.execution_id],
-          );
-        } else {
-          await client.query(
-            `UPDATE automation_workflow_executions
-                SET status = 'cancelled', error_message = 'approval_rejected', ended_at = NOW(), updated_at = NOW()
-              WHERE id = $1::uuid`,
-            [item.execution_id],
-          );
-        }
-      }
+      const resumed = await this.syncExecution(client, item.execution_id ? String(item.execution_id) : null, String(item.id), status === 'approved' ? 'resume' : 'cancel');
       await client.query('COMMIT');
-      return { itemId: String(item.id), approvalId: item.approval_id ? String(item.approval_id) : null, executionId: item.execution_id ? String(item.execution_id) : null, status, siteMutated: false };
+      return { itemId: String(item.id), approvalId: item.approval_id ? String(item.approval_id) : null, executionId: item.execution_id ? String(item.execution_id) : null, status, resumed, siteMutated: false };
     } catch (err) {
       await client.query('ROLLBACK');
       throw err;
@@ -226,7 +215,9 @@ export class SeoLinkRepository implements OnModuleDestroy {
     }
   }
 
-  async expireTogether(): Promise<{ expired: string[]; expiring: Array<{ id: string; title: string }> }> {
+  /** Expire due proposals and reports. notify=false skips expiring_notified_at so a list can expire without sending the 12h notice. */
+  async expireTogether(options?: { notify?: boolean; itemId?: string | null }): Promise<{ expired: string[]; expiring: Array<{ id: string; title: string }> }> {
+    const notify = options?.notify !== false;
     const client = await this.db.connect();
     try {
       await client.query('BEGIN');
@@ -237,43 +228,27 @@ export class SeoLinkRepository implements OnModuleDestroy {
             AND i.kind IN ('proposal', 'report')
             AND i.expires_at IS NOT NULL
             AND i.expires_at <= NOW()
+            AND ($1::uuid IS NULL OR i.id = $1::uuid)
           RETURNING i.id::text, i.approval_id::text, i.execution_id::text`,
+        [options?.itemId ?? null],
       );
       for (const row of due.rows) {
-        if (row.approval_id) {
-          await client.query(
-            `UPDATE automation_approvals SET status = 'expired', decided_at = NOW(), decision_note = 'ttl' WHERE id = $1::uuid AND status = 'pending'`,
-            [row.approval_id],
-          );
-          await client.query(
-            `INSERT INTO automation_approval_events (approval_id, action, note) VALUES ($1::uuid, 'expired', 'ttl')`,
-            [row.approval_id],
-          );
-        }
-        await client.query(
-          `INSERT INTO seo_agent_item_events (item_id, action, note) VALUES ($1::uuid, 'expired', 'ttl')`,
-          [row.id],
-        );
-        if (row.execution_id) {
-          await client.query(
-            `UPDATE automation_workflow_executions
-                SET status = 'cancelled', error_message = 'approval_expired', ended_at = NOW(), updated_at = NOW()
-              WHERE id = $1::uuid AND status <> 'cancelled'`,
-            [row.execution_id],
-          );
-        }
+        await this.markExpired(client, row);
+        await this.syncExecution(client, row.execution_id ? String(row.execution_id) : null, String(row.id), 'expire');
       }
-      const soon = await client.query(
-        `UPDATE seo_agent_items
-            SET expiring_notified_at = NOW()
-          WHERE status = 'pending'
-            AND kind IN ('proposal', 'report')
-            AND expires_at IS NOT NULL
-            AND expires_at > NOW()
-            AND expires_at <= NOW() + INTERVAL '12 hours'
-            AND expiring_notified_at IS NULL
-          RETURNING id::text, title`,
-      );
+      const soon = notify
+        ? await client.query(
+          `UPDATE seo_agent_items
+              SET expiring_notified_at = NOW()
+            WHERE status = 'pending'
+              AND kind IN ('proposal', 'report')
+              AND expires_at IS NOT NULL
+              AND expires_at > NOW()
+              AND expires_at <= NOW() + INTERVAL '12 hours'
+              AND expiring_notified_at IS NULL
+            RETURNING id::text, title`,
+        )
+        : { rows: [] as Array<Record<string, unknown>> };
       await client.query('COMMIT');
       return {
         expired: due.rows.map((row) => String(row.id)),
@@ -299,8 +274,14 @@ export class SeoLinkRepository implements OnModuleDestroy {
     const client = await this.db.connect();
     try {
       await client.query('BEGIN');
-      const lockKey = `${input.provider}|${input.customerId ?? ''}|${input.projectId ?? ''}`;
-      await client.query(`SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, [lockKey]);
+      const day = budgetLockDay();
+      await client.query(`SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, [`${input.provider}|${day}`]);
+      if (input.customerId) {
+        await client.query(`SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, [`${input.provider}|customer|${input.customerId}|${day}`]);
+      }
+      if (input.projectId) {
+        await client.query(`SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, [`${input.provider}|project|${input.projectId}|${day}`]);
+      }
       const spend = await this.spendInTx(client, input.provider, input.customerId, input.projectId);
       const decision = evaluateBudget({
         provider: input.provider,
@@ -310,9 +291,9 @@ export class SeoLinkRepository implements OnModuleDestroy {
         caps: input.caps,
         spend,
       });
-      if (!decision.allow) {
+      if (!decision.allow || input.costUsd <= 0) {
         await client.query('COMMIT');
-        return { allow: false, warn: false, ledgerId: null, reason: decision.reason };
+        return { allow: decision.allow, warn: decision.allow ? decision.warn : false, ledgerId: null, reason: decision.allow ? undefined : decision.reason };
       }
       const inserted = await client.query(
         `INSERT INTO automation_cost_ledger (execution_id, node_key, provider, units, cost_usd, customer_id, project_id, state, reserved_usd)
@@ -447,11 +428,22 @@ export class SeoLinkRepository implements OnModuleDestroy {
     return { total: Number(total.rows[0]?.n ?? 0), rows: rows.rows.map((row) => presentItem(row)) };
   }
 
-  async itemCounts(clientIds: string[] | null): Promise<Record<string, unknown>> {
-    const base = `($1::uuid[] IS NULL OR client_id = ANY($1::uuid[]))`;
+  async itemCounts(clientIds: string[] | null, filter?: { siteId?: string | null; customerId?: string | null; projectId?: string | null; seoProjectId?: string | null }): Promise<Record<string, unknown>> {
+    const where = ['($1::uuid[] IS NULL OR i.client_id = ANY($1::uuid[]))'];
+    const params: unknown[] = [clientIds];
+    const add = (clause: string, value: unknown) => {
+      params.push(value);
+      where.push(clause.replace('$?', `$${params.length}`));
+    };
+    if (filter?.siteId) add('i.site_id = $?::uuid', filter.siteId);
+    if (filter?.customerId) add('i.customer_id = $?::bigint', filter.customerId);
+    if (filter?.projectId) add('i.project_id = $?::uuid', filter.projectId);
+    if (filter?.seoProjectId) add('s.seo_project_id = $?::bigint', filter.seoProjectId);
+    const base = where.join(' AND ');
+    const from = `seo_agent_items i LEFT JOIN seo_agent_sites s ON s.id = i.site_id`;
     const pending = await this.db.query(
-      `SELECT proposal_type, COUNT(*)::int AS n FROM seo_agent_items WHERE ${base} AND kind = 'proposal' AND status = 'pending' GROUP BY proposal_type`,
-      [clientIds],
+      `SELECT i.proposal_type, COUNT(*)::int AS n FROM ${from} WHERE ${base} AND i.kind = 'proposal' AND i.status = 'pending' GROUP BY i.proposal_type`,
+      params,
     );
     const byType: Record<string, number> = { content_brief: 0, schema_jsonld: 0, content_draft: 0, internal_links: 0, technical_fix: 0, onpage: 0, keyword_cluster: 0 };
     let pendingTotal = 0;
@@ -460,32 +452,32 @@ export class SeoLinkRepository implements OnModuleDestroy {
       pendingTotal += Number(row.n);
     }
     const soon = await this.db.query(
-      `SELECT COUNT(*)::int AS n FROM seo_agent_items WHERE ${base} AND kind = 'proposal' AND status = 'pending' AND expires_at IS NOT NULL AND expires_at <= NOW() + INTERVAL '12 hours' AND expires_at > NOW()`,
-      [clientIds],
+      `SELECT COUNT(*)::int AS n FROM ${from} WHERE ${base} AND i.kind = 'proposal' AND i.status = 'pending' AND i.expires_at IS NOT NULL AND i.expires_at <= NOW() + INTERVAL '12 hours' AND i.expires_at > NOW()`,
+      params,
     );
     const critical = await this.db.query(
       `SELECT
-         COUNT(*) FILTER (WHERE severity = 'critical')::int AS critical,
-         COUNT(*) FILTER (WHERE severity IN ('high', 'medium'))::int AS warning
-         FROM seo_agent_items
-        WHERE ${base} AND kind = 'alert' AND created_at >= NOW() - INTERVAL '7 days'`,
-      [clientIds],
+         COUNT(*) FILTER (WHERE i.severity = 'critical')::int AS critical,
+         COUNT(*) FILTER (WHERE i.severity IN ('high', 'medium'))::int AS warning
+         FROM ${from}
+        WHERE ${base} AND i.kind = 'alert' AND i.created_at >= NOW() - INTERVAL '7 days'`,
+      params,
     );
     const decided = await this.db.query(
-      `SELECT status, COUNT(*)::int AS n FROM seo_agent_items
-        WHERE ${base} AND status IN ('approved', 'rejected', 'expired')
-          AND decided_at >= date_trunc('month', NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh'
-        GROUP BY status`,
-      [clientIds],
+      `SELECT i.status, COUNT(*)::int AS n FROM ${from}
+        WHERE ${base} AND i.status IN ('approved', 'rejected', 'expired')
+          AND i.decided_at >= date_trunc('month', NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh'
+        GROUP BY i.status`,
+      params,
     );
     const tabs = await this.db.query(
       `SELECT
-         COUNT(*) FILTER (WHERE kind = 'proposal' AND status = 'pending')::int AS pending,
-         COUNT(*) FILTER (WHERE kind = 'alert')::int AS alerts,
-         COUNT(*) FILTER (WHERE kind = 'report')::int AS reports,
-         COUNT(*) FILTER (WHERE status IN ('approved', 'rejected', 'expired'))::int AS done
-         FROM seo_agent_items WHERE ${base}`,
-      [clientIds],
+         COUNT(*) FILTER (WHERE i.kind = 'proposal' AND i.status = 'pending')::int AS pending,
+         COUNT(*) FILTER (WHERE i.kind = 'alert')::int AS alerts,
+         COUNT(*) FILTER (WHERE i.kind = 'report')::int AS reports,
+         COUNT(*) FILTER (WHERE i.status IN ('approved', 'rejected', 'expired'))::int AS done
+         FROM ${from} WHERE ${base}`,
+      params,
     );
     const month: Record<string, number> = { approved: 0, rejected: 0, expired: 0 };
     for (const row of decided.rows) month[String(row.status)] = Number(row.n);
@@ -556,6 +548,62 @@ export class SeoLinkRepository implements OnModuleDestroy {
         WHERE id = $1::uuid AND status = 'waiting_budget'`,
       [executionId],
     );
+  }
+
+  private async markExpired(client: Sql, row: Record<string, unknown>): Promise<void> {
+    await client.query(
+      `UPDATE seo_agent_items SET status = 'expired', decided_at = NOW(), decision_note = 'ttl' WHERE id = $1::uuid AND status = 'pending'`,
+      [row.id],
+    );
+    if (row.approval_id) {
+      await client.query(
+        `UPDATE automation_approvals SET status = 'expired', decided_at = NOW(), decision_note = 'ttl' WHERE id = $1::uuid AND status = 'pending'`,
+        [row.approval_id],
+      );
+      await client.query(
+        `INSERT INTO automation_approval_events (approval_id, action, note) VALUES ($1::uuid, 'expired', 'ttl')`,
+        [row.approval_id],
+      );
+    }
+    await client.query(
+      `INSERT INTO seo_agent_item_events (item_id, action, note) VALUES ($1::uuid, 'expired', 'ttl')`,
+      [row.id],
+    );
+  }
+
+  /** Resume only a waiting execution whose other proposals are already decided. Cancel or expire only an execution that has not finished. */
+  private async syncExecution(client: Sql, executionId: string | null, itemId: string, mode: 'resume' | 'cancel' | 'expire'): Promise<boolean> {
+    if (!executionId) return false;
+    const locked = await client.query(
+      `SELECT status FROM automation_workflow_executions WHERE id = $1::uuid FOR UPDATE`,
+      [executionId],
+    );
+    const status = locked.rows[0] ? String(locked.rows[0].status) : '';
+    if (!status || status === 'succeeded' || status === 'failed' || status === 'cancelled') return false;
+    const others = await client.query(
+      `SELECT COUNT(*)::int AS n FROM seo_agent_items
+        WHERE execution_id = $1::uuid AND id <> $2::uuid AND status = 'pending' AND kind IN ('proposal', 'report')`,
+      [executionId, itemId],
+    );
+    const pending = Number(others.rows[0]?.n ?? 0);
+    if (mode === 'resume') {
+      if (status !== 'waiting' || pending > 0) return false;
+      await client.query(
+        `UPDATE automation_workflow_executions
+            SET status = 'pending', error_message = NULL, updated_at = NOW()
+          WHERE id = $1::uuid AND status = 'waiting'`,
+        [executionId],
+      );
+      return true;
+    }
+    if (mode === 'expire' && pending > 0) return false;
+    await client.query(
+      `UPDATE automation_workflow_executions
+          SET status = 'cancelled', error_message = $2, ended_at = NOW(), updated_at = NOW()
+        WHERE id = $1::uuid AND status NOT IN ('succeeded', 'failed', 'cancelled')`,
+      [executionId, mode === 'expire' ? 'approval_expired' : 'approval_rejected'],
+    );
+    return false;
   }
 
   private async attachApproval(client: Sql, input: {
@@ -635,6 +683,10 @@ export class SeoLinkRepository implements OnModuleDestroy {
       project: projectId ? await read('project', null, projectId) : null,
     };
   }
+}
+
+export function budgetLockDay(now = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
 }
 
 export function presentItem(row: Record<string, unknown>): Record<string, unknown> {

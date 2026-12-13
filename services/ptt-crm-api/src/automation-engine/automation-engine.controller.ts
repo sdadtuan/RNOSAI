@@ -251,7 +251,7 @@ export class AutomationEngineController {
     try {
       if (!this.links) throw Object.assign(new Error('item_not_found'), { code: 'item_not_found' });
       const linked = await this.links.decideLinked({ approvalId: id, decision: status, note, actor: me.email });
-      if (linked.status === 'approved' && linked.executionId) await this.repo.enqueue(linked.executionId, 0);
+      if (linked.resumed && linked.executionId) await this.repo.enqueue(linked.executionId, 0);
       return { data: { id, status: linked.status, site_mutated: false }, errors: [] };
     } catch (err) {
       const code = (err as { code?: string }).code;

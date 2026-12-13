@@ -51,7 +51,9 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
     const reserved: Array<{ id: string; provider: BudgetProvider }> = [];
     const providers = providersFor(request.nodeType, request.config);
     for (const provider of providers) {
-      const estimate = Number(request.config.estimated_cost_usd ?? 0) || 0;
+      const rawEstimate = request.config.estimated_cost_usd;
+      const parsedEstimate = rawEstimate == null || rawEstimate === '' ? 0 : Number(rawEstimate);
+      const estimate = Number.isFinite(parsedEstimate) && parsedEstimate > 0 ? parsedEstimate : 0;
       if (!this.links || !request.execution.id) break;
       const hold = await this.links.reserve({
         executionId: request.execution.id,
@@ -82,7 +84,7 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
     if (this.links) {
       if (result.status === 'ok') {
         for (const row of reserved) {
-          const actual = result.costs.find((cost) => cost.provider === row.provider)?.costUsd ?? 0;
+          const actual = result.costs.filter((cost) => cost.provider === row.provider).reduce((sum, cost) => sum + (Number(cost.costUsd) || 0), 0);
           await this.links.settle(row.id, actual);
         }
       } else {

@@ -544,6 +544,11 @@ describe('item routes', () => {
     await expect(service.getItem('counts', { restricted: false, allowedClientIds: [] })).rejects.toBeInstanceOf(BadRequestException);
     expect(queried).not.toHaveBeenCalled();
   });
+
+  it('returns 400 when customer_id is not numeric', async () => {
+    const service = new SeoAgentService({} as never, undefined, { expireTogether: jest.fn(), listItems: jest.fn() } as never);
+    await expect(service.listItems({ restricted: false, allowedClientIds: [] }, { customer_id: 'abc' })).rejects.toBeInstanceOf(BadRequestException);
+  });
 });
 
 describe('SEO staff client scope', () => {
