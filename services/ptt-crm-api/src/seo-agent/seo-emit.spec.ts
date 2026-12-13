@@ -51,4 +51,20 @@ describe('SEO item emit', () => {
     expect(items.filter((item) => item.kind === 'alert')).toHaveLength(0);
     expect(items.some((item) => item.proposalType === 'technical_fix')).toBe(true);
   });
+
+  it('repeats a critical alert when the known key omits the page url', () => {
+    const items = emitSeoItems(
+      { ...base, workflowCode: 'WF01', knownCritical: ['NOINDEX_IN_SITEMAP|'] },
+      { score: 80, issues: [{ code: 'NOINDEX_IN_SITEMAP', severity: 'critical', message: 'noindex', url: 'https://pttstore.com/a' }] },
+    );
+    expect(items.some((item) => item.fingerprint === 'NOINDEX_IN_SITEMAP|https://pttstore.com/a')).toBe(true);
+  });
+
+  it('alerts when the technical score drops by 10 or more', () => {
+    const items = emitSeoItems(
+      { ...base, workflowCode: 'WF01', previousScore: 80 },
+      { score: 69, issues: [] },
+    );
+    expect(items.some((item) => item.fingerprint === 'score-drop|pttstore.com' && item.severity === 'high')).toBe(true);
+  });
 });

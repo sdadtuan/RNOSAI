@@ -19,7 +19,9 @@ Worker automation vẫn tắt mặc định (`AUTOMATION_WORKER_ENABLED` không 
 
 Đọc cho UI: `GET /sites/:id/data-status`, `/pages`, `/audits/latest`, `/gsc/daily`, `/rank-history`. `PATCH /sites/:id/pages/:pageId` (`is_key`) chỉ approver. Site ngoài phạm vi staff trả 404.
 - Hết hạn dùng đúng setting wave 1: `automation_settings.approval_ttl_hours`, sửa tại `/admin/automation/budget`. Khi chưa lưu setting, mã dùng `DEFAULT_APPROVAL_TTL_HOURS` = 48.
-- Khách hàng là `crm_customers`. Site nằm ở `seo_agent_sites` (khóa `customer_id`). `project_id` là UUID nullable, không khóa ngoại, vì production chưa có `seo_aeo.seo_projects`. `client_id` UUID dùng cho `staff-client-scope`: nhân sự bị giới hạn chỉ thấy dòng có `client_id` nằm trong danh sách của họ; dòng `client_id` null bị ẩn.
+- Khách hàng là `crm_customers`. Site nằm ở `seo_agent_sites` (khóa `customer_id`). `client_id` UUID dùng cho `staff-client-scope`: nhân sự bị giới hạn chỉ thấy dòng có `client_id` nằm trong danh sách của họ; dòng `client_id` null bị ẩn.
+- Hai id dự án khác nhau. `items.project_id` và `sites.project_id` là UUID phạm vi chi tiêu (spend scope), không khóa ngoại. `sites.seo_project_id` là SERIAL của `seo_aeo.seo_projects` mà picker trên UI gửi lên. `GET /items` lọc UUID bằng `project_id` và lọc SERIAL bằng `seo_project_id`. Không ghi SERIAL vào `items.project_id`.
+- `GET /items` trả `kind`, `external_ref`, `summary`, `parent_item_id`, `severity_group` (`critical` / `warning` / `info`). Alert có `kind = alert`, không phải proposal. `GET /items/counts`, `GET /items/:id/events` và `GET /items/:id/links` được khai báo trước `GET /items/:id`. Id không phải UUID trả 400 `invalid_uuid`, không chạy query.
 - Template WF01–WF15 nằm trong code (`seo-templates.ts`), không được migration ghi thành workflow active. Bấm khởi tạo hoặc nhập Excel chỉ tạo workflow `status = draft`. Bật workflow vẫn đi qua `isAutomationApprover` (ceo, ceo-*, ceo_*, mkl). `admin`, `super-admin`, `mkt-01` không duyệt và không bật.
 
 ## Node
