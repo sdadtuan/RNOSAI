@@ -269,6 +269,7 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
   it('writes the 80 percent and waiting-budget alerts from the runner', async () => {
     const { pg, query, repo, results, links, engine } = await database();
     await applyBatch4(pg);
+    await pg.exec(readFileSync(join(SQL_ROOT, 'seo-agent-batch5.sql'), 'utf8'));
     await query(
       `INSERT INTO automation_budget_caps (scope, scope_id, provider, daily_cap_usd, monthly_cap_usd, active)
        VALUES ('global', '', 'dataforseo', 1, 10, TRUE)`,
@@ -414,6 +415,7 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
   it('loads the latest technical score for the drop alert', async () => {
     const { pg, query, repo } = await database();
     await applyBatch4(pg);
+    await pg.exec(readFileSync(join(SQL_ROOT, 'seo-agent-batch5.sql'), 'utf8'));
     const site = await query(
       `INSERT INTO seo_agent_sites (customer_id, domain, base_url, project_name)
        VALUES (42, 'score.example', 'https://score.example', 'Score') RETURNING id::text`,

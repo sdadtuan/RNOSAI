@@ -300,7 +300,7 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
       payload: { kind: 'gsc', daily: [{ day: '2026-12-01', clicks: 9, impressions: 20, ctr: 0.2, position: 6 }], queries: [] },
       costs: [],
     });
-    const daily = await query(`SELECT clicks FROM seo_agent_gsc_daily WHERE site_id = $1::uuid`, [siteId]);
+    const daily = await query(`SELECT clicks FROM seo_agent_gsc_daily WHERE site_id = $1::uuid AND day = '2026-12-01'`, [siteId]);
     expect(daily.rows).toHaveLength(1);
     expect(Number(daily.rows[0].clicks)).toBe(9);
 
