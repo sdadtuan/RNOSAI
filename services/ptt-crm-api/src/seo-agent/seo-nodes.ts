@@ -1,12 +1,16 @@
 import { BudgetDecision, BudgetProvider, evaluateBudget, BudgetCap, BudgetSpend } from '../automation-engine/budget-guard.util';
 import {
+  AuditIssue,
   isSitemapIndex,
+  normUrl,
+  ParsedPage,
   parsePage,
   robotsDisallowAll,
   scoreGeoOnsite,
   scoreTechnical,
   sitemapLocs,
 } from './seo-audit.rules';
+import { PersistIssue, PersistPage, SeoPersist } from './seo-persist';
 import { normalizeContentBrief } from './seo-brief.util';
 import { clusterKeywords, KeywordRow } from './seo-cluster.util';
 import { detectBrandMention } from './seo-geo.util';
@@ -43,6 +47,11 @@ export interface SeoWorkStore {
   proposalsPending: number;
   customerName: string;
   knownPages: string[];
+  gscDaily?: Array<{ day: string; clicks: number; impressions: number; ctr: number | null; position: number | null }>;
+  pageMetrics?: Array<{ url: string; perfScore: number | null; lcpMs: number | null; cls: number | null; cruxAvailable: boolean }>;
+  rankKeywords?: Array<{ id: string; keyword: string; targetUrl: string | null; device: string; depth: number; locationCode: number; languageCode: string }>;
+  clusters?: Array<{ id: string; clusterKey: string; label: string; mainKeyword: string; intent: string | null; keywords: unknown; targetUrl: string | null; status: string; priorityScore: number | null }>;
+  ledgerSpendWeekUsd?: number;
 }
 
 export interface SeoNodeResult {
@@ -126,7 +135,7 @@ async function runCrawl(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   const blockedRobots = robotsDisallowAll(robotsTxt);
   if (blockedRobots && !site.ownerAuthorized) {
     const scored = scoreTechnical([], base, robotsTxt);
-    return { status: 'ok', output: { score: scored.score, issues: scored.issues, pages: [], skipped: 'robots_disallow' }, costs: [] };
+    return { status: 'ok', output: { score: scored.score, issues: scored.issues, pages: [], skipped: 'robots_disallow', persist: crawlPersist(base, [], scored, { skipped: 'robots_disallow' }) }, costs: [] };
   }
   const sitemapUrl = site.sitemapUrl || `${base}/sitemap.xml`;
   const root = await siteGet(input, sitemapUrl);
@@ -159,6 +168,7 @@ async function runCrawl(input: ExecuteSeoInput): Promise<SeoNodeResult> {
       pages_checked: pages.length,
       issues: scored.issues,
       pages: pages.map((page) => ({ url: page.url, status: page.status, title: page.title, canonical: page.canonical, noindex: page.noindex, wordCount: page.wordCount })),
+      persist: crawlPersist(base, pages, scored),
       seo_approval_title: `Audit kỹ thuật ${site.domain}`,
       seo_approval_summary: `${scored.issues.length} vấn đề, điểm ${scored.score}`,
     },
@@ -169,7 +179,8 @@ async function runCrawl(input: ExecuteSeoInput): Promise<SeoNodeResult> {
 async function runPagespeed(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   const site = input.site!;
   const key = String(input.env[SEO_ENV_KEYS.pagespeed] || '');
-  const target = encodeURIComponent(input.store.knownPages[0] || site.baseUrl);
+  const pageUrl = input.store.knownPages[0] || site.baseUrl;
+  const target = encodeURIComponent(pageUrl);
   const response = await input.http({
     url: `https://www.googleapis.com/pagespeedonline/v5/runPagespeed?url=${target}&strategy=mobile&key=${encodeURIComponent(key)}`,
     timeoutMs: nodeTimeoutMs(input.config),
@@ -185,6 +196,21 @@ async function runPagespeed(input: ExecuteSeoInput): Promise<SeoNodeResult> {
       lcp_ms: audits['largest-contentful-paint']?.numericValue ?? null,
       cls: audits['cumulative-layout-shift']?.numericValue ?? null,
       inp_ms: audits['interaction-to-next-paint']?.numericValue ?? null,
+      persist: {
+        kind: 'page_metrics',
+        rows: [{
+          url: pageUrl,
+          strategy: 'mobile',
+          perfScore: perf == null ? null : Math.round(perf * 1000) / 10,
+          lcpMs: audits['largest-contentful-paint']?.numericValue ?? null,
+          inpMs: audits['interaction-to-next-paint']?.numericValue ?? null,
+          cls: audits['cumulative-layout-shift']?.numericValue ?? null,
+          cruxLcp: null,
+          cruxInp: null,
+          cruxCls: null,
+          cruxAvailable: false,
+        }],
+      },
       seo_approval_title: `CWV ${site.domain}`,
     },
     costs: [{ provider: 'pagespeed', costUsd: 0 }],
@@ -207,7 +233,25 @@ async function runGsc(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   const rows = json.rows || [];
   return {
     status: 'ok',
-    output: { rows: rows.length, sample: rows.slice(0, 20), seo_approval_title: `GSC ${site.domain}` },
+    output: {
+      rows: rows.length,
+      sample: rows.slice(0, 20),
+      persist: {
+        kind: 'gsc',
+        daily: [],
+        queries: rows.filter((row) => row.keys?.[0] && row.keys?.[1]).map((row) => ({
+          windowStart: '2000-01-01',
+          windowEnd: '2000-01-07',
+          query: row.keys[0],
+          page: row.keys[1],
+          clicks: row.clicks ?? 0,
+          impressions: row.impressions ?? 0,
+          ctr: row.ctr ?? null,
+          position: row.position ?? null,
+        })),
+      },
+      seo_approval_title: `GSC ${site.domain}`,
+    },
     costs: [{ provider: 'gsc', costUsd: 0 }],
   };
 }
@@ -235,7 +279,30 @@ async function runGeo(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   }
   return {
     status: 'ok',
-    output: { results, seo_approval_title: `GEO ${site.domain}`, seo_approval_summary: `${results.length} câu trả lời` },
+    output: {
+      results,
+      persist: {
+        kind: 'geo_results',
+        rows: results.map((row) => ({
+          promptId: row.promptId,
+          engine: row.engine,
+          brandMentioned: row.brandMentioned,
+          brandPosition: row.brandPosition,
+          ownDomainCited: row.ownDomainCited,
+          citationUrls: row.citationUrls,
+          citationDomains: row.citationDomains,
+          citationTitles: [],
+          competitorsMentioned: row.competitorsMentioned,
+          answerExcerpt: row.answerExcerpt,
+          sentiment: null,
+          webSearchUsed: false,
+          error: null,
+          estCostUsd: SEO_ESTIMATE_USD[row.engine] || 0,
+        })),
+      },
+      seo_approval_title: `GEO ${site.domain}`,
+      seo_approval_summary: `${results.length} câu trả lời`,
+    },
     costs,
   };
 }
@@ -303,7 +370,27 @@ async function runOnpage(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   const issues = (parsed.issues || []).map((issue) => ({ ...issue, source: 'llm', status: 'proposed' }));
   return {
     status: 'ok',
-    output: { issues, published: false, seo_approval_title: `On-page ${input.site!.domain}` },
+    output: {
+      issues,
+      published: false,
+      persist: {
+        kind: 'onpage',
+        issues: issues.map((issue) => {
+          const row = issue as Record<string, string>;
+          return {
+            url: page?.url || input.site!.baseUrl,
+            category: 'onpage',
+            code: String(row.code || 'LLM'),
+            severity: String(row.severity || 'medium'),
+            message: String(row.message || ''),
+            suggestion: row.suggestion ? String(row.suggestion) : null,
+            source: 'llm',
+            status: 'proposed',
+          };
+        }),
+      },
+      seo_approval_title: `On-page ${input.site!.domain}`,
+    },
     costs: [{ provider: 'openai', costUsd: 0.02 }],
   };
 }
@@ -323,7 +410,19 @@ async function runGeoOnsite(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   const scored = scoreGeoOnsite(base, homeRes.body || '', robotsRes.body || '', robotsRes.status, llmsRes.body || '', llmsRes.status, homeRes.headers?.['x-robots-tag']);
   return {
     status: 'ok',
-    output: { score: scored.score, issues: scored.issues, checks: scored.checks, seo_approval_title: `GEO on-site ${site.domain}` },
+    output: {
+      score: scored.score,
+      issues: scored.issues,
+      checks: scored.checks,
+      persist: {
+        kind: 'geo_onsite',
+        score: scored.score,
+        pagesChecked: 1,
+        summary: { checks: scored.checks },
+        issues: scored.issues.map(toPersistIssue),
+      },
+      seo_approval_title: `GEO on-site ${site.domain}`,
+    },
     costs: [],
   };
 }
@@ -378,7 +477,42 @@ async function runKeywords(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   if (method === 'lexical') clusters.forEach((cluster) => { cluster.method = cluster.method; });
   return {
     status: 'ok',
-    output: { clusters, method: clusters[0]?.method || method, seo_approval_title: `Cụm từ khoá ${site.domain}` },
+    output: {
+      clusters,
+      method: clusters[0]?.method || method,
+      persist: {
+        kind: 'keywords',
+        metrics: rows.map((row) => ({
+          keyword: row.keyword,
+          locationCode: 2704,
+          languageCode: 'vi',
+          searchVolume: row.searchVolume ?? null,
+          keywordDifficulty: row.keywordDifficulty ?? null,
+        })),
+        embeddings: rows.filter((row) => row.embedding && row.embedding.length).map((row) => ({
+          kind: 'keyword' as const,
+          refKey: row.keyword,
+          model: 'text-embedding-3-small',
+          dims: row.embedding?.length || 256,
+          embedding: row.embedding || [],
+          contentHash: row.keyword,
+        })),
+        clusters: clusters.map((cluster) => ({
+          clusterKey: cluster.clusterKey,
+          label: cluster.label,
+          intent: cluster.intent,
+          mainKeyword: cluster.mainKeyword,
+          keywordCount: cluster.keywordCount,
+          keywords: cluster.keywords,
+          totalVolume: cluster.totalVolume,
+          targetUrl: cluster.targetUrl,
+          action: cluster.action,
+          priorityScore: cluster.priorityScore,
+          method: cluster.method,
+        })),
+      },
+      seo_approval_title: `Cụm từ khoá ${site.domain}`,
+    },
     costs,
   };
 }
@@ -419,7 +553,19 @@ async function runBrief(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   const draft = normalizeContentBrief({ targetKeyword: keyword, raw, knownPages: input.store.knownPages, serpSnapshot: serpJson });
   return {
     status: 'ok',
-    output: { ...draft, published: false, seo_approval_title: `Brief: ${keyword}`, seo_approval_summary: 'Bản nháp cần xác minh. Không đăng.' },
+    output: {
+      ...draft,
+      published: false,
+      persist: {
+        kind: 'brief',
+        clusterId: null,
+        brief: draft.brief,
+        draftMd: draft.draftMd,
+        serpSummary: (draft.serpSnapshot && typeof draft.serpSnapshot === 'object') ? draft.serpSnapshot as Record<string, unknown> : { raw: draft.serpSnapshot ?? null },
+      },
+      seo_approval_title: `Brief: ${keyword}`,
+      seo_approval_summary: 'Bản nháp cần xác minh. Không đăng.',
+    },
     costs: [{ provider: 'dataforseo', costUsd: 0.01 }, { provider: 'openai', costUsd: 0.04 }],
   };
 }
@@ -435,7 +581,21 @@ function runSchema(input: ExecuteSeoInput): SeoNodeResult {
   });
   return {
     status: 'ok',
-    output: { proposals: built.proposals, notes: built.notes, published: false, seo_approval_title: `Schema ${site.domain}` },
+    output: {
+      proposals: built.proposals,
+      notes: built.notes,
+      published: false,
+      persist: {
+        kind: 'schema',
+        proposals: built.proposals.map((proposal) => ({
+          schemaType: proposal.schemaType,
+          jsonld: proposal.jsonld,
+          validation: proposal.validation as unknown as Record<string, unknown>,
+          reason: { text: proposal.reason, codes: input.store.auditCodes },
+        })),
+      },
+      seo_approval_title: `Schema ${site.domain}`,
+    },
     costs: [],
   };
 }
@@ -452,7 +612,21 @@ function runLinks(input: ExecuteSeoInput): SeoNodeResult {
   })));
   return {
     status: 'ok',
-    output: { suggestions, published: false, seo_approval_title: `Link nội bộ ${input.site!.domain}`, seo_approval_summary: `${suggestions.length} gợi ý` },
+    output: {
+      suggestions,
+      published: false,
+      persist: {
+        kind: 'links',
+        suggestions: suggestions.map((item) => ({
+          targetUrl: item.orphanUrl,
+          sourceUrl: item.sourceUrl,
+          anchorText: item.anchorText,
+          relevance: item.similarity,
+        })),
+      },
+      seo_approval_title: `Link nội bộ ${input.site!.domain}`,
+      seo_approval_summary: `${suggestions.length} gợi ý`,
+    },
     costs: [],
   };
 }
@@ -480,7 +654,25 @@ async function runRanks(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   const cost = rows.reduce((sum, row) => sum + (Number(row.cost) || 0), 0) || 0.02;
   return {
     status: 'ok',
-    output: { rows, source: 'dataforseo', seo_approval_title: `Thứ hạng ${site.domain}` },
+    output: {
+      rows,
+      source: 'dataforseo',
+      persist: {
+        kind: 'ranks',
+        rows: rows.map((row) => ({
+          keyword: String(row.keyword || ''),
+          checkDate: (input.now ?? new Date()).toISOString().slice(0, 10),
+          rankAbsolute: row.rank == null ? null : Number(row.rank),
+          foundUrl: row.url == null ? null : String(row.url),
+          costUsd: row.cost == null ? null : Number(row.cost),
+          device: 'desktop',
+          targetMatch: null,
+          top10: [],
+          serpFeatures: [],
+        })),
+      },
+      seo_approval_title: `Thứ hạng ${site.domain}`,
+    },
     costs: [{ provider: 'dataforseo', costUsd: cost }],
   };
 }
@@ -499,6 +691,55 @@ function runReport(input: ExecuteSeoInput): SeoNodeResult {
     proposalsPending: input.store.proposalsPending,
   });
   return { status: 'ok', output: { ...report, seo_approval_title: report.title }, costs: [] };
+}
+
+function toPersistIssue(issue: AuditIssue): PersistIssue {
+  return {
+    url: issue.url || null,
+    category: issue.category,
+    code: issue.code,
+    severity: issue.severity,
+    message: issue.message,
+    suggestion: issue.suggestion || null,
+    source: issue.source || 'rule',
+    status: 'open',
+  };
+}
+
+function crawlPersist(base: string, pages: ParsedPage[], scored: { score: number; issues: AuditIssue[]; capped: boolean }, extra: Record<string, unknown> = {}): SeoPersist {
+  const inl: Record<string, number> = {};
+  pages.forEach((page) => page.internalLinks.forEach((link) => {
+    if (normUrl(link) !== normUrl(page.url)) inl[normUrl(link)] = (inl[normUrl(link)] || 0) + 1;
+  }));
+  const home = normUrl(base);
+  const stored: PersistPage[] = pages.map((page) => {
+    const inlinks = inl[normUrl(page.url)] || 0;
+    return {
+      url: page.url,
+      statusCode: page.status,
+      indexable: page.status === 200 && !page.noindex,
+      canonical: page.canonical || null,
+      title: page.title || null,
+      metaDesc: page.metaDesc || null,
+      h1: page.h1 || null,
+      h1Count: page.h1Count,
+      wordCount: page.wordCount,
+      inlinks,
+      isOrphan: page.status === 200 && inlinks === 0 && normUrl(page.url) !== home,
+      textExcerpt: page.textExcerpt || null,
+      contentHash: page.contentHash || null,
+      schemaTypes: page.schemaTypes || [],
+      hreflang: [],
+    };
+  });
+  return {
+    kind: 'crawl',
+    pages: stored,
+    score: scored.score,
+    pagesChecked: pages.length,
+    summary: { capped: scored.capped, ...extra },
+    issues: scored.issues.map(toPersistIssue),
+  };
 }
 
 export function budgetFromCaps(input: {

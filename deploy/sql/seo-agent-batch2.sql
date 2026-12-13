@@ -59,6 +59,33 @@ CREATE TABLE IF NOT EXISTS seo_agent_test_runs (
 CREATE INDEX IF NOT EXISTS idx_seo_agent_test_runs_site
   ON seo_agent_test_runs (site_id, created_at DESC);
 
+-- Refuse to build the unique index while two projects for one customer share a name.
+-- Lists the rows and stops. Does not delete or merge them.
+DO $$
+DECLARE
+  dup_list text;
+BEGIN
+  IF to_regclass('seo_aeo.seo_projects') IS NULL THEN
+    RETURN;
+  END IF;
+  EXECUTE $q$
+    SELECT string_agg(format('%s | %s | %s | %s | %s', customer_id, name_key, n, ids, names), E'\n')
+      FROM (
+        SELECT customer_id::text AS customer_id,
+               lower(name) AS name_key,
+               COUNT(*)::text AS n,
+               array_agg(id ORDER BY id)::text AS ids,
+               array_agg(name ORDER BY id)::text AS names
+          FROM seo_aeo.seo_projects
+         GROUP BY customer_id, lower(name)
+        HAVING COUNT(*) > 1
+      ) dups
+  $q$ INTO dup_list;
+  IF dup_list IS NOT NULL THEN
+    RAISE EXCEPTION 'seo_aeo.seo_projects has duplicate (customer_id, lower(name)) rows. Resolve them before the unique index. %', dup_list;
+  END IF;
+END $$;
+
 DO $$
 BEGIN
   IF to_regclass('seo_aeo.seo_projects') IS NOT NULL THEN

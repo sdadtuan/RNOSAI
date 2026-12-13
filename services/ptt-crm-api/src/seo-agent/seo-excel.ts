@@ -201,7 +201,7 @@ export async function parseSeoWorkbook(buffer: Buffer): Promise<{ errors: Import
       customerName: site.khach_hang_crm || '',
       clientId: clientRaw || null,
       projectId: projectRaw || null,
-      projectName: site.du_an || domain,
+      projectName: (site.du_an || '').trim(),
       domain,
       baseUrl,
       sitemapUrl: site.sitemap_url || null,

@@ -21,7 +21,7 @@ import { StaffAutomationApproverGuard } from '../automation-engine/guards/staff-
 import { isSuperAdminPositionCode } from '../staff-client-scope/staff-client-scope.util';
 import { StaffClientScopeService } from '../staff-client-scope/staff-client-scope.service';
 import { resolveStaffClientScope, StaffScopedRequest } from '../staff-client-scope/staff-client-scope.http.util';
-import { staffHasSeoSettings, StaffSeoSettingsGuard, StaffSeoViewGuard } from '../seo-admin/guards/staff-seo-view.guard';
+import { canOnboardSeo, StaffSeoSettingsGuard, StaffSeoViewGuard } from '../seo-admin/guards/staff-seo-view.guard';
 import { SeoImportBundle } from './seo-excel';
 import { SeoAgentService } from './seo-agent.service';
 
@@ -36,6 +36,13 @@ export class SeoAgentController {
 
   private async scope(req: StaffScopedRequest) {
     return resolveStaffClientScope(req, this.clientScope);
+  }
+
+  /** One SEO-settings check per request. Passed into customer reads that must match search. */
+  private async canOnboard(req: StaffScopedRequest): Promise<boolean> {
+    if (!req.staffUser) return false;
+    const me = await this.staffAuth.me(req.staffUser);
+    return canOnboardSeo(me.caps);
   }
 
   @Get('templates')
@@ -100,20 +107,18 @@ export class SeoAgentController {
 
   @Get('customers')
   async customers(@Req() req: StaffScopedRequest, @Query('q') q?: string) {
-    const me = req.staffUser ? await this.staffAuth.me(req.staffUser) : null;
-    const canOnboard = me ? staffHasSeoSettings(me.caps ?? []) : false;
-    return { data: await this.seo.searchCustomers(q || '', await this.scope(req), canOnboard), errors: [] };
+    return { data: await this.seo.searchCustomers(q || '', await this.scope(req), await this.canOnboard(req)), errors: [] };
   }
 
   @Get('customers/:id/projects')
   async customerProjects(@Req() req: StaffScopedRequest, @Param('id') id: string) {
-    return { data: await this.seo.customerProjects(id, await this.scope(req)), errors: [] };
+    return { data: await this.seo.customerProjects(id, await this.scope(req), await this.canOnboard(req)), errors: [] };
   }
 
   @Post('customers/:id/projects')
   @UseGuards(StaffSeoSettingsGuard)
   async createProject(@Req() req: StaffScopedRequest, @Param('id') id: string, @Body() body: { name?: string }) {
-    return { data: await this.seo.createCustomerProject(id, String(body.name || ''), await this.scope(req)), errors: [] };
+    return { data: await this.seo.createCustomerProject(id, String(body.name || ''), await this.scope(req), await this.canOnboard(req)), errors: [] };
   }
 
   @Get('budget-preview')
@@ -129,6 +134,52 @@ export class SeoAgentController {
   @Get('sites/:id/keywords')
   async keywords(@Req() req: StaffScopedRequest, @Param('id') id: string) {
     return { data: await this.seo.listKeywords(id, await this.scope(req)), errors: [] };
+  }
+
+  @Get('sites/:id/data-status')
+  async dataStatus(@Req() req: StaffScopedRequest, @Param('id') id: string) {
+    return { data: await this.seo.dataStatus(id, await this.scope(req)), errors: [] };
+  }
+
+  @Get('sites/:id/pages')
+  async pages(
+    @Req() req: StaffScopedRequest,
+    @Param('id') id: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('q') q?: string,
+    @Query('orphan') orphan?: string,
+    @Query('key') key?: string,
+  ) {
+    const listed = await this.seo.listSitePages(id, await this.scope(req), { limit, offset, q, orphan, key });
+    return { data: listed?.rows ?? [], errors: [], meta: { total: listed?.total ?? 0, limit: listed?.limit ?? 25, offset: listed?.offset ?? 0 } };
+  }
+
+  @Patch('sites/:id/pages/:pageId')
+  @UseGuards(StaffAutomationApproverGuard)
+  async setPageKey(
+    @Req() req: StaffScopedRequest,
+    @Param('id') id: string,
+    @Param('pageId') pageId: string,
+    @Body() body: { is_key?: boolean },
+  ) {
+    return { data: await this.seo.setPageKey(id, pageId, await this.scope(req), body.is_key === true), errors: [] };
+  }
+
+  @Get('sites/:id/audits/latest')
+  async latestAudit(@Req() req: StaffScopedRequest, @Param('id') id: string, @Query('type') type?: string) {
+    return { data: await this.seo.latestAudit(id, await this.scope(req), type || 'technical'), errors: [] };
+  }
+
+  @Get('sites/:id/gsc/daily')
+  async gscDaily(@Req() req: StaffScopedRequest, @Param('id') id: string, @Query('from') from?: string, @Query('to') to?: string) {
+    return { data: await this.seo.gscDaily(id, await this.scope(req), from || null, to || null), errors: [] };
+  }
+
+  @Get('sites/:id/rank-history')
+  async rankHistory(@Req() req: StaffScopedRequest, @Param('id') id: string, @Query('limit') limit?: string, @Query('offset') offset?: string) {
+    const listed = await this.seo.rankHistory(id, await this.scope(req), limit, offset);
+    return { data: listed?.rows ?? [], errors: [], meta: { total: listed?.total ?? 0, limit: listed?.limit ?? 25, offset: listed?.offset ?? 0 } };
   }
 
   @Get('sites/:id/prompts')

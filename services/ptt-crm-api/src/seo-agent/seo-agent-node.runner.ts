@@ -2,17 +2,27 @@ import { Injectable } from '@nestjs/common';
 import { BudgetCap, BudgetProvider, evaluateBudget } from '../automation-engine/budget-guard.util';
 import { AutomationEngineRepository } from '../automation-engine/automation-engine.repository';
 import { SeoNodeExecutor, SeoNodeRunRequest, SeoNodeRunResult } from '../automation-engine/seo-node.port';
-import { dispatchSeoHttp } from './seo-http';
+import { dispatchSeoHttp, SeoHttp } from './seo-http';
 import { executeSeoNode, SeoSiteContext, SeoWorkStore } from './seo-nodes';
+import { SeoEnv } from './seo-providers';
 import { approvalTtlHours, itemExpiresAt } from './seo-approval.util';
+import { PERSISTED_NODE_TYPES, SeoPersist } from './seo-persist';
 import { SeoAgentRepository } from './seo-agent.repository';
+import { SeoResultsRepository } from './seo-results.repository';
 
 @Injectable()
 export class SeoAgentNodeRunner implements SeoNodeExecutor {
   constructor(
     private readonly seo: SeoAgentRepository,
     private readonly engine: AutomationEngineRepository,
+    private readonly results: SeoResultsRepository,
   ) {}
+
+  /** Production uses dispatchSeoHttp. Tests replace this so no paid call leaves the process. */
+  http: SeoHttp = dispatchSeoHttp;
+
+  /** Tests pass keys here. Production reads process.env at call time. */
+  env: SeoEnv = process.env;
 
   async run(request: SeoNodeRunRequest): Promise<SeoNodeRunResult> {
     const siteId = String(request.config.site_id || request.execution.context_json.site_id || '');
@@ -32,7 +42,7 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       maxUrls: Number(siteRow.max_urls || 500),
       name: String(siteRow.project_name || siteRow.domain),
     } : null;
-    const store = emptyStore(loaded);
+    const store = buildStore(loaded);
     const caps = await this.caps();
     const spendCache = new Map<string, { global: { dailyUsd: number; monthlyUsd: number }; customer: { dailyUsd: number; monthlyUsd: number } | null; project: { dailyUsd: number; monthlyUsd: number } | null }>();
     for (const provider of ['openai', 'gemini', 'perplexity', 'dataforseo', 'pagespeed', 'gsc', 'all', 'other'] as BudgetProvider[]) {
@@ -48,8 +58,8 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       config: request.config,
       site,
       store,
-      env: process.env,
-      http: dispatchSeoHttp,
+      env: this.env,
+      http: this.http,
       budget: (provider, costUsd) => {
         const cached = spendCache.get(provider);
         const spend = cached ?? { global: { dailyUsd: 0, monthlyUsd: 0 }, customer: null, project: null };
@@ -63,7 +73,19 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
         });
       },
     });
-    if (result.status === 'ok' && result.costs.length && request.execution.id) {
+    if (result.status === 'ok' && site && PERSISTED_NODE_TYPES.has(request.nodeType)) {
+      const payload = isPersist(result.output.persist) ? result.output.persist : null;
+      await this.results.persist({
+        siteId: site.id,
+        executionId: request.execution.id || null,
+        customerId: request.execution.customer_id,
+        projectId: request.execution.project_id,
+        nodeKey: request.nodeKey,
+        runId: request.execution.id || 'run',
+        payload,
+        costs: result.costs,
+      });
+    } else if (result.status === 'ok' && result.costs.length && request.execution.id) {
       for (const cost of result.costs) {
         if (cost.costUsd < 0) continue;
         await this.engine.insertCost({
@@ -120,36 +142,117 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
 
 }
 
-function emptyStore(loaded: Record<string, unknown> | null): SeoWorkStore {
+function isPersist(value: unknown): value is SeoPersist {
+  return Boolean(value) && typeof value === 'object' && typeof (value as { kind?: unknown }).kind === 'string';
+}
+
+function text(value: unknown): string | null {
+  if (value == null || value === '') return null;
+  return String(value);
+}
+
+function buildStore(loaded: Record<string, unknown> | null): SeoWorkStore {
   const seeds = (loaded?.seeds as Array<Record<string, unknown>>) || [];
   const prompts = (loaded?.prompts as Array<Record<string, unknown>>) || [];
   const pages = (loaded?.pages as Array<Record<string, unknown>>) || [];
   const entity = loaded?.entity as Record<string, unknown> | null;
+  const rankRows = (loaded?.ranks as Array<Record<string, unknown>>) || [];
+  const byKeyword = new Map<string, Array<Record<string, unknown>>>();
+  for (const row of rankRows) {
+    const key = String(row.tracked_id || row.keyword);
+    const list = byKeyword.get(key) || [];
+    list.push(row);
+    byKeyword.set(key, list);
+  }
+  const ranks = [...byKeyword.values()].map((rows) => ({
+    keyword: String(rows[0].keyword),
+    rank: rows[0].rank_absolute == null ? null : Number(rows[0].rank_absolute),
+    previous: rows[1]?.rank_absolute == null ? null : Number(rows[1].rank_absolute),
+  }));
+  const geoRows = (loaded?.geo as Array<Record<string, unknown>>) || [];
+  const gscDaily = (loaded?.gscDaily as Array<Record<string, unknown>>) || [];
+  const pageMetrics = (loaded?.pageMetrics as Array<Record<string, unknown>>) || [];
+  const rankKeywords = (loaded?.rankKeywords as Array<Record<string, unknown>>) || [];
+  const clusters = (loaded?.clusters as Array<Record<string, unknown>>) || [];
   return {
     pages: pages.map((page) => ({
       url: String(page.url),
       title: page.title ? String(page.title) : undefined,
       h1: page.h1 ? String(page.h1) : undefined,
       excerpt: page.text_excerpt ? String(page.text_excerpt) : undefined,
+      textExcerpt: page.text_excerpt ? String(page.text_excerpt) : undefined,
       inlinks: Number(page.inlinks || 0),
       isOrphan: page.is_orphan === true,
     })),
     prompts: prompts.map((prompt) => ({ id: String(prompt.id), promptText: String(prompt.prompt_text) })),
     seeds: seeds.map((seed) => ({ keyword: String(seed.keyword), industry: seed.industry ? String(seed.industry) : null })),
     entity: entity ? {
-      orgType: entity.org_type ? String(entity.org_type) : null,
-      legalName: entity.legal_name ? String(entity.legal_name) : null,
+      orgType: text(entity.org_type),
+      legalName: text(entity.legal_name),
+      alternateNames: (entity.alternate_names as string[]) || [],
+      logoUrl: text(entity.logo_url),
+      description: text(entity.description),
+      telephone: text(entity.telephone),
+      email: text(entity.email),
+      streetAddress: text(entity.street_address),
+      addressLocality: text(entity.address_locality),
+      addressRegion: text(entity.address_region),
+      postalCode: text(entity.postal_code),
+      addressCountry: text(entity.address_country),
       sameAs: (entity.same_as as string[]) || [],
       faq: (entity.faq as Array<{ q?: string; a?: string }>) || [],
-      faqPageUrl: entity.faq_page_url ? String(entity.faq_page_url) : null,
+      faqPageUrl: text(entity.faq_page_url),
     } : null,
-    auditCodes: [],
-    issues: [],
-    ranks: [],
-    geo: [],
-    proposalsPending: 0,
-    customerName: '',
+    auditCodes: ((loaded?.auditCodes as string[]) || []).map(String),
+    issues: ((loaded?.issues as Array<Record<string, unknown>>) || []).map((issue) => ({
+      severity: String(issue.severity),
+      code: String(issue.code),
+      message: String(issue.message),
+    })),
+    ranks,
+    geo: geoRows.map((row) => ({
+      engine: String(row.engine),
+      mentioned: row.brand_mentioned === true,
+      cited: row.own_domain_cited === true,
+    })),
+    proposalsPending: Number(loaded?.proposalsPending || 0),
+    customerName: loaded?.customerName ? String(loaded.customerName) : '',
     knownPages: pages.map((page) => String(page.url)),
+    gscDaily: gscDaily.map((row) => ({
+      day: String(row.day).slice(0, 10),
+      clicks: Number(row.clicks || 0),
+      impressions: Number(row.impressions || 0),
+      ctr: row.ctr == null ? null : Number(row.ctr),
+      position: row.position == null ? null : Number(row.position),
+    })),
+    pageMetrics: pageMetrics.map((row) => ({
+      url: String(row.url),
+      perfScore: row.perf_score == null ? null : Number(row.perf_score),
+      lcpMs: row.lcp_ms == null ? null : Number(row.lcp_ms),
+      cls: row.cls == null ? null : Number(row.cls),
+      cruxAvailable: row.crux_available === true,
+    })),
+    rankKeywords: rankKeywords.map((row) => ({
+      id: String(row.id),
+      keyword: String(row.keyword),
+      targetUrl: text(row.target_url),
+      device: String(row.device || 'desktop'),
+      depth: Number(row.depth || 30),
+      locationCode: Number(row.location_code || 2704),
+      languageCode: String(row.language_code || 'vi'),
+    })),
+    clusters: clusters.map((row) => ({
+      id: String(row.id),
+      clusterKey: String(row.cluster_key),
+      label: String(row.label),
+      mainKeyword: String(row.main_keyword),
+      intent: text(row.intent),
+      keywords: row.keywords,
+      targetUrl: text(row.target_url),
+      status: String(row.status),
+      priorityScore: row.priority_score == null ? null : Number(row.priority_score),
+    })),
+    ledgerSpendWeekUsd: Number(loaded?.ledgerSpendWeek || 0),
   };
 }
 

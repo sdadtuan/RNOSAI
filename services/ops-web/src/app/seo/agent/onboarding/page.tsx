@@ -8,6 +8,7 @@ import { ApiError } from '@/lib/api';
 import { isAutomationApprover, isAutomationWorkerEnabled } from '@/lib/automation-approver';
 import { canViewSeoHub } from '@/lib/seo/caps';
 import { seoTemplateDisplayName } from '@/lib/seo-template-label';
+import { onboardingProjectMessage } from './project-required';
 import {
   commitSeoImport,
   createSeoProject,
@@ -254,7 +255,7 @@ export default function SeoOnboardingPage() {
     clientId: clientId || clientQuery.trim() || null,
     projectId: null,
     seoProjectId: projectPick || null,
-    projectName: projectName || domain,
+    projectName: projectName.trim(),
     domain,
     baseUrl: baseUrl || (domain ? `https://${domain}` : ''),
     urlPattern: urlPattern.trim() || null,
@@ -287,7 +288,10 @@ export default function SeoOnboardingPage() {
     workflows: instantiateWorkflows ? selected : [],
   });
 
+  const projectError = onboardingProjectMessage(projectName, projectPick);
+
   const submit = async (instantiateWorkflows: boolean) => {
+    if (projectError) return;
     if (!token) return;
     if (approver && ((aiCap.trim() && !Number.isFinite(capNumber)) || (dfsCap.trim() && !Number.isFinite(dfsNumber)) || (capNumber != null && capNumber < 0) || (dfsNumber != null && dfsNumber < 0))) {
       setFormError('Trần phải là số không âm. Để trống nếu chưa cấu hình.');
@@ -448,9 +452,10 @@ export default function SeoOnboardingPage() {
               </label>
               {clientLabel ? <span className={styles.hint}>Form gửi UUID của client này.</span> : null}
             </div>
-            <label className={styles.field}>Dự án *
+            <label className={styles.field}>Dự án <span className="req">*</span>
               {projectsLoading ? <span className={styles.hint}>Đang tải dự án…</span> : null}
               {projectsError ? <span className={styles.errors}>{projectsError}</span> : null}
+              {projectError ? <span className={styles.errors}>{projectError}</span> : null}
               <select value={projectPick} onChange={(event) => { const picked = projects.find((row) => row.id === event.target.value); setProjectPick(event.target.value); setProjectName(picked?.name || ''); setNewProject(false); }}>
                 <option value="">{projects.length ? 'Chọn dự án' : 'Chưa có dự án'}</option>
                 {projects.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}

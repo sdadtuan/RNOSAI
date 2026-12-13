@@ -5,6 +5,7 @@ import { StaffAutomationApproverGuard } from '../automation-engine/guards/staff-
 import { StaffSeoSettingsGuard, StaffSeoViewGuard } from '../seo-admin/guards/staff-seo-view.guard';
 import { SeoAgentController } from './seo-agent.controller';
 import { SeoAgentRepository } from './seo-agent.repository';
+import { SeoResultsRepository } from './seo-results.repository';
 import { SeoAgentService } from './seo-agent.service';
 
 @Module({
@@ -12,6 +13,7 @@ import { SeoAgentService } from './seo-agent.service';
   controllers: [SeoAgentController],
   providers: [
     SeoAgentRepository,
+    SeoResultsRepository,
     SeoAgentService,
     StaffSeoViewGuard,
     StaffSeoSettingsGuard,
