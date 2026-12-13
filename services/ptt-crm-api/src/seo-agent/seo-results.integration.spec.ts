@@ -125,9 +125,31 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
     await pg.close();
   }, 60_000);
 
+  it('applies batch 4 twice and rolls the item columns back', async () => {
+    const { pg, query } = await database();
+    await pg.exec(readFileSync(join(SQL_ROOT, 'seo-agent-batch3.sql'), 'utf8'));
+    const forward = readFileSync(join(SQL_ROOT, 'seo-agent-batch4.sql'), 'utf8');
+    const precheck = readFileSync(join(SQL_ROOT, 'seo-agent-batch4-precheck.sql'), 'utf8');
+    for (const statement of statements(precheck)) await query(statement);
+    await pg.exec(forward);
+    await pg.exec(forward);
+    const seq = await query(`SELECT to_regclass('public.seo_agent_ref_seq')::text AS reg`);
+    expect(seq.rows[0].reg).toBe('seo_agent_ref_seq');
+    await pg.exec(readFileSync(join(SQL_ROOT, 'seo-agent-batch4-rollback.sql'), 'utf8'));
+    const gone = await query(`SELECT to_regclass('public.seo_agent_ref_seq')::text AS reg`);
+    expect(gone.rows[0].reg).toBeNull();
+    const items = await query(`SELECT to_regclass('public.seo_agent_items')::text AS reg`);
+    expect(items.rows[0].reg).toBe('seo_agent_items');
+    await pg.exec(forward);
+    const kind = await query(`SELECT 1 FROM information_schema.columns WHERE table_name = 'seo_agent_items' AND column_name = 'kind'`);
+    expect(kind.rows).toHaveLength(1);
+    await pg.close();
+  }, 60_000);
+
   it('persists crawl, GEO, schema, links, and metric rows, and hides another client', async () => {
     const { pg, query, repo, results } = await database();
     await pg.exec(readFileSync(join(SQL_ROOT, 'seo-agent-batch3.sql'), 'utf8'));
+    await pg.exec(readFileSync(join(SQL_ROOT, 'seo-agent-batch4.sql'), 'utf8'));
     await query(
       `INSERT INTO seo_agent_sites (customer_id, client_id, domain, base_url, project_name, sitemap_url, gsc_property, brand_names, owner_authorized)
        VALUES (42, $1::uuid, 'pttstore.com', 'https://pttstore.com', 'Spa', 'https://pttstore.com/sitemap.xml', 'sc-domain:pttstore.com', ARRAY['PTT'], TRUE)`,

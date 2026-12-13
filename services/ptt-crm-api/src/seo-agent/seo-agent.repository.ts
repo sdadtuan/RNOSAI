@@ -674,6 +674,23 @@ export class SeoAgentRepository implements OnModuleDestroy {
     };
   }
 
+  async nextRef(): Promise<number> {
+    const result = await this.db.query(`SELECT nextval('seo_agent_ref_seq')::int AS n`);
+    return Number(result.rows[0].n);
+  }
+
+  async openAlertExists(siteId: string, workflowCode: string, fingerprint: string): Promise<boolean> {
+    const result = await this.db.query(
+      `SELECT 1 FROM seo_agent_items
+        WHERE site_id = $1::uuid AND workflow_code = $2 AND kind = 'alert' AND status = 'open'
+          AND payload_json->>'fingerprint' = $3
+          AND created_at >= NOW() - INTERVAL '24 hours'
+        LIMIT 1`,
+      [siteId, workflowCode, fingerprint],
+    );
+    return Boolean(result.rows[0]);
+  }
+
   async insertItem(input: {
     customerId: string;
     clientId: string | null;
@@ -686,16 +703,32 @@ export class SeoAgentRepository implements OnModuleDestroy {
     payload: Record<string, unknown>;
     evidence: Record<string, unknown>;
     expiresAt: Date;
+    kind?: string;
+    status?: string;
+    summary?: string | null;
+    runId?: string | null;
+    executionId?: string | null;
+    parentItemId?: string | null;
+    externalRef?: string | null;
+    reportId?: string | null;
   }): Promise<string> {
+    const kind = input.kind || (input.proposalType === 'report' ? 'report' : input.proposalType === 'alert' ? 'alert' : 'proposal');
+    const status = input.status || (kind === 'alert' ? 'open' : 'pending');
     const result = await this.db.query(
       `INSERT INTO seo_agent_items (
          customer_id, client_id, project_id, site_id, proposal_type, workflow_code, severity, title,
-         payload_json, evidence_json, expires_at
-       ) VALUES ($1::bigint, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11)
+         payload_json, evidence_json, expires_at, kind, status, summary, run_id, execution_id,
+         parent_item_id, external_ref, report_id
+       ) VALUES (
+         $1::bigint, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11,
+         $12, $13, $14, $15, $16::uuid, $17::uuid, $18, $19::uuid
+       )
        RETURNING id::text`,
       [
         input.customerId, input.clientId, input.projectId, input.siteId, input.proposalType, input.workflowCode,
         input.severity, input.title, JSON.stringify(input.payload), JSON.stringify(input.evidence), input.expiresAt,
+        kind, status, input.summary ?? null, input.runId ?? null, input.executionId ?? null, input.parentItemId ?? null,
+        input.externalRef ?? null, input.reportId ?? null,
       ],
     );
     const id = String(result.rows[0].id);

@@ -6,6 +6,7 @@ import { dispatchSeoHttp, SeoHttp } from './seo-http';
 import { executeSeoNode, SeoSiteContext, SeoWorkStore } from './seo-nodes';
 import { SeoEnv } from './seo-providers';
 import { approvalTtlHours, itemExpiresAt } from './seo-approval.util';
+import { emitSeoItems, refPrefix } from './seo-emit';
 import { PERSISTED_NODE_TYPES, SeoPersist } from './seo-persist';
 import { SeoAgentRepository } from './seo-agent.repository';
 import { SeoResultsRepository } from './seo-results.repository';
@@ -100,21 +101,47 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
     }
     if (result.status === 'ok' && site) {
       const hours = approvalTtlHours(await this.seo.approvalTtlHours());
-      const title = String(result.output.seo_approval_title || request.nodeType);
-      const itemId = await this.seo.insertItem({
-        customerId: String(siteRow?.customer_id || request.execution.customer_id || ''),
-        clientId: request.execution.client_id,
-        projectId: request.execution.project_id,
-        siteId: site.id,
-        proposalType: proposalType(request.nodeType),
-        workflowCode: null,
-        severity: 'info',
-        title,
-        payload: result.output,
-        evidence: { node: request.nodeType },
-        expiresAt: itemExpiresAt(new Date(), hours),
-      });
-      result.output.seo_item_id = itemId;
+      const workflowCode = workflowOf(request.nodeType);
+      const knownCritical = (store.issues || []).filter((issue) => issue.severity === 'critical').map((issue) => `${issue.code}|`);
+      const emitted = emitSeoItems({
+        workflowCode,
+        domain: site.domain,
+        previousScore: previousTechnicalScore(store),
+        knownCritical,
+      }, result.output);
+      const ids: string[] = [];
+      let briefId: string | null = null;
+      for (const item of emitted) {
+        if (item.kind === 'alert' && item.fingerprint) {
+          const duplicate = await this.seo.openAlertExists(site.id, workflowCode, item.fingerprint);
+          if (duplicate) continue;
+        }
+        const refN = await this.seo.nextRef();
+        const prefix = refPrefix(item.proposalType);
+        const itemId = await this.seo.insertItem({
+          customerId: String(siteRow?.customer_id || request.execution.customer_id || ''),
+          clientId: request.execution.client_id,
+          projectId: request.execution.project_id,
+          siteId: site.id,
+          proposalType: item.proposalType,
+          workflowCode,
+          severity: item.severity,
+          title: item.title,
+          payload: { ...item.payload, fingerprint: item.fingerprint },
+          evidence: { node: request.nodeType },
+          expiresAt: itemExpiresAt(new Date(), hours),
+          kind: item.kind,
+          summary: item.summary,
+          runId: request.execution.id || null,
+          executionId: request.execution.id || null,
+          parentItemId: item.parent === 'brief' ? briefId : null,
+          externalRef: `${prefix}${refN}`,
+        });
+        if (item.proposalType === 'content_brief') briefId = itemId;
+        ids.push(itemId);
+      }
+      result.output.seo_item_ids = ids;
+      result.output.seo_item_id = ids[0] ?? null;
     }
     return {
       status: result.status,
@@ -256,13 +283,25 @@ function buildStore(loaded: Record<string, unknown> | null): SeoWorkStore {
   };
 }
 
-function proposalType(nodeType: string): string {
-  if (nodeType === 'seo_schema_proposal') return 'schema_jsonld';
-  if (nodeType === 'seo_content_brief') return 'content_brief';
-  if (nodeType === 'seo_internal_links') return 'internal_links';
-  if (nodeType === 'seo_weekly_report') return 'report';
-  if (nodeType === 'seo_keyword_research') return 'keyword_cluster';
-  if (nodeType === 'seo_rank_tracking') return 'rank';
-  if (nodeType === 'seo_geo_visibility' || nodeType === 'seo_geo_onsite') return 'geo';
-  return 'technical';
+function workflowOf(nodeType: string): string {
+  const map: Record<string, string> = {
+    seo_site_crawl: 'WF01',
+    seo_pagespeed: 'WF02',
+    seo_onpage_audit: 'WF03',
+    seo_gsc_pull: 'WF04',
+    seo_geo_visibility: 'WF05',
+    seo_geo_onsite: 'WF06',
+    seo_weekly_report: 'WF08',
+    seo_content_brief: 'WF11',
+    seo_keyword_research: 'WF12',
+    seo_schema_proposal: 'WF13',
+    seo_internal_links: 'WF14',
+    seo_rank_tracking: 'WF15',
+  };
+  return map[nodeType] || 'WF01';
+}
+
+function previousTechnicalScore(store: SeoWorkStore): number | null {
+  const raw = (store as SeoWorkStore & { technicalScore?: number | null }).technicalScore;
+  return raw == null ? null : Number(raw);
 }

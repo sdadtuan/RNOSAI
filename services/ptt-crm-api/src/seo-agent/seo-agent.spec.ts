@@ -14,6 +14,7 @@ import { classifyClientRef } from './seo-client-ref';
 import { filterByClientScope } from './seo-scope.util';
 import { parseSeoWorkbook } from './seo-excel';
 import { instantiateSeoTemplate, SEO_TEMPLATES } from './seo-templates';
+import { planNode } from '../automation-engine/node-plan.util';
 import { SEO_NODE_TYPES } from './seo-providers';
 import { BudgetDecision } from '../automation-engine/budget-guard.util';
 
@@ -301,6 +302,17 @@ describe('SEO agent approval', () => {
     });
     expect(decision.httpStatus).toBe(403);
     expect(decision.siteMutated).toBe(false);
+    const missingNote = decideAgentItem({
+      positionCode: 'ceo',
+      status: 'pending',
+      expiresAt: new Date(Date.now() + 3600_000),
+      now: new Date(),
+      decision: 'rejected',
+      note: '   ',
+    });
+    expect(missingNote.httpStatus).toBe(400);
+    expect(missingNote.error).toBe('reject_note_required');
+    expect(missingNote.siteMutated).toBe(false);
   });
 
   it('lets a CEO approve without mutating the site and expires past the configured TTL', () => {
@@ -365,6 +377,27 @@ describe('SEO templates', () => {
       siteId: null,
     });
     expect(fallback.name.endsWith('· 12')).toBe(true);
+    for (const code of ['WF01', 'WF02', 'WF04', 'WF05', 'WF06', 'WF15']) {
+      expect(SEO_TEMPLATES.find((template) => template.code === code)?.nodes.some((node) => node.nodeType === 'approval')).toBe(false);
+    }
+    for (const code of ['WF03', 'WF08', 'WF11', 'WF12', 'WF13', 'WF14']) {
+      expect(SEO_TEMPLATES.find((template) => template.code === code)?.nodes.filter((node) => node.nodeType === 'approval')).toHaveLength(1);
+    }
+  });
+
+  it('still runs a batch-2 draft that has trigger, work, and approval', () => {
+    const old = [
+      { node_key: 'trigger_1', node_type: 'trigger', config_json: {}, next_node_key: 'work_1' },
+      { node_key: 'work_1', node_type: 'seo_site_crawl', config_json: { site_id: 'site' }, next_node_key: 'approval_1' },
+      { node_key: 'approval_1', node_type: 'approval', config_json: { title: 'Duyệt' }, next_node_key: null },
+    ];
+    const trigger = planNode(old[0], {});
+    expect(trigger.kind).toBe('continue');
+    const work = planNode(old[1], {});
+    expect(work.kind).toBe('seo');
+    if (work.kind === 'seo') expect(work.nodeType).toBe('seo_site_crawl');
+    const approval = planNode(old[2], { seo_approval_title: 'Audit' });
+    expect(approval.kind).toBe('approval');
   });
 });
 
