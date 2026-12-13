@@ -8,7 +8,7 @@ import { decideAgentItem, approvalTtlHours, itemExpiresAt } from './seo-approval
 import { assertNotMarketplace, assertPaidUrl } from './seo-http';
 import { SeoHttp } from './seo-http';
 import { executeSeoNode, SeoSiteContext, SeoWorkStore } from './seo-nodes';
-import { buildWeeklyReport } from './seo-report.util';
+import { buildWeeklyReport, shapeWeeklyReport } from './seo-report.util';
 import { renderWeeklyReportPdf, renderWeeklyReportPptx } from './seo-report-file';
 import { classifyClientRef } from './seo-client-ref';
 import { filterByClientScope } from './seo-scope.util';
@@ -428,6 +428,21 @@ describe('SEO weekly report files', () => {
     expect(pdf.subarray(0, 4).toString()).toBe('%PDF');
     expect(pptx.subarray(0, 2).toString()).toBe('PK');
     expect(pptx.toString('utf8')).toContain('PTT');
+  });
+
+  it('shapes a stored report without inventing click numbers', () => {
+    const shaped = shapeWeeklyReport({
+      id: 'abc',
+      title: 'Báo cáo tuần',
+      period_from: '2026-12-07',
+      period_to: '2026-12-13',
+      content_md: 'nội dung',
+      kpis: { proposals: { approved: 2, total: 5 } },
+    });
+    expect(shaped.pdf_url).toBe('/api/v1/seo-agent/reports/abc/pdf');
+    expect((shaped.week as { iso: string }).iso).toMatch(/^2026-W/);
+    expect(shaped.kpis).toEqual({ proposals: { approved: 2, total: 5 } });
+    expect(JSON.stringify(shaped.kpis)).not.toContain('clicks');
   });
 });
 

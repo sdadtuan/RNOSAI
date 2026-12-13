@@ -15,6 +15,34 @@ export interface WeeklyReportModel {
   kpis: Record<string, number | string>;
 }
 
+export function isoWeekLabel(fromIso: string): string {
+  const date = new Date(`${fromIso.slice(0, 10)}T00:00:00Z`);
+  const utc = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const day = utc.getUTCDay() || 7;
+  utc.setUTCDate(utc.getUTCDate() + 4 - day);
+  const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+  const week = Math.ceil((((utc.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+  return `${utc.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
+}
+
+/** Shapes a stored report for the UI. Does not invent click or impression numbers. */
+export function shapeWeeklyReport(row: Record<string, unknown>): Record<string, unknown> {
+  const kpis = (row.kpis && typeof row.kpis === 'object' ? row.kpis : {}) as Record<string, unknown>;
+  const from = String(row.period_from ?? '').slice(0, 10);
+  const to = String(row.period_to ?? '').slice(0, 10);
+  return {
+    ...row,
+    id: String(row.id ?? ''),
+    title: String(row.title ?? 'Báo cáo tuần'),
+    status: 'pending_approval',
+    pdf_url: `/api/v1/seo-agent/reports/${String(row.id)}/pdf`,
+    week: from ? { iso: isoWeekLabel(from), from, to } : undefined,
+    kpis,
+    alerts: Array.isArray(kpis.alerts) ? kpis.alerts : [],
+    content_md: row.content_md == null ? null : String(row.content_md),
+  };
+}
+
 export function buildWeeklyReport(input: WeeklyReportInput): WeeklyReportModel {
   const critical = input.issues.filter((issue) => issue.severity === 'critical').length;
   const high = input.issues.filter((issue) => issue.severity === 'high').length;

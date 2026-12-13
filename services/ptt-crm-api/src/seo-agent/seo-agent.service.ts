@@ -16,7 +16,7 @@ import { parseSeoImport } from './seo-excel-import';
 import { itemMatchesExport } from './seo-export-filter';
 import { GEO_PROMPT_CATALOG } from './data/geo-prompts.catalog';
 import { renderWeeklyReportPdf, renderWeeklyReportPptx } from './seo-report-file';
-import { buildWeeklyReport } from './seo-report.util';
+import { buildWeeklyReport, shapeWeeklyReport } from './seo-report.util';
 import { SeoAgentRepository } from './seo-agent.repository';
 import { findSeoTemplate, instantiateSeoTemplate, SEO_TEMPLATES } from './seo-templates';
 import { BudgetCap, BudgetProvider, BudgetScope } from '../automation-engine/budget-guard.util';
@@ -503,23 +503,32 @@ export class SeoAgentService {
       if (!assertClientAllowed(report.client_id ? String(report.client_id) : null, scope)) {
         throw new ForbiddenException({ error: 'client_scope_denied' });
       }
-      return report;
+      return shapeWeeklyReport(report);
     } catch (err) { this.unavailable(err); }
   }
 
   async generateReport(input: { siteId: string | null; customerId: string; clientId: string | null; projectId: string | null; customerName: string; domain: string }, scope: ClientScope) {
     if (!assertClientAllowed(input.clientId, scope)) throw new ForbiddenException({ error: 'client_scope_denied' });
     const now = new Date();
+    const periodTo = now.toISOString().slice(0, 10);
+    const periodFrom = new Date(now.getTime() - 7 * 86400000).toISOString().slice(0, 10);
+    const facts = await this.repo.reportFacts(input.customerId, `${periodFrom}T00:00:00+07:00`, `${periodTo}T00:00:00+07:00`, input.siteId);
     const model = buildWeeklyReport({
       customerName: input.customerName,
       domain: input.domain,
-      periodFrom: new Date(now.getTime() - 7 * 86400000).toISOString().slice(0, 10),
-      periodTo: now.toISOString().slice(0, 10),
-      issues: [],
-      ranks: [],
+      periodFrom,
+      periodTo,
+      issues: facts.alerts.map((alert) => ({ severity: alert.severity, code: alert.workflow_code ?? 'WF', message: alert.text })),
+      ranks: facts.avgPosition == null ? [] : [{ keyword: 'trung bình', rank: facts.avgPosition, previous: null }],
       geo: [],
-      proposalsPending: 0,
+      proposalsPending: facts.total - facts.approved,
     });
+    const kpis = {
+      ...model.kpis,
+      proposals: { approved: facts.approved, total: facts.total },
+      alerts: facts.alerts,
+      ...(facts.avgPosition == null ? {} : { avg_position: { value: facts.avgPosition } }),
+    };
     try {
       const hours = approvalTtlHours(await this.repo.approvalTtlHours());
       const id = await this.repo.insertReport({
@@ -529,7 +538,7 @@ export class SeoAgentService {
         projectId: input.projectId,
         title: model.title,
         markdown: model.markdown,
-        kpis: model.kpis,
+        kpis,
         periodFrom: new Date(now.getTime() - 7 * 86400000).toISOString().slice(0, 10),
         periodTo: now.toISOString().slice(0, 10),
       });
@@ -542,7 +551,7 @@ export class SeoAgentService {
         workflowCode: 'WF08',
         severity: 'info',
         title: model.title,
-        payload: { report_id: id, markdown: model.markdown, kpis: model.kpis },
+        payload: { report_id: id, markdown: model.markdown, kpis },
         evidence: {},
         expiresAt: itemExpiresAt(now, hours),
       });

@@ -587,6 +587,62 @@ export class SeoAgentRepository implements OnModuleDestroy {
     return result.rows;
   }
 
+  async reportFacts(customerId: string, fromIso: string, toExclusiveIso: string, siteId: string | null): Promise<{
+    approved: number;
+    total: number;
+    alerts: Array<{ severity: string; text: string; workflow_code: string | null; site: string | null }>;
+    avgPosition: number | null;
+  }> {
+    const counts = await this.db.query(
+      `SELECT count(*) FILTER (WHERE proposal_type NOT IN ('alert', 'report'))::int AS total,
+              count(*) FILTER (WHERE proposal_type NOT IN ('alert', 'report') AND status = 'approved')::int AS approved
+         FROM seo_agent_items
+        WHERE customer_id = $1::bigint
+          AND created_at >= $2::timestamptz
+          AND created_at < $3::timestamptz`,
+      [customerId, fromIso, toExclusiveIso],
+    );
+    const alerts = await this.db.query(
+      `SELECT i.severity, i.title, i.workflow_code, s.domain
+         FROM seo_agent_items i
+         LEFT JOIN seo_agent_sites s ON s.id = i.site_id
+        WHERE i.customer_id = $1::bigint
+          AND i.proposal_type = 'alert'
+          AND i.created_at >= $2::timestamptz
+          AND i.created_at < $3::timestamptz
+        ORDER BY i.created_at DESC
+        LIMIT 20`,
+      [customerId, fromIso, toExclusiveIso],
+    );
+    let avgPosition: number | null = null;
+    try {
+      const rank = await this.db.query(
+        `SELECT avg(rank_absolute)::float AS avg
+           FROM seo_agent_rank_history
+          WHERE check_date >= $1::date AND check_date <= $2::date
+            AND ($3::uuid IS NULL OR site_id = $3::uuid)
+            AND rank_absolute IS NOT NULL`,
+        [fromIso.slice(0, 10), toExclusiveIso.slice(0, 10), siteId],
+      );
+      const value = rank.rows[0]?.avg;
+      avgPosition = value == null ? null : Math.round(Number(value) * 10) / 10;
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      if (code !== '42P01') throw err;
+    }
+    return {
+      approved: Number(counts.rows[0]?.approved ?? 0),
+      total: Number(counts.rows[0]?.total ?? 0),
+      alerts: alerts.rows.map((row) => ({
+        severity: String(row.severity ?? 'info'),
+        text: String(row.title ?? ''),
+        workflow_code: row.workflow_code == null ? null : String(row.workflow_code),
+        site: row.domain == null ? null : String(row.domain),
+      })),
+      avgPosition,
+    };
+  }
+
   async getReport(id: string): Promise<Record<string, unknown> | null> {
     const result = await this.db.query(
       `SELECT id::text, customer_id::text, client_id::text, project_id::text, site_id::text, title,
