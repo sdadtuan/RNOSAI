@@ -95,6 +95,9 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
     const s = await setup();
     const item = await s.query(`SELECT kind, status, severity, execution_id::text, approval_id::text FROM seo_agent_items WHERE id=$1::uuid`, [s.itemId]);
     expect(item.rows[0]).toMatchObject({ kind: 'report', status: 'pending', execution_id: s.executionId, approval_id: s.approvalId });
+    const scope = { restricted: false, allowedClientIds: [] };
+    const before = await s.service.listReports(scope, { customerId: '42' });
+    expect((before as any).rows[0].status).toBe('pending_approval');
     const decided = await s.service.decide(s.itemId, { restricted: false, allowedClientIds: [] }, 'CEO', 'approved', null, 'ceo@ptt.test', 'user-ceo');
     const ap = await s.query(`SELECT status FROM automation_approvals WHERE id=$1::uuid`, [s.approvalId]);
     const exe = await s.query(`SELECT status FROM automation_workflow_executions WHERE id=$1::uuid`, [s.executionId]);
@@ -103,6 +106,9 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
     expect(exe.rows[0].status).toBe('pending');
     expect(s.created.filter((row) => row.startsWith('uid:user-ceo|')).length).toBe(1);
     expect(s.created.some((row) => row.startsWith('uid:15|'))).toBe(true);
+    const after = await s.service.listReports(scope, { customerId: '42' });
+    expect((after as any).rows[0].status).toBe('approved');
+    expect(((await s.service.getReport(String(s.result.output.report_id), scope)) as any).status).toBe('approved');
     const listed = await s.service.listItems({ restricted: false, allowedClientIds: [] }, { tab: 'reports' });
     expect((listed as any).rows.map((r: any) => [r.kind, r.status])).toEqual([['report', 'approved']]);
     const pdf = await s.service.reportPdf(String(s.result.output.report_id), { restricted: false, allowedClientIds: [] });
