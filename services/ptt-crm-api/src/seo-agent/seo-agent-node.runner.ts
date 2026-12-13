@@ -103,6 +103,9 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
           });
           settled.add(cost.provider);
         }
+      } else if (result.status === 'error' && request.execution.id) {
+        await this.recordSpent(request, result.costs);
+        for (const row of reserved) await this.links.release(row.id);
       } else {
         for (const row of reserved) await this.links.release(row.id);
       }
@@ -239,6 +242,27 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       externalRef: `alert:${refN}`,
       nodeKey: request.nodeKey,
     });
+  }
+
+  /** A failed node still spent money. Record that before the reserve is released. */
+  private async recordSpent(request: SeoNodeRunRequest, costs: Array<{ provider: BudgetProvider; costUsd: number }>): Promise<void> {
+    if (!this.links || !request.execution.id) return;
+    const spent = new Map<string, number>();
+    for (const cost of costs) {
+      const amount = Number(cost.costUsd) || 0;
+      if (amount <= 0) continue;
+      spent.set(cost.provider, (spent.get(cost.provider) || 0) + amount);
+    }
+    for (const [provider, costUsd] of spent) {
+      await this.links.recordFinal({
+        executionId: request.execution.id,
+        nodeKey: request.nodeKey,
+        provider,
+        costUsd,
+        customerId: request.execution.customer_id,
+        projectId: request.execution.project_id,
+      });
+    }
   }
 
   private async caps(): Promise<BudgetCap[]> {
