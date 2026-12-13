@@ -1,4 +1,5 @@
 import { hasCap, type StoredStaffUser } from '@/lib/auth';
+import { isAutomationApprover } from '@/lib/automation-approver';
 import {
   winFieldAbacEnabled,
   winOrgUiEnabled,
@@ -17,7 +18,8 @@ export type AdminNavGroupId =
   | 'ai'
   | 'compliance'
   | 'integrations'
-  | 'policy';
+  | 'policy'
+  | 'automation';
 
 export type AdminNavLink = ModuleNavLink;
 
@@ -215,7 +217,9 @@ function buildAiLinks(user: StoredStaffUser): AdminNavLink[] {
 }
 
 export function buildAdminNavGroups(user: StoredStaffUser | null): AdminNavGroup[] {
-  if (!user || !canViewAdminSection(user)) return [];
+  if (!user) return [];
+  const approver = isAutomationApprover(user);
+  if (!canViewAdminSection(user) && !approver) return [];
 
   const groups: AdminNavGroup[] = [];
 
@@ -286,6 +290,15 @@ export function buildAdminNavGroups(user: StoredStaffUser | null): AdminNavGroup
       label: 'AI Platform',
       description: 'Agents, tools, runs',
       links: aiLinks,
+    });
+  }
+
+  if (approver || hasCap(user, 'automation_workflows', 'view')) {
+    groups.push({
+      id: 'automation',
+      label: 'Automation',
+      description: 'Trần chi phí và webhook',
+      links: [{ href: '/admin/automation/budget', label: 'Trần chi phí' }],
     });
   }
 

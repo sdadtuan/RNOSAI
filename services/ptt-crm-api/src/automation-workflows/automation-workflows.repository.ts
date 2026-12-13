@@ -14,6 +14,7 @@ function mapWorkflow(row: Record<string, unknown>): AutomationWorkflowRecord {
     id: String(row.id ?? ''),
     client_id: (row.client_id as string | null) ?? null,
     customer_id: row.customer_id == null ? null : String(row.customer_id),
+    customer_name: row.customer_name == null ? null : String(row.customer_name),
     project_id: (row.project_id as string | null) ?? null,
     last_execution_id: row.last_execution_id == null ? null : String(row.last_execution_id),
     last_execution_status: row.last_execution_status == null ? null : String(row.last_execution_status),
@@ -82,18 +83,22 @@ export class AutomationWorkflowsRepository implements OnModuleDestroy {
     limit: number;
     offset: number;
     clientIds?: string[] | null;
+    /** Approvers and unrestricted staff may see drafts that have no client yet. */
+    includeUnscoped?: boolean;
   }): Promise<{ rows: AutomationWorkflowRecord[]; total: number }> {
     const limit = Math.min(Math.max(args.limit, 1), 100);
     const offset = Math.max(args.offset, 0);
     const clientIds = args.clientIds ?? null;
+    const includeUnscoped = args.includeUnscoped === true;
     const count = await this.db.query(
       `SELECT COUNT(*)::int AS n FROM automation_workflows
-        WHERE ($1::uuid[] IS NULL OR client_id IS NULL OR client_id = ANY($1::uuid[]))`,
-      [clientIds],
+        WHERE ($1::uuid[] IS NULL OR ($2::bool AND client_id IS NULL) OR client_id = ANY($1::uuid[]))`,
+      [clientIds, includeUnscoped],
     );
     const total = Number(count.rows[0]?.n ?? 0);
     const result = await this.db.query(
       `SELECT w.id::text, w.client_id::text, w.customer_id::text, w.project_id::text,
+              cust.name AS customer_name,
               w.name, w.trigger_type, w.status, w.version, w.definition_json,
               w.created_by, w.created_at, w.updated_at,
               last_run.id AS last_execution_id,
@@ -106,10 +111,11 @@ export class AutomationWorkflowsRepository implements OnModuleDestroy {
             ORDER BY created_at DESC
             LIMIT 1
          ) last_run ON true
-        WHERE ($3::uuid[] IS NULL OR w.client_id IS NULL OR w.client_id = ANY($3::uuid[]))
+         LEFT JOIN crm_customers cust ON cust.id = w.customer_id
+        WHERE ($3::uuid[] IS NULL OR ($4::bool AND w.client_id IS NULL) OR w.client_id = ANY($3::uuid[]))
         ORDER BY w.updated_at DESC
         LIMIT $1 OFFSET $2`,
-      [limit, offset, clientIds],
+      [limit, offset, clientIds, includeUnscoped],
     );
     return { rows: result.rows.map(mapWorkflow), total };
   }

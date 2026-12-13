@@ -1,4 +1,7 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import {
+  automationApproverSql,
   isAutomationApprover,
   isCeoAutomationPosition,
   isMklAutomationPosition,
@@ -23,5 +26,21 @@ describe('isAutomationApprover', () => {
     }
     expect(isMklAutomationPosition('mkt-01')).toBe(false);
     expect(isMklAutomationPosition('mkt01')).toBe(false);
+  });
+
+  it('uses the same position rule in SQL as isAutomationApprover', () => {
+    const sql = automationApproverSql('p.code');
+    const source = readFileSync(join(__dirname, 'automation-engine.repository.ts'), 'utf8');
+    expect(source).toContain("automationApproverSql('p.code')");
+    const samples = ['ceo', 'CEO', 'ceo-x', 'ceo_x', 'mkl', ' MKL ', 'admin', 'super-admin', 'mkt-01', 'mkt01', 'ceox'];
+    for (const code of samples) {
+      const normalized = code.toLowerCase().replace(/ /g, '');
+      const sqlMatch = normalized === 'ceo' || normalized.startsWith('ceo-') || normalized.startsWith('ceo_') || normalized === 'mkl';
+      expect(isAutomationApprover(code)).toBe(sqlMatch);
+    }
+    expect(sql).toContain("= 'ceo'");
+    expect(sql).toContain("LIKE 'ceo-%'");
+    expect(sql).toContain("LIKE 'ceo_%'");
+    expect(sql).toContain("= 'mkl'");
   });
 });

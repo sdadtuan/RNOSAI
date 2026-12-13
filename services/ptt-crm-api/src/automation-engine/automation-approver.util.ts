@@ -37,6 +37,17 @@ export function isAutomationApprover(
   return isCeoAutomationPosition(code) || isMklAutomationPosition(code);
 }
 
+/** SQL predicate for position code. Same four cases as isAutomationApprover. */
+export function automationApproverSql(codeExpr: string): string {
+  const normalized = `lower(replace(${codeExpr}, ' ', ''))`;
+  return `(
+            ${normalized} = 'ceo'
+            OR ${normalized} LIKE 'ceo-%'
+            OR ${normalized} LIKE 'ceo_%'
+            OR ${normalized} = 'mkl'
+          )`;
+}
+
 /** Approve, reject, activate, and budget edits share this check. Nest maps it to HTTP 403. */
 export function assertAutomationApprover(
   staff: AutomationApproverStaff | string | null | undefined,

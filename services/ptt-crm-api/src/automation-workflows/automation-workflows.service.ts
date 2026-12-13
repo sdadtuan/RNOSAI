@@ -47,11 +47,12 @@ export class AutomationWorkflowsService {
     offset?: number,
     requestId?: string,
     clientIds?: string[] | null,
+    includeUnscoped = false,
   ): Promise<WorkflowListResponse> {
     await this.assertReady();
     const lim = limit ?? 50;
     const off = offset ?? 0;
-    const { rows, total } = await this.repo.list({ limit: lim, offset: off, clientIds });
+    const { rows, total } = await this.repo.list({ limit: lim, offset: off, clientIds, includeUnscoped });
     return {
       data: { rows, total, limit: lim, offset: off },
       meta: { request_id: requestId?.trim() || this.newRequestId() },

@@ -6,6 +6,7 @@ import { fetchCustomers } from '@/lib/api';
 import { fetchAutomationBudget, saveAutomationBudget } from '@/lib/automation-api';
 import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
 import { hasCap, type StoredStaffUser } from '@/lib/auth';
+import { isAutomationApprover } from '@/lib/automation-approver';
 import styles from './budget.module.css';
 
 const PROVIDERS = [
@@ -32,6 +33,10 @@ function moneyText(value: unknown): string {
   return String(value);
 }
 
+function formatUsd(value: number): string {
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(value);
+}
+
 function explainLoadError(err: unknown): string {
   const raw = err instanceof Error ? err.message : 'Không tải được trần chi phí';
   if (/internal server error|http 500/i.test(raw)) {
@@ -44,10 +49,13 @@ function explainLoadError(err: unknown): string {
 }
 
 export default function AutomationBudgetPage() {
-  const { user, token, loading, error, logout } = useAdminCrmAuth((staff) => hasCap(staff, 'automation_workflows', 'view'));
+  const { user, token, loading, error, logout } = useAdminCrmAuth((staff) => (
+    hasCap(staff, 'automation_workflows', 'view') || isAutomationApprover(staff)
+  ));
   const [globalCaps, setGlobalCaps] = useState<Record<ProviderId, Money>>(blankMoney);
   const [customers, setCustomers] = useState<CustomerCaps[]>([]);
   const [customerChoices, setCustomerChoices] = useState<Array<{ id: string; name: string }>>([]);
+  const [customerQuery, setCustomerQuery] = useState('');
   const [customerPick, setCustomerPick] = useState('');
   const [hosts, setHosts] = useState('');
   const [ttl, setTtl] = useState('48');
@@ -98,17 +106,33 @@ export default function AutomationBudgetPage() {
       .catch((err: unknown) => {
         if (!cancelled) setLoadError(explainLoadError(err));
       });
-    void fetchCustomers(token, { limit: 100 })
-      .then((rows) => {
-        if (!cancelled) setCustomerChoices(rows.map((row) => ({ id: String(row.id), name: row.name })));
-      })
-      .catch(() => {
-        if (!cancelled) setCustomerChoices([]);
-      });
     return () => {
       cancelled = true;
     };
   }, [token]);
+
+  useEffect(() => {
+    if (!token || !canEdit) return;
+    const query = customerQuery.trim();
+    if (query.length < 2) {
+      setCustomerChoices([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void fetchCustomers(token, { q: query, limit: 20 })
+        .then((rows) => {
+          if (!cancelled) setCustomerChoices(rows.map((row) => ({ id: String(row.id), name: row.name })));
+        })
+        .catch(() => {
+          if (!cancelled) setCustomerChoices([]);
+        });
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [token, canEdit, customerQuery]);
 
   const choiceName = useMemo(() => new Map(customerChoices.map((row) => [row.id, row.name])), [customerChoices]);
 
@@ -206,8 +230,8 @@ export default function AutomationBudgetPage() {
         {message ? <div className={loaded && message.startsWith('Đã lưu') ? styles.readonly : styles.alert}>{message}</div> : null}
 
         <div className={styles.stats}>
-          <div className={styles.stat}><span>Đã chi hôm nay</span><b>{spend ? `$${spend.dailyUsd}` : '—'}</b></div>
-          <div className={styles.stat}><span>Đã chi tháng này</span><b>{spend ? `$${spend.monthlyUsd}` : '—'}</b></div>
+          <div className={styles.stat}><span>Đã chi hôm nay (USD)</span><b>{spend ? formatUsd(spend.dailyUsd) : '—'}</b></div>
+          <div className={styles.stat}><span>Đã chi tháng này (USD)</span><b>{spend ? formatUsd(spend.monthlyUsd) : '—'}</b></div>
           <div className={styles.stat}><span>Hết hạn duyệt</span><b>{loaded ? `${ttl} giờ` : '—'}</b></div>
         </div>
 
@@ -236,14 +260,13 @@ export default function AutomationBudgetPage() {
           ))}
           {canEdit ? (
             <div className={styles.addRow}>
+              <input className={styles.input} value={customerQuery} onChange={(event) => setCustomerQuery(event.target.value)} placeholder="Tìm khách theo tên" aria-label="Tìm khách hàng" />
               {customerChoices.length ? (
                 <select className={styles.input} value={customerPick} onChange={(event) => setCustomerPick(event.target.value)} aria-label="Chọn khách hàng">
-                  <option value="">Chọn khách hàng</option>
+                  <option value="">Chọn trong kết quả</option>
                   {customerChoices.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
                 </select>
-              ) : (
-                <input className={styles.input} value={customerPick} onChange={(event) => setCustomerPick(event.target.value)} placeholder="Mã khách CRM" aria-label="Mã khách CRM" />
-              )}
+              ) : null}
               <button type="button" className="btn" onClick={addCustomer}>Thêm khách</button>
             </div>
           ) : null}
@@ -253,8 +276,8 @@ export default function AutomationBudgetPage() {
           <h2>Hạn duyệt và webhook</h2>
           <div className={styles.grid}>
             <label className={styles.field}>Hết hạn duyệt (giờ)
-              <input value={ttl} disabled={!canEdit} onChange={(event) => setTtl(event.target.value)} inputMode="numeric" />
-              <span className="muted">automation_settings.approval_ttl_hours. Chưa lưu thì hệ thống dùng 48.</span>
+              <input value={ttl} disabled={!canEdit} min={1} max={720} onChange={(event) => setTtl(event.target.value)} inputMode="numeric" />
+              <span className={styles.settingKey}>Chưa lưu thì hệ thống dùng 48 giờ. Khóa: approval_ttl_hours.</span>
             </label>
             <label className={styles.field}>Webhook allowlist, mỗi dòng một host
               <textarea rows={5} value={hosts} disabled={!canEdit} onChange={(event) => setHosts(event.target.value)} placeholder="hooks.example.com" />
@@ -304,10 +327,10 @@ function CapTable({
                   {provider.free ? <span className={styles.free}>Miễn phí</span> : null}
                 </td>
                 <td>
-                  <input className={styles.input} value={money.daily} disabled={!canEdit} inputMode="decimal" aria-label={`${provider.label} trần ngày`} onChange={(event) => onChange(provider.id, 'daily', event.target.value)} />
+                  <input className={styles.input} type="number" min={0} step="0.01" value={money.daily} disabled={!canEdit} inputMode="decimal" aria-label={`${provider.label} trần ngày`} onChange={(event) => onChange(provider.id, 'daily', event.target.value)} />
                 </td>
                 <td>
-                  <input className={styles.input} value={money.monthly} disabled={!canEdit} inputMode="decimal" aria-label={`${provider.label} trần tháng`} onChange={(event) => onChange(provider.id, 'monthly', event.target.value)} />
+                  <input className={styles.input} type="number" min={0} step="0.01" value={money.monthly} disabled={!canEdit} inputMode="decimal" aria-label={`${provider.label} trần tháng`} onChange={(event) => onChange(provider.id, 'monthly', event.target.value)} />
                 </td>
                 <td>
                   {empty && provider.free ? <span className={styles.badgeFree}>Không bắt buộc trần</span> : null}

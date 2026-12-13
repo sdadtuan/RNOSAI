@@ -57,7 +57,8 @@
   background: #f3efe6;
   color: #3f3a32;
 }
-.grid { display: grid; grid-template-columns: 180px 1fr; gap: 0.8rem; }
+.grid { display: grid; grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr); gap: 0.8rem; }
+.settingKey { color: #5b6570; font-size: 0.78rem; line-height: 1.4; overflow-wrap: anywhere; }
 .field { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.86rem; margin-bottom: 0.7rem; }
 .field input, .field textarea, .field select {
   border: 1px solid #ddd4c4;

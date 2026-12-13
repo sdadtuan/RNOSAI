@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
-import { ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { AppConfigService } from '../config/app-config.service';
 import { AutomationEngineController } from './automation-engine.controller';
 import { AutomationEngineRepository } from './automation-engine.repository';
@@ -63,9 +63,10 @@ CREATE TABLE automation_workflow_executions (
 `;
 
 type Queryable = {
-  query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }>;
+  query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>>; rowCount?: number | null }>;
   exec: (sql: string) => Promise<unknown>;
   close: () => Promise<void>;
+  connect: () => Promise<{ query: Queryable['query']; release: () => void }>;
 };
 
 function dualCasts(source: string): string[] {
@@ -132,6 +133,13 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
       },
       exec: (sql) => pg.exec(sql),
       close: () => pg.close(),
+      connect: async () => ({
+        query: async (text, values) => {
+          const result = await pg.query<Record<string, unknown>>(text, values as never[]);
+          return { rows: result.rows, rowCount: result.rows.length };
+        },
+        release: () => undefined,
+      }),
     };
     await db.exec(PREREQ);
     await db.exec(readFileSync(join(SQL_ROOT, 'automation-engine-w1.sql'), 'utf8'));
@@ -239,13 +247,24 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
     expect(viewed.data.can_edit).toBe(false);
     expect(viewed.data.approval_ttl_hours).toBe(48);
     expect(viewed.data.spend.dailyUsd).toBeGreaterThan(0);
+    staffAuth.hasCap.mockReturnValue(true);
+    await expect(controller.budget(req('admin') as never)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(controller.budget(req('mkt-01') as never)).rejects.toBeInstanceOf(ForbiddenException);
     await expect(
       controller.saveBudget(req('super-admin') as never, {
         caps: [{ scope: 'global', provider: 'all', daily_cap_usd: 10, monthly_cap_usd: 100 }],
       }),
     ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      controller.saveBudget(req('ceo') as never, {
+        caps: [{ scope: 'global', provider: 'openai', daily_cap_usd: -1, monthly_cap_usd: 1 }],
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      controller.saveBudget(req('mkl') as never, { hosts: ['127.0.0.1'], approval_ttl_hours: 48 }),
+    ).rejects.toBeInstanceOf(BadRequestException);
 
-    const saved = await controller.saveBudget(req('ceo') as never, {
+    const saved = await controller.saveBudget(req('mkl') as never, {
       caps: [
         { scope: 'global', provider: 'all', daily_cap_usd: 10, monthly_cap_usd: 100 },
         { scope: 'customer', scope_id: '42', provider: 'openai', daily_cap_usd: 3, monthly_cap_usd: 20 },
@@ -281,7 +300,7 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
     expect(statusAfterBudget(missingDaily)).toBe('waiting_budget');
   });
 
-  it('keeps a draft with a null client_id visible beside scoped rows', async () => {
+  it('shows a null-client draft only when the list asks for unscoped rows', async () => {
     const clientA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const clientB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
     await db.query(
@@ -291,11 +310,11 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
               ('Thuộc B', 'manual', 'draft', $2::uuid)`,
       [clientA, clientB],
     );
-    const list = await workflows.list({ limit: 50, offset: 0, clientIds: [clientA] });
-    const names = list.rows.map((row) => row.name).sort();
-    expect(names).toEqual(['Nháp không khách', 'Thuộc A']);
-    expect(list.total).toBe(2);
-    const all = await workflows.list({ limit: 50, offset: 0, clientIds: null });
+    const hidden = await workflows.list({ limit: 50, offset: 0, clientIds: [clientA], includeUnscoped: false });
+    expect(hidden.rows.map((row) => row.name)).toEqual(['Thuộc A']);
+    const visible = await workflows.list({ limit: 50, offset: 0, clientIds: [clientA], includeUnscoped: true });
+    expect(visible.rows.map((row) => row.name).sort()).toEqual(['Nháp không khách', 'Thuộc A']);
+    const all = await workflows.list({ limit: 50, offset: 0, clientIds: null, includeUnscoped: false });
     expect(all.total).toBe(3);
   });
 });

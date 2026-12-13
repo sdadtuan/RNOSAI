@@ -1,8 +1,9 @@
 'use client';
 
-import type { ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { AdminLeftRailDrawer } from '@/components/admin/AdminLeftRailDrawer';
 import { AdminLeftRailNav } from '@/components/admin/AdminLeftRailNav';
+import { buildAdminNavGroups } from '@/lib/admin/admin-nav';
 import { useMediaQuery } from '@/lib/hooks/useMediaQuery';
 import type { StoredStaffUser } from '@/lib/auth';
 
@@ -13,6 +14,10 @@ type AdminControlPlaneLayoutProps = {
 
 export function AdminControlPlaneLayout({ user, children }: AdminControlPlaneLayoutProps) {
   const isMobile = useMediaQuery('(max-width: 900px)');
+  const groups = useMemo(() => buildAdminNavGroups(user), [user]);
+  if (!groups.length) {
+    return <div className="admin-cp-main">{children}</div>;
+  }
 
   return (
     <div className="admin-cp-layout">

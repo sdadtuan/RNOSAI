@@ -212,7 +212,7 @@ export function AutomationWorkflowsPanel({
                   onClick={() => void loadDetail(row)}
                 >
                   <td>{row.name}</td>
-                  <td>{row.customer_id || '—'}</td>
+                  <td>{row.customer_name || row.customer_id || '—'}</td>
                   <td>{row.project_id || '—'}</td>
                   <td>
                     <span className={`automation-status automation-status-${row.status}`}>{row.status}</span>

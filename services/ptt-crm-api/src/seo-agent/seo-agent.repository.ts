@@ -2,6 +2,7 @@ import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { SeoImportBundle } from './seo-excel';
+import { onboardingClientCode } from './seo-scope.util';
 import { InstantiatedSeoWorkflow } from './seo-templates';
 
 export interface SeoItemRow {
@@ -150,10 +151,26 @@ export class SeoAgentRepository implements OnModuleDestroy {
     return result.rows[0] ?? null;
   }
 
+  async findClientIdForOnboarding(customerName: string, domain: string): Promise<string | null> {
+    const name = customerName.trim();
+    const host = domain.trim().toLowerCase();
+    if (!name && !host) return null;
+    const result = await this.db.query(
+      `SELECT id::text FROM clients
+        WHERE ($1 <> '' AND lower(name) = lower($1))
+           OR ($2 <> '' AND (lower(code) = lower($2) OR lower(name) = lower($2) OR lower(code) = lower($3)))
+        LIMIT 2`,
+      [name, host, onboardingClientCode(host, '')],
+    );
+    return result.rows.length === 1 ? String(result.rows[0].id) : null;
+  }
+
   async saveOnboarding(bundle: SeoImportBundle, workflows: InstantiatedSeoWorkflow[], actor: string | null): Promise<{ siteId: string; workflowIds: string[] }> {
     const client = await this.db.connect();
     try {
       await client.query('BEGIN');
+      const ensuredClientId = await ensureOnboardingClient(client, bundle.clientId, bundle.customerName, bundle.domain, bundle.customerId);
+      bundle = { ...bundle, clientId: ensuredClientId };
       const site = await client.query(
         `INSERT INTO seo_agent_sites (
            customer_id, client_id, project_id, project_name, domain, base_url, sitemap_url, gsc_property,
@@ -336,6 +353,27 @@ export class SeoAgentRepository implements OnModuleDestroy {
   }
 }
 
+async function ensureOnboardingClient(
+  client: PoolClient,
+  preferred: string | null,
+  customerName: string,
+  domain: string,
+  customerId: string,
+): Promise<string> {
+  const existing = String(preferred ?? '').trim();
+  if (existing) return existing;
+  const code = onboardingClientCode(domain, customerId);
+  const name = customerName.trim() || domain.trim() || code;
+  const inserted = await client.query(
+    `INSERT INTO clients (code, name, status)
+     VALUES ($1, $2, 'onboarding')
+     ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, updated_at = NOW()
+     RETURNING id::text`,
+    [code, name],
+  );
+  return String(inserted.rows[0].id);
+}
+
 async function insertDraftWorkflow(
   client: PoolClient,
   workflow: InstantiatedSeoWorkflow,
@@ -347,11 +385,12 @@ async function insertDraftWorkflow(
   if (workflow.status !== 'draft' || workflow.activates) {
     throw new Error('template_must_stay_draft');
   }
+  const boundClientId = await ensureOnboardingClient(client, clientId, workflow.name, '', customerId);
   const inserted = await client.query(
     `INSERT INTO automation_workflows (name, trigger_type, status, definition_json, created_by, customer_id, project_id, client_id)
      VALUES ($1, $2, 'draft', $3::jsonb, $4, $5::bigint, $6::uuid, $7::uuid)
      RETURNING id::text, status`,
-    [workflow.name, workflow.triggerType, JSON.stringify(workflow.definition), actor, customerId, projectId, clientId],
+    [workflow.name, workflow.triggerType, JSON.stringify(workflow.definition), actor, customerId, projectId, boundClientId],
   );
   if (String(inserted.rows[0].status) !== 'draft') throw new Error('template_must_stay_draft');
   const id = String(inserted.rows[0].id);

@@ -7,7 +7,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import { ClientScope, assertClientAllowed } from './seo-scope.util';
+import { ClientScope, assertClientAllowed, pickOnboardingClientId } from './seo-scope.util';
 import { decideAgentItem, approvalTtlHours, itemExpiresAt } from './seo-approval.util';
 import { buildSeoExport, buildImportTemplate, parseSeoWorkbook, SeoImportBundle } from './seo-excel';
 import { GEO_PROMPT_CATALOG } from './data/geo-prompts.catalog';
@@ -110,17 +110,27 @@ export class SeoAgentService {
   }
 
   private async saveBundle(bundle: SeoImportBundle, scope: ClientScope, actor: string | null) {
-    if (!assertClientAllowed(bundle.clientId, scope)) {
+    const lookedUp = bundle.clientId
+      ? null
+      : await this.repo.findClientIdForOnboarding(bundle.customerName, bundle.domain).catch(() => null);
+    const clientId = pickOnboardingClientId({
+      explicit: bundle.clientId,
+      restricted: scope.restricted,
+      allowedClientIds: scope.allowedClientIds,
+      lookedUp,
+    });
+    const stamped = { ...bundle, clientId };
+    if (!assertClientAllowed(stamped.clientId, scope)) {
       throw new ForbiddenException({ error: 'client_scope_denied' });
     }
     const workflows = bundle.workflows.map((code) => {
       const template = findSeoTemplate(code);
       if (!template) throw new BadRequestException({ error: 'unknown_template', code });
       return instantiateSeoTemplate(template, {
-        customerId: bundle.customerId,
-        customerName: bundle.customerName,
+        customerId: stamped.customerId,
+        customerName: stamped.customerName,
         projectId: bundle.projectId,
-        clientId: bundle.clientId,
+        clientId: stamped.clientId,
         siteId: null,
         requestedStatus: 'active',
       });
@@ -129,7 +139,7 @@ export class SeoAgentService {
       throw new ConflictException({ error: 'template_must_stay_draft' });
     }
     try {
-      const saved = await this.repo.saveOnboarding(bundle, workflows, actor);
+      const saved = await this.repo.saveOnboarding(stamped, workflows, actor);
       return { ...saved, status: 'draft' as const, site_mutated: false };
     } catch (err) { this.unavailable(err); }
   }
@@ -137,11 +147,17 @@ export class SeoAgentService {
   async instantiate(code: string, input: { customerId: string; projectId: string | null; clientId: string | null; siteId: string | null }, scope: ClientScope, actor: string | null) {
     const template = findSeoTemplate(code);
     if (!template) throw new NotFoundException({ error: 'template_not_found', code });
-    if (!assertClientAllowed(input.clientId, scope)) throw new ForbiddenException({ error: 'client_scope_denied' });
-    const workflow = instantiateSeoTemplate(template, { ...input, requestedStatus: 'active' });
+    const clientId = pickOnboardingClientId({
+      explicit: input.clientId,
+      restricted: scope.restricted,
+      allowedClientIds: scope.allowedClientIds,
+      lookedUp: null,
+    });
+    if (!assertClientAllowed(clientId, scope)) throw new ForbiddenException({ error: 'client_scope_denied' });
+    const workflow = instantiateSeoTemplate(template, { ...input, clientId, requestedStatus: 'active' });
     if (workflow.status !== 'draft') throw new ConflictException({ error: 'template_must_stay_draft' });
     try {
-      const id = await this.repo.insertDraftWorkflow(workflow, input.customerId, input.projectId, input.clientId, actor);
+      const id = await this.repo.insertDraftWorkflow(workflow, input.customerId, input.projectId, clientId, actor);
       return { id, status: 'draft' as const, activates: false as const };
     } catch (err) { this.unavailable(err); }
   }
