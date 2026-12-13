@@ -18,6 +18,7 @@ type StaffPageShellProps = {
   user: StoredStaffUser | null;
   onLogout: () => void;
   breadcrumb?: BreadcrumbItem[];
+  breadcrumbExtra?: ReactNode;
   width?: 'default' | 'wide' | 'narrow' | 'full';
   agencyUnread?: number;
   emailPendingApprovals?: number;
@@ -30,6 +31,7 @@ export function StaffPageShell({
   user,
   onLogout,
   breadcrumb,
+  breadcrumbExtra,
   width = 'wide',
   agencyUnread,
   emailPendingApprovals,
@@ -84,7 +86,7 @@ export function StaffPageShell({
           emailPendingApprovals={emailPendingApprovals}
         />
       ) : null}
-      <OpsPage breadcrumb={hideDesktop ? undefined : breadcrumb} width={chatShell ? 'full' : width}>
+      <OpsPage breadcrumb={hideDesktop ? undefined : breadcrumb} breadcrumbExtra={breadcrumbExtra} width={chatShell ? 'full' : width}>
         {loading || (!user && !chatShell) ? <p className="muted">Đang tải…</p> : children}
       </OpsPage>
       {user ? <CsdChatNotifyHost user={user} /> : null}

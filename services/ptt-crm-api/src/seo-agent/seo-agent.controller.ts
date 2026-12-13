@@ -80,9 +80,10 @@ export class SeoAgentController {
   }
 
   @Post('import/preview')
-  async preview(@Body() body: { xlsx_base64?: string }) {
+  async preview(@Req() req: StaffScopedRequest, @Body() body: { xlsx_base64?: string }) {
     const buffer = Buffer.from(String(body.xlsx_base64 || ''), 'base64');
-    return { data: await this.seo.previewImport(buffer), errors: [] };
+    const me = req.staffUser ? await this.staffAuth.me(req.staffUser) : null;
+    return { data: await this.seo.previewImport(buffer, me?.position_code ?? null), errors: [] };
   }
 
   @Post('import/commit')
@@ -90,7 +91,7 @@ export class SeoAgentController {
   async commit(@Req() req: StaffScopedRequest, @Body() body: { xlsx_base64?: string }) {
     const buffer = Buffer.from(String(body.xlsx_base64 || ''), 'base64');
     const me = req.staffUser ? await this.staffAuth.me(req.staffUser) : null;
-    return { data: await this.seo.commitImport(buffer, await this.scope(req), me?.email ?? null), errors: [] };
+    return { data: await this.seo.commitImport(buffer, await this.scope(req), me?.email ?? null, me?.position_code ?? null), errors: [] };
   }
 
   @Get('clients')
@@ -221,10 +222,37 @@ export class SeoAgentController {
   }
 
   @Get('export.xlsx')
-  async exportXlsx(@Req() req: StaffScopedRequest, @Res() res: Response, @Query('customer') customer?: string) {
-    const buffer = await this.seo.exportWorkbook(await this.scope(req), customer || 'Khách hàng');
+  async exportXlsx(
+    @Req() req: StaffScopedRequest,
+    @Res() res: Response,
+    @Query('customer_id') customerId?: string,
+    @Query('project_ids') projectIds?: string,
+    @Query('site_id') siteId?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('types') types?: string,
+    @Query('statuses') statuses?: string,
+    @Query('include_history') includeHistory?: string,
+    @Query('include_summary_chart') includeChart?: string,
+  ) {
+    const buffer = await this.seo.exportWorkbook(await this.scope(req), {
+      customerId: String(customerId || ''),
+      siteId: siteId || null,
+      seoProjectIds: (projectIds || '').split(',').map((id) => id.trim()).filter(Boolean),
+      statuses: (statuses || '').split(',').map((id) => id.trim()).filter(Boolean),
+      types: (types || '').split(',').map((id) => id.trim()).filter(Boolean),
+      from: from || null,
+      to: to || null,
+      includeHistory: includeHistory !== '0',
+      includeChart: includeChart !== '0',
+    });
+    const named = await this.seo.customerLabel(String(customerId || ''));
+    const slug = named.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'khach-hang';
+    const fromDay = from || '';
+    const toDay = to || '';
+    const filename = fromDay && toDay ? `SEO-Agent_${slug}_${fromDay}_${toDay}.xlsx` : `SEO-Agent_${slug}.xlsx`;
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', 'attachment; filename="seo-agent.xlsx"');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
     res.send(buffer);
   }
 

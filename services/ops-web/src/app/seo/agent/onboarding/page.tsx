@@ -1,15 +1,17 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { SeoPageShell } from '@/components/seo';
+import { SeoScopeBar, type ScopeValue } from '@/components/seo-agent/SeoScopeBar';
 import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
 import { ApiError } from '@/lib/api';
 import { isAutomationApprover, isAutomationWorkerEnabled } from '@/lib/automation-approver';
 import { canViewSeoHub } from '@/lib/seo/caps';
+import { avatarCode } from '@/lib/seo/vi-format';
 import { seoTemplateDisplayName } from '@/lib/seo-template-label';
 import {
-  commitSeoImport,
   createSeoProject,
   deleteSeoPrompt,
   downloadSeoFile,
@@ -74,14 +76,18 @@ function runLabel(status: string): string {
   return status;
 }
 
-export default function SeoOnboardingPage() {
+function SeoOnboardingPage() {
   const { user, token, loading, error, logout } = useAdminCrmAuth((staff) => canViewSeoHub(staff));
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const fileRef = useRef<HTMLInputElement>(null);
   const [customerQuery, setCustomerQuery] = useState('');
   const [customerOpen, setCustomerOpen] = useState(false);
   const [customerId, setCustomerId] = useState('');
   const [customerLabel, setCustomerLabel] = useState('');
-  const [customerHits, setCustomerHits] = useState<Array<{ id: string; name: string }>>([]);
+  const [customerHits, setCustomerHits] = useState<Array<{ id: string; name: string; code: string | null }>>([]);
+  const [customerCode, setCustomerCode] = useState<string | null>(null);
+  const [projectError, setProjectError] = useState('');
   const [customersLoading, setCustomersLoading] = useState(false);
   const [customersError, setCustomersError] = useState('');
   const [projects, setProjects] = useState<Array<{ id: string; name: string; status: string }>>([]);
@@ -125,7 +131,7 @@ export default function SeoOnboardingPage() {
   const [loadedDfs, setLoadedDfs] = useState('');
   const [budgetError, setBudgetError] = useState('');
   const [warning, setWarning] = useState('');
-  const [channel, setChannel] = useState<'crm' | 'pdf'>('crm');
+  const [channel] = useState<'crm' | 'pdf'>('crm');
   const [siteId, setSiteId] = useState('');
   const [testCode, setTestCode] = useState('');
   const [runs, setRuns] = useState<SeoTestRun[]>([]);
@@ -134,6 +140,7 @@ export default function SeoOnboardingPage() {
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [previewErrors, setPreviewErrors] = useState<Array<{ sheet: string; row: number; message: string }>>([]);
+  const [importBundles, setImportBundles] = useState<Array<Record<string, unknown>>>([]);
   const approver = isAutomationApprover(user);
   const position = String(user?.position_code ?? '').trim().toLowerCase();
   const canPreviewBudget = approver || position === 'super-admin' || position === 'super_admin';
@@ -176,7 +183,7 @@ export default function SeoOnboardingPage() {
     setCustomersLoading(true);
     const timer = window.setTimeout(() => {
       void searchSeoCustomers(token, customerQuery.trim())
-        .then((out) => { setCustomerHits(out.data); setCustomersError(''); })
+        .then((out) => { setCustomerHits(out.data.map((row) => ({ id: row.id, name: row.name, code: row.code ?? null }))); setCustomersError(''); })
         .catch((err: unknown) => { setCustomerHits([]); setCustomersError(err instanceof Error ? err.message : 'Không tải được khách hàng CRM.'); })
         .finally(() => setCustomersLoading(false));
     }, 300);
@@ -196,6 +203,17 @@ export default function SeoOnboardingPage() {
     }, 300);
     return () => window.clearTimeout(timer);
   }, [token, clientQuery, clientOpen]);
+
+  useEffect(() => {
+    const id = searchParams.get('customer_id');
+    if (!id || customerId) return;
+    setCustomerId(id);
+    setCustomerLabel(searchParams.get('customer_name') ?? '');
+    setCustomerCode(searchParams.get('customer_code'));
+    const projectId = searchParams.get('project_id') ?? '';
+    setProjectPick(projectId);
+    setProjectName(searchParams.get('project_name') ?? '');
+  }, [searchParams, customerId]);
 
   useEffect(() => {
     if (!token || !customerId) { setProjects([]); return; }
@@ -254,7 +272,7 @@ export default function SeoOnboardingPage() {
     clientId: clientId || clientQuery.trim() || null,
     projectId: null,
     seoProjectId: projectPick || null,
-    projectName: projectName || domain,
+    projectName: projectName.trim(),
     domain,
     baseUrl: baseUrl || (domain ? `https://${domain}` : ''),
     urlPattern: urlPattern.trim() || null,
@@ -289,6 +307,12 @@ export default function SeoOnboardingPage() {
 
   const submit = async (instantiateWorkflows: boolean) => {
     if (!token) return;
+    if (!projectPick && !projectName.trim()) {
+      setProjectError('Chọn hoặc nhập tên dự án.');
+      setFormError('Chọn hoặc nhập tên dự án.');
+      return;
+    }
+    setProjectError('');
     if (approver && ((aiCap.trim() && !Number.isFinite(capNumber)) || (dfsCap.trim() && !Number.isFinite(dfsNumber)) || (capNumber != null && capNumber < 0) || (dfsNumber != null && dfsNumber < 0))) {
       setFormError('Trần phải là số không âm. Để trống nếu chưa cấu hình.');
       return;
@@ -329,13 +353,42 @@ export default function SeoOnboardingPage() {
     try {
       const preview = await previewSeoImport(token, encoded);
       setPreviewErrors(preview.data.errors);
-      if (preview.data.errors.length || !preview.data.bundle) { setImported(false); setMessage('File chưa hợp lệ. Chưa ghi vào CRM.'); return; }
-      const committed = await commitSeoImport(token, encoded);
-      setImported(true);
-      setSiteId(committed.data.siteId);
-      await reloadPrompts(committed.data.siteId);
-      setMessage(`Đã nhập. Workflow ở trạng thái ${committed.data.status}.`);
+      const bundles = preview.data.bundles?.length ? preview.data.bundles : preview.data.bundle ? [preview.data.bundle] : [];
+      setImportBundles(bundles);
+      if (!bundles.length) { setImported(false); setMessage(preview.data.errors[0]?.message || 'File chưa hợp lệ. Chưa ghi vào CRM.'); return; }
+      setMessage(`Đã đọc ${bundles.length} dự án. Bấm “Đổ vào form” trên từng thẻ. Chưa ghi vào CRM.`);
     } catch (err) { setFormError(clientErrorText(err)); }
+  };
+
+  const applyImportBundle = (record: Record<string, unknown>) => {
+    if (typeof record.customerId === 'string') setCustomerId(record.customerId);
+    if (typeof record.customerName === 'string') setCustomerLabel(record.customerName);
+    if (typeof record.domain === 'string') setDomain(record.domain);
+    if (typeof record.projectName === 'string') setProjectName(record.projectName);
+    if (typeof record.baseUrl === 'string') setBaseUrl(record.baseUrl);
+    if (typeof record.sitemapUrl === 'string') setSitemapUrl(record.sitemapUrl);
+    if (typeof record.gscProperty === 'string') setGscProperty(record.gscProperty);
+    if (typeof record.industry === 'string') setIndustry(record.industry);
+    if (typeof record.language === 'string') setLanguage(record.language);
+    if (typeof record.market === 'string') setMarket(record.market);
+    const seeds = Array.isArray(record.seeds) ? record.seeds as Array<{ keyword?: string }> : [];
+    setKeywords(seeds.map((row) => row.keyword || '').filter(Boolean).join('\n'));
+    const rivals = Array.isArray(record.competitors) ? record.competitors as Array<{ domain?: string }> : [];
+    setCompetitors(rivals.map((row) => row.domain || '').filter(Boolean).join('\n'));
+    const entity = record.entity && typeof record.entity === 'object' ? record.entity as { sameAs?: string[]; faq?: Array<{ q?: string; a?: string }>; legalName?: string } : {};
+    setSameAs(entity.sameAs ?? []);
+    if (entity.legalName) setBrand(entity.legalName);
+    setFaq((entity.faq ?? []).map((row) => `${row.q || ''} | ${row.a || ''}`).join('\n'));
+    const trackedRows = Array.isArray(record.tracked) ? record.tracked as Array<{ keyword?: string; targetUrl?: string; device?: string; depth?: number; priority?: number }> : [];
+    setTracked(trackedRows.map((row) => ({ keyword: row.keyword || '', targetUrl: row.targetUrl || '', device: row.device === 'mobile' ? 'mobile' as const : 'desktop' as const, depth: row.depth || 30, priority: row.priority || 2 })));
+    if (Array.isArray(record.workflows)) setSelected(record.workflows.map(String));
+    const caps = Array.isArray(record.caps) ? record.caps as Array<{ provider?: string; dailyCapUsd?: number }> : [];
+    const ai = caps.find((cap) => cap.provider === 'all' || cap.provider === 'openai');
+    const dfs = caps.find((cap) => cap.provider === 'dataforseo');
+    if (ai?.dailyCapUsd != null) setAiCap(String(ai.dailyCapUsd));
+    if (dfs?.dailyCapUsd != null) setDfsCap(String(dfs.dailyCapUsd));
+    setImported(true);
+    setMessage(`Đã đổ “${String(record.projectName || record.domain || 'dự án')}” vào form. Bấm Gửi khởi tạo sau khi kiểm tra.`);
   };
 
   const addProject = async () => {
@@ -363,9 +416,29 @@ export default function SeoOnboardingPage() {
     } catch (err) { setFormError(clientErrorText(err)); }
   };
 
-  const step1 = Boolean(customerId && (clientId || clientLabel) && domain.trim());
+  const projectReady = Boolean(projectPick || projectName.trim());
+  const step1 = Boolean(customerId && projectReady && domain.trim());
   const step2 = keywordLines.length > 0 || prompts.length > 0 || Boolean(gscProperty || sitemapUrl || tracked.length);
   const step3 = selected.length > 0;
+  const currentStep = !step1 ? 1 : !step2 ? 2 : !step3 ? 3 : 4;
+  const scrollTo = (step: number) => document.getElementById(`onboard-step-${step}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const scopeValue: ScopeValue = { customerId, customerName: customerLabel, customerCode, projectId: projectPick, projectName };
+  const applyScope = (next: ScopeValue) => {
+    setCustomerId(next.customerId);
+    setCustomerLabel(next.customerName);
+    setCustomerCode(next.customerCode);
+    setProjectPick(next.projectId);
+    setProjectName(next.projectName);
+    const query = new URLSearchParams(searchParams.toString());
+    const write = (key: string, value: string | null) => { if (value) query.set(key, value); else query.delete(key); };
+    write('customer_id', next.customerId);
+    write('customer_name', next.customerName);
+    write('customer_code', next.customerCode);
+    write('project_id', next.projectId);
+    write('project_name', next.projectName);
+    const search = query.toString();
+    router.replace(search ? `?${search}` : '?', { scroll: false });
+  };
   const trackedSlice = tracked.slice(trackedPage * PAGE_SIZE, trackedPage * PAGE_SIZE + PAGE_SIZE);
   const checks = [
     { ok: step1, text: step1 ? 'Khách hàng, client và domain đã có.' : 'Chưa đủ khách hàng, client hoặc domain.' },
@@ -376,7 +449,7 @@ export default function SeoOnboardingPage() {
   ];
 
   return (
-    <SeoPageShell user={user} onLogout={logout} title="Khởi tạo triển khai" showModuleNav={false} hideToolbar breadcrumb={[{ label: 'SEO / AEO', href: '/seo/hub' }, { label: 'SEO Agent', href: '/seo/agent' }, { label: 'Khởi tạo triển khai' }]}>
+    <SeoPageShell user={user} onLogout={logout} title="Khởi tạo triển khai" showModuleNav={false} hideToolbar breadcrumb={[{ label: 'SEO / AEO', href: '/seo/hub' }, { label: 'SEO Agent', href: '/seo/agent' }, { label: 'Khởi tạo triển khai' }]} breadcrumbExtra={token ? <SeoScopeBar token={token} value={scopeValue} onChange={applyScope} projectCount={projectMeta.projectCount} tier={projectMeta.tier} /> : null}>
       <div className={styles.page}>
         <div className={styles.saHead}>
           <div>
@@ -395,17 +468,30 @@ export default function SeoOnboardingPage() {
         {warning ? <p className={styles.hint}>{warning}</p> : null}
         {formError ? <p className={styles.errors}>{formError}</p> : null}
         {budgetError ? <p className={styles.errors}>{budgetError}</p> : null}
-        <div className={styles.stepper}>
-          <div className={styles.stp}><span className={`${styles.num} ${step1 ? styles.numDone : styles.numOn}`}>1</span><div><b>Khách hàng & dự án</b><small>{customerLabel || 'Chọn khách hàng'}</small></div></div>
-          <div className={styles.stpline} />
-          <div className={styles.stp}><span className={`${styles.num} ${step2 ? styles.numDone : ''}`}>2</span><div><b>Dữ liệu đầu vào</b><small>GSC, sitemap, từ khoá, đối thủ</small></div></div>
-          <div className={styles.stpline} />
-          <div className={styles.stp}><span className={`${styles.num} ${step3 ? styles.numDone : ''}`}>3</span><div><b>Workflow & ngân sách</b><small>{selected.length}/{templates.length || 15} workflow · {dailyText}</small></div></div>
-          <div className={styles.stpline} />
-          <div className={styles.stp}><span className={styles.num}>4</span><div><b>Xác nhận</b><small>Kiểm tra và gửi khởi tạo</small></div></div>
+        <div className="stepper" data-sa="stepper">
+          {[1, 2, 3, 4].map((step, index) => {
+            const done = step < currentStep;
+            const current = step === currentStep;
+            const titles = ['Khách hàng & dự án', 'Dữ liệu đầu vào', 'Workflow & ngân sách', 'Xác nhận'];
+            const lines = [
+              customerLabel ? `${customerLabel}${projectName ? ` · ${projectName}` : ''}` : 'Chọn khách hàng',
+              'GSC, sitemap, từ khoá, đối thủ',
+              `${selected.length}/${templates.length || 15} workflow · ${dailyText}`,
+              'Kiểm tra và gửi khởi tạo',
+            ];
+            return (
+              <span key={step} style={{ display: 'contents' }}>
+                {index > 0 ? <div className={`stpline${step <= currentStep ? ' done' : ''}`} /> : null}
+                <button type="button" className={`stp${done ? ' done' : ''}${current ? ' cur' : ''}`} data-sa={`step-${step}`} onClick={() => scrollTo(step)}>
+                  <span className="num">{done ? '✓' : step}</span>
+                  <div><b>{titles[index]}</b><small>{lines[index]}</small></div>
+                </button>
+              </span>
+            );
+          })}
         </div>
 
-        <section className={styles.card}>
+        <section id="onboard-step-1" className={styles.card}>
           <div className={styles.cardHead}><h2><span className={`${styles.num} ${step1 ? styles.numDone : styles.numOn}`}>1</span> Khách hàng & dự án</h2></div>
           <div className={styles.s1grid}>
             <div className={styles.field}>Khách hàng *
@@ -414,7 +500,7 @@ export default function SeoOnboardingPage() {
                   <input autoFocus role="combobox" aria-expanded={customerOpen} aria-controls="customer-list" aria-autocomplete="list" value={customerQuery} placeholder="Tìm khách hàng" onChange={(event) => setCustomerQuery(event.target.value)} onBlur={() => window.setTimeout(() => setCustomerOpen(false), 180)} onKeyDown={(event) => { if (event.key === 'Escape') setCustomerOpen(false); if (event.key === 'ArrowDown') { event.preventDefault(); document.getElementById('customer-option-0')?.focus(); } }} />
                 ) : (
                   <button type="button" className={styles.comboClosed} aria-haspopup="listbox" aria-expanded={false} onClick={() => { setCustomerOpen(true); setCustomerQuery(''); }}>
-                    <span className={styles.avatar}>{(customerLabel || 'KH').slice(0, 3).toUpperCase()}</span>
+                    <span className="av" data-sa="customer-avatar">{avatarCode(customerCode)}</span>
                     <span>{customerLabel || 'Chọn khách hàng'}</span>
                   </button>
                 )}
@@ -423,7 +509,7 @@ export default function SeoOnboardingPage() {
                     : customersError ? <p className={styles.errors}>{customersError}</p>
                       : customerHits.length === 0 ? <p className={styles.hint}>Không có khách hàng khớp.</p>
                         : <ul id="customer-list" role="listbox" className={styles.comboList}>{customerHits.map((hit, index) => (
-                          <li key={hit.id} role="option"><button id={`customer-option-${index}`} type="button" className={styles.comboClosed} onMouseDown={() => { setCustomerId(hit.id); setCustomerLabel(hit.name); setCustomerOpen(false); setCustomerQuery(''); }} onKeyDown={(event) => { if (event.key === 'Escape') setCustomerOpen(false); if (event.key === 'ArrowDown') document.getElementById(`customer-option-${index + 1}`)?.focus(); if (event.key === 'ArrowUp') document.getElementById(`customer-option-${index - 1}`)?.focus(); }}><span className={styles.avatar}>{hit.name.slice(0, 3).toUpperCase()}</span>{hit.name}</button></li>
+                          <li key={hit.id} role="option" aria-selected={customerId === hit.id}><button id={`customer-option-${index}`} type="button" className={`combo-opt${customerId === hit.id ? ' sel' : ''}`} aria-selected={customerId === hit.id} onMouseDown={() => { setCustomerId(hit.id); setCustomerLabel(hit.name); setCustomerCode(hit.code); setCustomerOpen(false); setCustomerQuery(''); }} onKeyDown={(event) => { if (event.key === 'Escape') setCustomerOpen(false); if (event.key === 'ArrowDown') document.getElementById(`customer-option-${index + 1}`)?.focus(); if (event.key === 'ArrowUp') document.getElementById(`customer-option-${index - 1}`)?.focus(); }}><span className="av">{avatarCode(hit.code)}</span><span><b>{hit.name}</b><small className="combo-sub" data-sa="combo-sub">{[hit.code, customerId === hit.id && projectMeta.projectCount ? `${projectMeta.projectCount} dự án SEO` : '', customerId === hit.id && projectMeta.tier ? projectMeta.tier : ''].filter(Boolean).join(' · ')}</small></span></button></li>
                         ))}</ul>
                 ) : null}
               </div>
@@ -451,10 +537,20 @@ export default function SeoOnboardingPage() {
             <label className={styles.field}>Dự án *
               {projectsLoading ? <span className={styles.hint}>Đang tải dự án…</span> : null}
               {projectsError ? <span className={styles.errors}>{projectsError}</span> : null}
-              <select value={projectPick} onChange={(event) => { const picked = projects.find((row) => row.id === event.target.value); setProjectPick(event.target.value); setProjectName(picked?.name || ''); setNewProject(false); }}>
+              <select aria-label="Dự án" value={projectPick} onChange={(event) => { const picked = projects.find((row) => row.id === event.target.value); setProjectPick(event.target.value); setProjectName(picked?.name || ''); setNewProject(false); setProjectError(''); }}>
                 <option value="">{projects.length ? 'Chọn dự án' : 'Chưa có dự án'}</option>
                 {projects.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
               </select>
+              <ul className="scope-list" role="listbox" aria-label="Danh sách dự án" style={{ position: 'relative', maxHeight: 180 }}>
+                {projects.map((row) => (
+                  <li key={row.id}>
+                    <button type="button" role="option" aria-selected={projectPick === row.id} className={`combo-opt${projectPick === row.id ? ' sel' : ''}`} onClick={() => { setProjectPick(row.id); setProjectName(row.name); setProjectError(''); }}>
+                      <span><b>{row.name}</b><small className="combo-sub" data-sa="project-sub">{row.status === 'active' ? 'Đang chạy' : row.status}</small></span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {projectError ? <span className="hint" role="alert" style={{ color: '#be123c' }}>{projectError}</span> : null}
               <button type="button" className="btn" onClick={() => setNewProject(true)}>＋ Tạo dự án mới</button>
               {newProject ? (
                 <span className={styles.actions}>
@@ -476,7 +572,7 @@ export default function SeoOnboardingPage() {
         </section>
 
         <div className={styles.wiz2}>
-          <section className={styles.card}>
+          <section id="onboard-step-2" className={styles.card}>
             <div className={styles.cardHead}>
               <h2><span className={styles.num}>2</span> Dữ liệu đầu vào</h2>
               <div className={styles.actions}>
@@ -568,9 +664,15 @@ export default function SeoOnboardingPage() {
               </ul>
             )}
             {previewErrors.length ? <ul className={styles.errors}>{previewErrors.map((item, index) => <li key={index}>{item.sheet} dòng {item.row}: {item.message}</li>)}</ul> : null}
+            {importBundles.map((bundle, index) => (
+              <div key={`${String(bundle.clientId)}-${String(bundle.projectName)}-${index}`} className="card2" style={{ marginTop: 8 }}>
+                <div className="ch"><h3>{String(bundle.projectName || 'Dự án')}</h3><button type="button" className="btn sm" onClick={() => applyImportBundle(bundle)}>Đổ vào form</button></div>
+                <div className="cb"><span className="hint">{String(bundle.domain || '')} · {Array.isArray(bundle.seeds) ? bundle.seeds.length : 0} từ khoá · {Array.isArray(bundle.workflows) ? bundle.workflows.length : 0} workflow</span></div>
+              </div>
+            ))}
           </section>
 
-          <section className={styles.card}>
+          <section id="onboard-step-3" className={styles.card}>
             <div className={styles.cardHead}><h2><span className={styles.num}>3</span> Workflow & ngân sách</h2><span className={styles.hint}>{selected.length}/{templates.length || 15} workflow · {dailyText}</span></div>
             {templatesLoading ? <p className={styles.hint}>Đang tải workflow…</p> : null}
             {templatesError ? <p className={styles.errors}>{templatesError}</p> : null}
@@ -600,16 +702,16 @@ export default function SeoOnboardingPage() {
             </label>
             </div>
             <label className={styles.field}>Người duyệt
-              <input readOnly value="CEO / Marketing Leader (ceo, ceo-*, ceo_*, mkl)" />
-              <span className={styles.hint}>Admin và Manager không phải người duyệt.</span>
+              <input readOnly value="CEO / Marketing Leader (MKL)" />
+              <span className={styles.hint}>Chỉ CEO / MKL được duyệt.</span>
             </label>
-            <label className={styles.field}>Kênh nhận {channel === 'crm' ? <span className={styles.badge}>Mặc định</span> : null}
-              <select value={channel} onChange={(event) => setChannel(event.target.value === 'pdf' ? 'pdf' : 'crm')}>
-                <option value="crm">CRM – mục SEO Agent</option>
-                <option value="pdf">PDF</option>
-                <option value="email" disabled>Email (sắp có)</option>
-              </select>
-            </label>
+            <div>
+              <span className="fl">Kênh nhận</span>
+              <div className="fi ro" data-sa="channel-field">
+                <span>{channel === 'pdf' ? 'PDF' : 'CRM – mục SEO Agent'}</span>
+                {channel === 'crm' ? <span className="st approved" data-sa="default-badge" style={{ marginLeft: 'auto' }}>Mặc định</span> : null}
+              </div>
+            </div>
             <h3>Kiểm tra điều kiện chạy</h3>
             <p className={styles.hint}>Kiểm tra trần và worker cho một workflow của site này. Không gọi API trả phí và không sửa website.</p>
             {!siteId ? <p className={styles.hint}>Lưu site trước khi kiểm tra.</p> : null}
@@ -629,7 +731,7 @@ export default function SeoOnboardingPage() {
           </section>
         </div>
 
-        <section className={`${styles.card} ${styles.confirm}`}>
+        <section id="onboard-step-4" className={`${styles.card} ${styles.confirm}`}>
           <div className={styles.cardHead}><h2><span className={styles.num}>4</span> Xác nhận</h2></div>
           <ul className={styles.checkList}>
             {checks.map((item) => <li key={item.text}><span className={item.ok ? styles.ok : styles.warn}>{item.ok ? '✓' : '!'}</span> {item.text}</li>)}
@@ -639,4 +741,8 @@ export default function SeoOnboardingPage() {
       </div>
     </SeoPageShell>
   );
+}
+
+export default function SeoOnboardingRoute() {
+  return <Suspense fallback={<p className="hint">Đang tải…</p>}><SeoOnboardingPage /></Suspense>;
 }

@@ -280,7 +280,7 @@ function bundle(domain: string, pattern: string | null, prompts: SeoImportBundle
     expect(all.map((row) => row.id).sort()).toEqual(['42', '99']);
     const scoped = await repo.searchCustomers('PTT', [CLIENT]);
     expect(scoped.map((row) => row.id)).toEqual(['42']);
-    expect(await repo.searchCustomers('', [CLIENT])).toEqual([{ id: '42', name: 'PTT Store' }]);
+    expect(await repo.searchCustomers('', [CLIENT])).toEqual([{ id: '42', name: 'PTT Store', code: null }]);
   });
 
   it('rejects a bad site id, a duplicate prompt, and a scoped caller', async () => {
@@ -384,5 +384,15 @@ function bundle(domain: string, pattern: string | null, prompts: SeoImportBundle
     await query('ROLLBACK');
     const left = await query(`SELECT COUNT(*)::int AS n FROM seo_agent_sites WHERE lower(domain) IN ('www.example.com', 'example.com')`);
     expect(Number(left.rows[0].n)).toBe(2);
+  });
+
+  it('returns crm_customers.code when the column exists and never invents one', async () => {
+    await query(`ALTER TABLE crm_customers ADD COLUMN IF NOT EXISTS code TEXT`);
+    await query(`UPDATE crm_customers SET code = 'PTT' WHERE id = 42`);
+    await query(`UPDATE crm_customers SET code = '' WHERE id = 99`);
+    const named = await repo.searchCustomers('PTT', null);
+    expect(named.find((row) => row.id === '42')?.code).toBe('PTT');
+    const byId = await repo.searchCustomers('99', null);
+    expect(byId.find((row) => row.id === '99')?.code).toBeNull();
   });
 });

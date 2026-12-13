@@ -4,14 +4,14 @@ function authHeaders(token: string): HeadersInit {
   return { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
 }
 
-async function seoFetch<T>(token: string, path: string, init?: RequestInit): Promise<T> {
+export async function seoFetch<T>(token: string, path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: { ...authHeaders(token), ...(init?.headers || {}) },
   });
   const body = await parseJson<{ error?: string; message?: string }>(response);
   if (!response.ok) {
-    throw new ApiError(body?.message || body?.error || response.statusText, response.status);
+    throw new ApiError(body?.message || body?.error || response.statusText, response.status, body?.error);
   }
   return body as T;
 }
@@ -43,10 +43,15 @@ export function fetchSeoAgentItem(token: string, id: string) {
   return seoFetch<{ data: SeoAgentItem }>(token, `/api/v1/seo-agent/items/${id}`);
 }
 
-export function decideSeoAgentItem(token: string, id: string, action: 'approve' | 'reject', note?: string) {
-  return seoFetch<{ data: { id: string; status: string; site_mutated: boolean } }>(token, `/api/v1/seo-agent/items/${id}/${action}`, {
+export function decideSeoAgentItem(
+  token: string,
+  id: string,
+  action: 'approve' | 'reject',
+  body: { note?: string; selected_ids?: string[]; excluded_ids?: string[] } = {},
+) {
+  return seoFetch<{ data: { item?: { id: string; status: string }; id?: string; status?: string; site_mutated: boolean } }>(token, `/api/v1/seo-agent/items/${id}/${action}`, {
     method: 'POST',
-    body: JSON.stringify({ note }),
+    body: JSON.stringify(body),
   });
 }
 
@@ -60,7 +65,7 @@ export function fetchSeoPromptCatalog(token: string, industry?: string) {
 }
 
 export function previewSeoImport(token: string, xlsxBase64: string) {
-  return seoFetch<{ data: { errors: Array<{ sheet: string; row: number; field: string; message: string }>; bundle: Record<string, unknown> | null } }>(token, '/api/v1/seo-agent/import/preview', {
+  return seoFetch<{ data: { errors: Array<{ sheet: string; row: number; field: string; message: string }>; warnings?: Array<{ message: string }>; bundles?: Array<Record<string, unknown>>; bundle: Record<string, unknown> | null; summary?: { sites: number; caps_to_apply: number; caps_skipped: number } } }>(token, '/api/v1/seo-agent/import/preview', {
     method: 'POST',
     body: JSON.stringify({ xlsx_base64: xlsxBase64 }),
   });
@@ -81,7 +86,7 @@ export function searchSeoClients(token: string, q: string) {
 }
 
 export function searchSeoCustomers(token: string, q = '') {
-  return seoFetch<{ data: Array<{ id: string; name: string }> }>(
+  return seoFetch<{ data: Array<{ id: string; name: string; code?: string | null }> }>(
     token,
     `/api/v1/seo-agent/customers?q=${encodeURIComponent(q)}`,
   );
@@ -182,14 +187,34 @@ export function fetchSeoReport(token: string, id: string) {
   return seoFetch<{ data: Record<string, unknown> }>(token, `/api/v1/seo-agent/reports/${id}`);
 }
 
+export function filenameFromDisposition(header: string | null, fallback: string): string {
+  if (!header) return fallback;
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (star) {
+    try { return decodeURIComponent(star[1]); } catch { return star[1]; }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(header);
+  return plain?.[1] || fallback;
+}
+
 export async function downloadSeoFile(token: string, path: string, filename: string) {
   const response = await fetch(`${API_BASE}${path}`, { headers: { Authorization: `Bearer ${token}` } });
-  if (!response.ok) throw new ApiError(response.statusText, response.status);
+  if (!response.ok) {
+    const body = await parseJson<{ error?: string; message?: string }>(response);
+    throw new ApiError(body?.message || body?.error || response.statusText, response.status, body?.error);
+  }
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = filename;
+  link.download = filenameFromDisposition(response.headers.get('Content-Disposition'), filename);
   link.click();
   URL.revokeObjectURL(url);
+}
+
+export function generateWeeklyReport(token: string, body: { customer_id: string; project_ids?: string[]; week?: string }) {
+  return seoFetch<{ data: { id: string } }>(token, '/api/v1/seo-agent/reports/generate', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
 }

@@ -11,7 +11,9 @@ import { isAutomationApprover } from '../automation-engine/automation-approver.u
 import { ClientScope, assertClientAllowed } from './seo-scope.util';
 import { isRecordUuid } from './seo-client-ref';
 import { decideAgentItem, approvalTtlHours, itemExpiresAt } from './seo-approval.util';
-import { buildSeoExport, buildImportTemplate, parseSeoWorkbook, SeoImportBundle } from './seo-excel';
+import { buildSeoExport, buildImportTemplate, SeoImportBundle } from './seo-excel';
+import { parseSeoImport } from './seo-excel-import';
+import { itemMatchesExport } from './seo-export-filter';
 import { GEO_PROMPT_CATALOG } from './data/geo-prompts.catalog';
 import { renderWeeklyReportPdf, renderWeeklyReportPptx } from './seo-report-file';
 import { buildWeeklyReport } from './seo-report.util';
@@ -23,6 +25,14 @@ import { decideTestRun, workerEnabledFromEnv } from './seo-onboarding.util';
 function missingTable(err: unknown): boolean {
   const code = (err as { code?: string }).code;
   return code === '42P01' || code === '42703';
+}
+
+function isoWeek(date: Date): number {
+  const utc = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const day = utc.getUTCDay() || 7;
+  utc.setUTCDate(utc.getUTCDate() + 4 - day);
+  const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+  return Math.ceil((((utc.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
 }
 
 @Injectable()
@@ -97,17 +107,51 @@ export class SeoAgentService {
     return { id, status: result.nextStatus, site_mutated: result.siteMutated };
   }
 
-  async previewImport(buffer: Buffer) {
-    const parsed = await parseSeoWorkbook(buffer);
-    return parsed;
+  async previewImport(buffer: Buffer, positionCode: string | null) {
+    const parsed = await parseSeoImport(buffer);
+    const approver = isAutomationApprover(positionCode);
+    let capsToApply = 0;
+    let capsSkipped = 0;
+    for (const bundle of parsed.bundles) {
+      const count = bundle.caps?.length ?? 0;
+      if (approver) capsToApply += count;
+      else capsSkipped += count;
+    }
+    if (!approver && capsSkipped) {
+      parsed.warnings.push({ sheet: 'Workflow & Ngân sách', row: 0, message: 'bỏ qua: chỉ CEO/MKL đặt trần' });
+    }
+    return {
+      ...parsed,
+      summary: { ...parsed.summary, caps_to_apply: capsToApply, caps_skipped: capsSkipped },
+      bundle: parsed.bundles[0] ?? null,
+    };
   }
 
-  async commitImport(buffer: Buffer, scope: ClientScope, actor: string | null) {
-    const parsed = await parseSeoWorkbook(buffer);
-    if (parsed.errors.length || !parsed.bundle) {
-      throw new BadRequestException({ error: 'import_invalid', errors: parsed.errors });
+  async commitImport(buffer: Buffer, scope: ClientScope, actor: string | null, positionCode: string | null) {
+    const parsed = await parseSeoImport(buffer);
+    if (!parsed.bundles.length) {
+      throw new BadRequestException({ error: 'import_invalid', errors: parsed.errors, warnings: parsed.warnings });
     }
-    return this.saveBundle(parsed.bundle, scope, actor);
+    const approver = isAutomationApprover(positionCode);
+    const sites: Array<{ projectName: string; clientId: string | null; siteId?: string; status?: string; site_mutated?: boolean; error?: string }> = [];
+    for (const bundle of parsed.bundles) {
+      const caps = approver
+        ? (bundle.caps ?? []).filter((cap) => cap.dailyCapUsd != null).map((cap) => ({ provider: cap.provider === 'all' ? 'all' : cap.provider, dailyCapUsd: cap.dailyCapUsd }))
+        : [];
+      const stamped = { ...bundle, instantiateWorkflows: true };
+      if (stamped.projectId && /^\d+$/.test(stamped.projectId)) {
+        stamped.seoProjectId = stamped.projectId;
+        stamped.projectId = null;
+      }
+      try {
+        const saved = await this.saveBundle(stamped, scope, actor, caps);
+        sites.push({ projectName: bundle.projectName, clientId: bundle.clientId, siteId: saved?.siteId, status: saved?.status ?? 'draft', site_mutated: false });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Không ghi được site';
+        sites.push({ projectName: bundle.projectName, clientId: bundle.clientId, error: message });
+      }
+    }
+    return { sites, errors: parsed.errors, warnings: parsed.warnings, summary: parsed.summary };
   }
 
   async onboard(bundle: SeoImportBundle, scope: ClientScope, actor: string | null, positionCode: string | null) {
@@ -316,67 +360,119 @@ export class SeoAgentService {
     } catch (err) { this.unavailable(err); }
   }
 
-  async exportWorkbook(scope: ClientScope, customerName: string) {
-    const data = await this.listItems(scope, null);
-    const rows = data?.rows ?? [];
-    const proposals = rows.filter((row) => row.proposal_type !== 'alert' && row.proposal_type !== 'report').map((row) => ({
+  async exportWorkbook(scope: ClientScope, filter: {
+    customerId: string;
+    siteId?: string | null;
+    seoProjectIds?: string[];
+    statuses?: string[];
+    types?: string[];
+    from?: string | null;
+    to?: string | null;
+    includeHistory?: boolean;
+    includeChart?: boolean;
+  }) {
+    if (!/^[1-9]\d*$/.test(filter.customerId)) throw new BadRequestException({ error: 'customer_required' });
+    const customerName = await this.repo.customerName(filter.customerId) ?? filter.customerId;
+    const types = filter.types?.length ? filter.types : ['proposals', 'alerts', 'links', 'weekly'];
+    const queried = await this.repo.listItemsForExport(scope.restricted ? scope.allowedClientIds : null, {
+      customerId: filter.customerId,
+      siteId: filter.siteId || null,
+      seoProjectIds: (filter.seoProjectIds ?? []).filter((id) => /^[1-9]\d*$/.test(id)),
+      statuses: filter.statuses ?? [],
+      types,
+      from: filter.from || null,
+      to: filter.to || null,
+    });
+    const rows = queried.filter((row) => itemMatchesExport(row, {
+      customerId: filter.customerId,
+      siteId: filter.siteId,
+      seoProjectIds: filter.seoProjectIds,
+      statuses: filter.statuses,
+      types,
+      from: filter.from,
+      to: filter.to,
+    }));
+    const blank = '—';
+    const severity = (value: string) => value === 'critical' ? 'Nghiêm trọng' : value === 'high' || value === 'medium' ? 'Cảnh báo' : 'Thông tin';
+    const status = (value: string) => value === 'pending' ? 'Chờ duyệt' : value === 'approved' ? 'Đã duyệt' : value === 'rejected' ? 'Từ chối' : value === 'expired' ? 'Hết hạn' : 'Thông tin';
+    const typeName: Record<string, string> = {
+      schema_jsonld: 'Schema JSON-LD', content_brief: 'Brief', content_draft: 'Bản nháp nội dung',
+      internal_links: 'Link nội bộ', technical_fix: 'Sửa kỹ thuật', onpage: 'On-page', keyword_cluster: 'Cụm từ khoá',
+    };
+    const proposals = rows.filter((row) => types.includes('proposals') && row.proposal_type !== 'alert' && row.proposal_type !== 'report').map((row) => ({
       client_id: row.client_id ?? '',
       khach_hang: customerName,
-      du_an: row.domain ?? '',
+      du_an: row.project_name || blank,
       external_ref: row.id,
       workflow: row.workflow_code ?? '',
-      loai: row.proposal_type,
+      loai: typeName[row.proposal_type] ?? 'Đề xuất',
       site: row.domain ?? '',
       tieu_de: row.title,
-      muc_do: row.severity,
-      trang_thai: row.status,
+      muc_do: severity(row.severity),
+      trang_thai: status(row.status),
       tao_luc: row.created_at,
       het_han: row.expires_at,
+      nguoi_quyet_dinh: row.decided_by ?? '',
+      ghi_chu_mau: '',
     }));
-    const alerts = rows.filter((row) => row.severity === 'critical' || row.proposal_type === 'alert').map((row) => ({
+    const alerts = rows.filter((row) => types.includes('alerts') && row.proposal_type === 'alert').map((row) => ({
       client_id: row.client_id ?? '',
       khach_hang: customerName,
-      du_an: row.domain ?? '',
+      du_an: row.project_name || blank,
       external_ref: row.id,
       workflow: row.workflow_code ?? '',
       site: row.domain ?? '',
       noi_dung: row.title,
-      muc_do: row.severity,
-      trang_thai: row.status,
+      muc_do: severity(row.severity),
+      trang_thai: row.status === 'open' || row.proposal_type === 'alert' ? 'Thông tin' : status(row.status),
       tao_luc: row.created_at,
+      ghi_chu_mau: '',
     }));
-    let prompts: Array<Record<string, string>> = [];
-    try {
-      const rows = await this.repo.listGeoPrompts(scope.restricted ? scope.allowedClientIds : null);
-      prompts = rows.map((row) => ({
-        industry: String(row.industry ?? ''),
-        intent: String(row.intent ?? ''),
-        prompt_text: String(row.prompt_text ?? ''),
-        priority: String(row.priority ?? ''),
-      }));
-    } catch (err) {
-      if (!missingTable(err)) throw err;
-    }
+    const end = filter.to ? new Date(`${filter.to}T00:00:00Z`) : new Date();
+    const weekCurrent = isoWeek(end);
     return buildSeoExport({
       customerName,
-      period: new Date().toISOString().slice(0, 10),
+      projects: '',
+      from: filter.from ?? '',
+      to: filter.to ?? '',
+      exportedAt: `${new Date().toISOString().slice(0, 10)} (giờ UTC+7)`,
+      source: 'CRM › SEO Agent',
+      weekPrev: weekCurrent - 1,
+      weekCurrent,
       proposals,
       alerts,
-      prompts,
       ranks: [],
       clusters: [],
-      links: rows.filter((row) => row.proposal_type === 'internal_links').flatMap((row) => {
+      links: rows.filter((row) => types.includes('links') && row.proposal_type === 'internal_links').flatMap((row) => {
         const suggestions = (row.payload_json.suggestions as Array<Record<string, unknown>>) || [];
         return suggestions.map((item) => ({
-          'trang_mo_coi (dich)': String(item.orphanUrl ?? ''),
-          trang_nguon_de_xuat: String(item.sourceUrl ?? ''),
-          anchor_text: String(item.anchorText ?? ''),
-          do_lien_quan: String(item.similarity ?? ''),
-          trang_thai: row.status,
+          client_id: row.client_id ?? '',
+          khach_hang: customerName,
+          du_an: row.project_name || blank,
+          'trang_mo_coi (dich)': String(item.orphanUrl ?? item.target_url ?? ''),
+          trang_nguon_de_xuat: String(item.sourceUrl ?? item.source_url ?? ''),
+          anchor_text: String(item.anchorText ?? item.anchor_text ?? ''),
+          do_lien_quan: String(item.similarity ?? item.relevance ?? ''),
+          chon_duyet: item.selected === false ? 'Không' : 'Có',
+          trang_thai: status(row.status),
+          ghi_chu_mau: '',
         }));
       }),
       history: [],
+      weekly: [],
+      summaryMetrics: [
+        { label: 'Đề xuất chờ duyệt', value: String(proposals.filter((row) => row.trang_thai === 'Chờ duyệt').length), delta: blank },
+        { label: 'Đề xuất đã duyệt', value: String(proposals.filter((row) => row.trang_thai === 'Đã duyệt').length), delta: blank },
+        { label: 'Cảnh báo', value: String(alerts.length), delta: blank },
+        { label: 'Lượt click', value: blank, delta: blank },
+      ],
+      includeHistory: filter.includeHistory !== false,
+      includeChart: filter.includeChart !== false,
     });
+  }
+
+  async customerLabel(customerId: string): Promise<string> {
+    return await this.repo.customerName(customerId) ?? 'Khách hàng';
   }
 
   async templateWorkbook() {
