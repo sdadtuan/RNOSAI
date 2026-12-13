@@ -44,7 +44,7 @@ User của unit là `deploy`, giống `ptt-crm-api`. `MemoryMax=300M`.
 Tên biến, không ghi giá trị bí mật:
 
 - `AUTOMATION_WORKER_ENABLED`
-- `AUTOMATION_WEBHOOK_ENC_KEY` — khóa mã hóa secret webhook. Thiếu khóa thì không xác thực được chữ ký.
+- `AUTOMATION_WEBHOOK_ENC_KEY` — khóa mã hóa `webhook_secret_enc`. Không có khóa mặc định. Thiếu khóa thì webhook trigger tắt và API trả `webhook_trigger_disabled`.
 
 Webhook vào: `POST /api/v1/automation-hooks/:workflowId` với header `X-Automation-Timestamp` (unix giây) và `X-Automation-Signature` (hex HMAC-SHA256 của `timestamp + "." + raw body`). Lệch quá 5 phút thì từ chối.
 

@@ -11,6 +11,13 @@
 -- PgBoss.start(). This file does not create that schema. The worker is shipped
 -- with AUTOMATION_WORKER_ENABLED=false, so `pgboss` appears only after that
 -- process is started on purpose.
+--
+-- Live CHECK on rnosaidb (2026-12-13), automation_workflow_executions_status_check:
+-- CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'running'::character varying, 'waiting'::character varying, 'succeeded'::character varying, 'failed'::character varying, 'cancelled'::character varying])::text[])))
+-- The replacement keeps every value above and adds waiting_budget.
+-- crm_customers.id is bigint. automation_workflow_executions.id is uuid.
+
+BEGIN;
 
 ALTER TABLE automation_workflows
   ADD COLUMN IF NOT EXISTS customer_id BIGINT REFERENCES crm_customers (id) ON DELETE SET NULL,
@@ -44,9 +51,15 @@ END $$;
 
 ALTER TABLE automation_workflow_executions
   ADD CONSTRAINT automation_workflow_executions_status_check
-  CHECK (status IN (
-    'pending', 'running', 'waiting', 'succeeded', 'failed', 'cancelled', 'waiting_budget'
-  ));
+  CHECK (((status)::text = ANY ((ARRAY[
+    'pending'::character varying,
+    'running'::character varying,
+    'waiting'::character varying,
+    'succeeded'::character varying,
+    'failed'::character varying,
+    'cancelled'::character varying,
+    'waiting_budget'::character varying
+  ])::text[])));
 
 CREATE INDEX IF NOT EXISTS idx_automation_workflows_customer
   ON automation_workflows (customer_id)
@@ -87,6 +100,9 @@ CREATE TABLE IF NOT EXISTS automation_approvals (
   decision_note   TEXT
 );
 
+CREATE INDEX IF NOT EXISTS idx_automation_approvals_status_expires
+  ON automation_approvals (status, expires_at);
+
 CREATE TABLE IF NOT EXISTS automation_approval_events (
   id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   approval_id     UUID NOT NULL REFERENCES automation_approvals (id) ON DELETE CASCADE,
@@ -123,6 +139,12 @@ CREATE TABLE IF NOT EXISTS automation_cost_ledger (
   created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE INDEX IF NOT EXISTS idx_automation_cost_ledger_customer_created
+  ON automation_cost_ledger (customer_id, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_automation_cost_ledger_provider_created
+  ON automation_cost_ledger (provider, created_at);
+
 CREATE TABLE IF NOT EXISTS automation_webhook_allowlist (
   id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   host        TEXT NOT NULL UNIQUE,
@@ -137,3 +159,5 @@ CREATE TABLE IF NOT EXISTS automation_settings (
   updated_by  TEXT,
   updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+COMMIT;

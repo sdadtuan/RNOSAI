@@ -54,6 +54,7 @@ function near(spend: number, added: number, cap: number | null, ratio: number): 
  * A missing global cap blocks.
  * A missing customer cap blocks when the run has a customer (treated as 0).
  * A missing project cap does not invent a zero; an existing project cap is enforced.
+ * daily_cap_usd NULL on a cap row means that tier is not configured and blocks.
  */
 export function evaluateBudget(input: {
   provider: BudgetProvider;
@@ -75,6 +76,7 @@ export function evaluateBudget(input: {
       if (tier === 'project') continue;
       return { allow: false, reason: 'unconfigured', tier };
     }
+    if (cap.dailyCapUsd == null) return { allow: false, reason: 'unconfigured', tier };
     const spend = tier === 'global' ? input.spend.global : tier === 'customer' ? input.spend.customer : input.spend.project;
     const daily = spend?.dailyUsd ?? 0;
     const monthly = spend?.monthlyUsd ?? 0;

@@ -4,6 +4,13 @@
 -- if the worker created it. Does not UPDATE automation_workflows.
 -- Do not run until a backup of rnosaidb (PostgreSQL 15, host port 5433) exists.
 -- Restoring the old CHECK fails if any execution row is still waiting_budget.
+-- The restored CHECK is the definition read from rnosaidb on 2026-12-13.
+
+BEGIN;
+
+DROP INDEX IF EXISTS idx_automation_approvals_status_expires;
+DROP INDEX IF EXISTS idx_automation_cost_ledger_customer_created;
+DROP INDEX IF EXISTS idx_automation_cost_ledger_provider_created;
 
 DROP TABLE IF EXISTS automation_approval_events;
 DROP TABLE IF EXISTS automation_approvals;
@@ -30,8 +37,8 @@ ALTER TABLE automation_workflow_executions
 
 ALTER TABLE automation_workflow_executions
   ADD CONSTRAINT automation_workflow_executions_status_check
-  CHECK (status IN (
-    'pending', 'running', 'waiting', 'succeeded', 'failed', 'cancelled'
-  ));
+  CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'running'::character varying, 'waiting'::character varying, 'succeeded'::character varying, 'failed'::character varying, 'cancelled'::character varying])::text[])));
 
 DROP SCHEMA IF EXISTS pgboss CASCADE;
+
+COMMIT;

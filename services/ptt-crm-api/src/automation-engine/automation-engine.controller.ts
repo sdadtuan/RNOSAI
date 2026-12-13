@@ -10,6 +10,7 @@ import {
   Put,
   Query,
   Req,
+  ServiceUnavailableException,
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
@@ -27,7 +28,7 @@ import { assertAutomationApprover, isAutomationApprover } from './automation-app
 import { AutomationEngineRepository } from './automation-engine.repository';
 import { executionIdempotencyKey, workflowInClientScope } from './engine-policy.util';
 import { StaffAutomationApproverGuard } from './guards/staff-automation-approver.guard';
-import { decryptWebhookSecret } from './webhook-secret.util';
+import { decryptWebhookSecret, resolveWebhookEncKey } from './webhook-secret.util';
 import { verifyWebhookSignature } from './webhook-signature.util';
 
 type StaffReq = Request & { staffUser?: StaffJwtPayload; staffAuthVia?: 'internal' | 'jwt'; rawBody?: Buffer };
@@ -187,11 +188,14 @@ export class AutomationEngineController {
     if (!workflow || workflow.status !== 'active' || workflow.trigger_type !== 'webhook') {
       throw new ForbiddenException({ error: 'webhook_rejected' });
     }
-    const key = process.env.AUTOMATION_WEBHOOK_ENC_KEY?.trim();
-    if (!key || !workflow.webhook_secret_enc || !timestamp || !signature || !req.rawBody) {
+    const key = resolveWebhookEncKey(process.env);
+    if (!key.ok) {
+      throw new ServiceUnavailableException({ error: 'webhook_trigger_disabled', message: key.error });
+    }
+    if (!workflow.webhook_secret_enc || !timestamp || !signature || !req.rawBody) {
       throw new UnauthorizedException({ error: 'webhook_rejected' });
     }
-    const secret = decryptWebhookSecret(workflow.webhook_secret_enc, key);
+    const secret = decryptWebhookSecret(workflow.webhook_secret_enc, key.key);
     const verified = verifyWebhookSignature({
       secret,
       timestamp,

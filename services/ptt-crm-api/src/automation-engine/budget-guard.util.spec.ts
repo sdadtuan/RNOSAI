@@ -101,6 +101,19 @@ describe('evaluateBudget', () => {
     expect(statusAfterBudget(decision)).toBe('waiting_budget');
   });
 
+  it('blocks when daily_cap_usd is null', () => {
+    const decision = evaluateBudget({
+      provider: 'openai',
+      costUsd: 0.01,
+      customerId: null,
+      projectId: null,
+      caps: [cap({ scope: 'global', provider: 'all', scopeId: null, dailyCapUsd: null, monthlyCapUsd: 100 })],
+      spend,
+    });
+    expect(decision).toEqual({ allow: false, reason: 'unconfigured', tier: 'global' });
+    expect(statusAfterBudget(decision)).toBe('waiting_budget');
+  });
+
   it('warns at 80 percent and allows under the cap', () => {
     const decision = evaluateBudget({
       provider: 'gemini',
