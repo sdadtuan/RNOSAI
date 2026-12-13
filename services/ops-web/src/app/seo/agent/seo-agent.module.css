@@ -1,0 +1,25 @@
+.page { color: #243027; }
+.head { display: flex; justify-content: space-between; gap: 1rem; align-items: flex-start; margin-bottom: 0.8rem; }
+.head h1 { margin: 0; font-size: 1.45rem; }
+.sub { margin: 0.25rem 0 0; color: #5b6570; }
+.actions { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.6rem; margin-bottom: 0.8rem; }
+.stat { background: #fff; border: 1px solid #e6e0d4; border-top: 3px solid #17692f; border-radius: 10px; padding: 0.7rem 0.8rem; }
+.stat b { display: block; font-size: 1.4rem; }
+.tabs { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+.tab { border: 1px solid #e6e0d4; background: #fff; border-radius: 999px; padding: 0.25rem 0.7rem; cursor: pointer; }
+.tabOn { background: #17692f; color: #fff; border-color: #17692f; }
+.table { width: 100%; border-collapse: collapse; background: #fff; }
+.table th, .table td { text-align: left; padding: 0.55rem 0.6rem; border-bottom: 1px solid #eee6d8; vertical-align: top; }
+.note { margin-top: 0.7rem; background: #f3efe6; border-radius: 8px; padding: 0.6rem 0.75rem; }
+.sev { font-size: 0.78rem; font-weight: 700; }
+.pending { color: #17692f; }
+.grid { display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 0.8rem; }
+.card { background: #fff; border: 1px solid #e6e0d4; border-radius: 10px; padding: 0.8rem; }
+.pre { white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 0.82rem; background: #f7f4ee; padding: 0.7rem; border-radius: 8px; }
+label.field { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.86rem; margin-bottom: 0.55rem; }
+.field input, .field select, .field textarea { border: 1px solid #ddd4c4; border-radius: 8px; padding: 0.4rem 0.5rem; background: #fff; }
+.errors { color: #9f1239; }
+@media (max-width: 900px) {
+  .stats, .grid { grid-template-columns: 1fr; }
+}

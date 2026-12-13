@@ -13,7 +13,19 @@ export type AutomationNodeType =
   | 'ai_score'
   | 'ai_summarize'
   | 'webhook'
-  | 'approval';
+  | 'approval'
+  | 'seo_site_crawl'
+  | 'seo_pagespeed'
+  | 'seo_gsc_pull'
+  | 'seo_geo_visibility'
+  | 'seo_onpage_audit'
+  | 'seo_geo_onsite'
+  | 'seo_keyword_research'
+  | 'seo_content_brief'
+  | 'seo_schema_proposal'
+  | 'seo_internal_links'
+  | 'seo_rank_tracking'
+  | 'seo_weekly_report';
 
 export interface AutomationWorkflowRecord {
   id: string;

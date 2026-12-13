@@ -160,6 +160,7 @@ function pushSeoChildren(user: StoredStaffUser | null, children: NavChild[]): vo
   if (seoAutomationsEnabled() && canViewSeoAutomations(user)) {
     children.push(child('seo-auto', 'Automations', '/seo/automations'));
   }
+  children.push(child('seo-agent', 'SEO Agent', '/seo/agent'));
   if (seoFreshnessEnabled() && canViewSeoFreshness(user)) {
     children.push(child('seo-fresh', 'Freshness', '/seo/freshness'));
   }

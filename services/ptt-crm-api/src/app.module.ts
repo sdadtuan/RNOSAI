@@ -97,6 +97,7 @@ import { SeoCronModule } from './seo-cron/seo-cron.module';
 import { SeoAeoModule } from './seo-aeo/seo-aeo.module';
 import { SeoAuthorityModule } from './seo-authority/seo-authority.module';
 import { SeoAutomationsModule } from './seo-automations/seo-automations.module';
+import { SeoAgentModule } from './seo-agent/seo-agent.module';
 import { SeoContentModule } from './seo-content/seo-content.module';
 import { SeoExperimentsModule } from './seo-experiments/seo-experiments.module';
 import { SeoFreshnessModule } from './seo-freshness/seo-freshness.module';
@@ -226,6 +227,7 @@ import { P13Module } from './p13/p13.module';
     SeoAuthorityModule,
     SeoRanksModule,
     SeoAutomationsModule,
+    SeoAgentModule,
     SeoFreshnessModule,
     SeoExperimentsModule,
     SeoBiModule,

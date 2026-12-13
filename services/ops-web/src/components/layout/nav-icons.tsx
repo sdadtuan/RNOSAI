@@ -569,6 +569,7 @@ export const LINK_ICONS: Record<string, string> = {
   '/seo/authority': 'seoRank',
   '/seo/ranks': 'seoRank',
   '/seo/automations': 'seoBot',
+  '/seo/agent': 'seoBot',
   '/seo/freshness': 'seoClock',
   '/seo/experiments': 'seoFlask',
   '/seo/bi': 'seoGrid',

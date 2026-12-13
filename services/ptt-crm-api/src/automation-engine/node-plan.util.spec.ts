@@ -16,6 +16,11 @@ describe('planNode', () => {
     expect(plan).toEqual({ kind: 'invalid', error: 'field_not_whitelisted' });
   });
 
+  it('plans an SEO crawl node instead of treating it as a webhook', () => {
+    const plan = planNode({ ...base, node_type: 'seo_site_crawl', config_json: {} }, {});
+    expect(plan).toEqual({ kind: 'seo', nodeType: 'seo_site_crawl', nextKey: 'n2' });
+  });
+
   it('returns not_implemented for nodes this wave does not run', () => {
     const plan = planNode({ ...base, node_type: 'ai_score' }, {});
     expect(plan).toEqual({ kind: 'not_implemented', nodeType: 'ai_score' });

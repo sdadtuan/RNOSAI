@@ -229,6 +229,7 @@ export class AutomationEngineController {
     const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
     assertAutomationApprover(me.position_code);
     await this.repo.decideApproval(id, status, me.email, note);
+    await this.repo.mirrorSeoItemDecision(id, status, me.email, note);
     if (status === 'approved') await this.repo.enqueue(String(approval.execution_id), 0);
     else {
       await this.repo.markExecution(String(approval.execution_id), {

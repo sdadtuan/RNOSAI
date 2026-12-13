@@ -1,7 +1,17 @@
+import { SEO_NODE_TYPES } from '../seo-agent/seo-providers';
+
 export const LEAD_UPDATE_FIELDS = ['source', 'channel'] as const;
 export type LeadUpdateField = (typeof LEAD_UPDATE_FIELDS)[number];
 
-export const IMPLEMENTED_NODE_TYPES = ['trigger', 'condition', 'delay', 'update_field', 'approval', 'webhook'] as const;
+export const IMPLEMENTED_NODE_TYPES = [
+  'trigger',
+  'condition',
+  'delay',
+  'update_field',
+  'approval',
+  'webhook',
+  ...SEO_NODE_TYPES,
+] as const;
 
 /** Seconds passed to pg-boss as startAfter. Negative delays do not run immediately via a negative interval. */
 export function queueStartAfterSeconds(delaySeconds: number): number {

@@ -1,9 +1,10 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { BudgetCap, BudgetProvider, evaluateBudget, statusAfterBudget } from './budget-guard.util';
 import { retryDelayMs } from './engine-policy.util';
 import { estimatedCostUsd, isBillableNode, planNode } from './node-plan.util';
 import { StaffNotificationsRepository } from '../staff-notifications/staff-notifications.repository';
 import { AutomationEngineRepository } from './automation-engine.repository';
+import { SEO_NODE_EXECUTOR, SeoNodeExecutor } from './seo-node.port';
 import { webhookHostAllowed } from './webhook-url.util';
 
 const TERMINAL = new Set(['succeeded', 'failed', 'cancelled']);
@@ -15,6 +16,7 @@ export class AutomationRunnerService {
   constructor(
     private readonly repo: AutomationEngineRepository,
     private readonly notifications: StaffNotificationsRepository,
+    @Optional() @Inject(SEO_NODE_EXECUTOR) private readonly seoNodes?: SeoNodeExecutor,
   ) {}
 
   async run(executionId: string): Promise<void> {
@@ -41,7 +43,12 @@ export class AutomationRunnerService {
       const plan = planNode(node, execution.context_json);
       if (isBillableNode(node.config_json)) {
         const provider = String(node.config_json.provider ?? 'other') as BudgetProvider;
-        const blocked = await this.budgetBlock(execution, provider, estimatedCostUsd(node.config_json));
+        const blocked = await this.budgetBlock(
+          execution,
+          provider,
+          estimatedCostUsd(node.config_json),
+          plan.kind === 'seo',
+        );
         if (blocked) {
           const waiting = statusAfterBudget(blocked);
           await this.repo.insertStep({
@@ -183,6 +190,81 @@ export class AutomationRunnerService {
         await this.repo.markExecution(executionId, { currentNodeKey: currentKey });
         continue;
       }
+      if (plan.kind === 'seo') {
+        if (!this.seoNodes) {
+          await this.failOrRetry(execution, node.node_key, node.node_type, node.config_json, attempt, 'seo_executor_missing');
+          return;
+        }
+        const timeoutMs = Number(node.config_json.timeout_ms ?? 20000);
+        let result;
+        try {
+          result = await this.seoNodes.run({
+            nodeType: plan.nodeType,
+            nodeKey: node.node_key,
+            config: node.config_json,
+            timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 20000,
+            execution: {
+              id: execution.id,
+              customer_id: execution.customer_id,
+              project_id: execution.project_id,
+              client_id: execution.client_id,
+              context_json: execution.context_json,
+            },
+          });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'seo_node_failed';
+          await this.failOrRetry(execution, node.node_key, node.node_type, node.config_json, attempt, message);
+          return;
+        }
+        if (result.status === 'waiting_budget') {
+          await this.repo.insertStep({
+            executionId,
+            nodeKey: node.node_key,
+            nodeType: node.node_type,
+            attempt,
+            status: 'waiting_budget',
+            input: node.config_json,
+            output: result.output,
+            error: result.error ?? 'waiting_budget',
+          });
+          await this.repo.markExecution(executionId, { status: 'waiting_budget', currentNodeKey: node.node_key, error: result.error ?? 'waiting_budget' });
+          return;
+        }
+        if (result.status === 'provider_not_configured') {
+          await this.repo.insertStep({
+            executionId,
+            nodeKey: node.node_key,
+            nodeType: node.node_type,
+            attempt,
+            status: 'error',
+            input: node.config_json,
+            output: result.output,
+            error: 'provider_not_configured',
+          });
+          await this.finish(executionId, 'failed', node.node_key, 'provider_not_configured');
+          return;
+        }
+        if (result.status !== 'ok') {
+          await this.failOrRetry(execution, node.node_key, node.node_type, node.config_json, attempt, result.error ?? result.status);
+          return;
+        }
+        if (result.contextPatch) {
+          execution.context_json = { ...execution.context_json, ...result.contextPatch };
+          await this.repo.markExecution(executionId, { context: execution.context_json });
+        }
+        await this.repo.insertStep({
+          executionId,
+          nodeKey: node.node_key,
+          nodeType: node.node_type,
+          attempt,
+          status: 'ok',
+          input: node.config_json,
+          output: result.output,
+        });
+        currentKey = plan.nextKey;
+        await this.repo.markExecution(executionId, { currentNodeKey: currentKey, context: execution.context_json });
+        continue;
+      }
       await this.repo.insertStep({
         executionId,
         nodeKey: node.node_key,
@@ -202,6 +284,7 @@ export class AutomationRunnerService {
     execution: { id: string; customer_id: string | null; project_id: string | null },
     provider: BudgetProvider,
     costUsd: number,
+    deferCost = false,
   ): Promise<Extract<ReturnType<typeof evaluateBudget>, { allow: false }> | null> {
     const rows = await this.repo.listCaps();
     const caps: BudgetCap[] = rows.map((row) => ({
@@ -226,7 +309,7 @@ export class AutomationRunnerService {
       spend,
     });
     if (!decision.allow) return decision;
-    if (costUsd > 0) {
+    if (costUsd > 0 && !deferCost) {
       await this.repo.insertCost({
         executionId: execution.id,
         nodeKey: 'budget',
