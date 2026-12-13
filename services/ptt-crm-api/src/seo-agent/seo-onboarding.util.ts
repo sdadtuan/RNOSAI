@@ -1,4 +1,4 @@
-import { UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, UnprocessableEntityException } from '@nestjs/common';
 import { BudgetCap, BudgetProvider, evaluateBudget, isFreeBudgetProvider } from '../automation-engine/budget-guard.util';
 import { isAutomationWorkerEnabled } from '../automation-engine/worker-startup';
 
@@ -86,4 +86,21 @@ export function decideTestRun(input: {
 
 export function workerEnabledFromEnv(env: Record<string, string | undefined>): boolean {
   return isAutomationWorkerEnabled(env);
+}
+
+/**
+ * A site needs a project the user chose: a non-empty name, or an existing seo_projects id.
+ * The website domain is never used as that name.
+ */
+export function requireOnboardingProject(input: {
+  projectName?: string | null;
+  seoProjectId?: string | null;
+}): { projectName: string; seoProjectId: string | null } {
+  const projectName = String(input.projectName ?? '').trim();
+  const rawId = String(input.seoProjectId ?? '').trim();
+  const seoProjectId = /^[1-9]\d*$/.test(rawId) ? rawId : null;
+  if (!projectName && !seoProjectId) {
+    throw new BadRequestException({ error: 'project_required' });
+  }
+  return { projectName, seoProjectId };
 }

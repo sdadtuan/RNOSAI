@@ -18,7 +18,7 @@ import { buildWeeklyReport } from './seo-report.util';
 import { SeoAgentRepository } from './seo-agent.repository';
 import { findSeoTemplate, instantiateSeoTemplate, SEO_TEMPLATES } from './seo-templates';
 import { BudgetCap, BudgetProvider, BudgetScope } from '../automation-engine/budget-guard.util';
-import { decideTestRun, workerEnabledFromEnv } from './seo-onboarding.util';
+import { decideTestRun, requireOnboardingProject, workerEnabledFromEnv } from './seo-onboarding.util';
 
 function missingTable(err: unknown): boolean {
   const code = (err as { code?: string }).code;
@@ -273,11 +273,12 @@ export class SeoAgentService {
   }
 
   private async saveBundle(bundle: SeoImportBundle, scope: ClientScope, actor: string | null, caps: Array<{ provider: string; dailyCapUsd: number }> = []) {
+    const required = requireOnboardingProject(bundle);
     const clientId = await this.repo.resolveExistingClient(bundle.clientId);
     if (!assertClientAllowed(clientId, scope)) {
       throw new ForbiddenException({ error: 'client_scope_denied' });
     }
-    const stamped = { ...bundle, clientId };
+    const stamped = { ...bundle, clientId, projectName: required.projectName, seoProjectId: required.seoProjectId };
     if (stamped.projectId && !isRecordUuid(stamped.projectId)) {
       throw new BadRequestException({ error: 'invalid_project_id' });
     }

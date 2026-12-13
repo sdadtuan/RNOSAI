@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Injectable, OnModuleDestroy, Un
 import { Pool, PoolClient } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { classifyClientRef } from './seo-client-ref';
-import { normalizeSiteDomain } from './seo-onboarding.util';
+import { normalizeSiteDomain, requireOnboardingProject } from './seo-onboarding.util';
 import { SeoImportBundle } from './seo-excel';
 import { InstantiatedSeoWorkflow } from './seo-templates';
 
@@ -362,13 +362,15 @@ export class SeoAgentRepository implements OnModuleDestroy {
   }
 
   async saveOnboarding(bundle: SeoImportBundle, workflows: InstantiatedSeoWorkflow[], actor: string | null, caps: Array<{ provider: string; dailyCapUsd: number }> = []): Promise<{ siteId: string; projectId: string; workflowIds: string[] }> {
+    const required = requireOnboardingProject(bundle);
     const domain = normalizeSiteDomain(bundle.domain);
     const pattern = bundle.urlPattern?.trim() || null;
     const channel = bundle.channel === 'pdf' ? 'pdf' : bundle.channel === 'crm' ? 'crm' : null;
     // project_id is the spend scope (UUID). Excel may supply one. Otherwise it becomes the site id.
     // seo_project_id is the SERIAL seo_aeo.seo_projects id from the picker. It is not the spend scope.
     const linkedProjectId = bundle.projectId?.trim() || null;
-    const seoProjectId = bundle.seoProjectId && /^[1-9]\d*$/.test(bundle.seoProjectId) ? bundle.seoProjectId : null;
+    const seoProjectId = required.seoProjectId;
+    let projectName = required.projectName;
     const client = await this.db.connect();
     try {
       await client.query('BEGIN');
@@ -376,7 +378,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
         let owned: { rows: Array<Record<string, unknown>> };
         try {
           owned = await client.query(
-            `SELECT 1 FROM seo_aeo.seo_projects WHERE id = $1::int AND customer_id = $2::int`,
+            `SELECT name FROM seo_aeo.seo_projects WHERE id = $1::int AND customer_id = $2::int`,
             [seoProjectId, bundle.customerId],
           );
         } catch (err) {
@@ -389,6 +391,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
         if (!owned.rows[0]) {
           throw new BadRequestException({ error: 'seo_project_customer_mismatch', message: 'Dự án không thuộc khách hàng này.' });
         }
+        if (!projectName) projectName = String(owned.rows[0].name ?? '').trim();
       }
       const inserted = await client.query(
         `INSERT INTO seo_agent_sites (
@@ -419,7 +422,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
            END
          RETURNING id::text, project_id::text`,
         [
-          bundle.customerId, bundle.clientId, linkedProjectId, bundle.projectName, domain, bundle.baseUrl, bundle.sitemapUrl,
+          bundle.customerId, bundle.clientId, linkedProjectId, projectName, domain, bundle.baseUrl, bundle.sitemapUrl,
           bundle.gscProperty, bundle.industry, bundle.language, bundle.market, bundle.brandNames, [domain],
           JSON.stringify(bundle.competitors), pattern, channel, seoProjectId,
         ],
