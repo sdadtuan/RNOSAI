@@ -51,6 +51,23 @@ function accountEnv() {
 }
 
 describe('WF01 crawl', () => {
+  it('follows a same-host sitemap redirect and still does not follow a page redirect', async () => {
+    const seen: string[] = [];
+    const http: SeoHttp = async (req): Promise<SeoHttpResponse> => {
+      seen.push(req.url);
+      if (req.url.endsWith('/robots.txt')) return { status: 200, headers: {}, body: 'User-agent: *\nAllow: /\n' };
+      if (req.url.endsWith('/sitemap.xml')) return { status: 301, headers: { location: 'https://example.test/sitemap_index.xml' }, body: '' };
+      if (req.url.endsWith('/sitemap_index.xml')) return { status: 200, headers: {}, body: '<urlset><loc>https://example.test/old</loc></urlset>' };
+      if (req.url.endsWith('/old')) return { status: 301, headers: { location: 'https://example.test/new' }, body: '' };
+      return { status: 200, headers: {}, body: '<html></html>' };
+    };
+    const result = await executeSeoNode({ nodeType: 'seo_site_crawl', config: {}, site, store: emptyStore(), env: {}, http, budget: allow, sleep: async () => undefined });
+    expect(seen.some((url) => url.endsWith('/sitemap_index.xml'))).toBe(true);
+    expect(seen.some((url) => url.endsWith('/new'))).toBe(false);
+    expect(result.output.skipped).not.toBe('sitemap_unreachable');
+    expect((result.output.pages as unknown[]).length).toBe(1);
+  });
+
   it('records a 301 and does not follow it', async () => {
     const calls: string[] = [];
     const http: SeoHttp = async (req): Promise<SeoHttpResponse> => {

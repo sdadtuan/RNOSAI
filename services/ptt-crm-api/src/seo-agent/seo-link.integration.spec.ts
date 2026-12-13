@@ -181,11 +181,36 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
     expect(exec.rows[0].status).toBe('waiting');
     const fromApproval = await links.decideLinked({ approvalId: report.approvalId, decision: 'rejected', note: 'không', actor: 'ceo@ptt.test' });
     expect(fromApproval.itemId).toBe(report.itemId);
+    const sibling = await query(`SELECT status FROM seo_agent_items WHERE id = $1::uuid`, [proposal.itemId]);
+    expect(sibling.rows[0].status).toBe('approved');
     const cancelled = await query(`SELECT status, error_message FROM automation_workflow_executions WHERE id = $1::uuid`, [executionId]);
     expect(cancelled.rows[0].status).toBe('cancelled');
     expect(cancelled.rows[0].error_message).toBe('approval_rejected');
     const events = await links.listEvents(report.itemId);
     expect(events.map((row) => row.action)).toEqual(['created', 'rejected']);
+  });
+
+  it('rejects sibling proposals when one item cancels the execution', async () => {
+    const { pg, query, links } = await database();
+    await applyBatch4(pg);
+    const site = await query(
+      `INSERT INTO seo_agent_sites (customer_id, domain, base_url, project_name)
+       VALUES (42, 'sib.example', 'https://sib.example', 'Sib') RETURNING id::text`,
+    );
+    const workflow = await query(`INSERT INTO automation_workflows (name, trigger_type, status) VALUES ('SEO', 'manual', 'active') RETURNING id::text`);
+    const execution = await query(
+      `INSERT INTO automation_workflow_executions (workflow_id, status, customer_id) VALUES ($1::uuid, 'waiting', 42) RETURNING id::text`,
+      [workflow.rows[0].id],
+    );
+    const siteId = String(site.rows[0].id);
+    const executionId = String(execution.rows[0].id);
+    const first = await links.insertLinkedItem(itemInput({ siteId, executionId, kind: 'proposal', proposalType: 'content_brief', title: 'A', externalRef: 'brief:sib' }));
+    const second = await links.insertLinkedItem(itemInput({ siteId, executionId, kind: 'proposal', proposalType: 'content_draft', title: 'B', externalRef: 'content_draft:sib' }));
+    await links.decideLinked({ itemId: first.itemId, decision: 'rejected', note: 'không', actor: 'ceo@ptt.test' });
+    const rows = await query(`SELECT id::text, status FROM seo_agent_items`);
+    const status = new Map(rows.rows.map((row) => [String(row.id), String(row.status)]));
+    expect(status.get(first.itemId)).toBe('rejected');
+    expect(status.get(second.itemId)).toBe('rejected');
   });
 
   it('expires proposals with their approvals and notifies once inside 12 hours', async () => {
@@ -262,6 +287,16 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
     const settled = await query(`SELECT state, cost_usd::float AS cost FROM automation_cost_ledger`);
     expect(settled.rows[0].state).toBe('final');
     expect(Number(settled.rows[0].cost)).toBeCloseTo(0.4);
+    const empty = await links.reserve({
+      executionId: String(execution.rows[0].id), nodeKey: 'work', provider: 'openai', costUsd: 0,
+      customerId: null, projectId: null, caps: [{ scope: 'global' as const, scopeId: null, provider: 'openai' as const, dailyCapUsd: 1, monthlyCapUsd: 10, active: true }],
+    });
+    expect(empty.allow).toBe(true);
+    expect(empty.ledgerId).toBeNull();
+    await links.recordFinal({ executionId: String(execution.rows[0].id), nodeKey: 'work', provider: 'openai', costUsd: 0.02, customerId: null, projectId: null });
+    const actual = await query(`SELECT state, cost_usd::float AS cost FROM automation_cost_ledger WHERE provider = 'openai'`);
+    expect(actual.rows[0].state).toBe('final');
+    expect(Number(actual.rows[0].cost)).toBeCloseTo(0.02);
   });
 
   it('writes the 80 percent and waiting-budget alerts from the runner', async () => {

@@ -1,6 +1,8 @@
 import {
   BadRequestException,
+  ConflictException,
   Body,
+  Logger,
   Controller,
   ForbiddenException,
   Get,
@@ -40,6 +42,8 @@ type StaffReq = Request & { staffUser?: StaffJwtPayload; staffAuthVia?: 'interna
 
 @Controller()
 export class AutomationEngineController {
+  private readonly logger = new Logger(AutomationEngineController.name);
+
   constructor(
     private readonly repo: AutomationEngineRepository,
     private readonly staffAuth: StaffAuthService,
@@ -251,7 +255,8 @@ export class AutomationEngineController {
     try {
       if (!this.links) throw Object.assign(new Error('item_not_found'), { code: 'item_not_found' });
       const linked = await this.links.decideLinked({ approvalId: id, decision: status, note, actor: me.email });
-      if (linked.resumed && linked.executionId) await this.repo.enqueue(linked.executionId, 0);
+      if (linked.status === 'expired') throw new ConflictException({ error: 'item_expired' });
+      if (linked.resumed && linked.executionId) await this.noteEnqueue(await this.repo.enqueue(linked.executionId, 0), linked.executionId);
       return { data: { id, status: linked.status, site_mutated: false }, errors: [] };
     } catch (err) {
       const code = (err as { code?: string }).code;
@@ -259,7 +264,7 @@ export class AutomationEngineController {
     }
     await this.repo.decideApproval(id, status, me.email, note);
     await this.repo.mirrorSeoItemDecision(id, status, me.email, note);
-    if (status === 'approved') await this.repo.enqueue(String(approval.execution_id), 0);
+    if (status === 'approved') await this.noteEnqueue(await this.repo.enqueue(String(approval.execution_id), 0), String(approval.execution_id));
     else {
       await this.repo.markExecution(String(approval.execution_id), {
         status: 'cancelled',
@@ -268,6 +273,10 @@ export class AutomationEngineController {
       });
     }
     return { data: { id, status, site_mutated: false }, errors: [] };
+  }
+
+  private noteEnqueue(result: { queued: boolean; reason?: string }, executionId: string): void {
+    if (!result.queued) this.logger.warn(`enqueue skipped for ${executionId}: ${result.reason || 'not_queued'}`);
   }
 
   private async requeueIfAllowed(onlyIds?: string[]): Promise<string[]> {

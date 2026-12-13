@@ -3,6 +3,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -30,6 +31,8 @@ function missingTable(err: unknown): boolean {
 
 @Injectable()
 export class SeoAgentService {
+  private readonly logger = new Logger(SeoAgentService.name);
+
   constructor(
     private readonly repo: SeoAgentRepository,
     private readonly results?: SeoResultsRepository,
@@ -177,7 +180,10 @@ export class SeoAgentService {
         excludedIds: selection?.excludedIds,
       });
       if (linked.status === 'expired') throw new ConflictException({ error: 'item_expired' });
-      if (linked.resumed && linked.executionId) await this.engine?.enqueue(linked.executionId, 0);
+      if (linked.resumed && linked.executionId && this.engine) {
+        const queued = await this.engine.enqueue(linked.executionId, 0);
+        if (!queued.queued) this.logger.warn(`enqueue skipped for ${linked.executionId}: ${queued.reason || 'not_queued'}`);
+      }
       return { id: linked.itemId, status: linked.status, site_mutated: false as const, item: await this.getItem(id, scope) };
     } catch (err) {
       const code = (err as { code?: string }).code;
@@ -382,6 +388,7 @@ export class SeoAgentService {
         clientId: stamped.clientId,
         siteId: null,
         requestedStatus: 'active',
+        maxUrls: 500,
       });
     });
     if (workflows.some((workflow) => workflow.status !== 'draft' || workflow.activates)) {
@@ -398,7 +405,12 @@ export class SeoAgentService {
     if (!template) throw new NotFoundException({ error: 'template_not_found', code });
     const clientId = await this.repo.resolveExistingClient(input.clientId);
     if (!assertClientAllowed(clientId, scope)) throw new ForbiddenException({ error: 'client_scope_denied' });
-    const workflow = instantiateSeoTemplate(template, { ...input, clientId, requestedStatus: 'active' });
+    let maxUrls = 500;
+    if (input.siteId && isRecordUuid(input.siteId)) {
+      const site = await this.repo.getSite(input.siteId);
+      if (site?.max_urls != null) maxUrls = Number(site.max_urls) || 500;
+    }
+    const workflow = instantiateSeoTemplate(template, { ...input, clientId, requestedStatus: 'active', maxUrls });
     if (workflow.status !== 'draft') throw new ConflictException({ error: 'template_must_stay_draft' });
     try {
       const id = await this.repo.insertDraftWorkflow(workflow, input.customerId, input.projectId, clientId, actor);
@@ -587,6 +599,21 @@ export class SeoAgentService {
         key: query.key === '1' || query.key === 'true',
       });
       return { rows: listed.rows, ...window, total: listed.total };
+    } catch (err) { this.unavailable(err); }
+  }
+
+  async updateSiteConfig(siteId: string, scope: ClientScope, body: { max_urls?: number; brand_domains?: string[]; competitors?: unknown[]; url_pattern?: string; sitemap_hosts?: string[] }) {
+    await this.requireSiteData(siteId, scope);
+    try {
+      const row = await this.repo.updateSiteConfig(siteId, {
+        maxUrls: body.max_urls == null ? null : Number(body.max_urls),
+        brandDomains: body.brand_domains ?? null,
+        competitors: body.competitors ?? null,
+        urlPattern: body.url_pattern ?? null,
+        sitemapHosts: body.sitemap_hosts ?? null,
+      });
+      if (!row) throw new NotFoundException({ error: 'site_not_found' });
+      return row;
     } catch (err) { this.unavailable(err); }
   }
 

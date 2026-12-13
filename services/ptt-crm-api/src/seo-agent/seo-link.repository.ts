@@ -311,6 +311,16 @@ export class SeoLinkRepository implements OnModuleDestroy {
     }
   }
 
+  /** A run whose estimate was 0 still records a positive actual, so the cap sees it. */
+  async recordFinal(input: { executionId: string; nodeKey: string; provider: string; costUsd: number; customerId: string | null; projectId: string | null }): Promise<void> {
+    if (!(input.costUsd > 0)) return;
+    await this.db.query(
+      `INSERT INTO automation_cost_ledger (execution_id, node_key, provider, units, cost_usd, customer_id, project_id, state, reserved_usd)
+       VALUES ($1::uuid, $2, $3, 1, $4, $5::bigint, $6::uuid, 'final', $4)`,
+      [input.executionId, input.nodeKey, input.provider, input.costUsd, input.customerId, input.projectId],
+    );
+  }
+
   async settle(ledgerId: string, costUsd: number): Promise<void> {
     await this.db.query(
       `UPDATE automation_cost_ledger SET state = 'final', cost_usd = $2, reserved_usd = COALESCE(reserved_usd, $2) WHERE id = $1::uuid`,
@@ -597,12 +607,34 @@ export class SeoLinkRepository implements OnModuleDestroy {
       return true;
     }
     if (mode === 'expire' && pending > 0) return false;
-    await client.query(
+    const updated = await client.query(
       `UPDATE automation_workflow_executions
           SET status = 'cancelled', error_message = $2, ended_at = NOW(), updated_at = NOW()
-        WHERE id = $1::uuid AND status NOT IN ('succeeded', 'failed', 'cancelled')`,
+        WHERE id = $1::uuid AND status NOT IN ('succeeded', 'failed', 'cancelled')
+        RETURNING id`,
       [executionId, mode === 'expire' ? 'approval_expired' : 'approval_rejected'],
     );
+    if (mode === 'cancel' && updated.rows.length) {
+      const siblings = await client.query(
+        `UPDATE seo_agent_items
+            SET status = 'rejected', decided_at = NOW(), decision_note = 'sibling_rejected'
+          WHERE execution_id = $1::uuid AND id <> $2::uuid AND status = 'pending' AND kind IN ('proposal', 'report')
+          RETURNING id::text, approval_id::text`,
+        [executionId, itemId],
+      );
+      for (const row of siblings.rows) {
+        if (row.approval_id) {
+          await client.query(
+            `UPDATE automation_approvals SET status = 'rejected', decided_at = NOW(), decision_note = 'sibling_rejected' WHERE id = $1::uuid AND status = 'pending'`,
+            [row.approval_id],
+          );
+        }
+        await client.query(
+          `INSERT INTO seo_agent_item_events (item_id, action, note) VALUES ($1::uuid, 'rejected', 'sibling_rejected')`,
+          [row.id],
+        );
+      }
+    }
     return false;
   }
 

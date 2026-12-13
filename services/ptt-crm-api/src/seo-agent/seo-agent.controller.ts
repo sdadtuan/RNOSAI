@@ -7,6 +7,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
   Req,
   Res,
@@ -188,6 +189,16 @@ export class SeoAgentController {
   ) {
     const listed = await this.seo.listSitePages(id, await this.scope(req), { limit, offset, q, orphan, key });
     return { data: listed?.rows ?? [], errors: [], meta: { total: listed?.total ?? 0, limit: listed?.limit ?? 25, offset: listed?.offset ?? 0 } };
+  }
+
+  @Put('sites/:id/config')
+  @UseGuards(StaffAutomationApproverGuard)
+  async siteConfig(
+    @Req() req: StaffScopedRequest,
+    @Param('id') id: string,
+    @Body() body: { max_urls?: number; brand_domains?: string[]; competitors?: unknown[]; url_pattern?: string; sitemap_hosts?: string[] },
+  ) {
+    return { data: await this.seo.updateSiteConfig(id, await this.scope(req), body), errors: [] };
   }
 
   @Patch('sites/:id/pages/:pageId')
