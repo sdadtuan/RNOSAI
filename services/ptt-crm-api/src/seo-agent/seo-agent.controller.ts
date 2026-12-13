@@ -88,6 +88,11 @@ export class SeoAgentController {
     return { data: await this.seo.commitImport(buffer, await this.scope(req), me?.email ?? null), errors: [] };
   }
 
+  @Get('clients')
+  async clients(@Req() req: StaffScopedRequest, @Query('q') q?: string) {
+    return { data: await this.seo.searchClients(q || '', await this.scope(req)), errors: [] };
+  }
+
   @Post('onboarding')
   @UseGuards(StaffSeoSettingsGuard)
   async onboard(@Req() req: StaffScopedRequest, @Body() body: SeoImportBundle) {

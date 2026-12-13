@@ -7,7 +7,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import { ClientScope, assertClientAllowed, pickOnboardingClientId } from './seo-scope.util';
+import { ClientScope, assertClientAllowed } from './seo-scope.util';
 import { decideAgentItem, approvalTtlHours, itemExpiresAt } from './seo-approval.util';
 import { buildSeoExport, buildImportTemplate, parseSeoWorkbook, SeoImportBundle } from './seo-excel';
 import { GEO_PROMPT_CATALOG } from './data/geo-prompts.catalog';
@@ -109,20 +109,16 @@ export class SeoAgentService {
     return this.saveBundle(bundle, scope, actor);
   }
 
+  async searchClients(query: string, scope: ClientScope) {
+    return this.repo.searchClients(query, scope.restricted ? scope.allowedClientIds : null);
+  }
+
   private async saveBundle(bundle: SeoImportBundle, scope: ClientScope, actor: string | null) {
-    const lookedUp = bundle.clientId
-      ? null
-      : await this.repo.findClientIdForOnboarding(bundle.customerName, bundle.domain).catch(() => null);
-    const clientId = pickOnboardingClientId({
-      explicit: bundle.clientId,
-      restricted: scope.restricted,
-      allowedClientIds: scope.allowedClientIds,
-      lookedUp,
-    });
-    const stamped = { ...bundle, clientId };
-    if (!assertClientAllowed(stamped.clientId, scope)) {
+    const clientId = await this.repo.resolveExistingClient(bundle.clientId);
+    if (!assertClientAllowed(clientId, scope)) {
       throw new ForbiddenException({ error: 'client_scope_denied' });
     }
+    const stamped = { ...bundle, clientId };
     const workflows = bundle.workflows.map((code) => {
       const template = findSeoTemplate(code);
       if (!template) throw new BadRequestException({ error: 'unknown_template', code });
@@ -147,12 +143,7 @@ export class SeoAgentService {
   async instantiate(code: string, input: { customerId: string; projectId: string | null; clientId: string | null; siteId: string | null }, scope: ClientScope, actor: string | null) {
     const template = findSeoTemplate(code);
     if (!template) throw new NotFoundException({ error: 'template_not_found', code });
-    const clientId = pickOnboardingClientId({
-      explicit: input.clientId,
-      restricted: scope.restricted,
-      allowedClientIds: scope.allowedClientIds,
-      lookedUp: null,
-    });
+    const clientId = await this.repo.resolveExistingClient(input.clientId);
     if (!assertClientAllowed(clientId, scope)) throw new ForbiddenException({ error: 'client_scope_denied' });
     const workflow = instantiateSeoTemplate(template, { ...input, clientId, requestedStatus: 'active' });
     if (workflow.status !== 'draft') throw new ConflictException({ error: 'template_must_stay_draft' });

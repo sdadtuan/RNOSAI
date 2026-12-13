@@ -10,7 +10,8 @@ import { SeoHttp } from './seo-http';
 import { executeSeoNode, SeoSiteContext, SeoWorkStore } from './seo-nodes';
 import { buildWeeklyReport } from './seo-report.util';
 import { renderWeeklyReportPdf, renderWeeklyReportPptx } from './seo-report-file';
-import { filterByClientScope, onboardingClientCode, pickOnboardingClientId } from './seo-scope.util';
+import { classifyClientRef } from './seo-client-ref';
+import { filterByClientScope } from './seo-scope.util';
 import { parseSeoWorkbook } from './seo-excel';
 import { instantiateSeoTemplate, SEO_TEMPLATES } from './seo-templates';
 import { SEO_NODE_TYPES } from './seo-providers';
@@ -330,21 +331,12 @@ describe('SEO agent approval', () => {
   });
 });
 
-describe('onboarding client id', () => {
-  it('stamps the only scoped client, an explicit id, or a lookup', () => {
-    expect(pickOnboardingClientId({
-      explicit: null,
-      restricted: true,
-      allowedClientIds: ['11111111-1111-4111-8111-111111111111'],
-      lookedUp: null,
-    })).toBe('11111111-1111-4111-8111-111111111111');
-    expect(pickOnboardingClientId({
-      explicit: '22222222-2222-4222-8222-222222222222',
-      restricted: true,
-      allowedClientIds: ['11111111-1111-4111-8111-111111111111'],
-      lookedUp: null,
-    })).toBe('22222222-2222-4222-8222-222222222222');
-    expect(onboardingClientCode('pttstore.com', '42')).toBe('seopttstorecom');
+describe('client ref', () => {
+  it('keeps a real uuid, a text code, and rejects a lookalike uuid', () => {
+    expect(classifyClientRef('ptt')).toEqual({ kind: 'code', value: 'ptt' });
+    expect(classifyClientRef('11111111-1111-4111-8111-111111111111').kind).toBe('uuid');
+    expect(classifyClientRef('12345678-1234-1234-1234-123456789abc')).toEqual({ kind: 'invalid_uuid' });
+    expect(classifyClientRef('')).toEqual({ kind: 'empty' });
   });
 });
 
@@ -415,6 +407,7 @@ describe('SEO excel import', () => {
     expect(parsed.errors.some((error) => error.field === 'base_url')).toBe(true);
     expect(parsed.errors.some((error) => error.field === 'keyword')).toBe(true);
     expect(parsed.errors.some((error) => error.field === 'device')).toBe(true);
+    expect(parsed.errors.some((error) => error.field === 'client_id')).toBe(false);
   });
 });
 

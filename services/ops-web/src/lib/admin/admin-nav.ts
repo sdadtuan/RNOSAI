@@ -293,7 +293,9 @@ export function buildAdminNavGroups(user: StoredStaffUser | null): AdminNavGroup
     });
   }
 
-  if (approver || hasCap(user, 'automation_workflows', 'view')) {
+  const position = String(user.position_code ?? '').trim().toLowerCase().replace(/\s+/g, '');
+  const superAdmin = position === 'super-admin' || position === 'super_admin';
+  if (approver || superAdmin) {
     groups.push({
       id: 'automation',
       label: 'Automation',

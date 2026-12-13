@@ -148,8 +148,8 @@ export class AutomationEngineController {
       approval_ttl_hours?: number;
     },
   ) {
-    assertBudgetWrite(body);
     const actor = await this.assertBudgetEditor(req);
+    assertBudgetWrite(body);
     const before = await this.repo.listCaps();
     await this.repo.applyBudgetChange({
       caps: (body.caps ?? []).map((cap) => ({

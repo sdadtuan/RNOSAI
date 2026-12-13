@@ -83,17 +83,14 @@ export class AutomationWorkflowsRepository implements OnModuleDestroy {
     limit: number;
     offset: number;
     clientIds?: string[] | null;
-    /** Approvers and unrestricted staff may see drafts that have no client yet. */
-    includeUnscoped?: boolean;
   }): Promise<{ rows: AutomationWorkflowRecord[]; total: number }> {
     const limit = Math.min(Math.max(args.limit, 1), 100);
     const offset = Math.max(args.offset, 0);
     const clientIds = args.clientIds ?? null;
-    const includeUnscoped = args.includeUnscoped === true;
     const count = await this.db.query(
       `SELECT COUNT(*)::int AS n FROM automation_workflows
-        WHERE ($1::uuid[] IS NULL OR ($2::bool AND client_id IS NULL) OR client_id = ANY($1::uuid[]))`,
-      [clientIds, includeUnscoped],
+        WHERE ($1::uuid[] IS NULL OR client_id = ANY($1::uuid[]))`,
+      [clientIds],
     );
     const total = Number(count.rows[0]?.n ?? 0);
     const result = await this.db.query(
@@ -112,10 +109,10 @@ export class AutomationWorkflowsRepository implements OnModuleDestroy {
             LIMIT 1
          ) last_run ON true
          LEFT JOIN crm_customers cust ON cust.id = w.customer_id
-        WHERE ($3::uuid[] IS NULL OR ($4::bool AND w.client_id IS NULL) OR w.client_id = ANY($3::uuid[]))
+        WHERE ($3::uuid[] IS NULL OR w.client_id = ANY($3::uuid[]))
         ORDER BY w.updated_at DESC
         LIMIT $1 OFFSET $2`,
-      [limit, offset, clientIds, includeUnscoped],
+      [limit, offset, clientIds],
     );
     return { rows: result.rows.map(mapWorkflow), total };
   }

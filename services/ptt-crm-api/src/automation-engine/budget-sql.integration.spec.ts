@@ -252,7 +252,8 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
     await expect(controller.budget(req('mkt-01') as never)).rejects.toBeInstanceOf(ForbiddenException);
     await expect(
       controller.saveBudget(req('super-admin') as never, {
-        caps: [{ scope: 'global', provider: 'all', daily_cap_usd: 10, monthly_cap_usd: 100 }],
+        caps: [{ scope: 'global', provider: 'openai', daily_cap_usd: -5, monthly_cap_usd: 1 }],
+        hosts: ['127.0.0.1'],
       }),
     ).rejects.toBeInstanceOf(ForbiddenException);
     await expect(
@@ -310,11 +311,9 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
               ('Thuộc B', 'manual', 'draft', $2::uuid)`,
       [clientA, clientB],
     );
-    const hidden = await workflows.list({ limit: 50, offset: 0, clientIds: [clientA], includeUnscoped: false });
+    const hidden = await workflows.list({ limit: 50, offset: 0, clientIds: [clientA] });
     expect(hidden.rows.map((row) => row.name)).toEqual(['Thuộc A']);
-    const visible = await workflows.list({ limit: 50, offset: 0, clientIds: [clientA], includeUnscoped: true });
-    expect(visible.rows.map((row) => row.name).sort()).toEqual(['Nháp không khách', 'Thuộc A']);
-    const all = await workflows.list({ limit: 50, offset: 0, clientIds: null, includeUnscoped: false });
-    expect(all.total).toBe(3);
+    const all = await workflows.list({ limit: 50, offset: 0, clientIds: null });
+    expect(all.rows.map((row) => row.name).sort()).toEqual(['Nháp không khách', 'Thuộc A', 'Thuộc B']);
   });
 });

@@ -1,10 +1,8 @@
 import { Body, Controller, Get, Headers, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
-import { StaffAuthService } from '../staff-auth/staff-auth.service';
 import { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import { StaffOrInternalKeyGuard } from '../staff-auth/staff-or-internal-key.guard';
 import { StaffClientScopeService } from '../staff-client-scope/staff-client-scope.service';
-import { isAutomationApprover } from '../automation-engine/automation-approver.util';
 import { StaffAutomationApproverGuard } from '../automation-engine/guards/staff-automation-approver.guard';
 import { AutomationWorkflowsService } from './automation-workflows.service';
 import {
@@ -25,21 +23,11 @@ export class AutomationWorkflowsController {
   constructor(
     private readonly workflows: AutomationWorkflowsService,
     private readonly clientScope: StaffClientScopeService,
-    private readonly staffAuth: StaffAuthService,
   ) {}
 
   private async clientFilter(req: Request & { staffUser?: StaffJwtPayload; staffAuthVia?: 'internal' | 'jwt' }) {
     const scope = await this.clientScope.resolveForRequest(req);
     return scope.restricted ? scope.allowedClientIds : null;
-  }
-
-  /** Unscoped drafts stay on the list for approvers and for staff who are not client-scoped. */
-  private async includeUnscopedDrafts(req: Request & { staffUser?: StaffJwtPayload; staffAuthVia?: 'internal' | 'jwt' }) {
-    const scope = await this.clientScope.resolveForRequest(req);
-    if (!scope.restricted) return true;
-    if (!req.staffUser || req.staffAuthVia === 'internal') return false;
-    const me = await this.staffAuth.me(req.staffUser);
-    return isAutomationApprover(me.position_code);
   }
 
   @Get()
@@ -56,7 +44,6 @@ export class AutomationWorkflowsController {
       offset ? Number(offset) : undefined,
       correlationId?.trim() || requestId?.trim(),
       await this.clientFilter(req),
-      await this.includeUnscopedDrafts(req),
     );
   }
 
