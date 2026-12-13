@@ -1,0 +1,95 @@
+const PAID_HOSTS = new Set([
+  'api.openai.com',
+  'generativelanguage.googleapis.com',
+  'api.perplexity.ai',
+  'api.dataforseo.com',
+  'www.googleapis.com',
+  'searchconsole.googleapis.com',
+]);
+
+const BLOCKED_HOST_MARKERS = ['shopee.', 'lazada.', 'tiktok.com', 'tiki.vn', 'google.com', 'google.com.vn'];
+
+export function hostOf(url: string): string {
+  return new URL(url).hostname.replace(/^www\./, '').toLowerCase();
+}
+
+export function assertPaidUrl(url: string): void {
+  const parsed = new URL(url);
+  const host = parsed.hostname.toLowerCase();
+  if (!PAID_HOSTS.has(host)) {
+    throw new Error('provider_host_denied');
+  }
+  if (parsed.pathname.toLowerCase().includes('/search') && host.includes('google')) {
+    throw new Error('serp_scrape_denied');
+  }
+}
+
+export function assertNotMarketplace(url: string): void {
+  const host = new URL(url).hostname.toLowerCase();
+  if (BLOCKED_HOST_MARKERS.some((marker) => host === marker.replace(/\.$/, '') || host.endsWith(marker) || host.includes(marker))) {
+    if (PAID_HOSTS.has(host)) return;
+    throw new Error('marketplace_or_serp_denied');
+  }
+}
+
+export function sameSiteHost(url: string, baseUrl: string): boolean {
+  try {
+    const site = hostOf(baseUrl);
+    const target = hostOf(url);
+    return target === site || target.endsWith(`.${site}`);
+  } catch {
+    return false;
+  }
+}
+
+export interface SeoHttpResponse {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+}
+
+export interface SeoHttpRequest {
+  url: string;
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  timeoutMs: number;
+}
+
+export type SeoHttp = (req: SeoHttpRequest) => Promise<SeoHttpResponse>;
+
+export function isPaidHost(url: string): boolean {
+  return PAID_HOSTS.has(new URL(url).hostname.toLowerCase());
+}
+
+async function readResponse(response: Response): Promise<SeoHttpResponse> {
+  const headers: Record<string, string> = {};
+  response.headers.forEach((value, key) => {
+    headers[key.toLowerCase()] = value;
+  });
+  return { status: response.status, headers, body: await response.text() };
+}
+
+export async function paidHttp(req: SeoHttpRequest): Promise<SeoHttpResponse> {
+  assertPaidUrl(req.url);
+  const response = await fetch(req.url, {
+    method: req.method ?? 'GET',
+    headers: req.headers,
+    body: req.body,
+    signal: AbortSignal.timeout(req.timeoutMs),
+  });
+  return readResponse(response);
+}
+
+/** Paid hosts go to the allowlist. Crawl stays on the caller-checked site host. */
+export async function dispatchSeoHttp(req: SeoHttpRequest): Promise<SeoHttpResponse> {
+  if (isPaidHost(req.url)) return paidHttp(req);
+  assertNotMarketplace(req.url);
+  const response = await fetch(req.url, {
+    method: req.method ?? 'GET',
+    headers: req.headers,
+    body: req.body,
+    signal: AbortSignal.timeout(req.timeoutMs),
+  });
+  return readResponse(response);
+}

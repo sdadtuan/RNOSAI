@@ -6,6 +6,7 @@ export type BudgetProvider =
   | 'perplexity'
   | 'dataforseo'
   | 'pagespeed'
+  | 'gsc'
   | 'other'
   | 'all';
 

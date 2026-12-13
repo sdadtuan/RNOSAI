@@ -65,7 +65,7 @@ export default function AutomationBudgetPage() {
         <input value={monthly} disabled={!canEdit} onChange={(event) => setMonthly(event.target.value)} />
       </label>
       <label>
-        Hết hạn duyệt (giờ){' '}
+        Hết hạn duyệt automation và đề xuất SEO Agent (giờ, mặc định 48){' '}
         <input value={ttl} disabled={!canEdit} onChange={(event) => setTtl(event.target.value)} />
       </label>
       <label>

@@ -1,4 +1,5 @@
 import { IMPLEMENTED_NODE_TYPES, isLeadUpdateField } from './engine-policy.util';
+import { isSeoNodeType } from '../seo-agent/seo-providers';
 
 export interface PlanNodeInput {
   node_type: string;
@@ -13,6 +14,7 @@ export type NodePlan =
   | { kind: 'approval'; title: string; summary: string; nextKey: string | null }
   | { kind: 'update_field'; field: string; value: string; nextKey: string | null }
   | { kind: 'webhook'; url: string; nextKey: string | null }
+  | { kind: 'seo'; nodeType: string; nextKey: string | null }
   | { kind: 'not_implemented'; nodeType: string }
   | { kind: 'invalid'; error: string };
 
@@ -71,10 +73,13 @@ export function planNode(node: PlanNodeInput, context: Record<string, unknown>):
   if (node.node_type === 'approval') {
     return {
       kind: 'approval',
-      title: String(config.title ?? 'Duyệt automation'),
-      summary: String(config.summary ?? ''),
+      title: String(context.seo_approval_title ?? config.title ?? 'Duyệt automation'),
+      summary: String(context.seo_approval_summary ?? config.summary ?? ''),
       nextKey: node.next_node_key,
     };
+  }
+  if (isSeoNodeType(node.node_type)) {
+    return { kind: 'seo', nodeType: node.node_type, nextKey: node.next_node_key };
   }
   const url = String(config.url ?? '').trim();
   if (!url) return { kind: 'invalid', error: 'webhook_url_required' };

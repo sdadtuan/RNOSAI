@@ -193,6 +193,7 @@ export class AutomationEngineRepository implements OnModuleDestroy {
     error?: string | null;
     started?: boolean;
     ended?: boolean;
+    context?: Record<string, unknown> | null;
   }): Promise<void> {
     await this.db.query(
       `UPDATE automation_workflow_executions
@@ -201,9 +202,18 @@ export class AutomationEngineRepository implements OnModuleDestroy {
               error_message = COALESCE($4, error_message),
               started_at = CASE WHEN $5::bool THEN COALESCE(started_at, NOW()) ELSE started_at END,
               ended_at = CASE WHEN $6::bool THEN NOW() ELSE ended_at END,
+              context_json = COALESCE($7::jsonb, context_json),
               updated_at = NOW()
         WHERE id = $1::uuid`,
-      [id, patch.status ?? null, patch.currentNodeKey ?? null, patch.error ?? null, Boolean(patch.started), Boolean(patch.ended)],
+      [
+        id,
+        patch.status ?? null,
+        patch.currentNodeKey ?? null,
+        patch.error ?? null,
+        Boolean(patch.started),
+        Boolean(patch.ended),
+        patch.context ? JSON.stringify(patch.context) : null,
+      ],
     );
   }
 
@@ -399,6 +409,33 @@ export class AutomationEngineRepository implements OnModuleDestroy {
       `INSERT INTO automation_approval_events (approval_id, action, actor, note) VALUES ($1::uuid, $2, $3, $4)`,
       [id, status, actor, note],
     );
+  }
+
+  /** Records the same decision on an SEO agent item. Does not touch the client site. */
+  async mirrorSeoItemDecision(approvalId: string, status: 'approved' | 'rejected', actor: string, note: string | null): Promise<void> {
+    try {
+      const approval = await this.db.query(
+        `SELECT payload_json FROM automation_approvals WHERE id = $1::uuid`,
+        [approvalId],
+      );
+      const payload = (approval.rows[0]?.payload_json ?? {}) as Record<string, unknown>;
+      const itemId = payload.seo_item_id;
+      if (!itemId) return;
+      await this.db.query(
+        `UPDATE seo_agent_items
+            SET status = $2, decided_by = $3, decided_at = NOW(), decision_note = $4
+          WHERE id = $1::uuid AND status = 'pending'`,
+        [itemId, status, actor, note],
+      );
+      await this.db.query(
+        `INSERT INTO seo_agent_item_events (item_id, action, actor, note) VALUES ($1::uuid, $2, $3, $4)`,
+        [itemId, status, actor, note],
+      );
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      if (code === '42P01' || code === '42703') return;
+      throw err;
+    }
   }
 
   async expireApprovals(): Promise<Array<{ id: string; execution_id: string }>> {

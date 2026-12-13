@@ -1,0 +1,177 @@
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  Post,
+  Query,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import { Response } from 'express';
+import { StaffAuthService } from '../staff-auth/staff-auth.service';
+import { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
+import { StaffOrInternalKeyGuard } from '../staff-auth/staff-or-internal-key.guard';
+import { StaffAutomationApproverGuard } from '../automation-engine/guards/staff-automation-approver.guard';
+import { StaffClientScopeService } from '../staff-client-scope/staff-client-scope.service';
+import { resolveStaffClientScope, StaffScopedRequest } from '../staff-client-scope/staff-client-scope.http.util';
+import { StaffSeoSettingsGuard, StaffSeoViewGuard } from '../seo-admin/guards/staff-seo-view.guard';
+import { SeoImportBundle } from './seo-excel';
+import { SeoAgentService } from './seo-agent.service';
+
+@Controller('api/v1/seo-agent')
+@UseGuards(StaffOrInternalKeyGuard, StaffSeoViewGuard)
+export class SeoAgentController {
+  constructor(
+    private readonly seo: SeoAgentService,
+    private readonly clientScope: StaffClientScopeService,
+    private readonly staffAuth: StaffAuthService,
+  ) {}
+
+  private async scope(req: StaffScopedRequest) {
+    return resolveStaffClientScope(req, this.clientScope);
+  }
+
+  @Get('templates')
+  templates() {
+    return { data: this.seo.templates(), errors: [] };
+  }
+
+  @Get('prompt-catalog')
+  catalog(@Query('industry') industry?: string) {
+    return { data: this.seo.promptCatalog(industry), errors: [] };
+  }
+
+  @Get('items')
+  async items(@Req() req: StaffScopedRequest, @Query('status') status?: string) {
+    const data = await this.seo.listItems(await this.scope(req), status || null);
+    return { data, errors: [] };
+  }
+
+  @Get('items/:id')
+  async item(@Req() req: StaffScopedRequest, @Param('id') id: string) {
+    return { data: await this.seo.getItem(id, await this.scope(req)), errors: [] };
+  }
+
+  @Post('items/:id/approve')
+  @UseGuards(StaffAutomationApproverGuard)
+  async approve(@Req() req: StaffScopedRequest, @Param('id') id: string, @Body() body: { note?: string }) {
+    const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
+    return { data: await this.seo.decide(id, await this.scope(req), me.position_code ?? null, 'approved', body.note ?? null, me.email), errors: [] };
+  }
+
+  @Post('items/:id/reject')
+  @UseGuards(StaffAutomationApproverGuard)
+  async reject(@Req() req: StaffScopedRequest, @Param('id') id: string, @Body() body: { note?: string }) {
+    const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
+    return { data: await this.seo.decide(id, await this.scope(req), me.position_code ?? null, 'rejected', body.note ?? null, me.email), errors: [] };
+  }
+
+  @Get('sites')
+  async sites(@Req() req: StaffScopedRequest) {
+    const scope = await this.scope(req);
+    return { data: await this.seo.listSites(scope), errors: [] };
+  }
+
+  @Post('import/preview')
+  async preview(@Body() body: { xlsx_base64?: string }) {
+    const buffer = Buffer.from(String(body.xlsx_base64 || ''), 'base64');
+    return { data: await this.seo.previewImport(buffer), errors: [] };
+  }
+
+  @Post('import/commit')
+  @UseGuards(StaffSeoSettingsGuard)
+  async commit(@Req() req: StaffScopedRequest, @Body() body: { xlsx_base64?: string }) {
+    const buffer = Buffer.from(String(body.xlsx_base64 || ''), 'base64');
+    const me = req.staffUser ? await this.staffAuth.me(req.staffUser) : null;
+    return { data: await this.seo.commitImport(buffer, await this.scope(req), me?.email ?? null), errors: [] };
+  }
+
+  @Post('onboarding')
+  @UseGuards(StaffSeoSettingsGuard)
+  async onboard(@Req() req: StaffScopedRequest, @Body() body: SeoImportBundle) {
+    const me = req.staffUser ? await this.staffAuth.me(req.staffUser) : null;
+    return { data: await this.seo.onboard(body, await this.scope(req), me?.email ?? null), errors: [] };
+  }
+
+  @Post('templates/:code/instantiate')
+  @UseGuards(StaffSeoSettingsGuard)
+  async instantiate(
+    @Req() req: StaffScopedRequest,
+    @Param('code') code: string,
+    @Body() body: { customer_id?: string; project_id?: string | null; client_id?: string | null; site_id?: string | null },
+  ) {
+    const me = req.staffUser ? await this.staffAuth.me(req.staffUser) : null;
+    return {
+      data: await this.seo.instantiate(code, {
+        customerId: String(body.customer_id || ''),
+        projectId: body.project_id ?? null,
+        clientId: body.client_id ?? null,
+        siteId: body.site_id ?? null,
+      }, await this.scope(req), me?.email ?? null),
+      errors: [],
+    };
+  }
+
+  @Get('export.xlsx')
+  async exportXlsx(@Req() req: StaffScopedRequest, @Res() res: Response, @Query('customer') customer?: string) {
+    const buffer = await this.seo.exportWorkbook(await this.scope(req), customer || 'Khách hàng');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', 'attachment; filename="seo-agent.xlsx"');
+    res.send(buffer);
+  }
+
+  @Get('import/template.xlsx')
+  async templateXlsx(@Res() res: Response) {
+    const buffer = await this.seo.templateWorkbook();
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', 'attachment; filename="mau-dau-vao-seo-geo.xlsx"');
+    res.send(buffer);
+  }
+
+  @Get('reports')
+  async reports(@Req() req: StaffScopedRequest) {
+    return { data: await this.seo.listReports(await this.scope(req)), errors: [] };
+  }
+
+  @Get('reports/:id')
+  async report(@Req() req: StaffScopedRequest, @Param('id') id: string) {
+    return { data: await this.seo.getReport(id, await this.scope(req)), errors: [] };
+  }
+
+  @Post('reports/generate')
+  @UseGuards(StaffSeoSettingsGuard)
+  async generate(
+    @Req() req: StaffScopedRequest,
+    @Body() body: { site_id?: string | null; customer_id?: string; client_id?: string | null; project_id?: string | null; customer_name?: string; domain?: string },
+  ) {
+    return {
+      data: await this.seo.generateReport({
+        siteId: body.site_id ?? null,
+        customerId: String(body.customer_id || ''),
+        clientId: body.client_id ?? null,
+        projectId: body.project_id ?? null,
+        customerName: body.customer_name || 'Khách hàng',
+        domain: body.domain || 'site',
+      }, await this.scope(req)),
+      errors: [],
+    };
+  }
+
+  @Get('reports/:id/pdf')
+  async pdf(@Req() req: StaffScopedRequest, @Param('id') id: string, @Res() res: Response) {
+    const buffer = await this.seo.reportPdf(id, await this.scope(req));
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="bao-cao-tuan-${id}.pdf"`);
+    res.send(buffer);
+  }
+
+  @Get('reports/:id/pptx')
+  async pptx(@Req() req: StaffScopedRequest, @Param('id') id: string, @Res() res: Response) {
+    const buffer = await this.seo.reportPptx(id, await this.scope(req));
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+    res.setHeader('Content-Disposition', `attachment; filename="bao-cao-tuan-${id}.pptx"`);
+    res.send(buffer);
+  }
+}
