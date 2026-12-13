@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { BudgetCap, BudgetProvider } from '../automation-engine/budget-guard.util';
-import { requiredProviders } from './seo-providers';
+import { requiredProviders, SEO_ESTIMATE_USD } from './seo-providers';
 import { AutomationEngineRepository } from '../automation-engine/automation-engine.repository';
 import { SeoNodeExecutor, SeoNodeRunRequest, SeoNodeRunResult } from '../automation-engine/seo-node.port';
 import { dispatchSeoHttp, SeoHttp } from './seo-http';
@@ -52,8 +52,9 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
     const providers = providersFor(request.nodeType, request.config);
     for (const provider of providers) {
       const rawEstimate = request.config.estimated_cost_usd;
-      const parsedEstimate = rawEstimate == null || rawEstimate === '' ? 0 : Number(rawEstimate);
-      const estimate = Number.isFinite(parsedEstimate) && parsedEstimate > 0 ? parsedEstimate : 0;
+      const fallback = Number(SEO_ESTIMATE_USD[provider] ?? 0);
+      const parsedEstimate = rawEstimate == null || rawEstimate === '' ? fallback : Number(rawEstimate);
+      const estimate = Number.isFinite(parsedEstimate) && parsedEstimate > 0 ? parsedEstimate : fallback;
       if (!this.links || !request.execution.id) break;
       const hold = await this.links.reserve({
         executionId: request.execution.id,
@@ -83,9 +84,23 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
     });
     if (this.links) {
       if (result.status === 'ok') {
+        const settled = new Set<string>();
         for (const row of reserved) {
           const actual = result.costs.filter((cost) => cost.provider === row.provider).reduce((sum, cost) => sum + (Number(cost.costUsd) || 0), 0);
           await this.links.settle(row.id, actual);
+          settled.add(row.provider);
+        }
+        for (const cost of result.costs) {
+          if (cost.costUsd <= 0 || settled.has(cost.provider) || !request.execution.id) continue;
+          await this.links.recordFinal({
+            executionId: request.execution.id,
+            nodeKey: request.nodeKey,
+            provider: cost.provider,
+            costUsd: cost.costUsd,
+            customerId: request.execution.customer_id,
+            projectId: request.execution.project_id,
+          });
+          settled.add(cost.provider);
         }
       } else {
         for (const row of reserved) await this.links.release(row.id);

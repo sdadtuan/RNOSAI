@@ -90,6 +90,11 @@ export function findSeoTemplate(code: string): SeoTemplate | null {
   return SEO_TEMPLATES.find((template) => template.code === code.toUpperCase()) ?? null;
 }
 
+export function crawlNodeTimeoutMs(maxUrls: number): number {
+  const urls = Math.max(1, Math.trunc(maxUrls) || 500);
+  return Math.ceil(urls / 5) * 4000 + 20000;
+}
+
 /** Instantiating never activates. A requested active status is ignored. */
 export function instantiateSeoTemplate(
   template: SeoTemplate,
@@ -100,6 +105,7 @@ export function instantiateSeoTemplate(
     clientId: string | null;
     siteId: string | null;
     requestedStatus?: string;
+    maxUrls?: number;
   },
 ): InstantiatedSeoWorkflow {
   const customerLabel = input.customerName?.trim() || input.customerId;
@@ -121,7 +127,13 @@ export function instantiateSeoTemplate(
     },
     nodes: template.nodes.map((node) => ({
       ...node,
-      config: { ...node.config, site_id: input.siteId, customer_id: input.customerId, project_id: input.projectId },
+      config: {
+        ...node.config,
+        site_id: input.siteId,
+        customer_id: input.customerId,
+        project_id: input.projectId,
+        ...(node.nodeType === 'seo_site_crawl' ? { timeout_ms: crawlNodeTimeoutMs(input.maxUrls ?? 500), max_urls: input.maxUrls ?? 500 } : {}),
+      },
     })),
   };
 }
