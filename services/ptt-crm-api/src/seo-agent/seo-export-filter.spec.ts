@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { ForbiddenException } from '@nestjs/common';
 import { SeoAgentService } from './seo-agent.service';
 
 describe('SEO export filters', () => {
@@ -31,6 +32,14 @@ describe('SEO export filters', () => {
     expect(titles).not.toContain('rejected');
     expect(titles).not.toContain('too early');
     expect(titles).not.toContain('other project');
+  });
+
+  it('checks the staff scope before looking up the customer name', async () => {
+    const service = new SeoAgentService({
+      searchCustomers: async () => [],
+      customerName: async () => { throw new Error('looked up'); },
+    } as never);
+    await expect(service.exportWorkbook({ restricted: true, allowedClientIds: ['client-1'] }, { customerId: '42' })).rejects.toBeInstanceOf(ForbiddenException);
   });
 });
 

@@ -239,7 +239,13 @@ export async function loadItemLinks(token: string, id: string, query: { limit?: 
 }
 
 function isWeekly(value: Record<string, unknown>): boolean {
-  return Boolean(value.kpis && typeof value.kpis === 'object' && value.week && typeof value.week === 'object');
+  const scope = value.scope;
+  const week = value.week;
+  if (!value.kpis || typeof value.kpis !== 'object' || !week || typeof week !== 'object') return false;
+  if (!scope || typeof scope !== 'object') return false;
+  const projects = (scope as { projects?: unknown }).projects;
+  const customer = (scope as { customer?: unknown }).customer;
+  return Boolean(customer && typeof customer === 'object' && Array.isArray(projects));
 }
 
 // ADAPTER: endpoint planned in Agent A batch 9 (see agent-A spec section 8.3); remove when merged
@@ -293,13 +299,17 @@ function numberKpi(value: unknown): { value: number | null } | undefined {
 }
 
 // ADAPTER: endpoint planned in Agent A batch 9 (see agent-A spec section 8.3); remove when merged
-export async function loadWeeklyReports(token: string, query: { week?: string; customer_id?: string; project_id?: string; limit?: number; offset?: number }): Promise<{ rows: ReportSummary[]; unavailable?: string }> {
+export function reportProjectLabel(report: { scope: { projects: Array<{ domain?: string | null; name?: string | null }> } }): string {
+  return report.scope.projects.map((project) => project.domain || project.name || '').filter(Boolean).join(' + ');
+}
+
+export async function loadWeeklyReports(token: string, query: { week?: string; customer_id?: string; project_id?: string; limit?: number; offset?: number }): Promise<{ rows: ReportSummary[]; total?: number; unavailable?: string }> {
   const params = new URLSearchParams();
   Object.entries(query).forEach(([key, value]) => { if (value != null && value !== '') params.set(key, String(value)); });
   const qs = params.toString();
   try {
-    const body = await seoFetch<{ data: ReportSummary[] }>(token, `/api/v1/seo-agent/reports${qs ? `?${qs}` : ''}`);
-    return { rows: body.data ?? [] };
+    const body = await seoFetch<{ data: ReportSummary[]; meta?: { total?: number } }>(token, `/api/v1/seo-agent/reports${qs ? `?${qs}` : ''}`);
+    return { rows: body.data ?? [], total: body.meta?.total ?? body.data?.length ?? 0 };
   } catch (err) {
     if (!missing(err)) throw err;
     try {

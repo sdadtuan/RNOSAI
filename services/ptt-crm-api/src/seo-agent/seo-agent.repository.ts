@@ -574,33 +574,133 @@ export class SeoAgentRepository implements OnModuleDestroy {
     }
   }
 
-  async listReports(clientIds: string[] | null): Promise<Array<Record<string, unknown>>> {
+  async listReports(clientIds: string[] | null, filter: {
+    customerId: string | null;
+    seoProjectIds: string[];
+    from: string | null;
+    to: string | null;
+    limit: number;
+    offset: number;
+  }): Promise<{ rows: Array<Record<string, unknown>>; total: number }> {
     const result = await this.db.query(
-      `SELECT id::text, customer_id::text, client_id::text, project_id::text, site_id::text, title,
-              period_from, period_to, kpis, created_at
-         FROM seo_agent_reports
-        WHERE ($1::uuid[] IS NULL OR client_id = ANY($1::uuid[]))
-        ORDER BY created_at DESC
-        LIMIT 50`,
-      [clientIds],
+      `SELECT r.id::text, r.customer_id::text, r.client_id::text, r.title, r.period_from, r.period_to, r.created_at,
+              c.name AS customer_name, i.status AS item_status,
+              count(*) OVER()::int AS total
+         FROM seo_agent_reports r
+         LEFT JOIN crm_customers c ON c.id = r.customer_id
+         LEFT JOIN LATERAL (
+           SELECT status FROM seo_agent_items
+            WHERE proposal_type = 'report' AND payload_json->>'report_id' = r.id::text
+            ORDER BY created_at DESC
+            LIMIT 1
+         ) i ON TRUE
+        WHERE ($1::uuid[] IS NULL OR r.client_id = ANY($1::uuid[]))
+          AND ($2::bigint IS NULL OR r.customer_id = $2::bigint)
+          AND ($3::date IS NULL OR r.period_to >= $3::date)
+          AND ($4::date IS NULL OR r.period_from < $4::date)
+          AND (
+            $5::bigint[] IS NULL
+            OR EXISTS (
+              SELECT 1 FROM seo_agent_sites s
+               WHERE s.customer_id = r.customer_id
+                 AND s.seo_project_id = ANY($5::bigint[])
+                 AND (r.site_id IS NULL OR s.id = r.site_id)
+            )
+          )
+        ORDER BY r.created_at DESC
+        LIMIT $6 OFFSET $7`,
+      [
+        clientIds,
+        filter.customerId,
+        filter.from,
+        filter.to,
+        filter.seoProjectIds.length ? filter.seoProjectIds : null,
+        filter.limit,
+        filter.offset,
+      ],
+    );
+    return { rows: result.rows, total: Number(result.rows[0]?.total ?? 0) };
+  }
+
+  async listReportsForExport(clientIds: string[] | null, filter: {
+    customerId: string;
+    seoProjectIds: string[];
+    from: string | null;
+    toExclusive: string | null;
+  }): Promise<Array<Record<string, unknown>>> {
+    const result = await this.db.query(
+      `SELECT r.id::text, r.client_id::text, r.title, r.period_from, r.period_to, r.kpis,
+              i.status AS item_status, s.project_name, s.domain
+         FROM seo_agent_reports r
+         LEFT JOIN seo_agent_sites s ON s.id = r.site_id
+         LEFT JOIN LATERAL (
+           SELECT status FROM seo_agent_items
+            WHERE proposal_type = 'report' AND payload_json->>'report_id' = r.id::text
+            ORDER BY created_at DESC
+            LIMIT 1
+         ) i ON TRUE
+        WHERE r.customer_id = $2::bigint
+          AND ($1::uuid[] IS NULL OR r.client_id = ANY($1::uuid[]))
+          AND ($3::date IS NULL OR r.period_to >= $3::date)
+          AND ($4::date IS NULL OR r.period_from < $4::date)
+          AND (
+            $5::bigint[] IS NULL
+            OR EXISTS (
+              SELECT 1 FROM seo_agent_sites sp
+               WHERE sp.customer_id = r.customer_id AND sp.seo_project_id = ANY($5::bigint[])
+            )
+          )
+        ORDER BY r.period_from DESC
+        LIMIT 200`,
+      [clientIds, filter.customerId, filter.from, filter.toExclusive, filter.seoProjectIds.length ? filter.seoProjectIds : null],
     );
     return result.rows;
   }
 
-  async reportFacts(customerId: string, fromIso: string, toExclusiveIso: string, siteId: string | null): Promise<{
+  async customerSites(customerId: string, seoProjectIds: string[]): Promise<Array<{ id: string; domain: string; project_name: string; client_id: string | null; seo_project_id: string | null }>> {
+    const result = await this.db.query(
+      `SELECT id::text, domain, project_name, client_id::text, seo_project_id::text
+         FROM seo_agent_sites
+        WHERE customer_id = $1::bigint
+          AND ($2::bigint[] IS NULL OR seo_project_id = ANY($2::bigint[]))
+        ORDER BY domain`,
+      [customerId, seoProjectIds.length ? seoProjectIds : null],
+    );
+    return result.rows.map((row) => ({
+      id: String(row.id),
+      domain: String(row.domain ?? ''),
+      project_name: String(row.project_name ?? ''),
+      client_id: row.client_id == null ? null : String(row.client_id),
+      seo_project_id: row.seo_project_id == null ? null : String(row.seo_project_id),
+    }));
+  }
+
+  async reportFacts(customerId: string, fromIso: string, toExclusiveIso: string, seoProjectIds: string[]): Promise<{
     approved: number;
     total: number;
+    pending: number;
     alerts: Array<{ severity: string; text: string; workflow_code: string | null; site: string | null }>;
     avgPosition: number | null;
+    top10: number | null;
+    distribution: { top3: number; top4_10: number; top11_20: number; out20: number; tracked_total: number; source: 'wf15' } | null;
   }> {
+    const projects = seoProjectIds.length ? seoProjectIds : null;
     const counts = await this.db.query(
-      `SELECT count(*) FILTER (WHERE proposal_type NOT IN ('alert', 'report'))::int AS total,
-              count(*) FILTER (WHERE proposal_type NOT IN ('alert', 'report') AND status = 'approved')::int AS approved
-         FROM seo_agent_items
-        WHERE customer_id = $1::bigint
-          AND created_at >= $2::timestamptz
-          AND created_at < $3::timestamptz`,
-      [customerId, fromIso, toExclusiveIso],
+      `SELECT count(*) FILTER (WHERE i.proposal_type NOT IN ('alert', 'report'))::int AS total,
+              count(*) FILTER (WHERE i.proposal_type NOT IN ('alert', 'report') AND i.status = 'approved')::int AS approved,
+              count(*) FILTER (WHERE i.proposal_type NOT IN ('alert', 'report') AND i.status = 'pending')::int AS pending
+         FROM seo_agent_items i
+        WHERE i.customer_id = $1::bigint
+          AND i.created_at >= $2::timestamptz
+          AND i.created_at < $3::timestamptz
+          AND (
+            $4::bigint[] IS NULL
+            OR EXISTS (
+              SELECT 1 FROM seo_agent_sites s
+               WHERE s.id = i.site_id AND s.seo_project_id = ANY($4::bigint[])
+            )
+          )`,
+      [customerId, fromIso, toExclusiveIso, projects],
     );
     const alerts = await this.db.query(
       `SELECT i.severity, i.title, i.workflow_code, s.domain
@@ -610,29 +710,62 @@ export class SeoAgentRepository implements OnModuleDestroy {
           AND i.proposal_type = 'alert'
           AND i.created_at >= $2::timestamptz
           AND i.created_at < $3::timestamptz
+          AND (
+            $4::bigint[] IS NULL
+            OR s.seo_project_id = ANY($4::bigint[])
+          )
         ORDER BY i.created_at DESC
         LIMIT 20`,
-      [customerId, fromIso, toExclusiveIso],
+      [customerId, fromIso, toExclusiveIso, projects],
     );
     let avgPosition: number | null = null;
+    let top10: number | null = null;
+    let distribution: { top3: number; top4_10: number; top11_20: number; out20: number; tracked_total: number; source: 'wf15' } | null = null;
     try {
       const rank = await this.db.query(
-        `SELECT avg(rank_absolute)::float AS avg
-           FROM seo_agent_rank_history
-          WHERE check_date >= $1::date AND check_date <= $2::date
-            AND ($3::uuid IS NULL OR site_id = $3::uuid)
-            AND rank_absolute IS NOT NULL`,
-        [fromIso.slice(0, 10), toExclusiveIso.slice(0, 10), siteId],
+        `WITH latest AS (
+           SELECT DISTINCT ON (h.tracked_id) h.rank_absolute
+             FROM seo_agent_rank_history h
+             JOIN seo_agent_sites s ON s.id = h.site_id
+            WHERE s.customer_id = $1::bigint
+              AND ($2::bigint[] IS NULL OR s.seo_project_id = ANY($2::bigint[]))
+              AND h.check_date >= $3::date
+              AND h.check_date < $4::date
+              AND h.rank_absolute IS NOT NULL
+            ORDER BY h.tracked_id, h.check_date DESC
+         )
+         SELECT avg(rank_absolute)::float AS avg,
+                count(*)::int AS tracked,
+                count(*) FILTER (WHERE rank_absolute <= 3)::int AS top3,
+                count(*) FILTER (WHERE rank_absolute BETWEEN 4 AND 10)::int AS top4_10,
+                count(*) FILTER (WHERE rank_absolute BETWEEN 11 AND 20)::int AS top11_20,
+                count(*) FILTER (WHERE rank_absolute > 20)::int AS out20,
+                count(*) FILTER (WHERE rank_absolute <= 10)::int AS top10
+           FROM latest`,
+        [customerId, projects, fromIso.slice(0, 10), toExclusiveIso.slice(0, 10)],
       );
-      const value = rank.rows[0]?.avg;
-      avgPosition = value == null ? null : Math.round(Number(value) * 10) / 10;
+      const tracked = Number(rank.rows[0]?.tracked ?? 0);
+      if (tracked > 0) {
+        const value = rank.rows[0]?.avg;
+        avgPosition = value == null ? null : Math.round(Number(value) * 10) / 10;
+        top10 = Number(rank.rows[0]?.top10 ?? 0);
+        distribution = {
+          top3: Number(rank.rows[0]?.top3 ?? 0),
+          top4_10: Number(rank.rows[0]?.top4_10 ?? 0),
+          top11_20: Number(rank.rows[0]?.top11_20 ?? 0),
+          out20: Number(rank.rows[0]?.out20 ?? 0),
+          tracked_total: tracked,
+          source: 'wf15',
+        };
+      }
     } catch (err) {
       const code = (err as { code?: string }).code;
-      if (code !== '42P01') throw err;
+      if (code !== '42P01' && code !== '42703') throw err;
     }
     return {
       approved: Number(counts.rows[0]?.approved ?? 0),
       total: Number(counts.rows[0]?.total ?? 0),
+      pending: Number(counts.rows[0]?.pending ?? 0),
       alerts: alerts.rows.map((row) => ({
         severity: String(row.severity ?? 'info'),
         text: String(row.title ?? ''),
@@ -640,17 +773,43 @@ export class SeoAgentRepository implements OnModuleDestroy {
         site: row.domain == null ? null : String(row.domain),
       })),
       avgPosition,
+      top10,
+      distribution,
     };
   }
 
   async getReport(id: string): Promise<Record<string, unknown> | null> {
     const result = await this.db.query(
-      `SELECT id::text, customer_id::text, client_id::text, project_id::text, site_id::text, title,
-              content_md, kpis, period_from, period_to, created_at
-         FROM seo_agent_reports WHERE id = $1::uuid`,
+      `SELECT r.id::text, r.customer_id::text, r.client_id::text, r.project_id::text, r.site_id::text, r.title,
+              r.content_md, r.kpis, r.period_from, r.period_to, r.created_at,
+              c.name AS customer_name,
+              i.id::text AS item_id,
+              i.status AS item_status
+         FROM seo_agent_reports r
+         LEFT JOIN crm_customers c ON c.id = r.customer_id
+         LEFT JOIN LATERAL (
+           SELECT id, status FROM seo_agent_items
+            WHERE proposal_type = 'report' AND payload_json->>'report_id' = r.id::text
+            ORDER BY created_at DESC
+            LIMIT 1
+         ) i ON TRUE
+        WHERE r.id = $1::uuid`,
       [id],
     );
-    return result.rows[0] ?? null;
+    const row = result.rows[0];
+    if (!row) return null;
+    const stored = row.kpis && typeof row.kpis === 'object' ? row.kpis as Record<string, unknown> : {};
+    const projectIds = Array.isArray(stored.seo_project_ids)
+      ? stored.seo_project_ids.map(String).filter((value) => /^[1-9]\d*$/.test(value))
+      : [];
+    const sites = await this.customerSites(String(row.customer_id), projectIds);
+    row.projects = sites.map((site) => ({
+      id: site.seo_project_id || site.id,
+      name: site.project_name || site.domain,
+      domain: site.domain || null,
+    }));
+    if (!row.customer_name) row.customer_name = '';
+    return row;
   }
 
   async insertReport(input: {

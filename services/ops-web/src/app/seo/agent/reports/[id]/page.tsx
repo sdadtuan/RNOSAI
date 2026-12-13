@@ -8,7 +8,7 @@ import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
 import { isAutomationApprover } from '@/lib/automation-approver';
 import { canViewSeoHub } from '@/lib/seo/caps';
 import { isUnavailable, type WeeklyReport } from '@/lib/seo-agent-contract';
-import { loadWeeklyReport } from '@/lib/seo-agent-adapter';
+import { loadWeeklyReport, reportProjectLabel } from '@/lib/seo-agent-adapter';
 import { decideSeoAgentItem, downloadSeoFile } from '@/lib/seo-agent-api';
 import { formatDay, formatPercent, formatViNumber, statusLabel } from '@/lib/seo/vi-format';
 import { SeoScopeBar } from '@/components/seo-agent/SeoScopeBar';
@@ -80,7 +80,7 @@ function ReportInner() {
     direction: (kpis.avg_position.delta < 0 ? 'up' : 'down') as 'up' | 'down',
   };
   const sov = kpis?.geo_sov?.delta_pp == null ? { text: '', direction: 'flat' as const } : { text: `${kpis.geo_sov.delta_pp < 0 ? '▼' : '▲'} ${formatViNumber(Math.abs(kpis.geo_sov.delta_pp), 0)} điểm %`, direction: (kpis.geo_sov.delta_pp < 0 ? 'down' : 'up') as 'up' | 'down' };
-  const domains = report?.scope.projects.map((project) => project.domain || project.name).filter(Boolean).join(' + ');
+  const domains = report ? reportProjectLabel(report) : '';
   const weekLabel = report?.week.iso?.replace(/^(\d{4})-W(\d+)/, (_, year, week) => `tuần ${Number(week)}/${year}`) ?? '';
 
   return (

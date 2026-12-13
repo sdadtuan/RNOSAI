@@ -8,8 +8,8 @@ import { decideAgentItem, approvalTtlHours, itemExpiresAt } from './seo-approval
 import { assertNotMarketplace, assertPaidUrl } from './seo-http';
 import { SeoHttp } from './seo-http';
 import { executeSeoNode, SeoSiteContext, SeoWorkStore } from './seo-nodes';
-import { buildWeeklyReport, shapeWeeklyReport } from './seo-report.util';
-import { renderWeeklyReportPdf, renderWeeklyReportPptx } from './seo-report-file';
+import { buildWeeklyReport, isoWeekBounds, shapeWeeklyReport } from './seo-report.util';
+import { renderWeeklyReportPdf, renderWeeklyReportPptx, resolveReportFont } from './seo-report-file';
 import { classifyClientRef } from './seo-client-ref';
 import { filterByClientScope } from './seo-scope.util';
 import { parseSeoWorkbook } from './seo-excel';
@@ -426,23 +426,59 @@ describe('SEO weekly report files', () => {
     const pdf = await renderWeeklyReportPdf(model);
     const pptx = await renderWeeklyReportPptx(model);
     expect(pdf.subarray(0, 4).toString()).toBe('%PDF');
+    expect(pdf.toString('latin1')).toContain('MediaBox');
+    expect(pdf.toString('latin1')).toContain('BeVietnamPro');
     expect(pptx.subarray(0, 2).toString()).toBe('PK');
     expect(pptx.toString('utf8')).toContain('PTT');
+    expect(pptx.toString('utf8')).not.toContain('[object Object]');
+    expect(model.markdown).toContain('chưa có');
+    expect(model.markdown).not.toContain('0%');
+    expect(model.avgRank).toBeNull();
+    expect(model.top10).toBeNull();
   });
 
-  it('shapes a stored report without inventing click numbers', () => {
-    const shaped = shapeWeeklyReport({
+  it('shapes a stored report with scope and the real approval status', () => {
+    const pending = shapeWeeklyReport({
       id: 'abc',
       title: 'Báo cáo tuần',
+      customer_id: '42',
+      customer_name: 'PTT',
+      item_id: 'item-1',
+      item_status: 'pending',
       period_from: '2026-12-07',
       period_to: '2026-12-13',
       content_md: 'nội dung',
-      kpis: { proposals: { approved: 2, total: 5 } },
+      projects: [{ id: '9', name: 'SEO', domain: 'pttads.vn' }],
+      kpis: { proposals: { approved: 2, total: 5, pending: 1 } },
     });
-    expect(shaped.pdf_url).toBe('/api/v1/seo-agent/reports/abc/pdf');
-    expect((shaped.week as { iso: string }).iso).toMatch(/^2026-W/);
-    expect(shaped.kpis).toEqual({ proposals: { approved: 2, total: 5 } });
-    expect(JSON.stringify(shaped.kpis)).not.toContain('clicks');
+    expect(pending.pdf_url).toBeNull();
+    expect(pending.status).toBe('pending_approval');
+    expect(pending.item_id).toBe('item-1');
+    expect((pending.scope as { projects: Array<{ domain: string }> }).projects[0].domain).toBe('pttads.vn');
+    expect(JSON.stringify(pending.kpis)).not.toContain('clicks');
+    const approved = shapeWeeklyReport({
+      id: 'abc',
+      item_status: 'approved',
+      item_id: 'item-1',
+      period_from: '2026-12-07',
+      period_to: '2026-12-13',
+      customer_id: '42',
+      customer_name: 'PTT',
+      projects: [{ id: '9', name: 'SEO', domain: 'pttads.vn' }],
+      kpis: { proposals: { approved: 2, total: 5, pending: 1 } },
+    });
+    expect(approved.status).toBe('approved');
+    expect(approved.pdf_url).toBe('/api/v1/seo-agent/reports/abc/pdf');
+  });
+
+  it('uses Monday to Sunday for an ISO week and fails when the font directory is missing', () => {
+    const bounds = isoWeekBounds('2026-W50');
+    expect(bounds.from).toBe('2026-12-07');
+    expect(bounds.to).toBe('2026-12-13');
+    expect(bounds.endExclusive).toBe('2026-12-14');
+    expect(new Date(`${bounds.from}T00:00:00Z`).getUTCDay()).toBe(1);
+    expect(resolveReportFont('Regular')).toMatch(/BeVietnamPro-Regular\.ttf$/);
+    expect(() => resolveReportFont('Regular', ['/tmp/seo-fonts-missing'])).toThrow(/assets\/fonts/);
   });
 });
 

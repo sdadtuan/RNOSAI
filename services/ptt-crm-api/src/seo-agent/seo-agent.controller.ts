@@ -63,7 +63,7 @@ export class SeoAgentController {
   @UseGuards(StaffAutomationApproverGuard)
   async approve(@Req() req: StaffScopedRequest, @Param('id') id: string, @Body() body: { note?: string }) {
     const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
-    return { data: await this.seo.decide(id, await this.scope(req), me.position_code ?? null, 'approved', body.note ?? null, me.email), errors: [] };
+    return { data: await this.seo.decide(id, await this.scope(req), me.position_code ?? null, 'approved', body.note ?? null, me.email, me.id), errors: [] };
   }
 
   @Post('items/:id/reject')
@@ -265,8 +265,24 @@ export class SeoAgentController {
   }
 
   @Get('reports')
-  async reports(@Req() req: StaffScopedRequest) {
-    return { data: await this.seo.listReports(await this.scope(req)), errors: [] };
+  async reports(
+    @Req() req: StaffScopedRequest,
+    @Query('customer_id') customerId?: string,
+    @Query('project_id') projectId?: string,
+    @Query('project_ids') projectIds?: string,
+    @Query('week') week?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    const ids = [projectId, ...(projectIds || '').split(',')].map((id) => (id || '').trim()).filter(Boolean);
+    const page = await this.seo.listReports(await this.scope(req), {
+      customerId: customerId || null,
+      projectIds: ids,
+      week: week || null,
+      limit: limit ? Number(limit) : 25,
+      offset: offset ? Number(offset) : 0,
+    });
+    return { data: page.rows, meta: { total: page.total, limit: page.limit, offset: page.offset }, errors: [] };
   }
 
   @Get('reports/:id')
@@ -278,16 +294,16 @@ export class SeoAgentController {
   @UseGuards(StaffSeoSettingsGuard)
   async generate(
     @Req() req: StaffScopedRequest,
-    @Body() body: { site_id?: string | null; customer_id?: string; client_id?: string | null; project_id?: string | null; customer_name?: string; domain?: string },
+    @Body() body: { site_id?: string | null; customer_id?: string; client_id?: string | null; project_id?: string | null; project_ids?: string[]; week?: string | null; customer_name?: string; domain?: string },
   ) {
+    const projectIds = [...(body.project_ids ?? []), body.project_id].filter((id): id is string => Boolean(id));
     return {
       data: await this.seo.generateReport({
         siteId: body.site_id ?? null,
         customerId: String(body.customer_id || ''),
         clientId: body.client_id ?? null,
-        projectId: body.project_id ?? null,
-        customerName: body.customer_name || 'Khách hàng',
-        domain: body.domain || 'site',
+        projectIds,
+        week: body.week ?? null,
       }, await this.scope(req)),
       errors: [],
     };
