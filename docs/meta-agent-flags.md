@@ -1,0 +1,36 @@
+# Cờ Meta Ads AI Agent
+
+Mọi cờ dưới đây mặc định **OFF**. Python đọc qua `ptt_meta/agent_flags.py` (`flag_enabled`). NestJS đọc qua `MetaAgentFlagsService` trong `services/ptt-crm-api/src/meta-agent/` (module `MetaAgentFlagsModule`).
+
+Giá trị được coi là bật: `1`, `true`, `yes`, `on` (không phân biệt hoa thường, có cắt khoảng trắng). Mọi giá trị khác, kể cả biến chưa đặt, là tắt. Tên không có trong danh sách cũng trả về tắt.
+
+Đợt B0 chỉ khai báo tên. Chưa có đoạn code Meta cũ nào đọc các cờ này, và module NestJS **chưa** được gắn vào `AppModule`, nên hành vi đang chạy không đổi. Cột "Đợt gắn hành vi" là đợt được phép bắt đầu đọc cờ.
+
+Không ghi giá trị bật vào file `.env` commit lên repo. Mẫu OFF nằm ở `services/ptt-crm-api/.env.example`. Process Python đọc cùng tên biến từ môi trường process (không có file `.env` riêng trong repo).
+
+`PTT_META_GRAPH_VERSION` không phải cờ bật/tắt. Đợt B1 mới đưa phiên bản Graph ra một hàm cấu hình; B0 không thêm biến này.
+
+| Tên cờ | Mặc định | Đợt gắn hành vi | Tác dụng (khi bật; B0 chưa gắn) |
+|---|---|---|---|
+| `PTT_META_AGENT_ACCOUNT_CURRENCY_ENABLED` | OFF | B1 | Lấy tiền tệ và múi giờ theo ad account thay cho `VND` cứng và ngày insights không theo múi giờ tài khoản |
+| `PTT_META_AGENT_STRICT_TOKEN_VAULT_ENABLED` | OFF | B2 | `token_vault.py` chỉ đọc token đã mã hoá, từ chối đường `meta.access_token` thô |
+| `PTT_META_AGENT_TENANT_RLS_ENABLED` | OFF | B3 | Policy RLS lọc theo tenant. Tắt thì policy cho qua |
+| `PTT_META_AGENT_AUDIT_LOG_ENABLED` | OFF | B4 | Ghi `meta_agent_audit_log` thật (thay stub B0) |
+| `PTT_META_AGENT_TENANT_RBAC_ENABLED` | OFF | B4 | Vai trò RBAC theo tenant |
+| `PTT_META_AGENT_GATEWAY_ENABLED` | OFF | B5 | Mọi lệnh đọc Graph đi qua MetaGateway. Tắt thì đường gọi cũ giữ nguyên |
+| `PTT_META_AGENT_AD_LEVEL_INSIGHTS_ENABLED` | OFF | B6 | Upsert và sync insights cấp ad |
+| `PTT_META_AGENT_ALERT_DISPATCH_ENABLED` | OFF | B7 | Đẩy cảnh báo qua notification outbox |
+| `PTT_META_AGENT_ZALO_ENABLED` | OFF | B7 | Gửi tin Zalo qua ZaloNotifier mới |
+| `PTT_META_AGENT_HOT_SYNC_ENABLED` | OFF | B8 | Job đồng bộ nóng thay dần sync theo giờ |
+| `PTT_META_AGENT_DIGEST_ENABLED` | OFF | B9 | Báo cáo ngày/tuần qua in-app và Zalo |
+| `PTT_META_AGENT_AUDIT_RULES_ENABLED` | OFF | B10 | Chạy luật audit chỉ đọc |
+| `PTT_META_AGENT_LEARNING_SYNC_ENABLED` | OFF | B10 | Đọc và lưu `learning_stage_info` |
+| `PTT_META_AGENT_ACCOUNT_HEALTH_ENABLED` | OFF | B11 | Job sức khoẻ tài khoản chỉ đọc |
+| `PTT_META_AGENT_SEASONALITY_ENABLED` | OFF | B12 | Đánh dấu mùa vụ trên cảnh báo |
+| `PTT_META_AGENT_HANDOFF_ENABLED` | OFF | B12 | Tạo handoff khi sync lỗi / dữ liệu cũ |
+| `PTT_META_AGENT_SIGNAL_QUALITY_ENABLED` | OFF | B13 | Đo chất lượng tín hiệu M16 |
+| `PTT_META_AGENT_DECISION_LOG_ENABLED` | OFF | B14 | Ghi `meta_human_decisions` |
+| `PTT_META_AGENT_BRAND_KB_ENABLED` | OFF | B15 | Bật route và màn hình Brand Kit / KB |
+| `PTT_META_AGENT_SAC_AUDIT_ENABLED` | OFF | B16 | Luật audit Special Ad Categories và màn hình khai báo |
+
+Ngưỡng số (phần trăm, số phút, số lần) không nằm trong module cờ. Khi một đợt sau cần ngưỡng, ngưỡng là cấu hình, giá trị mặc định lấy theo spec và ghi "mặc định đề xuất, cần duyệt". Trần tự áp dụng 10% (quyết định D2) là trần nền tảng, không đặt ở B0.
