@@ -19,11 +19,18 @@ export type AutomationNodeType =
 export interface AutomationWorkflowRow {
   id: string;
   name: string;
+  client_id?: string | null;
+  customer_id?: string | null;
+  customer_name?: string | null;
+  project_id?: string | null;
   trigger_type: string;
   status: AutomationWorkflowStatus;
   version: number;
   definition_json: Record<string, unknown>;
   updated_at: string;
+  last_execution_id?: string | null;
+  last_execution_status?: string | null;
+  last_run_at?: string | null;
 }
 
 export interface AutomationWorkflowNode {
@@ -130,6 +137,65 @@ export async function updateAutomationWorkflowNodes(
 
 export async function activateAutomationWorkflow(token: string, id: string): Promise<WorkflowDetailEnvelope> {
   return automationFetch(token, `/api/v1/automation-workflows/${id}/activate`, { method: 'POST' });
+}
+
+export async function runAutomationWorkflow(
+  token: string,
+  id: string,
+  body: { entity_type?: string; entity_id?: string } = {},
+): Promise<{ data: { execution_id: string | null; created: boolean } }> {
+  return automationFetch(token, `/api/v1/automation-workflows/${id}/run`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function fetchAutomationExecution(
+  token: string,
+  id: string,
+): Promise<{ data: { execution: Record<string, unknown>; steps: Array<Record<string, unknown>> } }> {
+  return automationFetch(token, `/api/v1/automation-executions/${id}`);
+}
+
+export async function fetchAutomationApprovals(
+  token: string,
+  status = 'pending',
+): Promise<{ data: { rows: Array<Record<string, unknown>> } }> {
+  return automationFetch(token, `/api/v1/automation-approvals?status=${encodeURIComponent(status)}`);
+}
+
+export async function decideAutomationApproval(
+  token: string,
+  id: string,
+  action: 'approve' | 'reject',
+  note?: string,
+): Promise<{ data: { id: string; status: string } }> {
+  return automationFetch(token, `/api/v1/automation-approvals/${id}/${action}`, {
+    method: 'POST',
+    body: JSON.stringify({ note }),
+  });
+}
+
+export async function fetchAutomationBudget(token: string): Promise<{
+  data: {
+    caps: Array<Record<string, unknown>>;
+    spend: { dailyUsd: number; monthlyUsd: number };
+    hosts: string[];
+    approval_ttl_hours: number;
+    can_edit: boolean;
+  };
+}> {
+  return automationFetch(token, '/api/v1/automation-budget');
+}
+
+export async function saveAutomationBudget(
+  token: string,
+  body: Record<string, unknown>,
+): Promise<Awaited<ReturnType<typeof fetchAutomationBudget>>> {
+  return automationFetch(token, '/api/v1/automation-budget', {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  });
 }
 
 export async function simulateAutomationWorkflow(

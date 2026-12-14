@@ -40,6 +40,7 @@ import { SlaAutoTaskService } from './sla-auto-task.service';
 import { LeadPatchFinalizeService } from './lead-patch-finalize.service';
 import { CrmLeadsLegacyModule } from '../crm-leads-legacy/crm-leads-legacy.module';
 import { StaffNotificationsModule } from '../staff-notifications/staff-notifications.module';
+import { AutomationEngineModule } from '../automation-engine/automation-engine.module';
 
 @Module({
   imports: [
@@ -61,6 +62,7 @@ import { StaffNotificationsModule } from '../staff-notifications/staff-notificat
     AdminAuditModule,
     B2bProjectsModule,
     StaffNotificationsModule,
+    AutomationEngineModule,
   ],
   controllers: [LeadsController],
   providers: [

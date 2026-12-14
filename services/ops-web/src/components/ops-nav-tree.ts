@@ -160,6 +160,7 @@ function pushSeoChildren(user: StoredStaffUser | null, children: NavChild[]): vo
   if (seoAutomationsEnabled() && canViewSeoAutomations(user)) {
     children.push(child('seo-auto', 'Automations', '/seo/automations'));
   }
+  children.push(child('seo-agent', 'SEO Agent', '/seo/agent'));
   if (seoFreshnessEnabled() && canViewSeoFreshness(user)) {
     children.push(child('seo-fresh', 'Freshness', '/seo/freshness'));
   }
@@ -650,6 +651,8 @@ export function buildNavTree(user: StoredStaffUser | null, opts: BuildNavTreeOpt
   const automation: NavChild[] = [];
   if (hasCap(user, 'automation_workflows', 'view')) {
     automation.push(child('auto-wf', 'Workflows', '/crm/automation'));
+    automation.push(child('auto-appr', 'Chờ duyệt', '/crm/automation/approvals'));
+    automation.push(child('auto-budget', 'Trần chi phí', '/admin/automation/budget'));
   }
   if (hasCap(user, 'playbooks', 'view')) {
     automation.push(child('auto-pb', 'Playbooks', '/crm/playbooks'));

@@ -49,4 +49,18 @@ export class AdminAuditService {
   detectMatrixDrift(entityKey: string, liveGrants: Record<string, unknown>) {
     return this.snapshots.detectDrift('permission_matrix', entityKey, liveGrants);
   }
+
+  logChange(input: {
+    event_type: string;
+    actor_email: string;
+    category: string;
+    severity: string;
+    subject_label: string;
+    subject_id: string;
+    action: string;
+    summary: string;
+    diff_json: Record<string, unknown>;
+  }): Promise<void> {
+    return this.repo.logSyntheticEvent(input);
+  }
 }

@@ -79,6 +79,7 @@ export function buildSeoModuleLinks(user: StoredStaffUser | null): ModuleNavLink
   if (seoAutomationsEnabled() && canViewSeoAutomations(user)) {
     links.push({ href: '/seo/automations', label: 'Automations' });
   }
+  links.push({ href: '/seo/agent', label: 'SEO Agent' });
   if (seoFreshnessEnabled() && canViewSeoFreshness(user)) {
     links.push({ href: '/seo/freshness', label: 'Freshness' });
   }

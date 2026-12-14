@@ -23,6 +23,8 @@ async function bootstrap(): Promise<void> {
         'X-PTT-Actor',
         'X-Correlation-Id',
         'X-Request-Id',
+        'X-Automation-Timestamp',
+        'X-Automation-Signature',
       ],
     });
   }

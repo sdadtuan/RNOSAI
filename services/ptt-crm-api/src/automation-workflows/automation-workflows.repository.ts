@@ -13,6 +13,12 @@ function mapWorkflow(row: Record<string, unknown>): AutomationWorkflowRecord {
   return {
     id: String(row.id ?? ''),
     client_id: (row.client_id as string | null) ?? null,
+    customer_id: row.customer_id == null ? null : String(row.customer_id),
+    customer_name: row.customer_name == null ? null : String(row.customer_name),
+    project_id: (row.project_id as string | null) ?? null,
+    last_execution_id: row.last_execution_id == null ? null : String(row.last_execution_id),
+    last_execution_status: row.last_execution_status == null ? null : String(row.last_execution_status),
+    last_run_at: row.last_run_at == null ? null : String(row.last_run_at),
     name: String(row.name ?? ''),
     trigger_type: String(row.trigger_type ?? 'event') as AutomationTriggerType,
     status: String(row.status ?? 'draft') as AutomationWorkflowStatus,
@@ -43,6 +49,11 @@ export class AutomationWorkflowsRepository implements OnModuleDestroy {
 
   constructor(private readonly config: AppConfigService) {}
 
+  /** Lets an integration test run the real list SQL against PGlite. */
+  useQueryExecutor(executor: { query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> }): void {
+    this.pool = executor as Pool;
+  }
+
   private get db(): Pool {
     if (!this.pool) {
       this.pool = new Pool({ connectionString: this.config.databaseUrl });
@@ -68,25 +79,47 @@ export class AutomationWorkflowsRepository implements OnModuleDestroy {
     }
   }
 
-  async list(args: { limit: number; offset: number }): Promise<{ rows: AutomationWorkflowRecord[]; total: number }> {
+  async list(args: {
+    limit: number;
+    offset: number;
+    clientIds?: string[] | null;
+  }): Promise<{ rows: AutomationWorkflowRecord[]; total: number }> {
     const limit = Math.min(Math.max(args.limit, 1), 100);
     const offset = Math.max(args.offset, 0);
-    const count = await this.db.query(`SELECT COUNT(*)::int AS n FROM automation_workflows`);
+    const clientIds = args.clientIds ?? null;
+    const count = await this.db.query(
+      `SELECT COUNT(*)::int AS n FROM automation_workflows
+        WHERE ($1::uuid[] IS NULL OR client_id = ANY($1::uuid[]))`,
+      [clientIds],
+    );
     const total = Number(count.rows[0]?.n ?? 0);
     const result = await this.db.query(
-      `SELECT id::text, client_id::text, name, trigger_type, status, version,
-              definition_json, created_by, created_at, updated_at
-       FROM automation_workflows
-       ORDER BY updated_at DESC
-       LIMIT $1 OFFSET $2`,
-      [limit, offset],
+      `SELECT w.id::text, w.client_id::text, w.customer_id::text, w.project_id::text,
+              cust.name AS customer_name,
+              w.name, w.trigger_type, w.status, w.version, w.definition_json,
+              w.created_by, w.created_at, w.updated_at,
+              last_run.id AS last_execution_id,
+              last_run.status AS last_execution_status, last_run.created_at AS last_run_at
+         FROM automation_workflows w
+         LEFT JOIN LATERAL (
+           SELECT id::text, status, created_at
+             FROM automation_workflow_executions e
+            WHERE e.workflow_id = w.id
+            ORDER BY created_at DESC
+            LIMIT 1
+         ) last_run ON true
+         LEFT JOIN crm_customers cust ON cust.id = w.customer_id
+        WHERE ($3::uuid[] IS NULL OR w.client_id = ANY($3::uuid[]))
+        ORDER BY w.updated_at DESC
+        LIMIT $1 OFFSET $2`,
+      [limit, offset, clientIds],
     );
     return { rows: result.rows.map(mapWorkflow), total };
   }
 
   async findById(id: string): Promise<AutomationWorkflowRecord | null> {
     const result = await this.db.query(
-      `SELECT id::text, client_id::text, name, trigger_type, status, version,
+      `SELECT id::text, client_id::text, customer_id::text, project_id::text, name, trigger_type, status, version,
               definition_json, created_by, created_at, updated_at
        FROM automation_workflows WHERE id = $1::uuid`,
       [id],
@@ -103,7 +136,7 @@ export class AutomationWorkflowsRepository implements OnModuleDestroy {
     const result = await this.db.query(
       `INSERT INTO automation_workflows (name, trigger_type, definition_json, created_by)
        VALUES ($1, $2, $3::jsonb, $4)
-       RETURNING id::text, client_id::text, name, trigger_type, status, version,
+       RETURNING id::text, client_id::text, customer_id::text, project_id::text, name, trigger_type, status, version,
                  definition_json, created_by, created_at, updated_at`,
       [args.name, args.triggerType, JSON.stringify(args.definitionJson), args.createdBy ?? null],
     );
@@ -127,7 +160,7 @@ export class AutomationWorkflowsRepository implements OnModuleDestroy {
            definition_json = COALESCE($5::jsonb, definition_json),
            updated_at = NOW()
        WHERE id = $1::uuid
-       RETURNING id::text, client_id::text, name, trigger_type, status, version,
+       RETURNING id::text, client_id::text, customer_id::text, project_id::text, name, trigger_type, status, version,
                  definition_json, created_by, created_at, updated_at`,
       [
         id,

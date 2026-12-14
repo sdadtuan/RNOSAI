@@ -10,10 +10,12 @@
     "start:dev": "nest start --watch",
     "start:prod": "node dist/main",
     "test": "jest",
+    "test:automation-sql": "NODE_OPTIONS='--experimental-vm-modules' jest src/automation-engine/budget-sql.integration.spec.ts src/seo-agent/seo-client-resolve.integration.spec.ts src/seo-agent/seo-onboarding.integration.spec.ts src/seo-agent/seo-report.integration.spec.ts src/seo-agent/seo-agent-batch2-migration.integration.spec.ts src/seo-agent/seo-results.integration.spec.ts src/seo-agent/seo-link.integration.spec.ts src/seo-agent/seo-release-wf08.integration.spec.ts --runInBand --forceExit",
     "test:revops": "jest src/revops",
     "test:e2e": "jest --config ./test/jest-e2e.config.js",
     "p13:catalog-import": "node dist/p13/cli/catalog-import.js",
     "sync:portal-meta-insights-local": "npx ts-node --transpile-only scripts/sync-portal-meta-insights-local.ts",
+    "start:automation-worker": "node --enable-source-maps dist/worker.main.js",
     "start:portal-worker": "node --enable-source-maps dist/portal-worker.main.js",
     "start:portal-worker:dev": "npx --yes ts-node --transpile-only src/portal-worker.main.ts"
   },
@@ -37,6 +39,7 @@
     "pdf-parse": "^2.4.5",
     "pdfkit": "^0.19.1",
     "pg": "^8.13.1",
+    "pg-boss": "^10.4.2",
     "pptxgenjs": "^3.12.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
@@ -45,6 +48,7 @@
     "web-push": "^3.6.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "@nestjs/cli": "^10.4.9",
     "@nestjs/testing": "^10.4.15",
     "@types/express": "^4.17.21",

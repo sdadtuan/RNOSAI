@@ -30,6 +30,7 @@ import { IwrModule } from './iwr/iwr.module';
 import { MetaTrackingModule } from './meta-tracking/meta-tracking.module';
 import { MetaAlertsModule } from './meta-alerts/meta-alerts.module';
 import { AiIntelligenceModule } from './ai-intelligence/ai-intelligence.module';
+import { AutomationEngineModule } from './automation-engine/automation-engine.module';
 import { AutomationWorkflowsModule } from './automation-workflows/automation-workflows.module';
 import { PlaybooksModule } from './playbooks/playbooks.module';
 import { CrmSearchModule } from './crm-search/crm-search.module';
@@ -96,6 +97,7 @@ import { SeoCronModule } from './seo-cron/seo-cron.module';
 import { SeoAeoModule } from './seo-aeo/seo-aeo.module';
 import { SeoAuthorityModule } from './seo-authority/seo-authority.module';
 import { SeoAutomationsModule } from './seo-automations/seo-automations.module';
+import { SeoAgentModule } from './seo-agent/seo-agent.module';
 import { SeoContentModule } from './seo-content/seo-content.module';
 import { SeoExperimentsModule } from './seo-experiments/seo-experiments.module';
 import { SeoFreshnessModule } from './seo-freshness/seo-freshness.module';
@@ -225,6 +227,7 @@ import { P13Module } from './p13/p13.module';
     SeoAuthorityModule,
     SeoRanksModule,
     SeoAutomationsModule,
+    SeoAgentModule,
     SeoFreshnessModule,
     SeoExperimentsModule,
     SeoBiModule,
@@ -238,6 +241,7 @@ import { P13Module } from './p13/p13.module';
     MetaAlertsModule,
     AiIntelligenceModule,
     AutomationWorkflowsModule,
+    AutomationEngineModule,
     CrmSearchModule,
     PlaybooksModule,
     CustomerTimelineModule,

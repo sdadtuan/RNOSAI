@@ -11,6 +11,10 @@ export interface StaffUserProfile {
   position_code?: string;
   job_functions?: string[];
   client_ids?: string[];
+  /** Computed by isAutomationApprover. The web app must not re-derive this from position_code. */
+  is_automation_approver?: boolean;
+  /** Mirrors AUTOMATION_WORKER_ENABLED on this API process. */
+  automation_worker_enabled?: boolean;
 }
 
 export interface StaffLoginResult {

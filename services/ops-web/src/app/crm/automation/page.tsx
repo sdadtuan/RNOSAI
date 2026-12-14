@@ -6,6 +6,8 @@ import { AdminPageShell } from '@/components/admin';
 import { AutomationWorkflowsPanel } from '@/components/automation/AutomationWorkflowsPanel';
 import { fetchAutomationWorkflows } from '@/lib/automation-api';
 import { staffMe, staffRefresh } from '@/lib/api';
+import { AutomationWorkerNotice } from '@/components/automation/AutomationWorkerNotice';
+import { isAutomationApprover, isAutomationWorkerEnabled } from '@/lib/automation-approver';
 import {
   clearSession,
   getAccessToken,
@@ -128,7 +130,9 @@ export default function CrmAutomationPage() {
   }
 
   const canConfigure = hasCap(user, 'automation_workflows', 'configure');
+  const canApprove = isAutomationApprover(user);
   const canSimulate = hasCap(user, 'automation_workflows', 'simulate');
+  const workerEnabled = isAutomationWorkerEnabled(user);
 
   return (
     <AdminPageShell
@@ -138,19 +142,24 @@ export default function CrmAutomationPage() {
       title="Workflow automation"
       subtitle="UI-R2-04 · AI nodes + simulate"
     >
-      <div className="page-card stack-gap">
-        {loading ? <p>Đang tải…</p> : null}
-        {error ? <p className="automation-workflows-error">{error}</p> : null}
-        {token ? (
-          <AutomationWorkflowsPanel
-            token={token}
-            canConfigure={canConfigure}
-            canSimulate={canSimulate}
-            initialRows={rows}
-            initialTotal={total}
-            onReload={reload}
-          />
-        ) : null}
+      <div className="stack-gap">
+        <AutomationWorkerNotice enabled={workerEnabled} />
+        <div className="page-card stack-gap">
+          {loading ? <p className="muted">Đang tải danh sách workflow…</p> : null}
+          {error ? <div className="lead-alert lead-alert--error" role="alert">{error}</div> : null}
+          {token && !loading ? (
+            <AutomationWorkflowsPanel
+              token={token}
+              canConfigure={canConfigure}
+              canApprove={canApprove}
+              canSimulate={canSimulate}
+              workerEnabled={workerEnabled}
+              initialRows={rows}
+              initialTotal={total}
+              onReload={reload}
+            />
+          ) : null}
+        </div>
       </div>
     </AdminPageShell>
   );
