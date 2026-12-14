@@ -1,0 +1,98 @@
+"""Append-only audit sink stub.
+
+B4 replaces `NullAuditSink` with a writer for `meta_agent_audit_log`.
+Until then, `record_audit` masks the event and hands it to the configured
+sink. The default sink discards the event and does not log it.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from ptt_meta.log_mask import mask_text, mask_value
+
+
+@dataclass(frozen=True)
+class AuditEvent:
+    action: str
+    actor: str
+    object_ref: str
+    tenant_id: str | None = None
+    before: dict[str, Any] | None = None
+    after: dict[str, Any] | None = None
+    request_id: str | None = None
+
+    def __str__(self) -> str:
+        return json.dumps(event_payload(mask_audit_event(self)), ensure_ascii=False, default=str)
+
+    def __repr__(self) -> str:
+        return f"AuditEvent({self})"
+
+
+class AuditSink(Protocol):
+    def record(self, event: AuditEvent) -> None:
+        """Accept an already masked event."""
+
+
+class NullAuditSink:
+    """Default sink until B4. Discards the event."""
+
+    def record(self, event: AuditEvent) -> None:
+        del event
+
+
+class ListAuditSink:
+    """In-memory sink for tests. Stores the event it is given."""
+
+    def __init__(self) -> None:
+        self.events: list[AuditEvent] = []
+
+    def record(self, event: AuditEvent) -> None:
+        self.events.append(event)
+
+
+_sink: AuditSink = NullAuditSink()
+
+
+def get_audit_sink() -> AuditSink:
+    return _sink
+
+
+def set_audit_sink(sink: AuditSink) -> None:
+    global _sink
+    _sink = sink
+
+
+def event_payload(event: AuditEvent) -> dict[str, Any]:
+    return {
+        "tenant_id": event.tenant_id,
+        "actor": event.actor,
+        "action": event.action,
+        "object_ref": event.object_ref,
+        "before": event.before,
+        "after": event.after,
+        "request_id": event.request_id,
+    }
+
+
+def mask_audit_event(event: AuditEvent) -> AuditEvent:
+    before = event.before
+    after = event.after
+    return AuditEvent(
+        action=mask_text(event.action),
+        actor=mask_text(event.actor),
+        object_ref=mask_text(event.object_ref),
+        tenant_id=None if event.tenant_id is None else mask_text(event.tenant_id),
+        before=None if before is None else mask_value(before),
+        after=None if after is None else mask_value(after),
+        request_id=None if event.request_id is None else mask_text(event.request_id),
+    )
+
+
+def record_audit(event: AuditEvent, sink: AuditSink | None = None) -> AuditEvent:
+    """Mask `event` and pass the copy to the sink. Returns the masked copy."""
+    masked = mask_audit_event(event)
+    target = _sink if sink is None else sink
+    target.record(masked)
+    return masked
