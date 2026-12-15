@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import unittest
+from unittest.mock import patch
 from datetime import date
 
 from ptt_meta.capi_dispatch import build_lead_event, check_capi_params
@@ -101,7 +102,8 @@ class TestSignalQuality(unittest.TestCase):
         self.assertIn("AUD-30", codes)
         self.assertIn("AUD-31", codes)
         self.assertTrue(all(row.get("blocks") is False or row.get("skipped") for row in low))
-        outcome = read_dataset_quality(account={"external_account_id": "act"}, dataset_id="px")
+        with patch.dict(os.environ, {"PTT_META_GRAPH_VERSION": "v22.0"}, clear=False):
+            outcome = read_dataset_quality(account={"external_account_id": "act"}, dataset_id="px")
         self.assertEqual(outcome["error"], "mock_required")
         self.assertEqual(outcome["request"]["path"], "dataset_quality")
         self.assertTrue(outcome["request"]["version"].startswith("v"))

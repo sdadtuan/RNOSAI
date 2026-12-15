@@ -12,7 +12,7 @@ import urllib.request
 from typing import Any
 
 from crm_lead_store import create_lead, normalize_email, normalize_phone
-from ptt_meta.graph_version import graph_api_version
+from ptt_meta.graph_version import crm_graph_api_version as graph_api_version
 
 
 def _clean_env(val: str) -> str:

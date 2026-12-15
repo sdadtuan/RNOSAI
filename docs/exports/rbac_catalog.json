@@ -1,6 +1,6 @@
 {
   "version": "rbac-catalog-r1-s1",
-  "section_count": 107,
+  "section_count": 124,
   "sections": [
     "ai_admin",
     "ai_analytics",
@@ -9,6 +9,7 @@
     "automation_workflows",
     "crm_agency",
     "crm_assistant",
+    "crm_b2b_projects",
     "crm_board",
     "crm_board_create",
     "crm_board_create__btn_new_case",
@@ -23,6 +24,7 @@
     "crm_data_config",
     "crm_email_mkt",
     "crm_facebook_ads",
+    "crm_gdkd",
     "crm_google_ads",
     "crm_hdsd",
     "crm_hub_campaigns",
@@ -75,6 +77,7 @@
     "crm_re_projects_products__btn_save",
     "crm_re_projects_risks",
     "crm_re_projects_sales",
+    "crm_research",
     "crm_sales_deals",
     "crm_sales_funnel",
     "crm_sales_market",
@@ -104,6 +107,20 @@
     "crm_staff_roster__btn_add",
     "crm_staff_roster__btn_export_xlsx",
     "crm_staff_roster__btn_import",
+    "crm_vd.admin",
+    "crm_vd.bible",
+    "crm_vd.budget",
+    "crm_vd.delivery",
+    "crm_vd.gate1",
+    "crm_vd.gate2",
+    "crm_vd.gate3",
+    "crm_vd.keyframe",
+    "crm_vd.motion",
+    "crm_vd.post",
+    "crm_vd.project",
+    "crm_vd.qc",
+    "crm_vd.report",
+    "crm_vd.script",
     "crm_zalo_ads",
     "dashboard",
     "meta_ads_ops",
@@ -116,6 +133,7 @@
       "automation_workflows",
       "crm_agency",
       "crm_assistant",
+      "crm_b2b_projects",
       "crm_board_create",
       "crm_board_customers",
       "crm_board_funnel",
@@ -127,6 +145,7 @@
       "crm_data_config",
       "crm_email_mkt",
       "crm_facebook_ads",
+      "crm_gdkd",
       "crm_google_ads",
       "crm_hdsd",
       "crm_hub_campaigns",
@@ -151,6 +170,7 @@
       "crm_re_projects_products",
       "crm_re_projects_risks",
       "crm_re_projects_sales",
+      "crm_research",
       "crm_sales_deals",
       "crm_sales_funnel",
       "crm_sales_market",
@@ -171,7 +191,21 @@
       "crm_staff_departments",
       "crm_staff_kpi_am_sp",
       "crm_staff_positions",
-      "crm_staff_roster"
+      "crm_staff_roster",
+      "crm_vd.admin",
+      "crm_vd.bible",
+      "crm_vd.budget",
+      "crm_vd.delivery",
+      "crm_vd.gate1",
+      "crm_vd.gate2",
+      "crm_vd.gate3",
+      "crm_vd.keyframe",
+      "crm_vd.motion",
+      "crm_vd.post",
+      "crm_vd.project",
+      "crm_vd.qc",
+      "crm_vd.report",
+      "crm_vd.script"
     ],
     "crm_ui_buttons": [
       "crm_board_create__btn_new_case",
@@ -226,6 +260,1076 @@
       "playbooks"
     ]
   },
-  "orphan_sections": [],
-  "orphan_files": {}
+  "orphan_sections": [
+    "*",
+    "04",
+    "Finance",
+    "GDKD",
+    "Legal",
+    "Sales Manager",
+    "admin_change",
+    "admin_scope",
+    "ceo_command",
+    "crm_ae_team",
+    "crm_ai_insights",
+    "crm_am",
+    "crm_am.clients",
+    "crm_am.finance",
+    "crm_content",
+    "crm_cp",
+    "crm_cp.approve_legal",
+    "crm_cp.export_final",
+    "crm_cp.finance",
+    "crm_cp.render_high_cost",
+    "crm_delivery_projects",
+    "crm_hr_attendance",
+    "crm_hr_contract",
+    "crm_hr_docs",
+    "crm_hr_insurance",
+    "crm_hr_leave",
+    "crm_hr_pii",
+    "crm_img",
+    "crm_kpi_dictionary",
+    "crm_kpi_groups",
+    "crm_kpi_hub",
+    "crm_kpi_hub_reports",
+    "crm_kpi_hub_settings",
+    "crm_kpi_hub_sources",
+    "crm_kpi_hub_targets",
+    "crm_kpi_quality",
+    "crm_kpi_types",
+    "crm_lmp",
+    "crm_media",
+    "crm_media.inventory",
+    "crm_meta_ads",
+    "crm_mkt_ai",
+    "crm_quote",
+    "crm_quote.approve",
+    "crm_quote.audit",
+    "crm_quote.catalog",
+    "crm_quote.convert",
+    "crm_quote.finance",
+    "crm_revops",
+    "crm_revops.commission",
+    "csd",
+    "done",
+    "executive",
+    "external",
+    "finance",
+    "gtm.cms",
+    "gtm.demos",
+    "gtm.sandbox",
+    "gtm_demos",
+    "hr",
+    "identity",
+    "investment",
+    "iwr",
+    "lead_sla_settings",
+    "manage",
+    "meta_agent",
+    "ops",
+    "p13_catalog",
+    "p13_holidays",
+    "p13_pricing",
+    "p13_quote",
+    "p13_settings",
+    "prof",
+    "review",
+    "sandbox.board",
+    "sandbox.leads",
+    "spc",
+    "strategy",
+    "strategy_packs",
+    "view",
+    "wallet",
+    "wip"
+  ],
+  "orphan_files": {
+    "services/ops-web/src/app/admin/crm/csd/chat-accounts/page.tsx": [
+      "csd"
+    ],
+    "services/ops-web/src/app/admin/services/portfolio/page.tsx": [
+      "crm_quote.catalog"
+    ],
+    "services/ops-web/src/app/crm/admin/strategy-packs/page.tsx": [
+      "crm_mkt_ai"
+    ],
+    "services/ops-web/src/app/crm/ai/cpl-digest/page.tsx": [
+      "crm_ai_insights"
+    ],
+    "services/ops-web/src/app/crm/ceo/learn/page.tsx": [
+      "ceo_command"
+    ],
+    "services/ops-web/src/app/crm/content-os/w/[itemId]/page.tsx": [
+      "crm_content"
+    ],
+    "services/ops-web/src/app/crm/csd/chat/page.tsx": [
+      "csd"
+    ],
+    "services/ops-web/src/app/crm/delivery-projects/new/page.tsx": [
+      "crm_delivery_projects"
+    ],
+    "services/ops-web/src/app/crm/hr/attendance/page.tsx": [
+      "crm_hr_attendance"
+    ],
+    "services/ops-web/src/app/crm/hr/leave/page.tsx": [
+      "crm_hr_leave"
+    ],
+    "services/ops-web/src/app/crm/hr/page.tsx": [
+      "crm_hr_docs"
+    ],
+    "services/ops-web/src/app/crm/hub/CrmHubContent.tsx": [
+      "crm_ai_insights"
+    ],
+    "services/ops-web/src/app/crm/kpi-hub/dictionary/page.tsx": [
+      "crm_kpi_dictionary"
+    ],
+    "services/ops-web/src/app/crm/kpi-hub/executive/page.tsx": [
+      "crm_kpi_hub"
+    ],
+    "services/ops-web/src/app/crm/kpi-hub/instances/page.tsx": [
+      "crm_kpi_dictionary"
+    ],
+    "services/ops-web/src/app/crm/kpi-hub/role-kpi/page.tsx": [
+      "crm_kpi_hub",
+      "crm_kpi_hub_reports",
+      "crm_kpi_hub_targets"
+    ],
+    "services/ops-web/src/app/crm/kpi-hub/service-templates/page.tsx": [
+      "crm_kpi_dictionary"
+    ],
+    "services/ops-web/src/app/crm/kpi-hub/tracking/page.tsx": [
+      "crm_kpi_dictionary"
+    ],
+    "services/ops-web/src/app/crm/kpi/groups/[id]/page.tsx": [
+      "crm_kpi_groups"
+    ],
+    "services/ops-web/src/app/crm/kpi/groups/new/page.tsx": [
+      "crm_kpi_groups"
+    ],
+    "services/ops-web/src/app/crm/kpi/groups/page.tsx": [
+      "crm_kpi_groups"
+    ],
+    "services/ops-web/src/app/crm/kpi/types/[id]/page.tsx": [
+      "crm_kpi_types"
+    ],
+    "services/ops-web/src/app/crm/kpi/types/new/page.tsx": [
+      "crm_kpi_types"
+    ],
+    "services/ops-web/src/app/crm/kpi/types/page.tsx": [
+      "crm_kpi_types"
+    ],
+    "services/ops-web/src/app/crm/marketing-plan/[id]/page.tsx": [
+      "crm_kpi_hub",
+      "crm_kpi_hub_targets"
+    ],
+    "services/ops-web/src/app/crm/re-projects/[id]/page.tsx": [
+      "crm_cp"
+    ],
+    "services/ops-web/src/app/crm/service-catalog/ServiceCatalog.tsx": [
+      "p13_catalog"
+    ],
+    "services/ops-web/src/app/crm/video/[id]/bible/page.tsx": [
+      "crm_content"
+    ],
+    "services/ops-web/src/app/crm/video/[id]/brief/page.tsx": [
+      "crm_content"
+    ],
+    "services/ops-web/src/app/crm/video/[id]/cost/page.tsx": [
+      "crm_content"
+    ],
+    "services/ops-web/src/app/crm/video/[id]/delivery/page.tsx": [
+      "crm_content"
+    ],
+    "services/ops-web/src/app/crm/video/[id]/gates/[n]/page.tsx": [
+      "crm_content"
+    ],
+    "services/ops-web/src/app/crm/video/[id]/keyframes/page.tsx": [
+      "crm_content"
+    ],
+    "services/ops-web/src/app/crm/video/[id]/library/page.tsx": [
+      "crm_content"
+    ],
+    "services/ops-web/src/app/crm/video/[id]/page.tsx": [
+      "crm_content"
+    ],
+    "services/ops-web/src/app/crm/video/[id]/post/page.tsx": [
+      "crm_content"
+    ],
+    "services/ops-web/src/app/crm/video/[id]/render/page.tsx": [
+      "crm_content"
+    ],
+    "services/ops-web/src/app/crm/video/[id]/script/page.tsx": [
+      "crm_content"
+    ],
+    "services/ops-web/src/app/crm/video/[id]/takes/page.tsx": [
+      "crm_content"
+    ],
+    "services/ops-web/src/app/crm/video/dashboard/page.tsx": [
+      "crm_content"
+    ],
+    "services/ops-web/src/app/crm/video/page.tsx": [
+      "crm_content"
+    ],
+    "services/ops-web/src/components/OpsNav.content-os.spec.ts": [
+      "crm_content"
+    ],
+    "services/ops-web/src/components/OpsNav.cp.spec.ts": [
+      "crm_cp"
+    ],
+    "services/ops-web/src/components/OpsNav.image-sop.spec.ts": [
+      "crm_cp",
+      "crm_img"
+    ],
+    "services/ops-web/src/components/OpsNav.video-sop.spec.ts": [
+      "crm_content"
+    ],
+    "services/ops-web/src/components/crm/am/AmAccount360.tsx": [
+      "crm_am"
+    ],
+    "services/ops-web/src/components/crm/am/AmCreateMenu.tsx": [
+      "crm_am"
+    ],
+    "services/ops-web/src/components/crm/am/AmHealthCenter.tsx": [
+      "crm_am"
+    ],
+    "services/ops-web/src/components/crm/am/AmHealthDetail.tsx": [
+      "crm_am"
+    ],
+    "services/ops-web/src/components/crm/am/AmSettings.tsx": [
+      "crm_am"
+    ],
+    "services/ops-web/src/components/crm/am/AmShell.tsx": [
+      "crm_am"
+    ],
+    "services/ops-web/src/components/crm/cp/CpScopeBar.tsx": [
+      "crm_cp",
+      "crm_cp.finance"
+    ],
+    "services/ops-web/src/components/crm/csd/CsdChatDock.tsx": [
+      "csd"
+    ],
+    "services/ops-web/src/components/crm/csd/CsdChatNotifyHost.tsx": [
+      "csd"
+    ],
+    "services/ops-web/src/components/crm/csd/useCsdPageAuth.ts": [
+      "csd"
+    ],
+    "services/ops-web/src/components/crm/iwr/IwrDailyReportEditor.tsx": [
+      "done"
+    ],
+    "services/ops-web/src/components/crm/iwr/daily-report-template.ts": [
+      "done"
+    ],
+    "services/ops-web/src/components/crm/iwr/iwr-item-meta.ts": [
+      "done"
+    ],
+    "services/ops-web/src/components/crm/iwr/useIwrPageAuth.ts": [
+      "iwr"
+    ],
+    "services/ops-web/src/components/crm/qt/QtApprovals.spec.ts": [
+      "Finance",
+      "GDKD",
+      "Legal",
+      "Sales Manager"
+    ],
+    "services/ops-web/src/components/crm/qt/QtApprovals.tsx": [
+      "crm_quote.approve",
+      "crm_quote.finance"
+    ],
+    "services/ops-web/src/components/crm/qt/QtBuilder.tsx": [
+      "crm_quote.finance"
+    ],
+    "services/ops-web/src/components/crm/qt/QtCatalog.tsx": [
+      "crm_quote.finance"
+    ],
+    "services/ops-web/src/components/crm/revops/RevOpsShell.tsx": [
+      "crm_revops"
+    ],
+    "services/ops-web/src/components/deal-room/DealRoomPage.tsx": [
+      "crm_quote"
+    ],
+    "services/ops-web/src/components/delivery/DeliveryPageGate.tsx": [
+      "crm_delivery_projects"
+    ],
+    "services/ops-web/src/components/hr/HrGpsPendingQueue.tsx": [
+      "crm_hr_attendance"
+    ],
+    "services/ops-web/src/components/hr/HrPendingWalletQueue.tsx": [
+      "crm_hr_docs"
+    ],
+    "services/ops-web/src/components/meta/MetaStudioScreen.tsx": [
+      "meta_agent"
+    ],
+    "services/ops-web/src/components/ops-nav-tree.spec.ts": [
+      "crm_quote",
+      "csd"
+    ],
+    "services/ops-web/src/components/ops-nav-tree.ts": [
+      "crm_am.finance",
+      "crm_cp",
+      "crm_kpi_dictionary",
+      "crm_kpi_groups",
+      "crm_kpi_hub",
+      "crm_kpi_hub_reports",
+      "crm_kpi_hub_settings",
+      "crm_kpi_hub_sources",
+      "crm_kpi_hub_targets",
+      "crm_kpi_quality",
+      "crm_kpi_types",
+      "crm_quote.finance",
+      "csd",
+      "iwr"
+    ],
+    "services/ops-web/src/components/ops-nav-video-sop.ts": [
+      "crm_content"
+    ],
+    "services/ops-web/src/components/video-sop/VideoSopShell.tsx": [
+      "crm_content"
+    ],
+    "services/ops-web/src/lib/admin/admin-nav.spec.ts": [
+      "crm_kpi_groups",
+      "crm_kpi_hub",
+      "crm_kpi_types",
+      "csd"
+    ],
+    "services/ops-web/src/lib/admin/admin-nav.ts": [
+      "admin_scope",
+      "crm_kpi_groups",
+      "crm_kpi_hub",
+      "crm_kpi_types",
+      "crm_mkt_ai",
+      "csd",
+      "spc"
+    ],
+    "services/ops-web/src/lib/admin/use-admin-crm-auth.ts": [
+      "admin_scope",
+      "spc"
+    ],
+    "services/ops-web/src/lib/auth.spec.ts": [
+      "ceo_command",
+      "crm_am",
+      "crm_content",
+      "crm_cp",
+      "crm_delivery_projects",
+      "crm_img",
+      "crm_mkt_ai",
+      "crm_quote",
+      "crm_revops"
+    ],
+    "services/ops-web/src/lib/auth.ts": [
+      "crm_content",
+      "crm_img",
+      "crm_lmp",
+      "crm_media",
+      "crm_mkt_ai"
+    ],
+    "services/ops-web/src/lib/auth/post-login-path.util.spec.ts": [
+      "ceo_command"
+    ],
+    "services/ops-web/src/lib/crm/am-account-360.util.spec.ts": [
+      "crm_am"
+    ],
+    "services/ops-web/src/lib/crm/am-accounts-views.util.spec.ts": [
+      "crm_am"
+    ],
+    "services/ops-web/src/lib/crm/am-accounts-views.util.ts": [
+      "crm_am"
+    ],
+    "services/ops-web/src/lib/crm/am-cs-health-strip.util.spec.ts": [
+      "crm_am"
+    ],
+    "services/ops-web/src/lib/crm/am-cs-health-strip.util.ts": [
+      "crm_am"
+    ],
+    "services/ops-web/src/lib/crm/am-nav.util.spec.ts": [
+      "crm_am",
+      "crm_am.clients"
+    ],
+    "services/ops-web/src/lib/crm/am-nav.util.ts": [
+      "crm_am"
+    ],
+    "services/ops-web/src/lib/crm/cmkte-brand-kit.spec.ts": [
+      "crm_content",
+      "crm_cp"
+    ],
+    "services/ops-web/src/lib/crm/cp-nav.util.spec.ts": [
+      "crm_cp"
+    ],
+    "services/ops-web/src/lib/crm/cp-nav.util.ts": [
+      "crm_cp"
+    ],
+    "services/ops-web/src/lib/crm/csd-nav.util.ts": [
+      "csd"
+    ],
+    "services/ops-web/src/lib/crm/hr-hub.ts": [
+      "crm_hr_attendance",
+      "crm_hr_leave"
+    ],
+    "services/ops-web/src/lib/crm/iwr-nav.util.ts": [
+      "iwr"
+    ],
+    "services/ops-web/src/lib/crm/presales-solution-caps.spec.ts": [
+      "crm_mkt_ai"
+    ],
+    "services/ops-web/src/lib/crm/presales-solution-caps.ts": [
+      "crm_mkt_ai"
+    ],
+    "services/ops-web/src/lib/crm/qt-nav.util.spec.ts": [
+      "crm_quote"
+    ],
+    "services/ops-web/src/lib/crm/qt-nav.util.ts": [
+      "crm_quote",
+      "crm_quote.approve",
+      "crm_quote.catalog"
+    ],
+    "services/ops-web/src/lib/crm/revops-nav.util.spec.ts": [
+      "crm_revops"
+    ],
+    "services/ops-web/src/lib/crm/revops-nav.util.ts": [
+      "crm_revops"
+    ],
+    "services/ops-web/src/lib/crm/staff-session.spec.ts": [
+      "crm_content"
+    ],
+    "services/ops-web/src/lib/gtm/caps.spec.ts": [
+      "gtm.cms",
+      "gtm_demos"
+    ],
+    "services/ops-web/src/lib/gtm/caps.ts": [
+      "gtm.cms",
+      "gtm.sandbox",
+      "gtm_demos"
+    ],
+    "services/ops-web/src/lib/gtm/sandbox-caps.spec.ts": [
+      "gtm.demos",
+      "gtm.sandbox",
+      "gtm_demos"
+    ],
+    "services/ops-web/src/lib/gtm/sandbox-caps.ts": [
+      "gtm.demos",
+      "gtm.sandbox",
+      "gtm_demos"
+    ],
+    "services/ops-web/src/lib/kpi-hub-nav.spec.ts": [
+      "crm_kpi_dictionary",
+      "crm_kpi_hub"
+    ],
+    "services/ops-web/src/lib/meta-agent/caps.ts": [
+      "meta_agent"
+    ],
+    "services/ops-web/src/lib/mkt-ai-apply-diff.ts": [
+      "prof",
+      "strategy"
+    ],
+    "services/ops-web/src/lib/p13/flags.spec.ts": [
+      "p13_catalog"
+    ],
+    "services/ops-web/src/lib/p13/flags.ts": [
+      "p13_catalog",
+      "p13_holidays",
+      "p13_pricing",
+      "p13_quote",
+      "p13_settings"
+    ],
+    "services/ops-web/src/lib/rbac-routes.ts": [
+      "ceo_command",
+      "crm_am",
+      "crm_content",
+      "crm_cp",
+      "crm_delivery_projects",
+      "crm_img",
+      "crm_kpi_dictionary",
+      "crm_kpi_groups",
+      "crm_kpi_hub",
+      "crm_kpi_hub_reports",
+      "crm_kpi_hub_settings",
+      "crm_kpi_hub_sources",
+      "crm_kpi_hub_targets",
+      "crm_kpi_quality",
+      "crm_kpi_types",
+      "crm_media",
+      "crm_mkt_ai",
+      "crm_quote",
+      "crm_revops",
+      "csd",
+      "p13_catalog",
+      "p13_holidays",
+      "p13_pricing"
+    ],
+    "services/ops-web/src/lib/video-sop-api.spec.ts": [
+      "crm_content"
+    ],
+    "services/ops-web/src/lib/video-sop-api.ts": [
+      "crm_content"
+    ],
+    "services/ptt-crm-api/src/admin-intelligence/change-approval.service.ts": [
+      "admin_change"
+    ],
+    "services/ptt-crm-api/src/admin-intelligence/guards/delegated-admin.guard.ts": [
+      "admin_scope"
+    ],
+    "services/ptt-crm-api/src/ae-team/ae-team.service.spec.ts": [
+      "crm_ae_team"
+    ],
+    "services/ptt-crm-api/src/ae-team/ae-team.service.ts": [
+      "crm_ae_team"
+    ],
+    "services/ptt-crm-api/src/ai-intelligence/ai-tools/role-kpi.controller.ts": [
+      "crm_kpi_hub",
+      "crm_kpi_hub_reports",
+      "crm_kpi_hub_targets"
+    ],
+    "services/ptt-crm-api/src/ai-intelligence/budget-recommend.service.ts": [
+      "crm_meta_ads"
+    ],
+    "services/ptt-crm-api/src/ai-intelligence/guards/staff-ai-insights-view.guard.ts": [
+      "crm_ai_insights"
+    ],
+    "services/ptt-crm-api/src/am/am-accounts-360.spec.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-accounts-export.spec.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-accounts-list.spec.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-accounts-projects.spec.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-accounts-transfer.spec.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-accounts.service.ts": [
+      "crm_am",
+      "crm_am.finance"
+    ],
+    "services/ptt-crm-api/src/am/am-ai.service.spec.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-ai.service.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-contracts.service.spec.ts": [
+      "crm_am",
+      "crm_am.finance"
+    ],
+    "services/ptt-crm-api/src/am/am-contracts.service.ts": [
+      "crm_am",
+      "crm_am.finance"
+    ],
+    "services/ptt-crm-api/src/am/am-dashboard.service.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-delegations.service.spec.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-delegations.service.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-documents.service.spec.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-documents.service.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-feedback.service.spec.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-feedback.service.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-fields.service.spec.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-fields.service.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-finance.service.spec.ts": [
+      "crm_am",
+      "crm_am.finance"
+    ],
+    "services/ptt-crm-api/src/am/am-finance.service.ts": [
+      "crm_am",
+      "crm_am.finance"
+    ],
+    "services/ptt-crm-api/src/am/am-health.service.spec.ts": [
+      "crm_am",
+      "crm_am.finance"
+    ],
+    "services/ptt-crm-api/src/am/am-health.service.ts": [
+      "crm_am",
+      "crm_am.finance"
+    ],
+    "services/ptt-crm-api/src/am/am-interactions.service.spec.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-interactions.service.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-onboarding.service.spec.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-onboarding.service.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-opportunities.service.spec.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-opportunities.service.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-renewals.service.spec.ts": [
+      "crm_am",
+      "crm_am.finance"
+    ],
+    "services/ptt-crm-api/src/am/am-renewals.service.ts": [
+      "crm_am",
+      "crm_am.finance"
+    ],
+    "services/ptt-crm-api/src/am/am-reports.service.spec.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-reports.service.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-risks.service.spec.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-risks.service.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-search.service.spec.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-search.service.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-tasks.service.spec.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-tasks.service.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-views.service.spec.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/am-views.service.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/am/guards/staff-am.guard.spec.ts": [
+      "crm_am"
+    ],
+    "services/ptt-crm-api/src/ceo-command/ceo-command-action.catalog.spec.ts": [
+      "ceo_command"
+    ],
+    "services/ptt-crm-api/src/ceo-command/ceo-command-action.catalog.ts": [
+      "ceo_command"
+    ],
+    "services/ptt-crm-api/src/ceo-command/ceo-command-briefing.service.spec.ts": [
+      "ceo_command",
+      "ops"
+    ],
+    "services/ptt-crm-api/src/ceo-command/ceo-command-caps.util.spec.ts": [
+      "ceo_command"
+    ],
+    "services/ptt-crm-api/src/ceo-command/ceo-command-caps.util.ts": [
+      "ceo_command"
+    ],
+    "services/ptt-crm-api/src/ceo-command/ceo-command.controller.ts": [
+      "ceo_command"
+    ],
+    "services/ptt-crm-api/src/ceo-command/ceo-command.service.spec.ts": [
+      "ceo_command"
+    ],
+    "services/ptt-crm-api/src/ceo-command/ceo-tower-sensor.service.spec.ts": [
+      "ceo_command"
+    ],
+    "services/ptt-crm-api/src/ceo-command/ceo-tower.controller.spec.ts": [
+      "ceo_command"
+    ],
+    "services/ptt-crm-api/src/ceo-command/guards/staff-ceo-command.guard.spec.ts": [
+      "ceo_command"
+    ],
+    "services/ptt-crm-api/src/content-marketing/content-marketing.controller.ts": [
+      "crm_content"
+    ],
+    "services/ptt-crm-api/src/content-marketing/guards/staff-content-marketing.guard.spec.ts": [
+      "crm_content"
+    ],
+    "services/ptt-crm-api/src/content-marketing/guards/staff-content-marketing.guard.ts": [
+      "crm_content"
+    ],
+    "services/ptt-crm-api/src/content-os-portfolio/content-os-portfolio.service.execute.spec.ts": [
+      "crm_content"
+    ],
+    "services/ptt-crm-api/src/content-os-portfolio/content-os-portfolio.service.legal-hold.spec.ts": [
+      "crm_content"
+    ],
+    "services/ptt-crm-api/src/content-os-portfolio/content-os-portfolio.service.ts": [
+      "crm_content"
+    ],
+    "services/ptt-crm-api/src/cp/cp-jobs.service.spec.ts": [
+      "crm_cp.render_high_cost"
+    ],
+    "services/ptt-crm-api/src/cp/cp-jobs.service.ts": [
+      "crm_cp.render_high_cost"
+    ],
+    "services/ptt-crm-api/src/cp/cp.controller.spec.ts": [
+      "crm_cp.approve_legal",
+      "crm_cp.export_final"
+    ],
+    "services/ptt-crm-api/src/cp/cp.controller.ts": [
+      "crm_cp",
+      "crm_cp.approve_legal",
+      "crm_cp.export_final",
+      "crm_cp.finance",
+      "crm_cp.render_high_cost"
+    ],
+    "services/ptt-crm-api/src/cp/guards/staff-img.guard.spec.ts": [
+      "crm_cp",
+      "crm_img"
+    ],
+    "services/ptt-crm-api/src/crm-board/crm-board.service.ts": [
+      "*"
+    ],
+    "services/ptt-crm-api/src/csd/csd-chat-accounts.service.spec.ts": [
+      "csd"
+    ],
+    "services/ptt-crm-api/src/csd/csd-chat-accounts.service.ts": [
+      "csd"
+    ],
+    "services/ptt-crm-api/src/csd/csd-chat-files.service.spec.ts": [
+      "csd"
+    ],
+    "services/ptt-crm-api/src/csd/csd-chat-friends.service.spec.ts": [
+      "csd"
+    ],
+    "services/ptt-crm-api/src/csd/csd-chat-friends.service.ts": [
+      "csd"
+    ],
+    "services/ptt-crm-api/src/csd/csd-chat.service.spec.ts": [
+      "csd"
+    ],
+    "services/ptt-crm-api/src/csd/csd-email.service.spec.ts": [
+      "csd"
+    ],
+    "services/ptt-crm-api/src/csd/csd-reports.service.spec.ts": [
+      "csd"
+    ],
+    "services/ptt-crm-api/src/csd/guards/staff-csd.guard.ts": [
+      "csd"
+    ],
+    "services/ptt-crm-api/src/delivery-projects/guards/staff-delivery-projects.guard.ts": [
+      "crm_delivery_projects"
+    ],
+    "services/ptt-crm-api/src/gtm-cms/guards/staff-gtm-cms.guard.ts": [
+      "gtm.cms"
+    ],
+    "services/ptt-crm-api/src/gtm/gtm-sandbox-auth.service.spec.ts": [
+      "sandbox.board",
+      "sandbox.leads"
+    ],
+    "services/ptt-crm-api/src/gtm/gtm-sandbox-auth.service.ts": [
+      "sandbox.board",
+      "sandbox.leads"
+    ],
+    "services/ptt-crm-api/src/gtm/guards/staff-gtm-demos.guard.ts": [
+      "gtm_demos"
+    ],
+    "services/ptt-crm-api/src/gtm/guards/staff-gtm-sandbox.guard.ts": [
+      "gtm.demos",
+      "gtm.sandbox",
+      "gtm_demos"
+    ],
+    "services/ptt-crm-api/src/hr-employee-file/guards/staff-hr-attendance.guard.ts": [
+      "crm_hr_attendance"
+    ],
+    "services/ptt-crm-api/src/hr-employee-file/guards/staff-hr-contract.guard.ts": [
+      "crm_hr_contract"
+    ],
+    "services/ptt-crm-api/src/hr-employee-file/guards/staff-hr-dependent.guard.ts": [
+      "crm_hr_pii"
+    ],
+    "services/ptt-crm-api/src/hr-employee-file/guards/staff-hr-docs-approve.guard.ts": [
+      "crm_hr_docs"
+    ],
+    "services/ptt-crm-api/src/hr-employee-file/guards/staff-hr-docs.guard.ts": [
+      "crm_hr_docs"
+    ],
+    "services/ptt-crm-api/src/hr-employee-file/guards/staff-hr-insurance.guard.ts": [
+      "crm_hr_insurance"
+    ],
+    "services/ptt-crm-api/src/hr-employee-file/hr-attendance.service.ts": [
+      "crm_hr_attendance"
+    ],
+    "services/ptt-crm-api/src/hr-employee-file/hr-doc-wallet.service.ts": [
+      "crm_hr_docs",
+      "wallet"
+    ],
+    "services/ptt-crm-api/src/hr-employee-file/hr-employee-file.service.ts": [
+      "crm_hr_attendance",
+      "crm_hr_contract",
+      "crm_hr_docs",
+      "crm_hr_insurance",
+      "crm_hr_pii",
+      "identity"
+    ],
+    "services/ptt-crm-api/src/hr-employee-file/hr-insurance.service.ts": [
+      "crm_hr_insurance",
+      "crm_hr_pii"
+    ],
+    "services/ptt-crm-api/src/hr-employee-file/hr-labor-contract.service.ts": [
+      "crm_hr_contract",
+      "crm_hr_pii"
+    ],
+    "services/ptt-crm-api/src/hr-employee-file/hr-staff-p5.service.ts": [
+      "crm_hr_pii"
+    ],
+    "services/ptt-crm-api/src/hr-leave/guards/staff-hr-leave.guard.ts": [
+      "crm_hr_leave"
+    ],
+    "services/ptt-crm-api/src/hr-leave/hr-leave.service.ts": [
+      "crm_hr_leave"
+    ],
+    "services/ptt-crm-api/src/iwr/daily-report-template.spec.ts": [
+      "done",
+      "wip"
+    ],
+    "services/ptt-crm-api/src/iwr/daily-report-template.ts": [
+      "done"
+    ],
+    "services/ptt-crm-api/src/iwr/guards/staff-iwr.guard.ts": [
+      "iwr"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-ai.service.spec.ts": [
+      "iwr"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-approvals.service.spec.ts": [
+      "iwr"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-approvals.service.ts": [
+      "manage"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-builder.service.spec.ts": [
+      "iwr"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-builder.service.ts": [
+      "iwr",
+      "manage",
+      "view"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-dashboards.service.spec.ts": [
+      "iwr"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-dashboards.service.ts": [
+      "executive",
+      "iwr",
+      "manage",
+      "review"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-external.service.spec.ts": [
+      "iwr"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-external.service.ts": [
+      "external",
+      "iwr",
+      "manage"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-inbox.service.spec.ts": [
+      "iwr"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-items.service.spec.ts": [
+      "iwr"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-lists.service.spec.ts": [
+      "iwr"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-lists.service.ts": [
+      "iwr"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-masking.util.spec.ts": [
+      "hr",
+      "iwr"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-masking.util.ts": [
+      "finance",
+      "hr",
+      "iwr"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-recipient.util.spec.ts": [
+      "iwr"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-reports.service.spec.ts": [
+      "iwr"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-reports.service.ts": [
+      "iwr"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-risks.service.spec.ts": [
+      "iwr"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-risks.service.ts": [
+      "iwr"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-suggest.service.spec.ts": [
+      "iwr"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-w4.service.ts": [
+      "iwr",
+      "manage",
+      "review",
+      "view"
+    ],
+    "services/ptt-crm-api/src/iwr/iwr-webhooks.service.ts": [
+      "iwr",
+      "manage"
+    ],
+    "services/ptt-crm-api/src/kpi-groups/guards/staff-kpi-groups.guard.ts": [
+      "crm_kpi_groups"
+    ],
+    "services/ptt-crm-api/src/kpi-groups/kpi-groups.controller.ts": [
+      "crm_kpi_groups"
+    ],
+    "services/ptt-crm-api/src/kpi-hub/kpi-hub.controller.ts": [
+      "crm_kpi_dictionary"
+    ],
+    "services/ptt-crm-api/src/kpi-hub/service-kpi/service-kpi.controller.ts": [
+      "crm_quote"
+    ],
+    "services/ptt-crm-api/src/kpi-types/guards/staff-kpi-types.guard.ts": [
+      "crm_kpi_types"
+    ],
+    "services/ptt-crm-api/src/kpi-types/kpi-types.controller.ts": [
+      "crm_kpi_types"
+    ],
+    "services/ptt-crm-api/src/lead-sla-settings/guards/staff-lead-sla.guard.ts": [
+      "lead_sla_settings"
+    ],
+    "services/ptt-crm-api/src/leads-funnel/guards/staff-consult-ai.guard.spec.ts": [
+      "crm_mkt_ai"
+    ],
+    "services/ptt-crm-api/src/leads-funnel/guards/staff-consult-ai.guard.ts": [
+      "crm_mkt_ai"
+    ],
+    "services/ptt-crm-api/src/leads-funnel/leads-funnel.service.ts": [
+      "crm_mkt_ai"
+    ],
+    "services/ptt-crm-api/src/market-research/guards/staff-market-research.guard.ts": [
+      "crm_content"
+    ],
+    "services/ptt-crm-api/src/market-research/guards/staff-research-content-write.guard.spec.ts": [
+      "crm_content"
+    ],
+    "services/ptt-crm-api/src/marketing-ai-planner/guards/staff-marketing-ai-planner.guard.ts": [
+      "crm_mkt_ai"
+    ],
+    "services/ptt-crm-api/src/msos/guards/staff-msos.guard.spec.ts": [
+      "crm_media"
+    ],
+    "services/ptt-crm-api/src/msos/guards/staff-msos.guard.ts": [
+      "crm_media"
+    ],
+    "services/ptt-crm-api/src/msos/msos.controller.ts": [
+      "crm_media"
+    ],
+    "services/ptt-crm-api/src/p13/p13-caps.guard.ts": [
+      "p13_catalog",
+      "p13_holidays",
+      "p13_pricing"
+    ],
+    "services/ptt-crm-api/src/p13/pricing/pricing.controller.ts": [
+      "p13_pricing"
+    ],
+    "services/ptt-crm-api/src/proposals/guards/staff-proposals.guard.spec.ts": [
+      "crm_quote"
+    ],
+    "services/ptt-crm-api/src/proposals/guards/staff-proposals.guard.ts": [
+      "crm_quote"
+    ],
+    "services/ptt-crm-api/src/proposals/guards/staff-quote.guard.spec.ts": [
+      "crm_quote",
+      "crm_quote.finance"
+    ],
+    "services/ptt-crm-api/src/proposals/guards/staff-quote.guard.ts": [
+      "spc"
+    ],
+    "services/ptt-crm-api/src/proposals/proposals.controller.ts": [
+      "crm_quote.approve",
+      "crm_quote.audit",
+      "crm_quote.finance"
+    ],
+    "services/ptt-crm-api/src/proposals/quote-builder.service.spec.ts": [
+      "crm_quote.finance"
+    ],
+    "services/ptt-crm-api/src/proposals/quote-builder.service.ts": [
+      "crm_quote.finance"
+    ],
+    "services/ptt-crm-api/src/proposals/quote-convert.service.spec.ts": [
+      "crm_quote",
+      "crm_quote.convert"
+    ],
+    "services/ptt-crm-api/src/proposals/quote-overview.service.spec.ts": [
+      "investment"
+    ],
+    "services/ptt-crm-api/src/proposals/quote-public.service.spec.ts": [
+      "04"
+    ],
+    "services/ptt-crm-api/src/proposals/quote-reports.service.spec.ts": [
+      "crm_quote.finance"
+    ],
+    "services/ptt-crm-api/src/proposals/quote-reports.service.ts": [
+      "crm_quote.finance"
+    ],
+    "services/ptt-crm-api/src/proposals/quote-studio.service.spec.ts": [
+      "Finance"
+    ],
+    "services/ptt-crm-api/src/proposals/quote-versions.controller.ts": [
+      "crm_quote.finance"
+    ],
+    "services/ptt-crm-api/src/revops/guards/staff-revops.guard.ts": [
+      "crm_revops"
+    ],
+    "services/ptt-crm-api/src/revops/revops-commission.service.ts": [
+      "crm_revops.commission"
+    ],
+    "services/ptt-crm-api/src/revops/revops-dashboard.service.spec.ts": [
+      "crm_revops"
+    ],
+    "services/ptt-crm-api/src/revops/revops-pipeline.service.spec.ts": [
+      "crm_revops"
+    ],
+    "services/ptt-crm-api/src/revops/revops-reports.service.spec.ts": [
+      "crm_revops"
+    ],
+    "services/ptt-crm-api/src/revops/revops-routing.service.ts": [
+      "crm_revops"
+    ],
+    "services/ptt-crm-api/src/revops/revops-sla.service.ts": [
+      "crm_revops"
+    ],
+    "services/ptt-crm-api/src/staff-auth/staff-auth.service.ts": [
+      "ceo_command",
+      "csd",
+      "iwr"
+    ],
+    "services/ptt-crm-api/src/staff-client-scope/staff-client-scope.util.spec.ts": [
+      "*"
+    ],
+    "services/ptt-crm-api/src/staff-permissions/rbac-cap-bridge.util.spec.ts": [
+      "crm_media",
+      "crm_media.inventory"
+    ],
+    "services/ptt-crm-api/src/strategy-packs/staff-strategy-pack-admin.guard.ts": [
+      "crm_mkt_ai",
+      "strategy_packs"
+    ],
+    "services/ptt-crm-api/src/video-sop/guards/staff-vd-project.guard.spec.ts": [
+      "crm_content"
+    ],
+    "services/ptt-crm-api/src/video-sop/guards/staff-vd-project.guard.ts": [
+      "crm_content"
+    ]
+  }
 }

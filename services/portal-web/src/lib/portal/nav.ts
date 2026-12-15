@@ -185,7 +185,7 @@ export function buildPortalNavSections(ctx: PortalNavContext): PortalNavSection[
     });
   }
 
-  if (['1', 'true', 'yes', 'on'].includes((process.env.NEXT_PUBLIC_PTT_META_AGENT_BRAND_KB_ENABLED ?? '0').trim().toLowerCase())) {
+  if (['1', 'true', 'yes', 'on'].includes((process.env.NEXT_PUBLIC_PTT_META_AGENT_ENABLED ?? '0').trim().toLowerCase())) {
     sections.push({
       id: 'kb',
       label: 'Knowledge Base',

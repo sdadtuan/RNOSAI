@@ -1,76 +1,81 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { usePortalChrome } from '@/components/PersistentPortalChrome';
+import { PortalPageShell } from '@/components/PortalPageShell';
+import { PageToolbar } from '@/components/layout';
+import '@/components/meta-agent/meta-agent.css';
 
 const API = (process.env.NEXT_PUBLIC_PTT_API_URL ?? 'http://127.0.0.1:3000').replace(/\/$/, '');
 
 function flagOn(): boolean {
-  const raw = (process.env.NEXT_PUBLIC_PTT_META_AGENT_BRAND_KB_ENABLED ?? '0').trim().toLowerCase();
-  return ['1', 'true', 'yes', 'on'].includes(raw);
+  return ['1', 'true', 'yes', 'on'].includes(
+    (process.env.NEXT_PUBLIC_PTT_META_AGENT_ENABLED ?? '0').trim().toLowerCase(),
+  );
 }
 
-export default function PortalKbPage() {
-  const chrome = usePortalChrome();
-  const on = flagOn();
-  const [items, setItems] = useState<Array<{ id: string; title: string; status: string; created_by: string }>>([]);
+type Row = { id: string; source: string; valid_until: string; claim: string; status: string; created_by: string };
+
+function KbBody({ token, actor, role }: { token: string; actor: string; role: string }) {
+  const [rows, setRows] = useState<Row[]>([]);
   const [error, setError] = useState('');
 
   async function load() {
-    if (!chrome?.token) return;
-    const response = await fetch(`${API}/api/v1/meta-studio/portal-kb`, {
-      headers: { Authorization: `Bearer ${chrome.token}` },
-    });
+    const response = await fetch(`${API}/api/v1/meta-studio/portal-kb`, { headers: { Authorization: `Bearer ${token}` } });
     const body = await response.json();
     if (!response.ok) {
       setError(body.error || 'Lỗi API.');
-      setItems([]);
+      setRows([]);
       return;
     }
     setError('');
-    setItems(body.items || []);
+    setRows(body.rows || []);
   }
 
   useEffect(() => {
-    if (!on || !chrome?.token) return;
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [on, chrome?.token]);
-
-  if (!on) {
-    return (
-      <main style={{ padding: '1rem' }}>
-        <p>Nguồn kiến thức đang tắt.</p>
-      </main>
-    );
-  }
+  }, [token]);
 
   return (
-    <main style={{ padding: '1rem' }}>
-      <h1>Nguồn của khách</h1>
-      {error ? <p role="status">{error}</p> : null}
-      {items.length === 0 ? <p>không có dữ liệu</p> : null}
-      <ul>
-        {items.map((item) => (
-          <li key={item.id}>
-            {item.title} — {item.status}
-            {chrome?.user.role === 'approver' && item.created_by !== chrome.user.id ? (
-              <button
-                type="button"
-                onClick={() =>
-                  void fetch(`${API}/api/v1/meta-studio/portal-kb/${item.id}`, {
-                    method: 'POST',
-                    headers: { Authorization: `Bearer ${chrome.token}`, 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ decision: 'approve' }),
-                  }).then(() => load())
-                }
-              >
-                Duyệt
-              </button>
-            ) : null}
-          </li>
-        ))}
-      </ul>
-    </main>
+    <div className="maa">
+      <PageToolbar title="Nguồn kiến thức" subtitle="Nguồn, hiệu lực, trạng thái và claim của khách đang đăng nhập" />
+      {error ? <p className="error" role="alert">{error}</p> : null}
+      {rows.length === 0 ? <p>không có dữ liệu</p> : null}
+      <div className="data-table-wrap">
+        <table className="data-table">
+          <thead><tr><th>Nguồn</th><th>Hiệu lực</th><th>Claim</th><th>Trạng thái</th><th></th></tr></thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.id}>
+                <td>{row.source}</td>
+                <td>{row.valid_until}</td>
+                <td>{row.claim}</td>
+                <td>{row.status}</td>
+                <td>
+                  {role === 'approver' && row.created_by !== actor && row.status === 'chờ duyệt' ? (
+                    <button type="button" className="btn btn-sm btn-primary" onClick={() => void fetch(`${API}/api/v1/meta-studio/portal-kb/${row.id}`, {
+                      method: 'POST',
+                      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ decision: 'approve' }),
+                    }).then(() => load())}>Duyệt</button>
+                  ) : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+export default function PortalKbPage() {
+  if (!flagOn()) {
+    return <main style={{ padding: '2rem' }}><p>Nguồn kiến thức đang tắt.</p></main>;
+  }
+  return (
+    <PortalPageShell breadcrumb={[{ label: 'Cổng khách hàng', href: '/dashboard' }, { label: 'Nguồn kiến thức' }]}>
+      {({ token, user }) => <KbBody token={token} actor={user.id} role={user.role} />}
+    </PortalPageShell>
   );
 }

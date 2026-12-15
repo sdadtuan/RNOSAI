@@ -14,7 +14,7 @@ from ptt_meta.account_locale import (
     insight_currency,
     insights_performance_date,
 )
-from ptt_meta.graph_version import GRAPH_VERSION_UNSET, graph_api_version
+from ptt_meta.graph_version import GRAPH_VERSION_UNSET, crm_graph_api_version, graph_api_version
 from tests.meta_agent_net_guard import block_outbound_network
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,6 +47,16 @@ class TestGraphVersion(unittest.TestCase):
     def test_env_overrides(self) -> None:
         self.assertEqual(graph_api_version({"PTT_META_GRAPH_VERSION": "v22.0"}), "v22.0")
         self.assertEqual(graph_api_version({"PTT_META_GRAPH_VERSION": " v21.0 "}), "v21.0")
+        self.assertIsNone(graph_api_version({"PTT_META_GRAPH_VERSION": ""}))
+
+    def test_crm_fallback_uses_legacy_name_without_printing_it(self) -> None:
+        self.assertEqual(crm_graph_api_version({"CRM_FACEBOOK_GRAPH_VERSION": "v21.0"}), "v21.0")
+        self.assertIsNone(crm_graph_api_version({"PTT_META_GRAPH_VERSION": "", "CRM_FACEBOOK_GRAPH_VERSION": ""}))
+        self.assertIsNone(crm_graph_api_version({}))
+        with self.assertLogs("ptt_meta.graph_version", level="WARNING") as logs:
+            self.assertIsNone(crm_graph_api_version({}))
+        self.assertTrue(any("graph_version_unset" in line for line in logs.output))
+        self.assertNotIn("v21.0", " ".join(logs.output))
 
     def test_graph_get_uses_configured_version_without_network(self) -> None:
         captured: list[str] = []

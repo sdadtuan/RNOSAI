@@ -1,0 +1,114 @@
+/*
+ * Meta Ads Agent — CSS bổ sung tối thiểu cho ops-web / portal-web (RNOSAI).
+ * Chỉ dùng token sẵn có của globals.css + bitrix-theme.css (--primary, --border, --muted,
+ * --surface, --surface-soft, --mist, --sky, --iris, --warm, --danger, --success, --win-*-bg).
+ * Mọi class mới có tiền tố `maa-` và được bọc trong `.maa` để không ảnh hưởng trang khác.
+ */
+.maa { display: grid; gap: 1rem; min-width: 0; }
+.maa > * { min-width: 0; }
+.maa .card > h3:first-child, .maa .card > h3 { margin-top: 0; margin-bottom: 0.5rem; font-size: 1rem; }
+.maa .card h3 + .maa-sub { margin-top: -0.25rem; }
+.maa-sub { margin: 0 0 0.75rem; font-size: 0.8125rem; }
+.maa-sm { font-size: 0.75rem; }
+.maa-row { display: flex; flex-wrap: wrap; gap: 0.5rem 0.65rem; align-items: center; }
+.maa-sp { flex: 1 1 auto; }
+.maa-grid { display: grid; gap: 1rem; }
+.maa-grid > * { min-width: 0; }
+.maa-grid--2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.maa-grid--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.maa-grid--4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.maa-summary-grid { margin-bottom: 0; }
+.maa-kpi-label { margin: 0; }
+.maa-kpi-value { font-size: 1.25rem; font-weight: 700; color: var(--text-strong, var(--text)); }
+.maa-delta { font-size: 0.75rem; color: var(--muted); }
+.maa-delta--up { color: var(--danger); }
+.maa-delta--down { color: var(--success); }
+.maa-inline-select { width: auto; min-width: 12rem; }
+.maa .data-table td { vertical-align: top; }
+.maa .data-table-wrap { border: 1px solid var(--surface-border); border-radius: 8px; background: var(--surface); overflow-x: auto; max-width: 100%; }
+.maa .data-table tbody tr:last-child td { border-bottom: 0; }
+
+/* Badge bổ sung cho meta-badge (ok/warn/error/muted đã có trong globals.css) */
+.maa-badge--info { background: var(--win-info-bg, #eff6ff); color: var(--sky, #0284c7); }
+.maa-badge--iris { background: #f3efff; color: var(--iris, #7c3aed); }
+.maa-badge--dark { background: var(--forest, #0d3a22); color: #fff; }
+.maa-sample {
+  display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 0.75rem; font-weight: 700;
+  background: var(--win-warning-bg, #fffbeb); color: var(--gold, #ca8a04); border: 1px dashed var(--gold, #ca8a04); white-space: nowrap;
+}
+.maa-sample-banner {
+  border: 1px dashed var(--gold, #ca8a04); background: var(--win-warning-bg, #fffbeb); color: #713f12;
+  border-radius: 8px; padding: 0.55rem 0.8rem; font-size: 0.8125rem; margin: 0;
+}
+.maa-param {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.72rem;
+  background: var(--surface-soft); border: 1px solid var(--surface-border); border-radius: 5px; padding: 0 0.3rem; color: var(--text);
+}
+.maa-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.maa .rn-chip { min-height: 26px; font-size: 0.75rem; cursor: default; }
+
+/* Callout (CRM chưa có class dùng chung — module dùng am-banner/cp-alert riêng) */
+.maa-callout { border-radius: 8px; padding: 0.65rem 0.8rem; font-size: 0.8125rem; border: 1px solid var(--border); }
+.maa-callout b:first-child { display: block; margin-bottom: 0.2rem; }
+.maa-callout--info { background: var(--win-info-bg, #eff6ff); border-color: #bfdbfe; color: #1e3a8a; }
+.maa-callout--danger { background: var(--win-sod-bg, #fef2f2); border-color: #fecaca; color: #991b1b; }
+.maa-callout--ok { background: var(--win-success-bg, #ecfdf5); border-color: #a7f3d0; color: #065f46; }
+
+/* Thanh tiến độ / SLA */
+.maa-bar { height: 8px; background: var(--surface-soft); border-radius: 99px; overflow: hidden; }
+.maa-bar > i { display: block; height: 100%; background: var(--primary); }
+.maa-bar.is-warn > i { background: var(--warm); } .maa-bar.is-crit > i { background: var(--danger); } .maa-bar.is-ok > i { background: var(--success); }
+.maa-sla { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 0.8125rem; }
+.maa-slabar { position: relative; height: 10px; background: var(--surface-soft); border-radius: 99px; margin-top: 6px; }
+.maa-slabar > i { position: absolute; inset: 0 auto 0 0; border-radius: 99px; background: var(--win-sla-ok, #16a34a); }
+.maa-slabar.is-warn > i { background: var(--win-sla-warn, #d97706); }
+.maa-slabar.is-crit > i { background: var(--win-sla-breach, #dc2626); }
+.maa-slabar__mark { position: absolute; top: -3px; width: 2px; height: 16px; background: var(--muted); }
+.maa-slabar__mark span { position: absolute; top: 16px; left: -10px; font-size: 10px; color: var(--muted); }
+
+/* Stepper — cùng kiểu MetaWizardStepper (pill viền) */
+.maa-steps { display: flex; gap: 0.75rem; flex-wrap: wrap; padding: 0; margin: 0; list-style: none; counter-reset: maa-step; }
+.maa-step { padding: 0.35rem 0.75rem; border-radius: 999px; border: 1px solid var(--border); font-size: 0.8125rem; color: var(--muted); }
+.maa-step::before { counter-increment: maa-step; content: counter(maa-step) ". "; }
+.maa-step.is-done { background: var(--mist, #e7f0e8); color: var(--text); }
+.maa-step.is-active { border-color: var(--primary); background: rgba(23, 105, 47, 0.08); color: var(--text); font-weight: 600; }
+
+.maa-tabs { margin-bottom: 0; }
+.maa-kv { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 0.9rem; font-size: 0.8125rem; margin: 0; }
+.maa-kv dt { color: var(--muted); } .maa-kv dd { margin: 0; }
+.maa-timeline { border-left: 2px solid var(--border); margin-left: 6px; padding-left: 14px; }
+.maa-timeline__item { position: relative; margin-bottom: 0.75rem; font-size: 0.8125rem; }
+.maa-timeline__item::before { content: ""; position: absolute; left: -21px; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: var(--surface); border: 2px solid var(--primary); }
+.maa-timeline__item.is-ok::before { border-color: var(--success); }
+.maa-timeline__item.is-crit::before { border-color: var(--danger); }
+.maa-timeline__item.is-muted::before { border-color: var(--cold, #94a3b8); }
+.maa-logo { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 0.8rem; background: var(--primary); flex: none; }
+
+/* Báo cáo A4 (FR-3.12/3.13) */
+.maa-a4 { width: 210mm; max-width: 100%; min-height: 297mm; margin: 0 auto; background: #fff; padding: 16mm; border: 1px solid var(--surface-border); box-shadow: var(--shadow-green-sm); }
+.maa-a4 h1 { font-size: 1.35rem; margin: 0; color: var(--forest, #0d3a22); }
+.maa-a4 h2 { font-size: 1rem; margin: 1.1rem 0 0.5rem; color: var(--forest, #0d3a22); }
+.maa-a4__head { display: flex; align-items: center; gap: 0.75rem; border-bottom: 3px solid var(--forest, #0d3a22); padding-bottom: 0.6rem; margin-bottom: 0.75rem; }
+.maa-weak { background: var(--win-warning-bg); border: 1px solid #fcd34d; color: #92400e; border-radius: 6px; padding: 0.1rem 0.5rem; font-size: 0.7rem; font-weight: 600; }
+
+@media (max-width: 1100px) { .maa-grid--4, .maa-grid--3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 767px) {
+  .maa-grid--2, .maa-grid--3, .maa-grid--4 { grid-template-columns: 1fr; }
+  .maa-grid > [style*="grid-column"] { grid-column: auto !important; }
+  .maa-a4 { width: 100%; min-height: 0; padding: 1rem; }
+}
+@page { size: A4; margin: 12mm; }
+@media print {
+  .ops-sidebar, .ops-chrome-head, .ops-breadcrumb, .bcrow, .rn-page-header__actions, .maa-sample-banner, .maa-no-print,
+  .ops-nav-drawer, .rs-mobile-tabbar { display: none !important; }
+  html, body { background: #fff !important; }
+  main.ops-page { margin: 0 !important; padding: 0 !important; }
+  body:has(.maa-a4) .rn-page-header { display: none !important; }
+  .maa-a4 { box-shadow: none; border: 0; width: auto; min-height: 0; padding: 0; }
+  .maa .card { break-inside: avoid; }
+}
+
+/* Bảng dày cột: tiêu đề không xuống dòng, ô có bề rộng tối thiểu để chữ không bị dồn */
+.maa .data-table th { white-space: nowrap; }
+.maa .data-table td { min-width: 5.5rem; }
+.maa .data-table td .rn-btn, .maa .data-table td .btn { white-space: nowrap; margin: 0.1rem 0; }

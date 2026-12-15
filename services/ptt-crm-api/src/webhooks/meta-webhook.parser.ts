@@ -6,7 +6,7 @@ import {
   parseWebhookJson,
 } from './webhook-lead.mapper';
 import { extractMetaLeadgenContext } from './meta-webhook-context';
-import { graphApiVersion as readGraphApiVersion } from '../meta-agent/graph-version';
+import { crmGraphApiVersion as readGraphApiVersion } from '../meta-agent/graph-version';
 import type { LegacyLeadRow, NormalizedLeadPayload } from './webhook-lead.types';
 
 export type { LegacyLeadRow, NormalizedLeadPayload } from './webhook-lead.types';

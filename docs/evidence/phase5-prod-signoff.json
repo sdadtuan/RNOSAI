@@ -22,7 +22,7 @@
   "gates": {
     "phase5_gate_report_ok": true,
     "pytest_phase5_14_pass": true,
-    "portal_playwright_e2e": true,
+    "portal_playwright_e2e": false,
     "soak_7d_ok": true,
     "soak_span_days": 7.0,
     "soak_sample_count": 8,
@@ -50,5 +50,5 @@
     "devops": null
   },
   "notes": "",
-  "updated_at": "2026-07-20T05:39:09+00:00"
+  "updated_at": "2026-12-15T03:25:15+00:00"
 }

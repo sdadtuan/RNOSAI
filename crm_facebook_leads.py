@@ -19,7 +19,7 @@ from crm_facebook_config import (
 )
 from crm_lead_store import create_lead, lead_row_to_dict, normalize_email, normalize_phone
 from crm_lead_webhooks import facebook_page_access_token, parse_facebook_webhook
-from ptt_meta.graph_version import GRAPH_VERSION_UNSET, graph_api_version
+from ptt_meta.graph_version import GRAPH_VERSION_UNSET, crm_graph_api_version as graph_api_version
 
 _RATE_LIMIT_CODES = frozenset({80005, 80006})
 _DEFAULT_RATE_LIMIT_BACKOFF_MIN = 15

@@ -8,7 +8,7 @@ export const NAV_ACCORDION_STORAGE_KEY = 'ops-nav-accordion-v2';
 export function isActiveHref(pathname: string, href: string): boolean {
   if (pathname === href) return true;
   // Hub roots: exact only — prefix would swallow every nested module under them.
-  if (href === '/' || href === '/crm') return false;
+  if (href === '/' || href === '/crm' || href === '/meta/agent') return false;
   if (href === '/crm/leads') {
     return (
       pathname === '/crm/leads' ||

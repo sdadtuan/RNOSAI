@@ -7,7 +7,7 @@ import {
 import { MetaTrackingRepository } from './meta-tracking.repository';
 import { TestPixelResponse } from './meta-tracking.types';
 
-import { GRAPH_VERSION_UNSET, graphApiVersion } from '../meta-agent/graph-version';
+import { GRAPH_VERSION_UNSET, crmGraphApiVersion as graphApiVersion } from '../meta-agent/graph-version';
 
 @Injectable()
 export class MetaPixelTestService {

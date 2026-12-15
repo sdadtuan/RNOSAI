@@ -8,7 +8,7 @@ Giá trị được coi là bật: `1`, `true`, `yes`, `on` (không phân biệt
 
 Không ghi giá trị bật vào file `.env` commit lên repo. Mẫu OFF nằm ở `services/ptt-crm-api/.env.example`. Process Python đọc cùng tên biến từ môi trường process (không có file `.env` riêng trong repo).
 
-`PTT_META_GRAPH_VERSION` không phải cờ bật/tắt và không có giá trị mặc định. Thiếu hoặc sai dạng `v<số>.<số>` thì hàm đọc Meta trả `graph_version_unset` và không gọi mạng. Code không tự chọn phiên bản thay thế. Câu hỏi mở cho chủ dự án: phiên bản Graph API mục tiêu khi nâng khỏi phiên bản cũ. `CRM_FACEBOOK_GRAPH_VERSION` không còn thay cho biến này.
+`PTT_META_GRAPH_VERSION` không phải cờ bật/tắt và không có giá trị mặc định. Thiếu hoặc sai dạng `v<số>.<số>` thì hàm đọc Meta trả `graph_version_unset` và không gọi mạng. Code không tự chọn phiên bản thay thế. Câu hỏi mở cho chủ dự án: phiên bản Graph API mục tiêu khi nâng khỏi phiên bản cũ. Module meta agent chỉ đọc biến mới. Lead sync, webhook, page token và pixel test của CRM có sẵn đọc biến mới, rồi mới đọc `CRM_FACEBOOK_GRAPH_VERSION` nếu biến mới chưa đặt. Thiếu cả hai thì cảnh báo tên biến và trả `graph_version_unset`.
 
 | Tên cờ | Mặc định | Đợt gắn hành vi | Tác dụng (khi bật; B0 chưa gắn) |
 |---|---|---|---|

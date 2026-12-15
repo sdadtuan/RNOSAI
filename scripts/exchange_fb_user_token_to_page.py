@@ -14,7 +14,7 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
-from ptt_meta.graph_version import graph_api_version
+from ptt_meta.graph_version import crm_graph_api_version as graph_api_version
 
 ENV_PATH = Path(os.environ.get("PTT_ENV_PATH", "/var/www/rnosai/.env"))
 PAGE_ID = os.environ.get("PTT_FB_PAGE_ID", "1222371747615610")

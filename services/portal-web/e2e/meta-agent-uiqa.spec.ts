@@ -37,13 +37,16 @@ test('portal kb stays behind login and uses the session client', async ({ page }
   const loginSw = sw404.length;
   await login(page, 'client-a1@example.test');
   await page.goto('/client/kb?client=client-b1');
-  await page.getByRole('button', { name: 'Mở rộng menu' }).click();
+  await expect(page.getByRole('heading', { name: 'Nguồn kiến thức' })).toBeVisible();
+  const expand = page.getByRole('button', { name: 'Mở rộng menu' });
+  if (await expand.count()) await expand.click();
   await expect(page.getByRole('button', { name: 'KB' })).toBeVisible();
   await expect(page.getByText('Bảng giá')).toBeVisible();
   await expect(page.getByText('Nguồn A2')).toHaveCount(0);
   await expect(page.getByText('Nguồn B')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Thu gọn menu' }).click();
-  await page.getByRole('listitem').getByRole('button', { name: 'Duyệt', exact: true }).click();
+  const collapse = page.getByRole('button', { name: 'Thu gọn menu' });
+  if (await collapse.count()) await collapse.click();
+  await page.getByRole('main').getByRole('button', { name: 'Duyệt', exact: true }).click();
   await page.reload();
   await expect(page.getByText('đã duyệt')).toBeVisible();
   expect(db("SELECT status FROM meta_studio_items WHERE screen='portal-kb' AND client_id='client-a1' AND title='Bảng giá'")).toBe('đã duyệt');
@@ -62,7 +65,7 @@ test('portal flag off has no kb menu', async ({ page }) => {
   await login(page, 'client-a1@example.test');
   await page.goto('/client/kb');
   await expect(page.getByText('Nguồn kiến thức đang tắt.')).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Nguồn kiến thức' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'KB' })).toHaveCount(0);
   fs.mkdirSync(shotDir, { recursive: true });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.screenshot({ path: path.join(shotDir, 'portal-kb-flag-off-desktop.png'), fullPage: true });
