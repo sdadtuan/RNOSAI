@@ -139,6 +139,8 @@ POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
     _row("backtest.min_agreement_rate", None, "FR-7.41", STATUS_UNSET),
     _row("backtest.max_false_positive_rate", None, "FR-7.42", STATUS_UNSET),
     _row("backtest.allow_cap_violations", 0, "Phụ lục A", STATUS_DECIDED),
+    _row("backtest.step_minutes", None, "spec không nêu nhịp replay; null thì dùng bucket giờ của vòng agent", STATUS_UNSET),
+    _row("backtest.max_steps", None, "spec không nêu trần số bước replay", STATUS_UNSET),
     _row("memory.retention_days", None, "Phụ lục A", STATUS_UNSET),
     _row("memory.learning_scope", "ranking_only", "Phụ lục A", STATUS_DECIDED),
     _row("memory.may_change_policy", False, "Phụ lục A", STATUS_DECIDED),
