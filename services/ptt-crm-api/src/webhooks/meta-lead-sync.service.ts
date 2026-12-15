@@ -120,7 +120,7 @@ export class MetaLeadSyncService {
     for (const pageId of new Set(targets.map((t) => t.pageId))) {
       tokenByPage.set(
         pageId,
-        await this.exchangePageToken(token, pageId, baseConfig.graphApiVersion),
+        await this.exchangePageToken(token, pageId, baseConfig.graphApiVersion ?? ''),
       );
     }
 
@@ -250,7 +250,7 @@ export class MetaLeadSyncService {
         message: 'Thiếu Page Access Token (tab Kênh hoặc CRM_FACEBOOK_PAGE_ACCESS_TOKEN).',
       });
     }
-    const version = metaConfigFromEnv().graphApiVersion;
+    const version = metaConfigFromEnv().graphApiVersion ?? '';
     const pageToken = await this.exchangePageToken(token, pageId, version);
     const listed = await this.listLeadgenFormsFromGraph(pageId, pageToken, version);
     if (listed.errorMessage) {
