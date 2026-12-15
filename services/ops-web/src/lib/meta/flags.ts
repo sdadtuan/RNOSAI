@@ -80,6 +80,12 @@ export function metaLearningSyncEnabled(): boolean {
   );
 }
 
+export function metaBrandKbEnabled(): boolean {
+  return ['1', 'true', 'yes', 'on'].includes(
+    (process.env.NEXT_PUBLIC_PTT_META_AGENT_BRAND_KB_ENABLED ?? '0').trim().toLowerCase(),
+  );
+}
+
 export function metaDecisionLogEnabled(): boolean {
   return ['1', 'true', 'yes', 'on'].includes(
     (process.env.NEXT_PUBLIC_PTT_META_AGENT_DECISION_LOG_ENABLED ?? '0').trim().toLowerCase(),

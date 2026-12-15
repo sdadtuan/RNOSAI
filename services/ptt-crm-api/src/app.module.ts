@@ -29,6 +29,7 @@ import { RevopsModule } from './revops/revops.module';
 import { IwrModule } from './iwr/iwr.module';
 import { MetaTrackingModule } from './meta-tracking/meta-tracking.module';
 import { MetaAlertsModule } from './meta-alerts/meta-alerts.module';
+import { brandKbImports } from './brand-kb/brand-kb.module';
 import { MetaTenantRbacModule } from './meta-agent/meta-tenant-rbac.module';
 import { AiIntelligenceModule } from './ai-intelligence/ai-intelligence.module';
 import { AutomationEngineModule } from './automation-engine/automation-engine.module';
@@ -241,6 +242,7 @@ import { P13Module } from './p13/p13.module';
     MetaTrackingModule,
     MetaAlertsModule,
     MetaTenantRbacModule,
+    ...brandKbImports(),
     AiIntelligenceModule,
     AutomationWorkflowsModule,
     AutomationEngineModule,
