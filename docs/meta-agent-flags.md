@@ -45,7 +45,7 @@ C0 chỉ thêm dòng. Không sửa dòng GĐ1 ở trên. Chưa có code nào đ�
 | `PTT_META_AGENT_AUTONOMY_CONFIG_ENABLED` | OFF | C7 | Đã gắn. Bật thì cấu hình L0/L1, playbook và ghim. Tắt thì mức hiệu lực là L0 và không ghi. Không mở L2/L3 |
 | `PTT_META_AGENT_PREFLIGHT_ENABLED` | OFF | C8 | Đã gắn. Bật thì chấm đề xuất và nháp. Tên miền, địa lý và ngành lấy từ cấu hình khách đã được Approver duyệt. Tắt thì không chạy và không tải landing page. Khách chưa khai thì không PASS |
 | `PTT_META_AGENT_AUDIT_FULL_ENABLED` | OFF | C9 | Luật AUD bổ sung và PDF. Tắt thì chỉ luật GĐ1 |
-| `PTT_META_AGENT_AGENT_LOOP_ENABLED` | OFF | C10 | Đã gắn. Bật thì chạy một vòng trong `ptt_jobs`. Không cài timer. Tắt thì không chạy. Không ghi Meta và không tạo CR. Quyết định sống không bao giờ là ALLOW_AUTO |
+| `PTT_META_AGENT_AGENT_LOOP_ENABLED` | OFF | C10 | Đã gắn. Bật thì chạy một vòng trong `ptt_jobs`: độ tươi lấy từ cổng C4, engine playbook đọc dữ liệu trong tenant, dòng `running` rồi `completed` hoặc `failed`. Không cài timer. Tắt thì không chạy. Không ghi Meta và không tạo CR. Quyết định sống không bao giờ là ALLOW_AUTO |
 | `PTT_META_AGENT_SHADOW_ENABLED` | OFF | C10 | Đã gắn. Bật thì ghi hành động xem trước và so với quyết định của người cùng tenant, cùng khách, trong cửa sổ thời gian. Tắt thì không ghi. `min_agreement_rate` null nên không kết luận đạt |
 | `PTT_META_AGENT_TRUST_SCORE_ENABLED` | OFF | C11 | Tính Trust Score. Tắt thì không tính |
 | `PTT_META_AGENT_BACKTEST_ENABLED` | OFF | C12 | Chạy backtest. Tắt thì không chạy |
