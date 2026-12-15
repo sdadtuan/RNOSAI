@@ -177,7 +177,9 @@ class TestPlaybooks(unittest.TestCase):
         self.assertTrue(stepped["proposed"])
         self.assertEqual(stepped["pct"], 10)
         self.assertTrue(stepped["needs_approval"])
-        self.assertEqual(stepped["shadow_if_l2"], "ALLOW_AUTO")
+        self.assertEqual(stepped["shadow_if_l2"], "REQUIRE_APPROVAL")
+        self.assertTrue(stepped["guard"]["cb09_marked"])
+        self.assertFalse(stepped["guard"]["cb09_live"])
         self.assertIn("không nêu tiêu chí", stepped["evidence"]["question"])
         smaller = propose_scale_step(
             {

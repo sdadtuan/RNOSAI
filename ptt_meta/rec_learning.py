@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from ptt_meta.agent_flags import flag_enabled
 from ptt_meta.policy_params import PLATFORM_AUTO_CAP_PCT, basis_points, policy_param
+from ptt_meta.spend_guard import assess_spend_increase
 
 _EXCEPTIONS = frozenset({"PB-01", "PB-07", "AUD-27"})
 _WEEKDAY = {"MON": 0, "TUE": 1, "WED": 2, "THU": 3, "FRI": 4, "SAT": 5, "SUN": 6}
@@ -183,6 +184,21 @@ def propose_scale_step(obj: dict[str, Any], *, enabled: bool | None = None) -> d
     if room <= 0:
         return {"proposed": False, "playbook_code": "PB-14", "reason": "cộng dồn 24 giờ đã chạm trần tự áp dụng"}
     pct = room // 100 if room % 100 == 0 else Decimal(room) / Decimal(100)
+    guard = assess_spend_increase(
+        proposed_pct=pct,
+        increases=list(obj.get("increase_history") or []),
+        now=obj.get("now"),
+        object_id=str(obj.get("id") or ""),
+        meta_suggested_pct=obj.get("meta_suggested_pct"),
+    )
+    if guard["over_count"] or guard["over_total"]:
+        return {
+            "proposed": False,
+            "playbook_code": "PB-14",
+            "reason": "chạm spend_increase_guard",
+            "guard": guard,
+        }
+    shadow = "REQUIRE_APPROVAL" if guard["needs_approval"] else "ALLOW_AUTO"
     return {
         "proposed": True,
         "playbook_code": "PB-14",
@@ -190,8 +206,9 @@ def propose_scale_step(obj: dict[str, Any], *, enabled: bool | None = None) -> d
         "pct": pct,
         "risk_level": "R2",
         "needs_approval": True,
-        "shadow_if_l2": "ALLOW_AUTO",
-        "confidence": "thấp",
+        "shadow_if_l2": shadow,
+        "confidence": guard["confidence"],
+        "guard": guard,
         "evidence": {
             "stable_criteria": stable,
             "question": None if stable is not None else "PB-14 không nêu tiêu chí đối tượng tốt ổn định",

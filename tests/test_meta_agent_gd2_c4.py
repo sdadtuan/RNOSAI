@@ -35,8 +35,8 @@ def _ready(**extra):
 class TestPolicyMatrix(unittest.TestCase):
     def test_budget_boundaries_match_the_spec_examples(self) -> None:
         cases = [
-            (8, "budget_increase", "ALLOW_AUTO", "R2"),
-            (10, "budget_increase", "ALLOW_AUTO", "R2"),
+            (8, "budget_increase", "REQUIRE_APPROVAL", "R2"),
+            (10, "budget_increase", "REQUIRE_APPROVAL", "R2"),
             (10.01, "budget_increase", "REQUIRE_APPROVAL", "R2"),
             (15, "budget_increase", "REQUIRE_APPROVAL", "R2"),
             (25, "budget_increase", "REQUIRE_APPROVAL", "R3"),

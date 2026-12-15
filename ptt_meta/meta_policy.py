@@ -13,6 +13,7 @@ from typing import Any
 from ptt_meta.agent_flags import flag_enabled
 from ptt_meta.policy_params import PLATFORM_AUTO_CAP_PCT, basis_points, exceeds_platform_auto_cap, policy_param
 from ptt_meta.rec_allocation import score_budget_changes
+from ptt_meta.spend_guard import assess_spend_increase
 
 FLAG = "PTT_META_AGENT_POLICY_SIM_ENABLED"
 
@@ -446,12 +447,26 @@ def _budget_score(action: dict[str, Any], ctx: dict[str, Any]) -> tuple[str, boo
         if isinstance(prior, dict):
             history = prior
         children = [{"id": object_id, "pct": action.get("pct"), "direction": "decrease" if code == "budget_decrease" else "increase"}]
-    return score_budget_changes(
+    risk, auto = score_budget_changes(
         children,
         prior_by_id=history,
         tenant_auto_increase_pct=ctx.get("tenant_auto_increase_pct", PLATFORM_AUTO_CAP_PCT),
         tenant_auto_decrease_pct=ctx.get("tenant_auto_decrease_pct", PLATFORM_AUTO_CAP_PCT),
     )
+    if code == "budget_increase" and _increase_needs_person(action, ctx):
+        auto = False
+    return risk, auto
+
+
+def _increase_needs_person(action: dict[str, Any], ctx: dict[str, Any]) -> bool:
+    guard = assess_spend_increase(
+        proposed_pct=action.get("pct"),
+        increases=list(ctx.get("increase_history") or []),
+        now=ctx.get("now"),
+        object_id=str(action.get("object_id") or ""),
+        meta_suggested_pct=action.get("meta_suggested_pct"),
+    )
+    return bool(guard["needs_approval"])
 
 
 def _inside_window(local_time: str, window: str) -> bool:
