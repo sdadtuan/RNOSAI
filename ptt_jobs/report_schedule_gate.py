@@ -5,6 +5,13 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 
+def check_digest_numbers(text: str, source: dict[str, Any]) -> dict[str, Any]:
+    """Recompute digest figures before send. The old email gate is unchanged."""
+    from ptt_meta.digest_report import verify_report
+
+    return verify_report(text, source)
+
+
 def _yesterday_utc() -> date:
     today = datetime.now(timezone.utc).date()
     return today - timedelta(days=1)
