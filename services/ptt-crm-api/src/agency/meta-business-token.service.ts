@@ -9,12 +9,10 @@ import {
   shouldPauseGraph,
 } from '../portal/portal-graph-usage';
 import { portalPageTokenCacheMs, shouldReuseFreshSync } from '../portal/portal-inbox-poller.util';
+import { getGraphVersion } from '../meta-agent/graph-version';
 
 export type BusinessPage = { id: string; name: string };
 export type BusinessCatalog = { pages: BusinessPage[]; ad_accounts: BusinessPage[] };
-
-const GRAPH_PAGES = 'https://graph.facebook.com/v21.0/me/accounts';
-const GRAPH_ACCOUNTS = 'https://graph.facebook.com/v21.0/me/adaccounts';
 
 @Injectable()
 export class MetaBusinessTokenService {
@@ -84,7 +82,8 @@ export class MetaBusinessTokenService {
       this.lastPageTokenError = this.lastPageTokenError || 'Facebook tam dung goi API vi gan dat gioi han.';
       return stale.size ? stale : out;
     }
-    let url = `https://graph.facebook.com/v21.0/me/accounts?fields=id,access_token&limit=100&access_token=${encodeURIComponent(token)}`;
+    const version = getGraphVersion();
+    let url = `https://graph.facebook.com/${version}/me/accounts?fields=id,access_token&limit=100&access_token=${encodeURIComponent(token)}`;
     for (let hop = 0; hop < 5 && url; hop += 1) {
       let response: Response;
       try {
@@ -132,10 +131,11 @@ export class MetaBusinessTokenService {
     }
     if (shouldPauseGraph() && this.catalogCache) return this.catalogCache.value;
     const token = await this.requireToken();
-    const pages = await this.fetchCollection(token, GRAPH_PAGES, 'id');
+    const version = getGraphVersion();
+    const pages = await this.fetchCollection(token, `https://graph.facebook.com/${version}/me/accounts`, 'id');
     let ad_accounts: BusinessPage[] = [];
     try {
-      ad_accounts = await this.fetchCollection(token, GRAPH_ACCOUNTS, 'account_id');
+      ad_accounts = await this.fetchCollection(token, `https://graph.facebook.com/${version}/me/adaccounts`, 'account_id');
     } catch {
       ad_accounts = [];
     }

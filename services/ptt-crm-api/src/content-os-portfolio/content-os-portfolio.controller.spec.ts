@@ -423,7 +423,11 @@ describe('ContentOsPortfolioController', () => {
       CMKT_FB_REDIRECT_URI: process.env.CMKT_FB_REDIRECT_URI,
       CMKT_FB_PAGE_ALLOWLIST: process.env.CMKT_FB_PAGE_ALLOWLIST,
       OPS_WEB_ORIGIN: process.env.OPS_WEB_ORIGIN,
+      PTT_META_GRAPH_VERSION: process.env.PTT_META_GRAPH_VERSION,
+      CRM_FACEBOOK_GRAPH_VERSION: process.env.CRM_FACEBOOK_GRAPH_VERSION,
     };
+    process.env.PTT_META_GRAPH_VERSION = 'v22.0';
+    delete process.env.CRM_FACEBOOK_GRAPH_VERSION;
     process.env.CMKT_FB_APP_ID = 'app-1';
     process.env.CMKT_FB_APP_SECRET = 'sec';
     process.env.CMKT_FB_REDIRECT_URI = 'https://api.example/cb';
