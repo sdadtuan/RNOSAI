@@ -63,8 +63,14 @@ class TestAuditMigration(unittest.TestCase):
         except Exception as exc:
             self.skipTest(f"test database unavailable: {exc.__class__.__name__}")
         conn.autocommit = False
-        os.environ["DATABASE_URL"] = url
-        os.environ[AUDIT_LOG_FLAG] = "1"
+        from tests.meta_agent_env import restored_env
+
+        with restored_env(DATABASE_URL=url, **{AUDIT_LOG_FLAG: "1"}):
+            self._run_audit_migration(conn)
+
+    def _run_audit_migration(self, conn: object) -> None:
+        import psycopg2
+
         try:
             with conn.cursor() as cur:
                 _cleanup(cur)

@@ -75,9 +75,13 @@ class TestAdInsightUpsert(unittest.TestCase):
             self.skipTest("PTT_META_TENANT_TEST_DATABASE_URL is not set")
         import psycopg2
 
-        os.environ["DATABASE_URL"] = url
-        os.environ[AD_LEVEL_FLAG] = "0"
+        from tests.meta_agent_env import restored_env
+
         conn = psycopg2.connect(url, connect_timeout=3)
+        with restored_env(DATABASE_URL=url, **{AD_LEVEL_FLAG: "0"}):
+            self._run_upsert(conn)
+
+    def _run_upsert(self, conn: object) -> None:
         conn.autocommit = True
         try:
             with conn.cursor() as cur:
