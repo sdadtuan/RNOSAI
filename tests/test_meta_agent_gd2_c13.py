@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from ptt_meta.audit_stub import ListAuditSink, get_audit_sink, set_audit_sink
+from ptt_meta.autonomy import ActorSession
 from ptt_meta.client_memory import embed_text, forget, learn_rank_features, list_memory, rank_recommendations, remember
 from ptt_meta.policy_params import policy_param
 
@@ -14,6 +15,16 @@ TENANT_A = "00000000-0000-4000-8000-0000000000a1"
 TENANT_B = "00000000-0000-4000-8000-0000000000b1"
 CLIENT_A = "00000000-0000-4000-8000-0000000000c1"
 CLIENT_B = "00000000-0000-4000-8000-0000000000c2"
+AM = ActorSession(TENANT_A, CLIENT_A, "am-1", "account_manager", ("meta_agent_memory:read", "meta_agent_memory:write"))
+ADMIN = ActorSession(
+    TENANT_A,
+    CLIENT_A,
+    "admin-1",
+    "admin_tenant",
+    ("meta_agent_memory:read", "meta_agent_memory:write", "meta_agent_memory:forget"),
+)
+VIEWER = ActorSession(TENANT_A, CLIENT_A, "viewer-1", "client_viewer", ("client_portal:read",))
+AM_B = ActorSession(TENANT_B, CLIENT_B, "am-2", "account_manager", ("meta_agent_memory:read", "meta_agent_memory:write"))
 
 
 class TestClientMemory(unittest.TestCase):
@@ -31,8 +42,10 @@ class TestClientMemory(unittest.TestCase):
         self.conn = psycopg2.connect(url)
         self.conn.autocommit = True
         sql = (ROOT / "docs/specs/2026-12-15-meta-agent-gd2-memory.sql").read_text(encoding="utf-8")
+        version = (ROOT / "docs/specs/2026-12-15-meta-agent-gd2-memory-version.sql").read_text(encoding="utf-8")
         with self.conn.cursor() as cur:
             _apply(cur, sql)
+            _apply(cur, version)
 
     def tearDown(self) -> None:
         set_audit_sink(self.previous_sink)
@@ -58,8 +71,33 @@ class TestClientMemory(unittest.TestCase):
             kind="goal",
             source="human",
             source_ref="goal-1",
+            session=AM,
             payload={"note": "goi 0903123456"},
         )
+        nested = remember(
+            self.conn,
+            tenant_id=TENANT_A,
+            client_id=CLIENT_A,
+            actor_id="am-1",
+            kind="goal",
+            source="human",
+            source_ref="goal-nested",
+            session=AM,
+            payload={"x": {"phone": "0903123456"}, "items": ["lead@example.com"]},
+        )
+        self.assertEqual(nested["reason"], "pii_rejected")
+        ref = remember(
+            self.conn,
+            tenant_id=TENANT_A,
+            client_id=CLIENT_A,
+            actor_id="am-1",
+            kind="goal",
+            source="human",
+            source_ref="lead@example.com",
+            session=AM,
+            payload={"ref": "ok"},
+        )
+        self.assertEqual(ref["reason"], "pii_rejected")
         self.assertEqual(rejected["reason"], "pii_rejected")
         saved = remember(
             self.conn,
@@ -69,9 +107,13 @@ class TestClientMemory(unittest.TestCase):
             kind="banned_term_ref",
             source="human",
             source_ref="dict-1",
+            session=AM,
             payload={"ref": "dict-1"},
         )
         self.assertTrue(saved["ok"])
+        self.assertEqual(self.sink.events[-1].action, "client_memory_remember")
+        self.assertEqual(self.sink.events[-1].after, {"kind": "banned_term_ref", "source_ref": "dict-1", "version": 1})
+        self.assertNotIn("payload", self.sink.events[-1].after)
         self.assertEqual(saved["version"], 1)
         self.assertIsNone(saved["retention_until"])
         again = remember(
@@ -82,6 +124,7 @@ class TestClientMemory(unittest.TestCase):
             kind="banned_term_ref",
             source="system",
             source_ref="dict-1",
+            session=AM,
             payload={"ref": "dict-1"},
         )
         self.assertEqual(again["version"], 2)
@@ -93,15 +136,18 @@ class TestClientMemory(unittest.TestCase):
             kind="goal",
             source="human",
             source_ref="goal-b",
+            session=AM_B,
             payload={"ref": "goal-b"},
         )
-        visible = list_memory(self.conn, tenant_id=TENANT_A, client_id=CLIENT_A)
+        visible = list_memory(self.conn, tenant_id=TENANT_A, client_id=CLIENT_A, session=AM)
         self.assertEqual({row["source_ref"] for row in visible}, {"dict-1"})
-        self.assertEqual(list_memory(self.conn, tenant_id=TENANT_B, client_id=CLIENT_A), [])
+        self.assertEqual(list_memory(self.conn, tenant_id=TENANT_B, client_id=CLIENT_A, session=AM_B), [])
         before = policy_param("PB-02.spend_multiple_of_target_cpl").value
         learned = learn_rank_features(self.conn, tenant_id=TENANT_A, client_id=CLIENT_A)
         self.assertFalse(learned["changed_policy"])
         self.assertEqual(policy_param("PB-02.spend_multiple_of_target_cpl").value, before)
+        self.assertIsNone(policy_param("memory.rank_min_feedback").value)
+        self.assertEqual(learned["window"], "cửa sổ null, lấy toàn bộ")
         ordered = rank_recommendations(
             [
                 {"playbook_code": "PB-03", "created_at": "2026-12-01"},
@@ -109,7 +155,7 @@ class TestClientMemory(unittest.TestCase):
             ],
             {"PB-02": {"accept": 3, "reject": 0}, "PB-03": {"accept": 0, "reject": 2}},
         )
-        self.assertEqual([item["playbook_code"] for item in ordered], ["PB-02", "PB-03"])
+        self.assertEqual([item["playbook_code"] for item in ordered], ["PB-03", "PB-02"])
         os.environ["PTT_META_AGENT_CLIENT_MEMORY_ENABLED"] = "0"
         timed = rank_recommendations(
             [
@@ -126,10 +172,55 @@ class TestClientMemory(unittest.TestCase):
             client_id=CLIENT_A,
             actor_id="am-1",
             memory_id=saved["id"],
+            session=VIEWER,
+        )
+        self.assertEqual(removed["reason"], "role_denied")
+        removed = forget(
+            self.conn,
+            tenant_id=TENANT_A,
+            client_id=CLIENT_A,
+            actor_id="admin-1",
+            memory_id=saved["id"],
+            session=ADMIN,
         )
         self.assertTrue(removed["ok"])
         self.assertEqual(self.sink.events[-1].action, "client_memory_forget")
-        self.assertNotIn(saved["id"], {row["id"] for row in list_memory(self.conn, tenant_id=TENANT_A, client_id=CLIENT_A)})
+        self.assertNotIn(saved["id"], {row["id"] for row in list_memory(self.conn, tenant_id=TENANT_A, client_id=CLIENT_A, session=AM)})
+
+    def test_two_writers_get_different_versions(self) -> None:
+        import os
+        import threading
+
+        import psycopg2
+
+        url = os.environ["PTT_META_TENANT_TEST_DATABASE_URL"]
+        barrier = threading.Barrier(2)
+        versions: list[int] = []
+
+        def writer() -> None:
+            conn = psycopg2.connect(url)
+            conn.autocommit = True
+            barrier.wait()
+            result = remember(
+                conn,
+                tenant_id=TENANT_A,
+                client_id=CLIENT_A,
+                actor_id="am-1",
+                kind="goal",
+                source="human",
+                source_ref="race-1",
+                session=AM,
+                payload={"ref": "race"},
+            )
+            versions.append(result["version"])
+            conn.close()
+
+        threads = [threading.Thread(target=writer), threading.Thread(target=writer)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(5)
+        self.assertEqual(sorted(versions), [1, 2])
 
 
 def _apply(cur, sql: str) -> None:

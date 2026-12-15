@@ -145,6 +145,8 @@ POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
     _row("memory.learning_scope", "ranking_only", "Phụ lục A", STATUS_DECIDED),
     _row("memory.may_change_policy", False, "Phụ lục A", STATUS_DECIDED),
     _row("memory.cross_tenant_learning", False, "Phụ lục A", STATUS_DECIDED),
+    _row("memory.rank_min_feedback", None, "FR-7.45 không nêu cỡ mẫu tối thiểu để xếp hạng", STATUS_UNSET),
+    _row("memory.feedback_window_days", None, "FR-7.45 không nêu cửa sổ thời gian của phản hồi", STATUS_UNSET),
     _row(
         "agents.verifier_tolerance",
         {"count": 0, "money": 0, "rate": "display_rounding"},
