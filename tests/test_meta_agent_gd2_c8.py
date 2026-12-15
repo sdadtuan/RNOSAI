@@ -132,10 +132,18 @@ class TestPreflight(unittest.TestCase):
         from ptt_jobs.handlers.meta_landing_audit import run_meta_landing_audit_job
 
         job = run_meta_landing_audit_job(
-            {"tenant_id": "00000000-0000-4000-8000-00000000000a", "ads": [_draft(id="ad-1", landing_url="https://10.0.0.8/")], "trusted": _trusted()}
+            {
+                "tenant_id": "00000000-0000-4000-8000-00000000000a",
+                "ads": [_draft(id="ad-1", landing_url="https://10.0.0.8/")],
+                "trusted": _trusted(),
+            }
         )
-        self.assertEqual(job["findings"][0]["severity"], "critical")
+        self.assertEqual(job["findings"], [])
+        self.assertEqual(job["reason"], "no_connection")
         self.assertEqual(job["write_requests"], [])
+        empty = run_meta_landing_audit_job({"tenant_id": "", "ads": [_draft(id="ad-1")]})
+        self.assertEqual(empty["reason"], "tenant_required")
+        self.assertEqual(empty["findings"], [])
         source = (ROOT / "ptt_meta" / "preflight.py").read_text(encoding="utf-8")
         self.assertNotIn("urlopen", source)
         worker = (ROOT / "ptt_worker" / "__main__.py").read_text(encoding="utf-8")

@@ -57,7 +57,12 @@ export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
     'meta_agent_pin:write',
   ],
   media_buyer: ['meta_campaign_write:approve', 'meta_object:pin', 'meta_agent_autonomy:lower', 'meta_agent_pin:write'],
-  account_manager: ['meta_intelligence:view', 'meta_report:send', 'content:approve_ca2_am'],
+  account_manager: [
+    'meta_intelligence:view',
+    'meta_report:send',
+    'content:approve_ca2_am',
+    'meta_agent_preflight:declare',
+  ],
   client_viewer: ['client_portal:read'],
   client_approver: ['client_budget:approve', 'content:approve_ca3', 'kb_source:approve'],
 };

@@ -1,11 +1,55 @@
 """Meta hub client report PDF export (Prod-S2)."""
 from __future__ import annotations
 
+import os
 from datetime import datetime
 from io import BytesIO
 from typing import Any
 
 from ptt_meta.audit_rules import audit_public_lines
+
+FONT_NAME = "PttUnicode"
+FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+)
+
+
+def resolve_unicode_font() -> str:
+    for path in FONT_CANDIDATES:
+        if os.path.isfile(path):
+            return path
+    raise RuntimeError("unicode_font_missing")
+
+
+def ensure_unicode_font() -> str:
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    if FONT_NAME not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(TTFont(FONT_NAME, resolve_unicode_font()))
+    return FONT_NAME
+
+
+def wrap_text(measure: Any, text: str, font: str, size: float, width: float) -> list[str]:
+    """Break a line on width. A long token is split by character, not cut off."""
+    lines: list[str] = []
+    current = ""
+    for char in text:
+        if char == "\n":
+            lines.append(current)
+            current = ""
+            continue
+        trial = current + char
+        if measure(trial, font, size) <= width:
+            current = trial
+            continue
+        if current:
+            lines.append(current)
+        current = char
+    if current or not lines:
+        lines.append(current)
+    return lines
 
 
 def build_meta_hub_pdf(
@@ -28,10 +72,12 @@ def build_meta_hub_pdf(
     company = customer_label.strip() or "Meta Ads Hub"
     primary = colors.HexColor("#1877F2")
 
+    font = ensure_unicode_font()
     buf = BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=16 * mm, rightMargin=16 * mm)
     styles = getSampleStyleSheet()
-    title_style = ParagraphStyle("MetaTitle", parent=styles["Title"], textColor=primary)
+    styles["Normal"].fontName = font
+    title_style = ParagraphStyle("MetaTitle", parent=styles["Title"], textColor=primary, fontName=font)
     story: list[Any] = []
 
     story.append(Paragraph(f"Báo cáo Meta Ads — {company}", title_style))
@@ -58,6 +104,7 @@ def build_meta_hub_pdf(
                 ("BACKGROUND", (0, 0), (-1, 0), primary),
                 ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
                 ("GRID", (0, 0), (-1, -1), 0.25, colors.grey),
+                ("FONTNAME", (0, 0), (-1, -1), font),
                 ("FONTSIZE", (0, 0), (-1, -1), 9),
             ]
         )
@@ -77,19 +124,21 @@ def build_audit_pdf(findings: list[dict[str, Any]]) -> tuple[BytesIO, str]:
     except ImportError as exc:
         raise RuntimeError("Cần cài reportlab: pip install reportlab") from exc
 
-    lines = audit_public_lines(findings)
+    font = ensure_unicode_font()
+    lines = ["Báo cáo kiểm tra"] + audit_public_lines(findings)
     buf = BytesIO()
     pdf = canvas.Canvas(buf, pagesize=A4)
-    pdf.setFont("Helvetica", 10)
+    width = A4[0] - 80
+    pdf.setFont(font, 10)
     y = 800
-    pdf.drawString(40, y, "Audit findings")
     for line in lines:
-        y -= 16
-        if y < 40:
-            pdf.showPage()
-            pdf.setFont("Helvetica", 10)
-            y = 800
-        pdf.drawString(40, y, line[:180])
+        for piece in wrap_text(pdf.stringWidth, line, font, 10, width):
+            if y < 40:
+                pdf.showPage()
+                pdf.setFont(font, 10)
+                y = 800
+            pdf.drawString(40, y, piece)
+            y -= 16
     pdf.save()
     buf.seek(0)
     return buf, "meta-audit.pdf"

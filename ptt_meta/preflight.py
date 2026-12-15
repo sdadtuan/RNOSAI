@@ -7,6 +7,7 @@ This module does not fetch a page and does not open a socket.
 from __future__ import annotations
 
 import json
+import logging
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -16,13 +17,21 @@ from uuid import uuid4
 import ipaddress
 
 from ptt_meta.agent_flags import flag_enabled
+from ptt_meta.audit_stub import AuditEvent, record_audit
+from ptt_meta.autonomy import ActorSession
 from ptt_meta.policy_params import policy_param
 from ptt_meta.sac_audit import required_sac_decision
 from ptt_meta.sac_policy import default_policy
 from ptt_meta.tenant_scope import apply_connection_scope, current_tenant_id, tenant_context
 
+logger = logging.getLogger(__name__)
+
 FLAG = "PTT_META_AGENT_PREFLIGHT_ENABLED"
 RULESET = "gd2-c9"
+DECLARE_CAP = "meta_agent_preflight:declare"
+APPROVE_CAP = "meta_campaign_write:approve_high"
+STATUS_DRAFT = "nháp"
+STATUS_APPROVED = "đã duyệt"
 
 
 @dataclass
@@ -75,6 +84,7 @@ def run_preflight(
 
 
 def load_trusted(conn: Any | None, draft: dict[str, Any]) -> TrustedConfig:
+    """Read the approved client config. The draft cannot supply domains, locations, or industry."""
     tenant = current_tenant_id()
     client_id = str(draft.get("client_id") or "")
     if conn is None or not tenant or not client_id:
@@ -83,6 +93,17 @@ def load_trusted(conn: Any | None, draft: dict[str, Any]) -> TrustedConfig:
         with tenant_context(tenant):
             apply_connection_scope(conn)
             with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT industry, allowed_domains, allowed_locations
+                    FROM meta_client_preflight_config
+                    WHERE tenant_id = %s::uuid AND client_id = %s::uuid AND status = %s
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                    """,
+                    (tenant, client_id, STATUS_APPROVED),
+                )
+                config = cur.fetchone()
                 cur.execute(
                     """
                     SELECT sac_categories, advertiser_country
@@ -94,33 +115,139 @@ def load_trusted(conn: Any | None, draft: dict[str, Any]) -> TrustedConfig:
                     (tenant, client_id),
                 )
                 client = cur.fetchone()
-                industry = None
-                language = draft.get("content_language")
-                cur.execute(
-                    """
-                    SELECT term, severity
-                    FROM meta_preflight_dictionaries
-                    WHERE tenant_id = %s::uuid
-                      AND (%s::text IS NULL OR industry IS NULL OR industry = %s)
-                      AND (%s::text IS NULL OR language IS NULL OR language = %s)
-                    """,
-                    (tenant, industry, industry, language, language),
-                )
-                dictionary = [{"term": row[0], "severity": row[1]} for row in cur.fetchall()]
-        if client is None:
-            return TrustedConfig(loaded=True, dictionary=dictionary, client_loaded=False)
-        categories = client[0] if isinstance(client[0], list) else json.loads(client[0] or "[]")
+                industry = None if config is None else config[0]
+                domains = None if config is None else _json_list(config[1])
+                locations = None if config is None else _json_list(config[2])
+                dictionary: list[dict[str, Any]] | None = None
+                if industry:
+                    cur.execute(
+                        """
+                        SELECT term, severity
+                        FROM meta_preflight_dictionaries
+                        WHERE tenant_id = %s::uuid
+                          AND client_id = %s::uuid
+                          AND industry = %s
+                        """,
+                        (tenant, client_id, industry),
+                    )
+                    dictionary = [{"term": row[0], "severity": row[1]} for row in cur.fetchall()]
+        categories: list[str] = []
+        advertiser = None
+        if client is not None:
+            raw_categories = client[0]
+            if isinstance(raw_categories, str):
+                raw_categories = json.loads(raw_categories or "[]")
+            categories = list(raw_categories or [])
+            advertiser = client[1]
         return TrustedConfig(
             loaded=True,
             dictionary=dictionary,
-            sac_categories=list(categories or []),
-            advertiser_country=client[1],
-            allowed_locations=policy_param("geo.allowed_locations").value,
-            allowed_domains=None,
-            client_loaded=True,
+            industry=industry,
+            sac_categories=categories,
+            advertiser_country=advertiser,
+            allowed_locations=locations,
+            allowed_domains=domains,
+            client_loaded=client is not None,
         )
-    except Exception:
+    except Exception as exc:
+        logger.warning("load_trusted_failed exception=%s", type(exc).__name__)
         return TrustedConfig(loaded=False)
+
+
+def declare_client_preflight(
+    conn: Any,
+    *,
+    session: ActorSession,
+    industry: str | None,
+    allowed_domains: list[str] | None,
+    allowed_locations: list[str] | None,
+) -> dict[str, Any]:
+    """AM declares a draft. It is not trusted until an Approver approves it."""
+    if session.role == "client_viewer" or DECLARE_CAP not in session.caps:
+        return {"ok": False, "error": "role_denied"}
+    if not session.tenant_id or not session.client_id or not session.actor_id:
+        return {"ok": False, "error": "tenant_mismatch"}
+    row_id = str(uuid4())
+    with tenant_context(session.tenant_id):
+        apply_connection_scope(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO meta_client_preflight_config (
+                    id, tenant_id, client_id, industry, allowed_domains, allowed_locations, declared_by, status
+                ) VALUES (%s::uuid, %s::uuid, %s::uuid, %s, %s::jsonb, %s::jsonb, %s, %s)
+                """,
+                (
+                    row_id,
+                    session.tenant_id,
+                    session.client_id,
+                    industry,
+                    json.dumps(allowed_domains) if allowed_domains is not None else None,
+                    json.dumps(allowed_locations) if allowed_locations is not None else None,
+                    session.actor_id,
+                    STATUS_DRAFT,
+                ),
+            )
+    record_audit(
+        AuditEvent(
+            action="client_preflight_declare",
+            actor=session.actor_id,
+            object_ref=row_id,
+            tenant_id=session.tenant_id,
+            after={
+                "status": STATUS_DRAFT,
+                "has_industry": industry is not None,
+                "domain_count": None if allowed_domains is None else len(allowed_domains),
+                "location_count": None if allowed_locations is None else len(allowed_locations),
+            },
+        )
+    )
+    return {"ok": True, "id": row_id, "status": STATUS_DRAFT}
+
+
+def approve_client_preflight(conn: Any, *, session: ActorSession, row_id: str) -> dict[str, Any]:
+    """A different Approver approves the draft. The AM who declared it cannot approve it."""
+    if APPROVE_CAP not in session.caps:
+        return {"ok": False, "error": "role_denied"}
+    if not session.tenant_id or not session.client_id:
+        return {"ok": False, "error": "tenant_mismatch"}
+    with tenant_context(session.tenant_id):
+        apply_connection_scope(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT declared_by, status
+                FROM meta_client_preflight_config
+                WHERE id = %s::uuid AND tenant_id = %s::uuid AND client_id = %s::uuid
+                """,
+                (row_id, session.tenant_id, session.client_id),
+            )
+            row = cur.fetchone()
+            if row is None:
+                return {"ok": False, "error": "not_found"}
+            if str(row[0]) == session.actor_id:
+                return {"ok": False, "error": "creator_cannot_approve"}
+            if str(row[1]) != STATUS_DRAFT:
+                return {"ok": False, "error": "not_draft"}
+            cur.execute(
+                """
+                UPDATE meta_client_preflight_config
+                SET status = %s, approved_by = %s
+                WHERE id = %s::uuid AND tenant_id = %s::uuid AND client_id = %s::uuid AND status = %s
+                """,
+                (STATUS_APPROVED, session.actor_id, row_id, session.tenant_id, session.client_id, STATUS_DRAFT),
+            )
+    record_audit(
+        AuditEvent(
+            action="client_preflight_approve",
+            actor=session.actor_id,
+            object_ref=row_id,
+            tenant_id=session.tenant_id,
+            before={"status": STATUS_DRAFT},
+            after={"status": STATUS_APPROVED},
+        )
+    )
+    return {"ok": True, "id": row_id, "status": STATUS_APPROVED}
 
 
 def save_check(conn: Any, draft: dict[str, Any], result: dict[str, Any]) -> None:
@@ -170,7 +297,11 @@ def audit_landing_pages(ads: list[dict[str, Any]], *, trusted: TrustedConfig | N
 
 
 def _terms(draft: dict[str, Any], source: TrustedConfig) -> dict[str, Any]:
-    if not source.loaded or source.dictionary is None:
+    if not source.loaded:
+        return _check("FR-10.10", "BLOCK", "không đọc được từ điển")
+    if not source.industry:
+        return _check("FR-10.10", "BLOCK", "chưa khai ngành, không lọc từ theo ngành")
+    if source.dictionary is None:
         return _check("FR-10.10", "BLOCK", "không đọc được từ điển")
     if not source.dictionary:
         return _check("FR-10.10", "WARN", "từ điển trống, chưa cấu hình")
@@ -287,9 +418,9 @@ def _landing(draft: dict[str, Any], source: TrustedConfig, now: datetime) -> dic
 def _geo(draft: dict[str, Any], source: TrustedConfig) -> dict[str, Any]:
     if not source.loaded:
         return _check("FR-10.14", "BLOCK", "không đọc được cấu hình địa lý")
-    allowed = source.allowed_locations if source.allowed_locations is not None else policy_param("geo.allowed_locations").value
+    allowed = source.allowed_locations
     if allowed is None:
-        return _check("FR-10.14", "WARN", "geo.allowed_locations chưa cấu hình")
+        return _check("FR-10.14", "WARN", "khách chưa khai geo.allowed_locations")
     countries = draft.get("target_countries")
     if not isinstance(countries, list):
         return _check("FR-10.14", "BLOCK", "thiếu targeting địa lý")
@@ -322,6 +453,18 @@ def _internal_host(hostname: str | None) -> bool:
     except ValueError:
         return False
     return address.is_private or address.is_loopback or address.is_link_local or address.is_reserved or address.is_multicast
+
+
+def _json_list(value: Any) -> list[str] | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = json.loads(value)
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return [str(item) for item in value]
+    return None
 
 
 def _number(value: Any) -> float | None:
