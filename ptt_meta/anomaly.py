@@ -388,3 +388,23 @@ def list_anomalies_from_db(
             }
         )
     return out
+
+
+def attach_seasonality(
+    finding: dict[str, Any],
+    *,
+    on_date: date,
+    calendar: list[dict[str, Any]],
+    history_days: int,
+    threshold: float,
+) -> dict[str, Any]:
+    """Label a finding on a marked day. Flag off leaves the threshold alone."""
+    from ptt_meta.seasonality import annotate_finding
+
+    return annotate_finding(
+        finding,
+        on_date=on_date,
+        calendar=calendar,
+        history_days=history_days,
+        threshold=threshold,
+    )

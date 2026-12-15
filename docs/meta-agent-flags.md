@@ -26,8 +26,8 @@ Không ghi giá trị bật vào file `.env` commit lên repo. Mẫu OFF nằm �
 | `PTT_META_AGENT_AUDIT_RULES_ENABLED` | OFF | B10 | Đã gắn. Bật thì `run_audit` trả phát hiện và điểm, không ghi Meta. Tắt thì không chạy |
 | `PTT_META_AGENT_LEARNING_SYNC_ENABLED` | OFF | B10 | Đã gắn. Bật thì đọc `learning_stage_info` qua gateway hoặc reader mock. Thiếu trường thì UNKNOWN. Tắt thì không đọc |
 | `PTT_META_AGENT_ACCOUNT_HEALTH_ENABLED` | OFF | B11 | Đã gắn. Bật thì job đọc sức khoẻ ad account qua gateway và cảnh báo outbox. Tắt thì job không đọc |
-| `PTT_META_AGENT_SEASONALITY_ENABLED` | OFF | B12 | Đánh dấu mùa vụ trên cảnh báo |
-| `PTT_META_AGENT_HANDOFF_ENABLED` | OFF | B12 | Tạo handoff khi sync lỗi / dữ liệu cũ |
+| `PTT_META_AGENT_SEASONALITY_ENABLED` | OFF | B12 | Đã gắn. Bật thì ngày trong lịch được đánh dấu. Lịch trống, không có ngày lễ sẵn. Tắt thì ngưỡng bất thường không đổi |
+| `PTT_META_AGENT_HANDOFF_ENABLED` | OFF | B12 | Đã gắn. Bật thì lỗi sync lặp hoặc quota tạo một handoff và outbox. Tắt thì không tạo |
 | `PTT_META_AGENT_SIGNAL_QUALITY_ENABLED` | OFF | B13 | Đo chất lượng tín hiệu M16 |
 | `PTT_META_AGENT_DECISION_LOG_ENABLED` | OFF | B14 | Ghi `meta_human_decisions` |
 | `PTT_META_AGENT_BRAND_KB_ENABLED` | OFF | B15 | Bật route và màn hình Brand Kit / KB |

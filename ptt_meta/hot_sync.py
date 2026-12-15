@@ -87,6 +87,53 @@ def advisory_lock_sql() -> str:
     return "SELECT pg_try_advisory_lock(hashtext(%s), hashtext(%s))"
 
 
+def try_db_lock(conn: Any, tenant_id: str, ad_account_id: str) -> bool:
+    """Session lock shared by every worker. A second process gets False."""
+    with conn.cursor() as cur:
+        cur.execute(advisory_lock_sql(), (tenant_id, ad_account_id))
+        row = cur.fetchone()
+    return bool(row and row[0])
+
+
+def release_db_lock(conn: Any, tenant_id: str, ad_account_id: str) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT pg_advisory_unlock(hashtext(%s), hashtext(%s))",
+            (tenant_id, ad_account_id),
+        )
+
+
+def save_freshness(conn: Any, tenant_id: str, ad_account_id: str, object_id: str, moment: datetime) -> None:
+    """Persist last_synced_at so a restart does not forget the watermark."""
+    when = moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO meta_hot_sync_freshness (tenant_id, ad_account_id, object_id, last_synced_at)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (tenant_id, ad_account_id, object_id)
+            DO UPDATE SET last_synced_at = EXCLUDED.last_synced_at
+            """,
+            (tenant_id, ad_account_id, object_id, when),
+        )
+
+
+def load_freshness(conn: Any, tenant_id: str, ad_account_id: str, object_id: str) -> datetime | None:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT last_synced_at FROM meta_hot_sync_freshness
+            WHERE tenant_id = %s AND ad_account_id = %s AND object_id = %s
+            """,
+            (tenant_id, ad_account_id, object_id),
+        )
+        row = cur.fetchone()
+    if not row or row[0] is None:
+        return None
+    seen = row[0]
+    return seen if seen.tzinfo else seen.replace(tzinfo=timezone.utc)
+
+
 def try_begin(tenant_id: str, ad_account_id: str) -> bool:
     key = lock_key(tenant_id, ad_account_id)
     if key in _held:
@@ -159,7 +206,11 @@ def evaluate_hot_rules(snapshot: dict[str, Any]) -> list[dict[str, str]]:
     return found
 
 
-def run_hot_sync(accounts: list[dict[str, Any]], runner: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
+def run_hot_sync(
+    accounts: list[dict[str, Any]],
+    runner: Callable[[dict[str, Any]], dict[str, Any]],
+    conn: Any | None = None,
+) -> dict[str, Any]:
     if not hot_sync_enabled():
         return {"ok": True, "skipped": True, "reason": "hot_sync_disabled", "ran": 0}
     ran = 0
@@ -167,18 +218,29 @@ def run_hot_sync(accounts: list[dict[str, Any]], runner: Callable[[dict[str, Any
     for account in accounts:
         tenant_id = str(account.get("tenant_id") or "")
         ad_account_id = str(account.get("external_account_id") or "")
-        if not try_begin(tenant_id, ad_account_id):
+        if conn is not None:
+            locked = try_db_lock(conn, tenant_id, ad_account_id)
+        else:
+            locked = try_begin(tenant_id, ad_account_id)
+        if not locked:
             skipped += 1
             continue
         try:
             outcome = runner(account)
             now = outcome.get("synced_at") or datetime.now(timezone.utc)
             mark_synced(ad_account_id, now)
+            if conn is not None:
+                save_freshness(conn, tenant_id, ad_account_id, ad_account_id, now)
             for object_id in outcome.get("object_ids") or []:
                 mark_synced(str(object_id), now)
+                if conn is not None:
+                    save_freshness(conn, tenant_id, ad_account_id, str(object_id), now)
             ran += 1
         finally:
-            finish(tenant_id, ad_account_id)
+            if conn is not None:
+                release_db_lock(conn, tenant_id, ad_account_id)
+            else:
+                finish(tenant_id, ad_account_id)
     return {"ok": True, "ran": ran, "skipped": skipped}
 
 

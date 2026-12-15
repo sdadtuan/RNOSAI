@@ -174,3 +174,22 @@ def evaluate_stat_anomaly_alerts(
                 inserted += 1
 
     return {"ok": True, "inserted": inserted, "performance_date": perf_date.isoformat()}
+
+
+def attach_seasonality_stat(
+    finding: dict[str, Any],
+    *,
+    on_date: date,
+    calendar: list[dict[str, Any]],
+    history_days: int,
+    threshold: float,
+) -> dict[str, Any]:
+    from ptt_meta.seasonality import annotate_finding
+
+    return annotate_finding(
+        finding,
+        on_date=on_date,
+        calendar=calendar,
+        history_days=history_days,
+        threshold=threshold,
+    )
