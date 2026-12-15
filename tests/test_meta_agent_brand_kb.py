@@ -15,6 +15,8 @@ from ptt_meta.brand_kb import (
     create_source,
     expire_sources,
     get_kb_claims,
+    portal_approve_source,
+    portal_list_sources,
 )
 from tests.meta_agent_env import restored_env
 
@@ -220,3 +222,75 @@ class TestBrandKb(unittest.TestCase):
         with restored_env(**{BRAND_KB_FLAG: "1"}):
             warned = expire_sources(self.conn, today=today, warn_days=3)
         self.assertIn(soon, warned["warnings"])
+
+    def test_portal_client_cannot_see_or_approve_another_client(self) -> None:
+        self.conn.autocommit = True
+        with self.conn.cursor() as cur:
+            cur.execute("ALTER TABLE kb_sources ENABLE ROW LEVEL SECURITY")
+            cur.execute("ALTER TABLE kb_sources FORCE ROW LEVEL SECURITY")
+            cur.execute("DROP POLICY IF EXISTS ptt_meta_tenant_kb_sources ON kb_sources")
+            cur.execute(
+                """
+                CREATE POLICY ptt_meta_tenant_kb_sources ON kb_sources USING (
+                    current_setting('app.meta_tenant_rls', true) IS DISTINCT FROM 'on'
+                    OR (
+                        COALESCE(current_setting('app.tenant_id', true), '') <> ''
+                        AND tenant_id::text = current_setting('app.tenant_id', true)
+                        AND (
+                            COALESCE(current_setting('app.client_id', true), '') = ''
+                            OR client_id::text = current_setting('app.client_id', true)
+                        )
+                    )
+                )
+                """
+            )
+        self.conn.autocommit = False
+        create_source(
+            self.conn,
+            tenant_id=TENANT_A,
+            client_id=CLIENT_A,
+            title="Nguon A",
+            file_ref="store://a",
+            provided_by="maker-a",
+            valid_from=date(2026, 12, 1),
+            valid_to=date(2026, 12, 31),
+        )
+        source_b = create_source(
+            self.conn,
+            tenant_id=TENANT_A,
+            client_id=CLIENT_B,
+            title="Nguon B",
+            file_ref="store://b",
+            provided_by="maker-b",
+            valid_from=date(2026, 12, 1),
+            valid_to=date(2026, 12, 31),
+        )
+        self.conn.commit()
+        visible = portal_list_sources(self.conn, tenant_id=TENANT_A, client_id=CLIENT_A)
+        self.assertEqual(visible["titles"], ["Nguon A"])
+        missing = portal_list_sources(self.conn, tenant_id=TENANT_A, client_id=None)
+        self.assertEqual(missing["error"], "client_id_required")
+        self.assertEqual(missing["titles"], [])
+        with restored_env(**{BRAND_KB_FLAG: "1"}):
+            denied = portal_approve_source(
+                self.conn,
+                tenant_id=TENANT_A,
+                client_id=CLIENT_A,
+                source_id=source_b,
+                approver_id="checker",
+                caps=["kb_source:approve"],
+            )
+            blocked = portal_approve_source(
+                self.conn,
+                tenant_id=TENANT_A,
+                client_id=None,
+                source_id=source_b,
+                approver_id="checker",
+                caps=["kb_source:approve"],
+            )
+        self.assertEqual(denied["error"], "not_found")
+        self.assertEqual(blocked["error"], "client_id_required")
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT set_config('app.meta_tenant_rls', 'off', false)")
+            cur.execute("SELECT status FROM kb_sources WHERE id = %s::uuid", (source_b,))
+            self.assertEqual(cur.fetchone()[0], "nháp")

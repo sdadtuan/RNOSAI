@@ -7,6 +7,7 @@ from datetime import date
 
 from ptt_meta.entity_sync import persist_manual_edits
 from ptt_meta.human_decisions import (
+    CRM_DEAL_SQL,
     CRM_LEAD_COUNT_SQL,
     DECISION_FLAG,
     attach_crm_counts,
@@ -52,6 +53,9 @@ class TestDailyCrmLeads(unittest.TestCase):
         self.assertNotIn("phone", CRM_LEAD_COUNT_SQL)
         self.assertNotIn("email", CRM_LEAD_COUNT_SQL)
         self.assertNotIn("full_name", CRM_LEAD_COUNT_SQL)
+        self.assertNotIn("phone", CRM_DEAL_SQL)
+        self.assertNotIn("email", CRM_DEAL_SQL)
+        self.assertNotIn("full_name", CRM_DEAL_SQL)
 
     def test_leads_for_a_day_come_from_crm_leads(self) -> None:
         url = os.environ.get("PTT_META_TENANT_TEST_DATABASE_URL", "").strip()
@@ -97,9 +101,63 @@ class TestDailyCrmLeads(unittest.TestCase):
             fields = attach_crm_counts({"budget": 1, "status": "ACTIVE", "learning_status": "UNKNOWN", "spend": 1, "results": 1}, counts)
             report = coverage_report([{"date": date(2026, 12, 15), "fields": fields}])
             self.assertNotIn("crm_leads", report["missing_fields"])
+            self.assertEqual(counts["deal_source"], "absent")
         finally:
             with conn.cursor() as cur:
                 cur.execute("DELETE FROM crm_leads WHERE sqlite_lead_id IN (91001, 91002, 91003)")
+                if not existed:
+                    cur.execute("DROP TABLE crm_leads")
+            conn.close()
+
+    def test_won_deal_value_is_counted_without_contact_fields(self) -> None:
+        url = os.environ.get("PTT_META_TENANT_TEST_DATABASE_URL", "").strip()
+        if not url:
+            self.skipTest("PTT_META_TENANT_TEST_DATABASE_URL is not set")
+        import psycopg2
+
+        conn = psycopg2.connect(url, connect_timeout=3)
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.crm_leads')")
+            existed = cur.fetchone()[0] is not None
+            if not existed:
+                cur.execute(
+                    """
+                    CREATE TABLE crm_leads (
+                        sqlite_lead_id bigint PRIMARY KEY,
+                        agency_client_id uuid,
+                        campaign_id text,
+                        status text,
+                        meta_json jsonb,
+                        received_at timestamptz,
+                        created_at timestamptz,
+                        is_duplicate boolean NOT NULL DEFAULT FALSE
+                    )
+                    """
+                )
+            else:
+                cur.execute("ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS status text")
+                cur.execute("ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS meta_json jsonb")
+        client = "00000000-0000-4000-8000-0000000000c9"
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO crm_leads (
+                        sqlite_lead_id, agency_client_id, campaign_id, status, meta_json, received_at, is_duplicate
+                    ) VALUES
+                    (91011, %s::uuid, 'camp', 'chot', '{"deal_value_vnd": 500000}', '2026-12-15T02:00:00Z', FALSE),
+                    (91012, %s::uuid, 'camp', 'moi', '{"deal_value_vnd": 900000}', '2026-12-15T03:00:00Z', FALSE)
+                    """,
+                    (client, client),
+                )
+            counts = fill_daily_crm(conn, client_id=client, campaign_id="camp", day=date(2026, 12, 15))
+            self.assertEqual(counts["crm_deals"], 1)
+            self.assertEqual(counts["crm_deal_value_vnd"], 500000.0)
+            self.assertEqual(counts["deal_source"], "crm_leads.meta_json.deal_value_vnd")
+        finally:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM crm_leads WHERE sqlite_lead_id IN (91011, 91012)")
                 if not existed:
                     cur.execute("DROP TABLE crm_leads")
             conn.close()
