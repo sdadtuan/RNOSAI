@@ -39,6 +39,9 @@ async function shot(page: Page, name: string) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.screenshot({ path: path.join(shotDir, `${name}-desktop.png`), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(() => document.documentElement.scrollWidth <= 390);
+  const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+  expect(scrollWidth).toBeLessThanOrEqual(390);
   await page.screenshot({ path: path.join(shotDir, `${name}-mobile.png`), fullPage: false });
   await page.setViewportSize({ width: 1440, height: 900 });
 }
@@ -123,8 +126,19 @@ test.describe('flags on', () => {
     await asStaff(checker, 'tenant-a', true, 'checker-ui');
     await checker.goto('/meta/agent/brand');
     await checker.getByRole('button', { name: 'Từ chối' }).first().click();
-    await expect(checker.getByText('từ chối').first()).toBeVisible();
+    await expect(checker.locator('.maa-brand-table').getByText('từ chối', { exact: true }).first()).toBeVisible();
     await expect(checker.getByRole('row', { name: /từ chối/ }).getByRole('button', { name: 'Duyệt' })).toHaveCount(0);
+    await checker.setViewportSize({ width: 390, height: 844 });
+    await expect(checker.locator('.maa-brand-table')).toBeHidden();
+    await expect(checker.locator('.maa-brand-card').first()).toBeVisible();
+    const cards = await checker.locator('.maa-brand-card').count();
+    const labels = await checker.locator('.maa-brand-card dt', { hasText: 'Giọng văn' }).count();
+    expect(cards).toBeGreaterThan(0);
+    expect(labels).toBe(cards);
+    const visibleTableLabels = await checker.locator('.maa-brand-table th').evaluateAll((nodes) =>
+      nodes.filter((node) => node.getClientRects().length > 0 && node.textContent?.trim() === 'Giọng văn').length,
+    );
+    expect(visibleTableLabels).toBe(0);
     await shot(checker, 'brand-data');
   });
 
@@ -244,6 +258,31 @@ test.describe('flags on', () => {
     await page.setContent(`<body style="margin:0;background:#ecefea"><img alt="CRM" src="data:image/png;base64,${crm.toString('base64')}" width="1200"/><img alt="KPI" src="data:image/png;base64,${kpi.toString('base64')}" width="1200"/><img alt="SAC" src="data:image/png;base64,${sac.toString('base64')}" width="1200"/></body>`);
     fs.mkdirSync(shotDir, { recursive: true });
     await page.screenshot({ path: path.join(shotDir, 'compare-crm-and-kpi-desktop.png'), fullPage: true });
+  });
+
+  test('ops mobile drawer opens and closes', async ({ page }) => {
+    await asStaff(page, 'tenant-a', true);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/meta/agent/kpi');
+    await expect(page.getByText('120.000').or(page.getByText('130.000'))).toBeVisible();
+    await expect(page.locator('.ops-sidebar')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Menu' }).click();
+    const open = await page.locator('.ops-sidebar').evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      return { left: box.left, visibility: getComputedStyle(node).visibility };
+    });
+    expect(open.left).toBeGreaterThanOrEqual(0);
+    expect(open.visibility).toBe('visible');
+    const group = page.getByRole('button', { name: 'Meta Ads Agent' });
+    await expect(group).toBeVisible();
+    if ((await group.getAttribute('aria-expanded')) !== 'true') await group.click();
+    const item = page.getByRole('button', { name: 'Mục tiêu KPI' });
+    await expect(item).toBeVisible();
+    fs.mkdirSync(shotDir, { recursive: true });
+    await page.screenshot({ path: path.join(shotDir, 'ops-drawer-open-mobile.png'), fullPage: true });
+    await item.click();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.ops-sidebar')).toHaveCount(0);
   });
 });
 

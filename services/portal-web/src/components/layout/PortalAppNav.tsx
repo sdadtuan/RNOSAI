@@ -43,10 +43,22 @@ export function PortalAppNav(props: PortalAppNavProps) {
       setSidebarExpanded(false);
       applyShellClasses(false);
     };
-    closeOnPhone();
     mq.addEventListener('change', closeOnPhone);
     return () => mq.removeEventListener('change', closeOnPhone);
   }, []);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || !sidebarExpanded) return;
+      setSidebarExpanded(false);
+      applyShellClasses(false);
+      if (window.matchMedia('(max-width: 768px)').matches) {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, '0');
+      }
+    }
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [sidebarExpanded]);
 
   function toggleSidebar() {
     setSidebarExpanded((prev) => {

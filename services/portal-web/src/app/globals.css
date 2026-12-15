@@ -1226,21 +1226,23 @@ body:has(.portal-sidebar) .portal-page {
     --sidebar-width: 0px;
   }
 
+  .portal-nav-drawer-backdrop {
+    z-index: 90;
+  }
+
   .portal-sidebar {
     transform: translateX(-100%);
     visibility: hidden;
     pointer-events: none;
     width: min(280px, 88vw);
-    z-index: 100;
+    z-index: 110;
     transition: transform 0.2s ease, visibility 0.2s ease;
   }
 
-  html.portal-shell-expanded .portal-sidebar,
-  html.portal-mobile-nav-open .portal-sidebar {
+  .portal-sidebar.portal-sidebar--expanded {
     transform: translateX(0);
     visibility: visible;
     pointer-events: auto;
-    --sidebar-width: min(280px, 88vw);
   }
 
   .portal-nav-drawer {

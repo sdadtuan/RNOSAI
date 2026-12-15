@@ -61,10 +61,37 @@ test('portal kb stays behind login and uses the session client', async ({ page }
     return { right: box.right, width: box.width };
   });
   expect(drawer.right).toBeLessThanOrEqual(1);
+  await page.waitForFunction(() => document.documentElement.scrollWidth <= 390);
+  const closedScroll = await page.evaluate(() => document.documentElement.scrollWidth);
+  expect(closedScroll).toBeLessThanOrEqual(390);
   await expect(page.getByRole('cell', { name: 'Bảng giá' })).toBeVisible();
   await page.screenshot({ path: path.join(shotDir, 'portal-kb-data-mobile.png'), fullPage: true });
   await page.getByRole('button', { name: 'Mở rộng menu' }).click();
+  await page.waitForFunction(() => {
+    const node = document.querySelector('.portal-sidebar');
+    if (!node) return false;
+    const box = node.getBoundingClientRect();
+    return box.left >= 0 && getComputedStyle(node).visibility === 'visible';
+  });
+  const open = await page.locator('.portal-sidebar').evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    const style = getComputedStyle(node);
+    return { left: box.left, visibility: style.visibility };
+  });
+  expect(open.left).toBeGreaterThanOrEqual(0);
+  expect(open.visibility).toBe('visible');
+  await expect(page.getByRole('button', { name: 'KB' })).toBeVisible();
   await page.screenshot({ path: path.join(shotDir, 'portal-kb-drawer-open-mobile.png'), fullPage: true });
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => {
+    const node = document.querySelector('.portal-sidebar');
+    return !!node && node.getBoundingClientRect().right <= 1;
+  });
+  const closed = await page.locator('.portal-sidebar').evaluate((node) => node.getBoundingClientRect().right);
+  expect(closed).toBeLessThanOrEqual(1);
+  await page.getByRole('button', { name: 'Mở rộng menu' }).click();
+  await page.getByRole('button', { name: 'KB' }).click();
+  await expect(page.getByRole('heading', { name: 'Nguồn kiến thức' })).toBeVisible();
   if (sw404.length > loginSw) {
     expect(loginSw).toBeGreaterThan(0);
   }

@@ -378,17 +378,26 @@ export function BrandScreen() {
       <Card>
         <h2>Brand Kit</h2>
         {!brand.loading && brand.rows.length === 0 ? <p>không có dữ liệu</p> : null}
-        <div className="maa-mobile-fields">
+        <div className="maa-brand-cards">
           {brand.rows.map((row) => (
-            <div key={`m-${row.id}`}>
-              <span>Màu</span><b>{String(row.colors)}</b>
-              <span>Font</span><b>{String(row.fonts)}</b>
-              <span>Giọng văn</span><b>{String(row.voice)}</b>
-              <span>Thuật ngữ</span><b>{String(row.terms)}</b>
-            </div>
+            <article className="maa-brand-card" key={`card-${row.id}`}>
+              <dl>
+                <div><dt>Màu</dt><dd>{String(row.colors)}</dd></div>
+                <div><dt>Font</dt><dd>{String(row.fonts)}</dd></div>
+                <div><dt>Giọng văn</dt><dd>{String(row.voice)}</dd></div>
+                <div><dt>Thuật ngữ</dt><dd>{String(row.terms)}</dd></div>
+              </dl>
+              <StatusChip value={row.status} />
+              {brand.canDecide(row) ? (
+                <div className="maa-brand-card__actions">
+                  <Button size="sm" onClick={() => void brand.send(`brand/${row.id}`, { decision: 'approve' })}>Duyệt</Button>
+                  <Button size="sm" variant="danger" onClick={() => void brand.send(`brand/${row.id}`, { decision: 'reject' })}>Từ chối</Button>
+                </div>
+              ) : null}
+            </article>
           ))}
         </div>
-        <div className="data-table-wrap">
+        <div className="data-table-wrap maa-brand-table">
           <Table className="data-table">
             <thead><tr><th>Màu</th><th>Font</th><th>Giọng văn</th><th>Thuật ngữ</th><th>Trạng thái</th><th></th></tr></thead>
             <tbody>

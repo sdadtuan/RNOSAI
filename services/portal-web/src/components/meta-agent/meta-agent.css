@@ -96,6 +96,9 @@
   .maa-grid--2, .maa-grid--3, .maa-grid--4 { grid-template-columns: 1fr; }
   .maa-grid > [style*="grid-column"] { grid-column: auto !important; }
   .maa-a4 { width: 100%; min-height: 0; padding: 1rem; }
+  html, body { overflow-x: clip; }
+  .maa, .maa .data-table-wrap { max-width: 100%; min-width: 0; }
+  .maa .data-table-wrap { overflow-x: auto; }
 }
 @page { size: A4; margin: 12mm; }
 @media print {
