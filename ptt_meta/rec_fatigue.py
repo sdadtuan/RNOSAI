@@ -10,7 +10,6 @@ from __future__ import annotations
 from typing import Any
 
 from ptt_meta.policy_params import policy_param
-from ptt_meta.rec_pause import pinned_object_ids
 
 
 def audience_label(ad: dict[str, Any], rules: dict[str, Any] | None) -> str:
@@ -131,7 +130,15 @@ def propose_fatigue_pauses(
     pins: set[str] | None = None,
     audience_rules: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    held = pins if pins is not None else pinned_object_ids(tenant_id)
+    if pins is None:
+        from ptt_meta.rec_pause import read_pin_state
+
+        state = read_pin_state(tenant_id)
+        if state.state != "known":
+            return []
+        held = set(state.ids)
+    else:
+        held = pins
     scored = [(ad, score_ad(ad, audience_rules=audience_rules)) for ad in ads]
     by_adset: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
     for ad, score in scored:
