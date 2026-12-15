@@ -317,7 +317,8 @@ def audit_public_lines(findings: list[dict[str, Any]]) -> list[str]:
     lines: list[str] = []
     for row in findings:
         visible = {key: value for key, value in row.items() if key not in hidden}
-        lines.append(mask_text(f"{visible.get('code')} {visible.get('severity')} {visible.get('object_id')}"))
+        evidence = mask_text(str(visible.get("evidence") or visible.get("note") or ""))
+        lines.append(mask_text(f"{visible.get('code')} {visible.get('severity')} {visible.get('object_id')} {evidence}".strip()))
     return lines
 
 
