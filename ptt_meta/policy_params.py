@@ -49,6 +49,7 @@ POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
         STATUS_MD,
     ),
     _row("velocity.max_budget_shift_pct_per_day", 30, "Phụ lục A", STATUS_MD),
+    _row("velocity.max_agent_crs_per_day_per_ad_account", 10, "Phụ lục A, 4.9.5", STATUS_MD),
     _row("velocity.manual_edit_yield_hours", 24, "Phụ lục A, FR-7.19", STATUS_MD),
     _row("velocity.human_undo_lock_days", 7, "Phụ lục A, FR-7.23", STATUS_MD),
     _row("blackout.windows_ad_account_tz", "00:00-06:00", "Phụ lục A", STATUS_MD),
