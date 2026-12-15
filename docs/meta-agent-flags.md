@@ -25,7 +25,7 @@ Không ghi giá trị bật vào file `.env` commit lên repo. Mẫu OFF nằm �
 | `PTT_META_AGENT_DIGEST_ENABLED` | OFF | B9 | Đã gắn. Bật thì báo cáo ngày/tuần đi outbox in-app và Zalo. Tắt thì `run_schedule` giữ đường email cũ |
 | `PTT_META_AGENT_AUDIT_RULES_ENABLED` | OFF | B10 | Đã gắn. Bật thì `run_audit` trả phát hiện và điểm, không ghi Meta. Tắt thì không chạy |
 | `PTT_META_AGENT_LEARNING_SYNC_ENABLED` | OFF | B10 | Đã gắn. Bật thì đọc `learning_stage_info` qua gateway hoặc reader mock. Thiếu trường thì UNKNOWN. Tắt thì không đọc |
-| `PTT_META_AGENT_ACCOUNT_HEALTH_ENABLED` | OFF | B11 | Job sức khoẻ tài khoản chỉ đọc |
+| `PTT_META_AGENT_ACCOUNT_HEALTH_ENABLED` | OFF | B11 | Đã gắn. Bật thì job đọc sức khoẻ ad account qua gateway và cảnh báo outbox. Tắt thì job không đọc |
 | `PTT_META_AGENT_SEASONALITY_ENABLED` | OFF | B12 | Đánh dấu mùa vụ trên cảnh báo |
 | `PTT_META_AGENT_HANDOFF_ENABLED` | OFF | B12 | Tạo handoff khi sync lỗi / dữ liệu cũ |
 | `PTT_META_AGENT_SIGNAL_QUALITY_ENABLED` | OFF | B13 | Đo chất lượng tín hiệu M16 |

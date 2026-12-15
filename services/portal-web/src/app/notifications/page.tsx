@@ -12,6 +12,7 @@ import {
 } from '@/lib/api';
 import { useToast } from '@/lib/toast';
 import { PortalAlertNotice } from '@/components/PortalAlertNotice';
+import { PortalHealthShare } from '@/components/PortalHealthShare';
 
 function formatWhen(iso: string): string {
   try {
@@ -25,6 +26,11 @@ function formatWhen(iso: string): string {
   } catch {
     return iso;
   }
+}
+
+function metaAccountHealthSharedEnabled(): boolean {
+  const raw = (process.env.NEXT_PUBLIC_PTT_META_AGENT_ACCOUNT_HEALTH_ENABLED ?? '0').trim().toLowerCase();
+  return ['1', 'true', 'yes', 'on'].includes(raw);
 }
 
 function metaDispatchEnabled(): boolean {
@@ -160,6 +166,8 @@ function NotificationsContent({ token }: { token: string }) {
             .filter((row) => row.category === 'meta_alert')
             .map((row) => <PortalAlertNotice key={row.id} text={row.body ?? row.title} />)
         : null}
+
+      <PortalHealthShare enabled={metaAccountHealthSharedEnabled()} rejected7d={0} />
 
       {error ? <p className="error">{error}</p> : null}
       {loading ? (

@@ -92,6 +92,10 @@ def run_worker(*, poll_interval: float = 1.0, once: bool = False) -> int:
                 from ptt_jobs.handlers.meta_hot_sync import run_meta_hot_sync_job
 
                 run_meta_hot_sync_job(job)
+            elif job_type == "meta_account_health":
+                from ptt_jobs.handlers.meta_account_health import run_meta_account_health_job
+
+                run_meta_account_health_job(job)
             elif job_type == "meta_alerts_eval":
                 from ptt_jobs.handlers.meta_alerts_eval import run_meta_alerts_eval_job
 
