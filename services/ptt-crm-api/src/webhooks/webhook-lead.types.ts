@@ -8,6 +8,11 @@ export interface LegacyLeadRow {
   email?: string;
   source?: string;
   utm_campaign?: string;
+  utm_source?: string;
+  utm_medium?: string;
+  utm_content?: string;
+  utm_term?: string;
+  fbclid?: string;
   campaign_id?: string;
   oa_id?: string;
   need?: string;
@@ -27,7 +32,13 @@ export interface NormalizedLeadPayload {
   fields: Record<string, string>;
   external_form_id?: string | null;
   external_campaign_id?: string | null;
-  utm?: { source?: string | null; campaign?: string | null };
+  utm?: {
+    source?: string | null;
+    medium?: string | null;
+    campaign?: string | null;
+    content?: string | null;
+    term?: string | null;
+  };
   raw: Record<string, unknown>;
 }
 

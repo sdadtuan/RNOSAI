@@ -63,12 +63,15 @@ export function legacyRowToNormalizedLead(
   }
 
   const utmCampaign = String(row.utm_campaign ?? row.campaign_id ?? meta.utm_campaign ?? meta.campaign_id ?? '');
+  const utm = utmCaptureEnabled() ? capturedUtm(row, meta, channel, utmCampaign) : { source: channel, campaign: utmCampaign || null };
   const fields: Record<string, string> = {};
   for (const [key, val] of Object.entries(row)) {
     if (
-      ['full_name', 'name', 'phone', 'phone_number', 'email', 'meta', 'source', 'utm_campaign', 'campaign_id'].includes(
-        key,
-      ) ||
+      (utmCaptureEnabled()
+        ? ['full_name', 'name', 'phone', 'phone_number', 'email', 'meta', 'source', 'utm_campaign', 'utm_source', 'utm_medium', 'utm_content', 'utm_term', 'campaign_id', 'fbclid', 'gclid']
+        : ['full_name', 'name', 'phone', 'phone_number', 'email', 'meta', 'source', 'utm_campaign', 'campaign_id']
+      ).includes(key) ||
+      (utmCaptureEnabled() && looksLikeContact(String(val ?? ''))) ||
       val == null
     ) {
       continue;
@@ -90,7 +93,48 @@ export function legacyRowToNormalizedLead(
     fields,
     external_form_id: externalFormId,
     external_campaign_id: utmCampaign || null,
-    utm: { source: channel, campaign: utmCampaign || null },
+    utm,
     raw: row as Record<string, unknown>,
   };
+}
+
+function utmCaptureEnabled(): boolean {
+  const raw = String(process.env.PTT_META_AGENT_UTM_CAPTURE_ENABLED ?? '').trim().toLowerCase();
+  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
+}
+
+function capturedUtm(
+  row: LegacyLeadRow,
+  meta: Record<string, unknown>,
+  channel: WebhookLeadChannel,
+  campaign: string,
+): NonNullable<NormalizedLeadPayload['utm']> {
+  const source = safeUtm(fieldOf(row, meta, 'utm_source'));
+  const medium = safeUtm(fieldOf(row, meta, 'utm_medium'));
+  const content = safeUtm(fieldOf(row, meta, 'utm_content'));
+  const term = safeUtm(fieldOf(row, meta, 'utm_term'));
+  return {
+    source: source || channel,
+    medium,
+    campaign: campaign || null,
+    content,
+    term,
+  };
+}
+
+function fieldOf(row: LegacyLeadRow, meta: Record<string, unknown>, key: string): string {
+  const direct = (row as Record<string, unknown>)[key];
+  const nested = meta[key];
+  const value = direct ?? nested;
+  return value == null ? '' : String(value);
+}
+
+function safeUtm(value: string): string | null {
+  const text = value.trim();
+  if (!text || looksLikeContact(text)) return null;
+  return text;
+}
+
+function looksLikeContact(value: string): boolean {
+  return /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(value) || /(?:\+84|84|0)(?:3|5|7|8|9)\d{8}/.test(value);
 }
