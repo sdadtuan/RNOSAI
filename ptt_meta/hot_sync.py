@@ -128,7 +128,16 @@ def evaluate_hot_rules(snapshot: dict[str, Any]) -> list[dict[str, str]]:
     zero_multiple = snapshot.get("zero_lead_multiple")
     if zero_multiple is None:
         zero_multiple = SPEC_ZERO_LEAD_MULTIPLE
-    if spend_without_leads(spend, leads, snapshot.get("target_cpa") or snapshot.get("target_cpl"), zero_multiple):
+    if spend_without_leads(
+        spend,
+        leads,
+        snapshot.get("target_cpa") or snapshot.get("target_cpl"),
+        zero_multiple,
+        hours_since_start=snapshot.get("hours_since_start"),
+        min_hours_since_start=float(snapshot.get("min_hours_since_start") or 24),
+        is_last_active_adset=bool(snapshot.get("is_last_active_adset")),
+        skip_last_active_adset=snapshot.get("skip_last_active_adset", True) is not False,
+    ):
         found.append({"code": "spend_no_leads", "object_id": str(snapshot.get("object_id") or "")})
     if pacing_off_plan(snapshot.get("forecast_spend"), snapshot.get("month_budget"), snapshot.get("pacing_alert_pct")):
         found.append({"code": "pacing_off", "object_id": str(snapshot.get("object_id") or "")})
@@ -139,6 +148,8 @@ def evaluate_hot_rules(snapshot: dict[str, Any]) -> list[dict[str, str]]:
         int(snapshot.get("impressions") or 0),
         limit=float(snapshot.get("frequency_limit") if snapshot.get("frequency_limit") is not None else SPEC_FREQUENCY_7D),
         min_impressions=int(snapshot.get("min_impressions") if snapshot.get("min_impressions") is not None else SPEC_MIN_IMPRESSIONS),
+        audience=snapshot.get("audience_temperature"),
+        warm_limit=snapshot.get("frequency_7d_warm"),
     ):
         found.append({"code": "frequency_high", "object_id": str(snapshot.get("object_id") or "")})
     if ad_rejected(snapshot.get("ad_status")):

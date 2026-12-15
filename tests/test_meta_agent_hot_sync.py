@@ -108,6 +108,8 @@ class TestHotRules(unittest.TestCase):
                 "ad_status": "active",
                 "capi_last_sent_at": WHEN - timedelta(days=3),
                 "now": WHEN,
+                "hours_since_start": 24,
+                "is_last_active_adset": False,
                 "object_id": "obj",
             }
         )
@@ -131,6 +133,7 @@ class TestHotRules(unittest.TestCase):
                 "delivery_drop_pct": 50,
                 "frequency": 4,
                 "impressions": 5000,
+                "audience_temperature": "cold",
                 "ad_status": "disapproved",
                 "capi_last_sent_at": WHEN - timedelta(minutes=90),
                 "capi_silent_minutes": 60,
@@ -143,6 +146,50 @@ class TestHotRules(unittest.TestCase):
             loud_codes,
             {"pacing_off", "delivery_drop", "frequency_high", "ad_rejected", "capi_silent"},
         )
+
+    def test_pb02_waits_24_hours_and_skips_the_last_adset(self) -> None:
+        os.environ[HOT_SYNC_FLAG] = "1"
+        base = {
+            "spend": 500,
+            "leads": 0,
+            "conversions": 0,
+            "target_cpa": 100,
+            "object_id": "adset",
+        }
+        early = build_hot_sync_alerts({**base, "hours_since_start": 23, "is_last_active_adset": False})
+        self.assertNotIn("spend_no_leads", {row["code"] for row in early})
+        last = build_hot_sync_alerts({**base, "hours_since_start": 24, "is_last_active_adset": True})
+        self.assertNotIn("spend_no_leads", {row["code"] for row in last})
+        ready = build_hot_sync_alerts({**base, "hours_since_start": 24, "is_last_active_adset": False})
+        self.assertIn("spend_no_leads", {row["code"] for row in ready})
+
+    def test_frequency_3_applies_only_to_cold_audience(self) -> None:
+        os.environ[HOT_SYNC_FLAG] = "1"
+        cold = build_hot_sync_alerts(
+            {
+                "frequency": 3.1,
+                "impressions": 5000,
+                "audience_temperature": "cold",
+                "leads": 1,
+                "conversions": 1,
+                "spend": 1,
+                "object_id": "cold",
+            }
+        )
+        warm = build_hot_sync_alerts(
+            {
+                "frequency": 9,
+                "impressions": 9000,
+                "audience_temperature": "warm",
+                "frequency_7d_warm": None,
+                "leads": 1,
+                "conversions": 1,
+                "spend": 1,
+                "object_id": "warm",
+            }
+        )
+        self.assertIn("frequency_high", {row["code"] for row in cold})
+        self.assertNotIn("frequency_high", {row["code"] for row in warm})
 
 
 class TestHotReadUsesGateway(unittest.TestCase):

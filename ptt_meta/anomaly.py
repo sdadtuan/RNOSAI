@@ -72,9 +72,26 @@ def cpa_exceeds_target(spend: float, conversions: float | None, target_cpa: floa
     return value > target_cpa * factor
 
 
-def spend_without_leads(spend: float, leads: int, target: float | None, multiple: float | None) -> bool:
-    """PB-02: spend >= multiple x target and zero results. No alert when multiple or target is unset."""
+def spend_without_leads(
+    spend: float,
+    leads: int,
+    target: float | None,
+    multiple: float | None,
+    *,
+    hours_since_start: float | None = None,
+    min_hours_since_start: float = 24,
+    is_last_active_adset: bool = False,
+    skip_last_active_adset: bool = True,
+) -> bool:
+    """PB-02: spend >= multiple x target, zero results, started at least 24 hours ago.
+
+    The last active ad set of a campaign is skipped.
+    """
     if multiple is None or target is None or target <= 0 or leads != 0:
+        return False
+    if hours_since_start is None or hours_since_start < min_hours_since_start:
+        return False
+    if skip_last_active_adset and is_last_active_adset:
         return False
     return spend >= multiple * target
 
@@ -93,8 +110,24 @@ def delivery_dropped(current: float | None, previous: float | None, drop_pct: fl
     return (previous - current) / previous * 100.0 > drop_pct
 
 
-def frequency_high(frequency: float | None, impressions: int, *, limit: float, min_impressions: int) -> bool:
+def frequency_high(
+    frequency: float | None,
+    impressions: int,
+    *,
+    limit: float,
+    min_impressions: int,
+    audience: str | None = None,
+    warm_limit: float | None = None,
+) -> bool:
+    """PB-03: 3.0 applies to cold audiences. A null warm limit does not alert warm audiences."""
     if frequency is None or impressions < min_impressions:
+        return False
+    temperature = (audience or "").strip().lower()
+    if temperature == "warm":
+        if warm_limit is None:
+            return False
+        return frequency > warm_limit
+    if temperature != "cold":
         return False
     return frequency > limit
 
