@@ -8,11 +8,11 @@ Giá trị được coi là bật: `1`, `true`, `yes`, `on` (không phân biệt
 
 Không ghi giá trị bật vào file `.env` commit lên repo. Mẫu OFF nằm ở `services/ptt-crm-api/.env.example`. Process Python đọc cùng tên biến từ môi trường process (không có file `.env` riêng trong repo).
 
-`PTT_META_GRAPH_VERSION` không phải cờ bật/tắt. Đợt B1 mới đưa phiên bản Graph ra một hàm cấu hình; B0 không thêm biến này.
+`PTT_META_GRAPH_VERSION` không phải cờ bật/tắt. Đợt B1 đọc nó qua `ptt_meta/graph_version.py` và `graph-version.ts`. Thiếu hoặc sai dạng `v<số>.<số>` thì giữ `v19.0`. Spec mục 3.4 nói lịch ngừng hỗ trợ còn cần kiểm, nên mặc định không được nâng trong code. Nest vẫn nhận `CRM_FACEBOOK_GRAPH_VERSION` khi biến mới chưa đặt.
 
 | Tên cờ | Mặc định | Đợt gắn hành vi | Tác dụng (khi bật; B0 chưa gắn) |
 |---|---|---|---|
-| `PTT_META_AGENT_ACCOUNT_CURRENCY_ENABLED` | OFF | B1 | Lấy tiền tệ và múi giờ theo ad account thay cho `VND` cứng và ngày insights không theo múi giờ tài khoản |
+| `PTT_META_AGENT_ACCOUNT_CURRENCY_ENABLED` | OFF | B1 | Đã gắn trong `insights_sync.py`. Bật thì `currency` và ngày insights lấy theo ad account (`currency`, `timezone_name`). Tắt thì record vẫn `VND` và ngày vẫn là hôm qua theo UTC |
 | `PTT_META_AGENT_STRICT_TOKEN_VAULT_ENABLED` | OFF | B2 | `token_vault.py` chỉ đọc token đã mã hoá, từ chối đường `meta.access_token` thô |
 | `PTT_META_AGENT_TENANT_RLS_ENABLED` | OFF | B3 | Policy RLS lọc theo tenant. Tắt thì policy cho qua |
 | `PTT_META_AGENT_AUDIT_LOG_ENABLED` | OFF | B4 | Ghi `meta_agent_audit_log` thật (thay stub B0) |

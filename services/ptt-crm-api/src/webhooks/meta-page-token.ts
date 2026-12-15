@@ -1,3 +1,4 @@
+import { DEFAULT_GRAPH_API_VERSION } from '../meta-agent/graph-version';
 import {
   pageAccessTokenFromPageNode,
   pickPageAccessTokenFromAccounts,
@@ -12,7 +13,7 @@ async function graphJson(
   token: string,
   fields: string,
 ): Promise<unknown> {
-  const ver = version.trim() || 'v19.0';
+  const ver = version.trim() || DEFAULT_GRAPH_API_VERSION;
   const url = `https://graph.facebook.com/${ver}/${path}?${new URLSearchParams({
     fields,
     access_token: token,

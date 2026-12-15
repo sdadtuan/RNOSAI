@@ -6,6 +6,7 @@ import {
   parseWebhookJson,
 } from './webhook-lead.mapper';
 import { extractMetaLeadgenContext } from './meta-webhook-context';
+import { graphApiVersion as readGraphApiVersion } from '../meta-agent/graph-version';
 import type { LegacyLeadRow, NormalizedLeadPayload } from './webhook-lead.types';
 
 export type { LegacyLeadRow, NormalizedLeadPayload } from './webhook-lead.types';
@@ -40,7 +41,7 @@ export function metaConfigFromEnv(): MetaWebhookConfig {
     pageAccessToken: cleanEnv(
       process.env.CRM_FACEBOOK_PAGE_ACCESS_TOKEN ?? process.env.FACEBOOK_PAGE_ACCESS_TOKEN,
     ),
-    graphApiVersion: cleanEnv(process.env.CRM_FACEBOOK_GRAPH_VERSION) || 'v19.0',
+    graphApiVersion: readGraphApiVersion(),
   };
 }
 

@@ -8,6 +8,14 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
+from ptt_meta.account_locale import (
+    account_currency_enabled,
+    account_timezone_name,
+    cache_account_locale,
+    insight_currency,
+    insights_performance_date,
+)
+from ptt_meta.audit_stub import AuditEvent, record_audit
 from ptt_meta.graph_insights import fetch_campaign_insights, stub_campaign_insights
 from ptt_meta.token_vault import normalize_ad_account_id, resolve_meta_access_token
 from ptt_jobs.db import json_dumps, pg_connection
@@ -78,7 +86,7 @@ def _load_meta_accounts(*, client_id: str | None = None) -> list[dict[str, Any]]
     from ptt_agency.clients import load_channel_account_for_sync
 
     rows = load_channel_account_for_sync(client_id, channel="meta")
-    return [
+    loaded = [
         {
             "id": str(r["id"]),
             "client_id": str(r["client_id"]),
@@ -94,6 +102,47 @@ def _load_meta_accounts(*, client_id: str | None = None) -> list[dict[str, Any]]
         for r in rows
         if str(r.get("token_status") or "") != "revoked"
     ]
+    return _attach_locale_columns(loaded)
+
+
+def _attach_locale_columns(accounts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Fill currency and timezone_name from the cache columns when the flag is on.
+
+    Flag off leaves the loaded rows untouched. A database without the columns
+    is ignored so fixtures on the account dict still work.
+    """
+    if not account_currency_enabled() or not accounts:
+        return accounts
+    ids = [str(account.get("id") or "") for account in accounts if account.get("id")]
+    if not ids:
+        return accounts
+    try:
+        with pg_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id::text, currency, timezone_name
+                    FROM client_channel_accounts
+                    WHERE id = ANY(%s::uuid[])
+                    """,
+                    (ids,),
+                )
+                found = {
+                    str(row[0]): {"currency": row[1], "timezone_name": row[2]}
+                    for row in cur.fetchall()
+                }
+    except Exception:
+        logger.debug("account locale columns unavailable")
+        return accounts
+    for account in accounts:
+        extra = found.get(str(account.get("id") or ""))
+        if not extra:
+            continue
+        if not account.get("currency") and extra.get("currency"):
+            account["currency"] = extra["currency"]
+        if not account.get("timezone_name") and extra.get("timezone_name"):
+            account["timezone_name"] = extra["timezone_name"]
+    return accounts
 
 
 def _hub_map_lookup(client_id: str, external_campaign_id: str) -> dict[str, Any] | None:
@@ -283,6 +332,26 @@ def sync_account_insights(
     if not ad_account_id:
         return {"ok": False, "error": "missing_ad_account_id", "upserted": 0}
 
+    locale_on = account_currency_enabled()
+    currency = insight_currency(account, enabled=locale_on)
+    zone_name = account_timezone_name(account) if locale_on else None
+    if locale_on:
+        record_audit(
+            AuditEvent(
+                action="insights.account_locale",
+                actor="meta_insights_sync",
+                object_ref=ad_account_id,
+                after={
+                    "currency": currency or "UNKNOWN",
+                    "timezone_name": zone_name or "UNKNOWN",
+                    "performance_date": target_date.isoformat(),
+                },
+            )
+        )
+        if currency is None:
+            return {"ok": False, "error": "currency_unknown", "upserted": 0}
+        cache_account_locale(str(account.get("id") or ""), currency, zone_name)
+
     day = target_date.isoformat()
     if stub or meta_insights_stub_mode():
         rows = stub_campaign_insights(since=day, until=day, ad_account_id=ad_account_id)
@@ -317,7 +386,7 @@ def sync_account_insights(
             or "",
             "hub_campaign_map_id": str(hub["id"]) if hub else None,
             "performance_date": target_date,
-            "currency": "VND",
+            "currency": currency if locale_on else "VND",
             "spend": Decimal(str(row.get("spend") or 0)),
             "impressions": int(row.get("impressions") or 0),
             "clicks": int(row.get("clicks") or 0),
@@ -352,13 +421,17 @@ def sync_meta_insights(
     target_date: date | str | None = None,
     client_id: str | None = None,
     compute_metrics: bool = True,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     if not meta_insights_sync_enabled() and not meta_insights_stub_mode():
         return {"ok": True, "skipped": True, "reason": "disabled"}
     if not pg_meta_insights_ready():
         return {"ok": False, "error": "pg_meta_insights_not_ready"}
 
+    explicit_date = target_date is not None
     perf_date = _target_date(target_date)
+    locale_on = account_currency_enabled()
+    clock = now if now is not None else datetime.now(timezone.utc)
     accounts = _load_meta_accounts(client_id=client_id)
     if meta_insights_hourly_enabled():
         accounts = _filter_hourly_accounts(accounts)
@@ -370,7 +443,10 @@ def sync_meta_insights(
     total_upserted = 0
     failed: list[dict[str, Any]] = []
     for account in accounts:
-        outcome = sync_account_insights(account, target_date=perf_date, stub=stub)
+        account_day = perf_date
+        if locale_on and not explicit_date:
+            account_day, _source = insights_performance_date(account, clock, enabled=True)
+        outcome = sync_account_insights(account, target_date=account_day, stub=stub)
         if outcome.get("ok"):
             total_upserted += int(outcome.get("upserted") or 0)
         else:

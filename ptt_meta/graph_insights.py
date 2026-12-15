@@ -8,9 +8,9 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from ptt_meta.graph_version import graph_api_version
 
-_GRAPH_VER = "v19.0"
+logger = logging.getLogger(__name__)
 _INSIGHTS_FIELDS = (
     "campaign_id,campaign_name,spend,impressions,clicks,reach,frequency,"
     "cpc,cpm,ctr,actions,date_start,date_stop"
@@ -31,7 +31,7 @@ def graph_error(data: dict[str, Any] | None) -> str | None:
 def _graph_get(path: str, *, access_token: str, params: dict[str, str] | None = None) -> dict[str, Any]:
     q = dict(params or {})
     q["access_token"] = access_token
-    url = f"https://graph.facebook.com/{_GRAPH_VER}/{path.lstrip('/')}?{urllib.parse.urlencode(q)}"
+    url = f"https://graph.facebook.com/{graph_api_version()}/{path.lstrip('/')}?{urllib.parse.urlencode(q)}"
     try:
         with urllib.request.urlopen(url, timeout=30) as resp:
             data = json.loads(resp.read().decode())

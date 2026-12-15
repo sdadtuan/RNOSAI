@@ -12,6 +12,7 @@ import urllib.request
 from typing import Any
 
 from crm_lead_store import create_lead, normalize_email, normalize_phone
+from ptt_meta.graph_version import graph_api_version
 
 
 def _clean_env(val: str) -> str:
@@ -153,7 +154,7 @@ def _fetch_facebook_lead(leadgen_id: str) -> dict[str, Any]:
     if not token:
         return {}
     url = (
-        f"https://graph.facebook.com/v19.0/{leadgen_id}"
+        f"https://graph.facebook.com/{graph_api_version()}/{leadgen_id}"
         f"?fields=id,created_time,field_data&access_token={token}"
     )
     try:
