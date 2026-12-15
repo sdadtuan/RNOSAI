@@ -1,4 +1,4 @@
-import { DEFAULT_GRAPH_API_VERSION } from '../meta-agent/graph-version';
+import { GRAPH_VERSION_UNSET } from '../meta-agent/graph-version';
 
 export const FACEBOOK_SYNC_DEFAULT_LIMIT = 50;
 export const FACEBOOK_SYNC_MAX_LIMIT = 100;
@@ -105,8 +105,9 @@ export function redactGraphToken(message: string): string {
     .slice(0, 240);
 }
 
-export function facebookLeadgenFormsUrl(pageId: string, token: string, graphApiVersion: string): string {
-  const version = graphApiVersion.trim() || DEFAULT_GRAPH_API_VERSION;
+export function facebookLeadgenFormsUrl(pageId: string, token: string, graphApiVersion: string | null): string | null {
+  const version = (graphApiVersion ?? '').trim();
+  if (!/^v\d+\.\d+$/.test(version)) return null;
   const params = new URLSearchParams({
     fields: 'id,name,status',
     limit: '100',
@@ -146,12 +147,13 @@ export function parseFacebookLeadgenFormsPage(payload: unknown): FacebookLeadgen
 export async function fetchFacebookLeadgenForms(
   pageId: string,
   token: string,
-  graphApiVersion: string,
+  graphApiVersion: string | null,
   fetchFn: typeof fetch = fetch,
 ): Promise<{ forms: FacebookLeadgenForm[]; errorMessage?: string }> {
   const forms: FacebookLeadgenForm[] = [];
   const seen = new Set<string>();
   let url: string | null = facebookLeadgenFormsUrl(pageId, token, graphApiVersion);
+  if (!url) return Promise.resolve({ forms, errorMessage: GRAPH_VERSION_UNSET });
   let pages = 0;
   while (url && pages < FACEBOOK_LEADGEN_FORMS_MAX_PAGES) {
     pages += 1;
@@ -172,10 +174,11 @@ export async function fetchFacebookLeadgenForms(
 export function facebookFormLeadsUrl(
   formId: string,
   token: string,
-  graphApiVersion: string,
+  graphApiVersion: string | null,
   limit: number,
-): string {
-  const version = graphApiVersion.trim() || DEFAULT_GRAPH_API_VERSION;
+): string | null {
+  const version = (graphApiVersion ?? '').trim();
+  if (!/^v\d+\.\d+$/.test(version)) return null;
   const params = new URLSearchParams({
     fields: 'id,created_time',
     limit: String(limit),

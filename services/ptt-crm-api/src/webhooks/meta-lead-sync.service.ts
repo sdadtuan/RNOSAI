@@ -27,7 +27,7 @@ export type MetaLeadSyncGraph = {
   listFormLeadIds: (
     formId: string,
     token: string,
-    version: string,
+    version: string | null,
     limit: number,
   ) => Promise<{ ids: string[]; errorMessage?: string }>;
   fetchLead: (leadgenId: string, config: MetaWebhookConfig) => Promise<LegacyLeadRow>;
@@ -50,11 +50,12 @@ export type MetaLeadSyncResult = {
 async function defaultListFormLeadIds(
   formId: string,
   token: string,
-  version: string,
+  version: string | null,
   limit: number,
 ): Promise<{ ids: string[]; errorMessage?: string }> {
   const ids: string[] = [];
   let url: string | null = facebookFormLeadsUrl(formId, token, version, Math.min(limit, 50));
+  if (!url) return { ids, errorMessage: 'graph_version_unset' };
   while (url && ids.length < limit) {
     const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
     const payload = (await res.json().catch(() => ({}))) as unknown;

@@ -9,7 +9,7 @@ import urllib.request
 from typing import Any
 
 from ptt_meta.graph_insights import graph_error
-from ptt_meta.graph_version import graph_api_version
+from ptt_meta.graph_version import GRAPH_VERSION_UNSET, graph_api_version
 
 logger = logging.getLogger(__name__)
 
@@ -34,12 +34,15 @@ def send_pixel_events(
         return {"_graph_error": "access_token required"}
     if not events:
         return {"_graph_error": "events required"}
+    version = graph_api_version()
+    if not version:
+        return {"_graph_error": GRAPH_VERSION_UNSET}
 
     body: dict[str, Any] = {"data": events, "access_token": token}
     if test_event_code.strip():
         body["test_event_code"] = test_event_code.strip()
 
-    url = f"https://graph.facebook.com/{graph_api_version()}/{pid}/events"
+    url = f"https://graph.facebook.com/{version}/{pid}/events"
     payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
     try:
         req = urllib.request.Request(

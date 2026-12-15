@@ -10,7 +10,7 @@ import urllib.request
 from typing import Any
 
 from ptt_meta.graph_insights import graph_error
-from ptt_meta.graph_version import graph_api_version
+from ptt_meta.graph_version import GRAPH_VERSION_UNSET, graph_api_version
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +37,9 @@ def exchange_long_lived_token(current_token: str) -> dict[str, Any]:
 
     Returns dict with keys: access_token, expires_in (seconds), or _graph_error.
     """
+    version = graph_api_version()
+    if not version:
+        return {"_graph_error": GRAPH_VERSION_UNSET}
     app_id, app_secret = meta_app_credentials()
     if not app_id or not app_secret:
         return {"_graph_error": "META_APP_ID / META_APP_SECRET not configured"}
@@ -53,7 +56,7 @@ def exchange_long_lived_token(current_token: str) -> dict[str, Any]:
             "fb_exchange_token": token,
         }
     )
-    url = f"https://graph.facebook.com/{graph_api_version()}/oauth/access_token?{q}"
+    url = f"https://graph.facebook.com/{version}/oauth/access_token?{q}"
     try:
         with urllib.request.urlopen(url, timeout=30) as resp:
             data = json.loads(resp.read().decode())

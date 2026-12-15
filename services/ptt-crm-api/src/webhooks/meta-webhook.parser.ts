@@ -15,7 +15,7 @@ export interface MetaWebhookConfig {
   verifyToken: string;
   appSecrets: string[];
   pageAccessToken: string;
-  graphApiVersion: string;
+  graphApiVersion: string | null;
 }
 
 export interface MetaParseResult {
@@ -87,6 +87,14 @@ export async function fetchFacebookLeadFromGraph(
   config: MetaWebhookConfig,
 ): Promise<LegacyLeadRow> {
   const token = config.pageAccessToken;
+  if (!config.graphApiVersion) {
+    return {
+      full_name: '',
+      phone: '',
+      email: '',
+      meta: { facebook_leadgen_id: leadgenId, fetch: 'graph_version_unset' },
+    };
+  }
   if (!token) {
     return {
       full_name: '',

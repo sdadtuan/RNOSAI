@@ -14,7 +14,7 @@ from ptt_meta.account_locale import (
     insight_currency,
     insights_performance_date,
 )
-from ptt_meta.graph_version import DEFAULT_GRAPH_API_VERSION, graph_api_version
+from ptt_meta.graph_version import GRAPH_VERSION_UNSET, graph_api_version
 from tests.meta_agent_net_guard import block_outbound_network
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,13 +38,14 @@ USD_ACCOUNT = {
 
 
 class TestGraphVersion(unittest.TestCase):
-    def test_default_stays_v19(self) -> None:
-        self.assertEqual(graph_api_version({}), DEFAULT_GRAPH_API_VERSION)
-        self.assertEqual(DEFAULT_GRAPH_API_VERSION, "v19.0")
+    def test_missing_or_invalid_does_not_pick_a_version(self) -> None:
+        self.assertIsNone(graph_api_version({}))
+        self.assertIsNone(graph_api_version({"PTT_META_GRAPH_VERSION": "latest"}))
+        self.assertIsNone(graph_api_version({"CRM_FACEBOOK_GRAPH_VERSION": "v21.0"}))
+        self.assertEqual(GRAPH_VERSION_UNSET, "graph_version_unset")
 
-    def test_env_overrides_and_invalid_falls_back(self) -> None:
+    def test_env_overrides(self) -> None:
         self.assertEqual(graph_api_version({"PTT_META_GRAPH_VERSION": "v22.0"}), "v22.0")
-        self.assertEqual(graph_api_version({"PTT_META_GRAPH_VERSION": "latest"}), "v19.0")
         self.assertEqual(graph_api_version({"PTT_META_GRAPH_VERSION": " v21.0 "}), "v21.0")
 
     def test_graph_get_uses_configured_version_without_network(self) -> None:
@@ -64,22 +65,75 @@ class TestGraphVersion(unittest.TestCase):
         self.assertTrue(captured[0].startswith("https://graph.facebook.com/v22.0/act_000001/insights?"))
         self.assertNotIn("EAA", captured[0])
 
-    def test_python_marketing_modules_keep_v19_only_as_default(self) -> None:
+    def test_unset_readers_do_not_call_meta(self) -> None:
+        def _open(*_args: object, **_kwargs: object) -> None:
+            raise AssertionError("urlopen")
+
+        with patch.dict(os.environ, {}, clear=True):
+            with patch("ptt_meta.graph_insights.urllib.request.urlopen", _open):
+                from ptt_meta.graph_insights import _graph_get
+
+                quiet = _graph_get("act_1/insights", access_token="fixture-token")
+            with patch("ptt_meta.graph_capi.urllib.request.urlopen", _open):
+                from ptt_meta.graph_capi import send_pixel_events
+
+                capi = send_pixel_events(pixel_id="1", access_token="fixture-token", events=[{"event_name": "Lead"}])
+            with patch("ptt_meta.graph_tokens.urllib.request.urlopen", _open):
+                from ptt_meta.graph_tokens import exchange_long_lived_token
+
+                token = exchange_long_lived_token("fixture-token")
+            with patch("ptt_meta.campaign_write.urllib.request.urlopen", _open):
+                from ptt_meta.campaign_write import apply_daily_budget
+
+                write = apply_daily_budget(
+                    account={"external_account_id": "act_1"},
+                    external_campaign_id="camp",
+                    daily_budget_vnd=1,
+                )
+        self.assertEqual(quiet.get("_graph_error"), "graph_version_unset")
+        self.assertEqual(capi.get("_graph_error"), "graph_version_unset")
+        self.assertEqual(token.get("_graph_error"), "graph_version_unset")
+        self.assertEqual(write.get("error"), "pilot_mode_disabled")
+
+    def test_campaign_write_unset_version_does_not_call_when_pilot_allows(self) -> None:
+        def _open(*_args: object, **_kwargs: object) -> None:
+            raise AssertionError("urlopen")
+
+        env = {
+            "PTT_META_CAMPAIGN_WRITE_STUB": "0",
+            "PTT_META_CAMPAIGN_WRITE_PILOT": "1",
+            "PTT_META_CAMPAIGN_WRITE_PILOT_CLIENTS": "c1",
+            "PTT_META_CAMPAIGN_WRITE_PILOT_CAMPAIGNS": "camp",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            with patch("ptt_meta.campaign_write.resolve_meta_access_token", return_value="fixture-token"):
+                with patch("ptt_meta.campaign_write.urllib.request.urlopen", _open):
+                    from ptt_meta.campaign_write import apply_daily_budget
+
+                    write = apply_daily_budget(
+                        account={"external_account_id": "act_1", "client_id": "c1"},
+                        external_campaign_id="camp",
+                        daily_budget_vnd=1,
+                        client_id="c1",
+                    )
+        self.assertEqual(write.get("error"), "graph_version_unset")
+
+    def test_python_marketing_modules_do_not_hardcode_v19(self) -> None:
         roots = [
-            ROOT / "ptt_meta",
+            ROOT / "ptt_meta" / "graph_insights.py",
+            ROOT / "ptt_meta" / "campaign_write.py",
+            ROOT / "ptt_meta" / "graph_tokens.py",
+            ROOT / "ptt_meta" / "graph_capi.py",
+            ROOT / "ptt_meta" / "graph_version.py",
             ROOT / "crm_facebook_leads.py",
             ROOT / "crm_lead_webhooks.py",
         ]
         hits: list[str] = []
-        for root in roots:
-            files = [root] if root.is_file() else list(root.rglob("*.py"))
-            for path in files:
-                for line in path.read_text(encoding="utf-8").splitlines():
-                    if "v19.0" in line:
-                        hits.append(f"{path.relative_to(ROOT)}: {line.strip()}")
-        self.assertTrue(hits)
-        for hit in hits:
-            self.assertTrue(hit.startswith("ptt_meta/graph_version.py"), hit)
+        for path in roots:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if "v19.0" in line:
+                    hits.append(f"{path.relative_to(ROOT)}: {line.strip()}")
+        self.assertEqual(hits, [])
 
 
 class TestAccountLocale(unittest.TestCase):

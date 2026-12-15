@@ -153,8 +153,11 @@ def _fetch_facebook_lead(leadgen_id: str) -> dict[str, Any]:
     token = facebook_page_access_token()
     if not token:
         return {}
+    version = graph_api_version()
+    if not version:
+        return {"fetch": "graph_version_unset"}
     url = (
-        f"https://graph.facebook.com/{graph_api_version()}/{leadgen_id}"
+        f"https://graph.facebook.com/{version}/{leadgen_id}"
         f"?fields=id,created_time,field_data&access_token={token}"
     )
     try:

@@ -9,7 +9,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from ptt_meta.graph_version import graph_api_version
+from ptt_meta.graph_version import GRAPH_VERSION_UNSET, graph_api_version
 from ptt_meta.token_vault import normalize_ad_account_id, resolve_meta_access_token
 
 logger = logging.getLogger(__name__)
@@ -92,8 +92,11 @@ def apply_daily_budget(
         "daily_budget": budget_str,
         "access_token": token,
     }
+    version = graph_api_version()
+    if not version:
+        return {"ok": False, "error": GRAPH_VERSION_UNSET}
     path = f"{external_campaign_id}"
-    url = f"https://graph.facebook.com/{graph_api_version()}/{path}?{urllib.parse.urlencode(params)}"
+    url = f"https://graph.facebook.com/{version}/{path}?{urllib.parse.urlencode(params)}"
     req = urllib.request.Request(url, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:

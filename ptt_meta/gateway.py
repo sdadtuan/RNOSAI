@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 from ptt_meta.agent_flags import flag_enabled
 from ptt_meta.audit_stub import AuditEvent, record_audit
-from ptt_meta.graph_version import graph_api_version
+from ptt_meta.graph_version import GRAPH_VERSION_UNSET, graph_api_version
 
 logger = logging.getLogger(__name__)
 
@@ -278,9 +278,12 @@ def read_graph(
         return finish({}, internal="E_AUTH", meta_code=None, meta_sub=None, points=0, backoff=None)
     _consume(ad_account_id)
 
+    version = graph_api_version()
+    if not version:
+        return finish({}, internal=GRAPH_VERSION_UNSET, meta_code=None, meta_sub=None, points=0, backoff=None)
     query = dict(params or {})
     query["access_token"] = token
-    url = f"https://graph.facebook.com/{graph_api_version()}/{path.lstrip('/')}?{urllib.parse.urlencode(query)}"
+    url = f"https://graph.facebook.com/{version}/{path.lstrip('/')}?{urllib.parse.urlencode(query)}"
     send = transport or _transport or _default_transport
     try:
         _status, body = send(url)
@@ -297,10 +300,13 @@ def read_graph(
 
 def dataset_quality_request(dataset_id: str) -> dict[str, Any]:
     """GET dataset_quality. The Graph version comes from configuration."""
+    version = graph_api_version()
+    if not version:
+        return {"ok": False, "error": GRAPH_VERSION_UNSET, "method": "GET", "path": "dataset_quality"}
     return {
         "method": "GET",
         "path": "dataset_quality",
-        "version": graph_api_version(),
+        "version": version,
         "params": {"dataset_id": dataset_id},
     }
 
@@ -313,6 +319,8 @@ def read_dataset_quality(
 ) -> dict[str, Any]:
     """Read Dataset Quality only through an injected mock transport."""
     spec = dataset_quality_request(dataset_id)
+    if spec.get("error") == GRAPH_VERSION_UNSET:
+        return {"ok": False, "error": GRAPH_VERSION_UNSET, "request": spec, "body": {}}
     if transport is None:
         return {"ok": False, "error": "mock_required", "request": spec, "body": {}}
     body, record = read_graph(

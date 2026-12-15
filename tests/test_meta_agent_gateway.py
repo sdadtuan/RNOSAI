@@ -41,8 +41,11 @@ class TestGatewayReads(unittest.TestCase):
     def setUp(self) -> None:
         reset_gateway_state()
         set_clock(lambda: 1_000.0)
+        self._version = patch.dict(os.environ, {"PTT_META_GRAPH_VERSION": "v22.0"}, clear=False)
+        self._version.start()
 
     def tearDown(self) -> None:
+        self._version.stop()
         reset_gateway_state()
         set_clock(None)
 

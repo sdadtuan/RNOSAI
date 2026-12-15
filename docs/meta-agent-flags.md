@@ -8,7 +8,7 @@ Giá trị được coi là bật: `1`, `true`, `yes`, `on` (không phân biệt
 
 Không ghi giá trị bật vào file `.env` commit lên repo. Mẫu OFF nằm ở `services/ptt-crm-api/.env.example`. Process Python đọc cùng tên biến từ môi trường process (không có file `.env` riêng trong repo).
 
-`PTT_META_GRAPH_VERSION` không phải cờ bật/tắt. Đợt B1 đọc nó qua `ptt_meta/graph_version.py` và `graph-version.ts`. Thiếu hoặc sai dạng `v<số>.<số>` thì giữ `v19.0`. Spec mục 3.4 nói lịch ngừng hỗ trợ còn cần kiểm, nên mặc định không được nâng trong code. Nest vẫn nhận `CRM_FACEBOOK_GRAPH_VERSION` khi biến mới chưa đặt.
+`PTT_META_GRAPH_VERSION` không phải cờ bật/tắt và không có giá trị mặc định. Thiếu hoặc sai dạng `v<số>.<số>` thì hàm đọc Meta trả `graph_version_unset` và không gọi mạng. Code không tự chọn phiên bản thay thế. Câu hỏi mở cho chủ dự án: phiên bản Graph API mục tiêu khi nâng khỏi phiên bản cũ. `CRM_FACEBOOK_GRAPH_VERSION` không còn thay cho biến này.
 
 | Tên cờ | Mặc định | Đợt gắn hành vi | Tác dụng (khi bật; B0 chưa gắn) |
 |---|---|---|---|
