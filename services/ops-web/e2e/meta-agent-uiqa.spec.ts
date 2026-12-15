@@ -278,8 +278,11 @@ test.describe('flags on', () => {
     if ((await group.getAttribute('aria-expanded')) !== 'true') await group.click();
     const item = page.getByRole('button', { name: 'Mục tiêu KPI' });
     await expect(item).toBeVisible();
+    await page.waitForFunction(() => document.documentElement.scrollWidth <= 390);
+    const openScroll = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(openScroll).toBeLessThanOrEqual(390);
     fs.mkdirSync(shotDir, { recursive: true });
-    await page.screenshot({ path: path.join(shotDir, 'ops-drawer-open-mobile.png'), fullPage: true });
+    await page.screenshot({ path: path.join(shotDir, 'ops-drawer-open-mobile.png') });
     await item.click();
     await page.keyboard.press('Escape');
     await expect(page.locator('.ops-sidebar')).toHaveCount(0);
