@@ -293,3 +293,34 @@ def read_graph(
     kind = "edit" if internal == "E_EDIT_TOO_SOON" else "rate"
     backoff = block_seconds(str(tier) if tier else None, kind) if internal in {"E_RATE_LIMIT", "E_EDIT_TOO_SOON"} else None
     return finish(body, internal=internal, meta_code=meta_code, meta_sub=meta_sub, points=READ_POINTS, backoff=backoff)
+
+
+def dataset_quality_request(dataset_id: str) -> dict[str, Any]:
+    """GET dataset_quality. The Graph version comes from configuration."""
+    return {
+        "method": "GET",
+        "path": "dataset_quality",
+        "version": graph_api_version(),
+        "params": {"dataset_id": dataset_id},
+    }
+
+
+def read_dataset_quality(
+    *,
+    account: dict[str, Any] | None,
+    dataset_id: str,
+    transport: Transport | None = None,
+) -> dict[str, Any]:
+    """Read Dataset Quality only through an injected mock transport."""
+    spec = dataset_quality_request(dataset_id)
+    if transport is None:
+        return {"ok": False, "error": "mock_required", "request": spec, "body": {}}
+    body, record = read_graph(
+        account=account,
+        ad_account_id=str((account or {}).get("external_account_id") or ""),
+        path=spec["path"],
+        params={key: str(value) for key, value in spec["params"].items()},
+        purpose="dataset_quality",
+        transport=transport,
+    )
+    return {"ok": record.internal_error is None, "error": record.internal_error, "request": spec, "body": body}

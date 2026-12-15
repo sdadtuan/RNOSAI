@@ -43,12 +43,15 @@ class TestDurableSync(unittest.TestCase):
             self.skipTest(f"test database unavailable: {exc.__class__.__name__}")
         self.conn = conn
         self.conn.autocommit = False
-        os.environ[ALERT_DISPATCH_FLAG] = "1"
-        os.environ[HOT_SYNC_FLAG] = "1"
+        from tests.meta_agent_env import restored_env
+
+        self._env = restored_env(**{ALERT_DISPATCH_FLAG: "1", HOT_SYNC_FLAG: "1"})
+        self._env.__enter__()
 
     def tearDown(self) -> None:
-        os.environ.pop(ALERT_DISPATCH_FLAG, None)
-        os.environ.pop(HOT_SYNC_FLAG, None)
+        env = getattr(self, "_env", None)
+        if env is not None:
+            env.__exit__(None, None, None)
         if getattr(self, "conn", None) is not None:
             self.conn.rollback()
             self.conn.autocommit = True

@@ -96,6 +96,10 @@ def run_worker(*, poll_interval: float = 1.0, once: bool = False) -> int:
                 from ptt_jobs.handlers.meta_account_health import run_meta_account_health_job
 
                 run_meta_account_health_job(job)
+            elif job_type == "meta_signal_quality":
+                from ptt_jobs.handlers.meta_signal_quality import run_meta_signal_quality_job
+
+                run_meta_signal_quality_job(job)
             elif job_type == "meta_alerts_eval":
                 from ptt_jobs.handlers.meta_alerts_eval import run_meta_alerts_eval_job
 
