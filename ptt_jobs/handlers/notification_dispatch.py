@@ -4,20 +4,15 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from ptt_jobs.db import pg_connection
 from ptt_jobs.store import mark_job_done, mark_job_failed
-from ptt_meta.alert_dispatch import (
-    alert_dispatch_enabled,
-    dispatch_pending,
-    set_dispatch_store,
-)
-from ptt_meta.alert_dispatch import MemoryDispatchStore
+from ptt_meta.alert_dispatch import alert_dispatch_enabled
+from ptt_meta.outbox_store import dispatch_outbox_connection
 
 logger = logging.getLogger(__name__)
-_PROCESS_STORE = MemoryDispatchStore()
-set_dispatch_store(_PROCESS_STORE)
 
 
-def run_notification_dispatch_job(job: dict[str, Any]) -> None:
+def run_notification_dispatch_job(job: dict[str, Any], conn: Any | None = None) -> None:
     job_id = str(job["id"])
     if not alert_dispatch_enabled():
         mark_job_done(job_id)
@@ -25,22 +20,15 @@ def run_notification_dispatch_job(job: dict[str, Any]) -> None:
         return
     try:
         from ptt_agency.notifications import write_in_app_notification
-        from ptt_meta.alert_dispatch import notifier_for
 
-        payload = job.get("payload") or {}
-        if isinstance(payload, str):
-            import json
+        def _run(live: Any) -> dict[str, int]:
+            return dispatch_outbox_connection(live, write_in_app=write_in_app_notification)
 
-            payload = json.loads(payload)
-        config = payload.get("zalo") if isinstance(payload, dict) else {}
-        if not isinstance(config, dict):
-            config = {}
-        result = dispatch_pending(
-            _PROCESS_STORE,
-            zalo=notifier_for(config),
-            write_in_app=write_in_app_notification,
-            max_attempts=int(config.get("max_attempts") or 3),
-        )
+        if conn is None:
+            with pg_connection() as live:
+                result = _run(live)
+        else:
+            result = _run(conn)
         mark_job_done(job_id)
         logger.info("notification_dispatch done job_id=%s sent=%s", job_id, result.get("sent"))
     except Exception as exc:
