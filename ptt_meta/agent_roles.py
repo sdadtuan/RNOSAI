@@ -24,8 +24,18 @@ CODE_ROLES = frozenset({"Monitor", "Compliance", "Verifier", "Executor"})
 READ_TOOLS = ("read_metrics", "read_memory")
 WRITE_TOOLS = ("meta_write",)
 HANDOFF_KINDS = frozenset({"finding", "recommendation", "draft", "report"})
-_NUMBER = re.compile(r"(?<![\w.])(\d+(?:[.,]\d+)?)\s*(%|VND|đ|lead|leads)?", re.IGNORECASE)
+_NUMBER = re.compile(
+    r"(?<![\w.])("
+    r"\d{1,3}(?:\.\d{3})+(?:,\d+)?"
+    r"|\d{1,3}(?:,\d{3})+(?:\.\d+)?"
+    r"|\d+(?:[.,]\d+)?"
+    r")\s*(%|VND|đ|lead|leads)?",
+    re.IGNORECASE,
+)
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_VI_GROUPED = re.compile(r"\d{1,3}(?:\.\d{3})+(?:,\d+)?")
+_EN_GROUPED = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?")
+_RATE_UNITS = frozenset({"fraction", "percent"})
 
 
 def roles_enabled() -> bool:
@@ -139,7 +149,7 @@ def _gate_block(gates: dict[str, Any]) -> list[str]:
     found = []
     if gates.get("preflight") != "PASS":
         found.append("preflight")
-    if gates.get("pin") not in {"clear", "known"}:
+    if not _pin_clear(gates.get("pin")):
         found.append("pin")
     if gates.get("sac") != "PASS":
         found.append("sac")
@@ -162,57 +172,99 @@ def _content_mismatches(text: str, facts: dict[str, Any]) -> list[str]:
     return mismatches
 
 
+def _pin_clear(pin: Any) -> bool:
+    """Pass only an explicit unpinned state, or a C7 read that excludes this object.
+
+    C7 ``known`` means the pin list was read. It does not mean the object is free.
+    """
+    if pin == "unpinned":
+        return True
+    if isinstance(pin, dict) and pin.get("state") == "known":
+        object_id = pin.get("object_id")
+        ids = {str(item) for item in (pin.get("ids") or [])}
+        if not object_id:
+            return not ids
+        return str(object_id) not in ids
+    state = getattr(pin, "state", None)
+    ids = getattr(pin, "ids", None)
+    if state == "known" and isinstance(ids, frozenset):
+        object_id = getattr(pin, "object_id", None)
+        if object_id is None:
+            return len(ids) == 0
+        return str(object_id) not in {str(item) for item in ids}
+    return False
+
+
 def _number_mismatches(text: str, facts: dict[str, Any]) -> list[str]:
     tolerance = policy_param("agents.verifier_tolerance").value or {}
     count_tol = tolerance.get("count", 0)
     money_tol = tolerance.get("money", 0)
+    sourced = [item for item in (facts.get("numbers") or []) if isinstance(item, dict) and item.get("ref")]
     mismatches: list[str] = []
+    if any(item.get("type") == "rate" and item.get("unit") not in _RATE_UNITS for item in sourced):
+        mismatches.append("rate_unit")
     for match in _NUMBER.finditer(text):
-        raw = match.group(1).replace(",", ".")
         unit = (match.group(2) or "").lower()
         try:
-            number = Decimal(raw)
+            number = _parse_localized(match.group(1))
         except Exception:
             mismatches.append("unparsed")
             continue
         if unit == "%":
-            if not _rate_ok(number, facts):
+            if "rate_unit" in mismatches or not _matches_rate(number, sourced):
                 mismatches.append("rate")
             continue
         if unit in {"vnd", "đ"}:
-            if not _close(number, facts.get("spend"), money_tol):
+            if not _matches(number, sourced, "money", money_tol):
                 mismatches.append("money")
             continue
         if unit in {"lead", "leads"}:
-            if not _close(number, facts.get("leads"), count_tol):
+            if not _matches(number, sourced, "count", count_tol):
                 mismatches.append("count")
             continue
         mismatches.append("unsourced")
     return mismatches
 
 
-def _rate_ok(shown: Decimal, facts: dict[str, Any]) -> bool:
-    """Match the written percent to the source. No extra rounding scale is set."""
-    rate = facts.get("rate")
-    if isinstance(rate, str):
-        try:
-            source = Decimal(rate)
-        except Exception:
-            return False
-    elif isinstance(rate, (int, float, Decimal)):
-        source = Decimal(str(rate))
-    else:
-        return False
-    if source <= 1:
-        source = source * 100
-    return source == shown
+def _parse_localized(token: str) -> Decimal:
+    """vi-VN groups thousands with a dot and decimals with a comma. en uses the reverse."""
+    if _VI_GROUPED.fullmatch(token):
+        return Decimal(token.replace(".", "").replace(",", "."))
+    if _EN_GROUPED.fullmatch(token):
+        return Decimal(token.replace(",", ""))
+    if "," in token and "." not in token:
+        return Decimal(token.replace(",", "."))
+    return Decimal(token)
 
 
-def _close(number: Decimal, fact: Any, tolerance: Any) -> bool:
-    if not isinstance(fact, (int, float, Decimal)):
-        return False
+def _matches(number: Decimal, sourced: list[dict[str, Any]], kind: str, tolerance: Any) -> bool:
     limit = Decimal(str(0 if tolerance is None else tolerance))
-    return abs(number - Decimal(str(fact))) <= limit
+    for item in sourced:
+        if item.get("type") != kind:
+            continue
+        try:
+            source = Decimal(str(item.get("value")))
+        except Exception:
+            continue
+        if abs(number - source) <= limit:
+            return True
+    return False
+
+
+def _matches_rate(shown: Decimal, sourced: list[dict[str, Any]]) -> bool:
+    """Compare the written percent with a fact that names its unit. No scale is assumed."""
+    for item in sourced:
+        if item.get("type") != "rate" or item.get("unit") not in _RATE_UNITS:
+            continue
+        try:
+            source = Decimal(str(item.get("value")))
+        except Exception:
+            continue
+        if item.get("unit") == "fraction":
+            source = source * 100
+        if source == shown:
+            return True
+    return False
 
 
 def _save_verifier(conn: Any, tenant_id: str, client_id: str | None, result: dict[str, Any]) -> None:

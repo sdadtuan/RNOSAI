@@ -8,7 +8,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TENANT = "00000000-0000-4000-8000-0000000000a1"
 CLIENT = "00000000-0000-4000-8000-0000000000c1"
-CLEAR = {"preflight": "PASS", "pin": "clear", "sac": "PASS", "needs_approval": False, "over_cap": False}
+CLEAR = {"preflight": "PASS", "pin": "unpinned", "sac": "PASS", "needs_approval": False, "over_cap": False}
+NUMBERS = {
+    "numbers": [
+        {"type": "count", "value": 3, "ref": "leads-a"},
+        {"type": "count", "value": 9, "ref": "leads-b"},
+        {"type": "money", "value": 1000, "ref": "spend-a"},
+        {"type": "money", "value": 1500000, "ref": "spend-b"},
+        {"type": "money", "value": "1500.50", "ref": "spend-c"},
+        {"type": "rate", "value": "0.125", "unit": "fraction", "ref": "ctr-a"},
+        {"type": "rate", "value": "0.005", "unit": "fraction", "ref": "ctr-b"},
+        {"type": "rate", "value": "1.0", "unit": "percent", "ref": "ctr-c"},
+    ],
+    "dates": ["2026-12-15"],
+}
 
 
 class TestRoles(unittest.TestCase):
@@ -63,35 +76,85 @@ class TestRoles(unittest.TestCase):
 
         good = verify_before_write(
             "Có 3 leads và 1000 VND. Tỷ lệ 12.5%. Ngày 2026-12-15.",
-            {"leads": 3, "spend": 1000, "rate": "0.125", "dates": ["2026-12-15"]},
+            NUMBERS,
             CLEAR,
         )
         self.assertTrue(good["ok"])
         self.assertIsNone(good["alert"])
-        bad = verify_before_write("Có 4 leads và 1000 VND.", {"leads": 3, "spend": 1000}, CLEAR)
+        many = verify_before_write("A 3 leads. B 9 leads.", NUMBERS, CLEAR)
+        self.assertTrue(many["ok"])
+        bad = verify_before_write("Có 4 leads và 1000 VND.", NUMBERS, CLEAR)
         self.assertFalse(bad["ok"])
         self.assertEqual(bad["text"], TEMPLATE)
         self.assertNotIn("4", bad["text"])
         self.assertIn("count", bad["mismatches"])
         self.assertEqual(bad["alert"]["message"], TEMPLATE)
         self.assertFalse(bad["alert"]["sent"])
-        unsourced = verify_before_write("Tăng 12.", {"leads": 3}, CLEAR)
+        unsourced = verify_before_write("Tăng 12.", NUMBERS, CLEAR)
         self.assertIn("unsourced", unsourced["mismatches"])
-        rate = verify_before_write("Tỷ lệ 13%.", {"rate": "0.125"}, CLEAR)
+        rate = verify_before_write("Tỷ lệ 13%.", NUMBERS, CLEAR)
         self.assertIn("rate", rate["mismatches"])
-        dated = verify_before_write("Ngày 2026-12-16.", {"dates": ["2026-12-15"]}, CLEAR)
+        half = verify_before_write("Tỷ lệ 0,5%.", NUMBERS, CLEAR)
+        self.assertTrue(half["ok"])
+        one_percent = verify_before_write("Tỷ lệ 1,0%.", NUMBERS, CLEAR)
+        self.assertTrue(one_percent["ok"])
+        fraction_one = verify_before_write(
+            "Tỷ lệ 1,0%.",
+            {"numbers": [{"type": "rate", "value": "1", "unit": "fraction", "ref": "ctr"}]},
+            CLEAR,
+        )
+        self.assertIn("rate", fraction_one["mismatches"])
+        missing_unit = verify_before_write(
+            "Tỷ lệ 12.5%.",
+            {"numbers": [{"type": "rate", "value": "0.125", "ref": "ctr"}]},
+            CLEAR,
+        )
+        self.assertIn("rate_unit", missing_unit["mismatches"])
+        vi_money = verify_before_write("Chi 1.500.000 đ và 1.500.000 VND.", NUMBERS, CLEAR)
+        self.assertTrue(vi_money["ok"])
+        en_money = verify_before_write("Chi 1,500,000 VND và 1,500.50 VND.", NUMBERS, CLEAR)
+        self.assertTrue(en_money["ok"])
+        vi_decimal = verify_before_write("Chi 1.500,50 đ.", NUMBERS, CLEAR)
+        self.assertTrue(vi_decimal["ok"])
+        dated = verify_before_write("Ngày 2026-12-16.", NUMBERS, CLEAR)
         self.assertIn("date", dated["mismatches"])
         gated = verify_before_write(
             "Có 3 leads.",
-            {"leads": 3},
+            NUMBERS,
             {"preflight": "BLOCK", "pin": "unknown", "sac": "BLOCK", "needs_approval": True, "over_cap": True},
         )
         self.assertFalse(gated["ok"])
         self.assertFalse(gated["loosens_gates"])
         self.assertEqual(gated["mismatches"], ["preflight", "pin", "sac", "approval", "cap"])
         self.assertFalse(gated["writes_meta"])
-        skipped = verify_before_write("Có 3 leads.", {"leads": 3}, {})
+        skipped = verify_before_write("Có 3 leads.", NUMBERS, {})
         self.assertEqual(skipped["mismatches"], ["preflight", "pin", "sac", "approval", "cap"])
+        from ptt_meta.autonomy import PinState
+
+        self.assertIn("pin", verify_before_write("Có 3 leads.", NUMBERS, {**CLEAR, "pin": "known"})["mismatches"])
+        self.assertIn("pin", verify_before_write("Có 3 leads.", NUMBERS, {**CLEAR, "pin": "clear"})["mismatches"])
+        self.assertIn("pin", verify_before_write("Có 3 leads.", NUMBERS, {**CLEAR, "pin": "unknown"})["mismatches"])
+        pinned = verify_before_write(
+            "Có 3 leads.",
+            NUMBERS,
+            {**CLEAR, "pin": {"state": "known", "ids": ["ad-1"], "object_id": "ad-1"}},
+        )
+        self.assertIn("pin", pinned["mismatches"])
+        free = verify_before_write(
+            "Có 3 leads.",
+            NUMBERS,
+            {**CLEAR, "pin": {"state": "known", "ids": ["ad-2"], "object_id": "ad-1"}},
+        )
+        self.assertTrue(free["ok"])
+        self.assertTrue(
+            verify_before_write("Có 3 leads.", NUMBERS, {**CLEAR, "pin": PinState("known", frozenset(), None)})["ok"]
+        )
+        held = verify_before_write(
+            "Có 3 leads.",
+            NUMBERS,
+            {**CLEAR, "pin": PinState("known", frozenset({"ad-1"}), None)},
+        )
+        self.assertIn("pin", held["mismatches"])
 
     def test_verifier_stores_the_real_client_and_not_the_payload(self) -> None:
         url = os.environ.get("PTT_META_TENANT_TEST_DATABASE_URL")
@@ -109,7 +172,7 @@ class TestRoles(unittest.TestCase):
                 _apply(cur, sql)
             result = verify_before_write(
                 "Có 4 leads.",
-                {"leads": 3},
+                NUMBERS,
                 CLEAR,
                 conn=conn,
                 tenant_id=TENANT,
