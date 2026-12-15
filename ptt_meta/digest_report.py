@@ -5,13 +5,16 @@ Flag off does not change the existing email schedule.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
+import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from ptt_meta.alert_dispatch import MemoryDispatchStore, OutboxRow
+from ptt_meta.anomaly import safe_cpa
 from ptt_meta.message_sanitize import sanitize_untrusted
 
 DIGEST_FLAG = "PTT_META_AGENT_DIGEST_ENABLED"
@@ -40,13 +43,36 @@ def _clean(value: Any) -> str:
     return sanitize_untrusted(str(value if value is not None else ""))
 
 
+VERIFIER_INSERT = (
+    "INSERT INTO meta_verifier_results (id, tenant_id, report_kind, ok, mismatches) "
+    "VALUES (%s::uuid, %s::uuid, %s, %s, %s::jsonb)"
+)
+
+
+def figures_from_source(source: dict[str, Any]) -> dict[str, Any]:
+    """Recompute CPL and CPA from spend and counts. Do not trust a pre-written CPL."""
+    spend = source.get("spend")
+    leads = source.get("leads")
+    conversions = source.get("conversions")
+    cpl: Any = NOT_ENOUGH
+    if spend is not None and leads not in (None, 0):
+        cpl = float(spend) / float(leads)
+        if cpl == int(cpl):
+            cpl = int(cpl)
+    cpa = safe_cpa(float(spend or 0), None if conversions is None else float(conversions))
+    if cpa is not None and cpa == int(cpa):
+        cpa = int(cpa)
+    return {"spend": spend, "leads": leads, "cpl": cpl if cpl is not None else NOT_ENOUGH, "cpa": cpa if cpa is not None else NOT_ENOUGH}
+
+
 def build_daily_report(fixture: dict[str, Any]) -> dict[str, Any]:
     client = _clean(fixture.get("client_label") or "khach")
     day = _clean(fixture.get("day_label") or "")
-    spend = fixture.get("spend")
-    leads = fixture.get("leads")
-    cpl = fixture.get("cpl")
-    cpa = fixture.get("cpa")
+    figures = figures_from_source(fixture)
+    spend = figures["spend"]
+    leads = figures["leads"]
+    cpl = figures["cpl"]
+    cpa = figures["cpa"]
     currency = _clean(fixture.get("currency") or "")
     lines = [
         f"Báo cáo ngày {day} – {client}",
@@ -101,20 +127,35 @@ def unexplained_terms(text: str, terms: list[str], glossary: dict[str, str] | No
 
 
 def verify_report(text: str, source: dict[str, Any]) -> dict[str, Any]:
-    """Recompute the published figures from the source fixture. A mismatch blocks send."""
+    """Recompute the published figures from the source row. A mismatch blocks send."""
+    figures = figures_from_source(source)
     mismatches: list[str] = []
     checks = {
-        "spend": f"Chi tiêu: {source.get('spend')}",
-        "leads": f"Lead: {source.get('leads')}",
-        "cpl": f"CPL: {source.get('cpl')}",
-        "cpa": f"CPA: {source.get('cpa')}",
+        "spend": f"Chi tiêu: {figures['spend']}",
+        "leads": f"Lead: {figures['leads']}",
+        "cpl": f"CPL: {figures['cpl']}",
+        "cpa": f"CPA: {figures['cpa']}",
     }
     for key, phrase in checks.items():
-        if source.get(key) is None:
+        if figures.get(key) is None:
             continue
         if phrase not in text:
             mismatches.append(key)
-    return {"ok": not mismatches, "mismatches": mismatches}
+    return {"ok": not mismatches, "mismatches": mismatches, "figures": figures}
+
+
+def record_verifier(writer: Callable[..., Any], row: dict[str, Any]) -> None:
+    writer(
+        VERIFIER_INSERT,
+        (
+            row.get("id") or str(uuid.uuid4()),
+            row["tenant_id"],
+            row["report_kind"],
+            row["ok"],
+            json.dumps(row["mismatches"]),
+        ),
+    )
+    VERIFIER_RESULTS.append(row)
 
 
 def contains_pii(text: str) -> bool:
@@ -159,6 +200,7 @@ def deliver_report(
     channels: list[str] | None = None,
     recipient: str = "ops",
     forbidden_terms: list[str] | None = None,
+    verifier_writer: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
     if not digest_enabled():
         return {"ok": True, "skipped": True, "reason": "digest_disabled", "sent": False}
@@ -180,7 +222,10 @@ def deliver_report(
         "ok": check["ok"],
         "mismatches": check["mismatches"],
     }
-    VERIFIER_RESULTS.append(verifier)
+    if verifier_writer is not None:
+        record_verifier(verifier_writer, verifier)
+    else:
+        VERIFIER_RESULTS.append(verifier)
     if not check["ok"]:
         queue_digest(
             store,

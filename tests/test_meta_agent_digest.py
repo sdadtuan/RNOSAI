@@ -4,6 +4,7 @@ from __future__ import annotations
 import inspect
 import os
 import unittest
+from typing import Any
 from datetime import datetime, timezone
 
 from ptt_meta.alert_dispatch import MemoryDispatchStore
@@ -28,8 +29,7 @@ FIXTURE = {
     "day_label": "15/12",
     "spend": 100,
     "leads": 4,
-    "cpl": 25,
-    "cpa": 50,
+    "conversions": 2,
     "currency": "VND",
 }
 
@@ -129,6 +129,17 @@ class TestDailyAndWeekly(unittest.TestCase):
         self.assertEqual(outcome["error"], "verifier_blocked")
         self.assertEqual(outcome["verifier"]["mismatches"], ["spend"])
         self.assertFalse(VERIFIER_RESULTS[-1]["ok"])
+        written: list[tuple[str, tuple[Any, ...]]] = []
+        again = deliver_report(
+            MemoryDispatchStore(),
+            report,
+            FIXTURE,
+            tenant_id="00000000-0000-4000-8000-000000000001",
+            verifier_writer=lambda sql, params: written.append((sql, params)),
+        )
+        self.assertEqual(again["error"], "verifier_blocked")
+        self.assertIn("INSERT INTO meta_verifier_results", written[0][0])
+        self.assertFalse(written[0][1][3])
         self.assertEqual(len(store.rows), 1)
         self.assertEqual(store.rows[0].channel, "in_app_ops")
         self.assertNotIn("Chi tiêu: 999", store.rows[0].payload_text)
