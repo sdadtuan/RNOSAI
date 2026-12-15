@@ -20,13 +20,13 @@ def _resolve_client_id_factory(payload: dict[str, Any]):
             return None
         try:
             from ptt_jobs.db import pg_connection
+            from ptt_meta.tenant_scope import bind_tenant
 
             account = str(external_account_id).strip()
             digits = "".join(ch for ch in account if ch.isdigit())
             with pg_connection() as conn:
                 with conn.cursor() as cur:
-                    cur.execute(
-                        """
+                    sql = """
                         SELECT client_id::text
                         FROM client_channel_accounts
                         WHERE channel = 'meta'
@@ -39,9 +39,13 @@ def _resolve_client_id_factory(payload: dict[str, Any]):
                           )
                         ORDER BY updated_at DESC
                         LIMIT 1
-                        """,
+                        """
+                    sql, bound = bind_tenant(
+                        sql,
                         (account, f"act_{digits}" if digits else account, digits, account),
+                        ["tenant_id"],
                     )
+                    cur.execute(sql, bound)
                     row = cur.fetchone()
                     return str(row[0]) if row else None
         except Exception as exc:
@@ -72,11 +76,14 @@ def run_meta_ops_webhook_job(job: dict[str, Any]) -> None:
     attempts = int(job.get("attempts") or 1)
     max_attempts = int(job.get("max_attempts") or 5)
 
-    outcome = process_meta_ops_webhook_payload(payload)
-    if outcome.get("ok") or outcome.get("skipped"):
-        mark_job_done(job_id)
-        logger.info("meta_ops_webhook done job_id=%s outcome=%s", job_id, outcome)
-        return
+    from ptt_meta.tenant_scope import job_tenant_scope
 
-    error = str(outcome.get("error") or "meta ops webhook failed")
-    mark_job_failed(job_id, error, attempts=attempts, max_attempts=max_attempts)
+    with job_tenant_scope(payload):
+        outcome = process_meta_ops_webhook_payload(payload)
+        if outcome.get("ok") or outcome.get("skipped"):
+            mark_job_done(job_id)
+            logger.info("meta_ops_webhook done job_id=%s outcome=%s", job_id, outcome)
+            return
+
+        error = str(outcome.get("error") or "meta ops webhook failed")
+        mark_job_failed(job_id, error, attempts=attempts, max_attempts=max_attempts)

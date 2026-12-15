@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ptt_jobs.db import pg_connection
+from ptt_meta.tenant_scope import bind_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -39,13 +40,12 @@ def count_archive_candidates(*, cutoff_date: date | None = None) -> int:
     cutoff = cutoff_date or (datetime.now(timezone.utc).date() - timedelta(days=retention_days()))
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
+            sql = """
                 SELECT COUNT(*)::int FROM daily_performance
                 WHERE performance_date < %s::date
-                """,
-                [cutoff.isoformat()],
-            )
+                """
+            sql, bound = bind_tenant(sql, [cutoff.isoformat()], ["tenant_id"])
+            cur.execute(sql, bound)
             return int(cur.fetchone()[0] or 0)
 
 
@@ -70,8 +70,7 @@ def archive_daily_performance(
 
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                f"""
+            sql = f"""
                 SELECT client_id::text, channel, external_campaign_id, performance_date,
                        spend, leads_crm, leads_platform, impressions, clicks
                 FROM daily_performance
@@ -79,9 +78,9 @@ def archive_daily_performance(
                 {client_clause}
                 ORDER BY performance_date ASC
                 LIMIT %s
-                """,
-                select_params,
-            )
+                """
+            sql, bound = bind_tenant(sql, select_params[:-1], ["tenant_id"])
+            cur.execute(sql, [*bound, select_params[-1]])
             cols = [d[0] for d in cur.description]
             rows = [dict(zip(cols, r)) for r in cur.fetchall()]
 
@@ -107,14 +106,13 @@ def archive_daily_performance(
             del_params.append(client_id)
         with pg_connection() as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    f"""
+                sql = f"""
                     DELETE FROM daily_performance
                     WHERE performance_date < %s::date
                     {client_clause}
-                    """,
-                    del_params,
-                )
+                    """
+                sql, bound = bind_tenant(sql, del_params, ["tenant_id"])
+                cur.execute(sql, bound)
                 deleted = cur.rowcount or 0
             conn.commit()
 

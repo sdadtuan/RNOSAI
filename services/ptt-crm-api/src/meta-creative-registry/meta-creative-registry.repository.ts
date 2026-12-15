@@ -1,6 +1,7 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { Pool } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
+import { metaTenantSql, queryWithMetaTenant } from '../meta-alerts/meta-tenant-scope';
 
 @Injectable()
 export class MetaCreativeRegistryRepository implements OnModuleDestroy {
@@ -34,7 +35,13 @@ export class MetaCreativeRegistryRepository implements OnModuleDestroy {
   }
 
   async clientExists(clientId: string): Promise<boolean> {
-    const result = await this.db.query(`SELECT 1 FROM clients WHERE id = $1::uuid LIMIT 1`, [clientId]);
+    const values: unknown[] = [clientId];
+    const tenant = metaTenantSql('tenant_id', 2, values);
+    const result = await queryWithMetaTenant(
+      this.db,
+      `SELECT 1 FROM clients WHERE id = $1::uuid${tenant.sql} LIMIT 1`,
+      values,
+    );
     return (result.rowCount ?? 0) > 0;
   }
 

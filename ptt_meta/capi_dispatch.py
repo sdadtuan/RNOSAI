@@ -12,6 +12,7 @@ from typing import Any
 
 from ptt_jobs.db import json_dumps, pg_connection
 from ptt_meta.graph_capi import send_pixel_events
+from ptt_meta.tenant_scope import bind_tenant
 from ptt_meta.token_vault import resolve_meta_access_token
 
 logger = logging.getLogger(__name__)
@@ -184,8 +185,7 @@ def resolve_capi_config(client_id: str) -> dict[str, Any] | None:
 
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
+            sql = """
                 SELECT id, external_account_id, access_token_encrypted, credential_ref, meta
                 FROM client_channel_accounts
                 WHERE client_id = %s::uuid
@@ -193,9 +193,9 @@ def resolve_capi_config(client_id: str) -> dict[str, Any] | None:
                   AND status = 'active'
                 ORDER BY updated_at DESC
                 LIMIT 1
-                """,
-                (client_id,),
-            )
+                """
+            sql, bound = bind_tenant(sql, (client_id,), ["tenant_id"])
+            cur.execute(sql, bound)
             row = cur.fetchone()
 
     if row:

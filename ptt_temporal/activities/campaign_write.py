@@ -127,13 +127,13 @@ class MarkCampaignWriteInput:
 @activity.defn(name="mark_campaign_write_executed")
 async def mark_campaign_write_executed(inp: MarkCampaignWriteInput) -> dict[str, Any]:
     from ptt_jobs.db import pg_connection
+    from ptt_meta.tenant_scope import bind_tenant
 
     status = "executed" if inp.ok else "execution_failed"
     row_meta: tuple[str, str, str, str] | None = None
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
+            sql = """
                 UPDATE campaign_write_requests
                 SET status = %s,
                     executed_at = CASE WHEN %s THEN NOW() ELSE executed_at END,
@@ -141,9 +141,9 @@ async def mark_campaign_write_executed(inp: MarkCampaignWriteInput) -> dict[str,
                     updated_at = NOW()
                 WHERE id = %s::uuid
                 RETURNING client_id::text, external_campaign_id, change_type, channel
-                """,
-                (status, inp.ok, inp.error, inp.request_id),
-            )
+                """
+            sql, bound = bind_tenant(sql, (status, inp.ok, inp.error, inp.request_id), ["tenant_id"])
+            cur.execute(sql, bound)
             fetched = cur.fetchone()
             if fetched:
                 row_meta = (str(fetched[0]), str(fetched[1]), str(fetched[2]), str(fetched[3]))

@@ -14,7 +14,7 @@ Không ghi giá trị bật vào file `.env` commit lên repo. Mẫu OFF nằm �
 |---|---|---|---|
 | `PTT_META_AGENT_ACCOUNT_CURRENCY_ENABLED` | OFF | B1 | Đã gắn trong `insights_sync.py`. Bật thì `currency` và ngày insights lấy theo ad account (`currency`, `timezone_name`). Tắt thì record vẫn `VND` và ngày vẫn là hôm qua theo UTC |
 | `PTT_META_AGENT_STRICT_TOKEN_VAULT_ENABLED` | OFF | B2 | Đã gắn trong `token_vault.py`. Bật thì chỉ trả token giải mã từ `access_token_encrypted`; từ chối JSONB thô, `credential_ref` và token env. Tắt thì thứ tự đọc cũ giữ nguyên |
-| `PTT_META_AGENT_TENANT_RLS_ENABLED` | OFF | B3 | Policy RLS lọc theo tenant. Tắt thì policy cho qua |
+| `PTT_META_AGENT_TENANT_RLS_ENABLED` | OFF | B3 | Đã gắn. Tắt thì policy RLS cho mọi dòng đi qua và SQL ứng dụng không thêm `tenant_id`. Bật thì chỉ thấy/ghi tenant của phiên (`app.tenant_id`), kèm FORCE ROW LEVEL SECURITY vì role ứng dụng là owner |
 | `PTT_META_AGENT_AUDIT_LOG_ENABLED` | OFF | B4 | Ghi `meta_agent_audit_log` thật (thay stub B0) |
 | `PTT_META_AGENT_TENANT_RBAC_ENABLED` | OFF | B4 | Vai trò RBAC theo tenant |
 | `PTT_META_AGENT_GATEWAY_ENABLED` | OFF | B5 | Mọi lệnh đọc Graph đi qua MetaGateway. Tắt thì đường gọi cũ giữ nguyên |

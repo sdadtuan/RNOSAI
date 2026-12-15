@@ -16,6 +16,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ptt_meta.agent_flags import flag_enabled
+from ptt_meta.tenant_scope import bind_tenant
 
 CURRENCY_FLAG = "PTT_META_AGENT_ACCOUNT_CURRENCY_ENABLED"
 _CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
@@ -110,16 +111,15 @@ def cache_account_locale(account_id: str, currency: str | None, timezone_name: s
 
         with pg_connection() as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    """
+                sql = """
                     UPDATE client_channel_accounts
                     SET currency = COALESCE(%s, currency),
                         timezone_name = COALESCE(%s, timezone_name),
                         updated_at = NOW()
                     WHERE id = %s::uuid
-                    """,
-                    (currency, timezone_name, account_id),
-                )
+                    """
+                sql, bound = bind_tenant(sql, (currency, timezone_name, account_id), ["tenant_id"])
+                cur.execute(sql, bound)
     except Exception:
         return
 

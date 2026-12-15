@@ -26,13 +26,16 @@ def run_meta_token_refresh_job(job: dict[str, Any]) -> None:
     attempts = int(job.get("attempts") or 1)
     max_attempts = int(job.get("max_attempts") or 5)
 
-    outcome = process_meta_token_refresh_payload(payload)
-    if outcome.get("ok") or outcome.get("skipped"):
-        mark_job_done(job_id)
-        logger.info("meta_token_refresh done job_id=%s outcome=%s", job_id, outcome)
-        return
+    from ptt_meta.tenant_scope import job_tenant_scope
 
-    error = str(outcome.get("error") or outcome.get("reason") or "meta token refresh failed")
-    if outcome.get("refresh_failed"):
-        error = f"{error}; refresh_failed={outcome.get('refresh_failed')}"
-    mark_job_failed(job_id, error, attempts=attempts, max_attempts=max_attempts)
+    with job_tenant_scope(payload):
+        outcome = process_meta_token_refresh_payload(payload)
+        if outcome.get("ok") or outcome.get("skipped"):
+            mark_job_done(job_id)
+            logger.info("meta_token_refresh done job_id=%s outcome=%s", job_id, outcome)
+            return
+
+        error = str(outcome.get("error") or outcome.get("reason") or "meta token refresh failed")
+        if outcome.get("refresh_failed"):
+            error = f"{error}; refresh_failed={outcome.get('refresh_failed')}"
+        mark_job_failed(job_id, error, attempts=attempts, max_attempts=max_attempts)

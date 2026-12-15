@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from ptt_jobs.db import pg_connection
+from ptt_meta.tenant_scope import bind_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -40,8 +41,7 @@ def suggest_hub_campaign_maps(
 
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                f"""
+            sql = f"""
                 SELECT dp.client_id::text,
                        dp.external_campaign_id,
                        MAX(dp.external_campaign_name) AS external_campaign_name,
@@ -60,9 +60,9 @@ def suggest_hub_campaign_maps(
                 HAVING SUM(dp.spend) > 0
                 ORDER BY SUM(dp.spend) DESC
                 LIMIT 200
-                """,
-                params,
-            )
+                """
+            sql, bound = bind_tenant(sql, params, ["dp.tenant_id"])
+            cur.execute(sql, bound)
             unmapped = cur.fetchall()
 
             for row in unmapped:

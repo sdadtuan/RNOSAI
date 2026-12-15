@@ -7,6 +7,8 @@ import os
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+from ptt_meta.tenant_scope import bind_tenant
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_CHANNELS = ("meta", "google")
@@ -87,8 +89,7 @@ def collect_meta_daily_facts(
             if client_id:
                 clauses.append("dp.client_id = %s::uuid")
                 params.append(client_id)
-            cur.execute(
-                f"""
+            sql = f"""
                 SELECT dp.client_id::text,
                        dp.channel,
                        COALESCE(dp.external_campaign_id, '') AS external_campaign_id,
@@ -103,9 +104,9 @@ def collect_meta_daily_facts(
                 WHERE {' AND '.join(clauses)}
                   {level_clause}
                 ORDER BY dp.client_id, dp.channel, dp.external_campaign_id
-                """,
-                tuple(params) + tuple(level_params),
-            )
+                """
+            sql, bound = bind_tenant(sql, tuple(params) + tuple(level_params), ["dp.tenant_id"])
+            cur.execute(sql, bound)
             for row in cur.fetchall():
                 facts.append(
                     {
@@ -131,16 +132,15 @@ def count_pg_meta_facts(*, date_from: str, date_to: str) -> int:
         level_clause, level_params = _insight_level_filter_sql()
         with pg_connection() as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    f"""
+                sql = f"""
                     SELECT COUNT(*)::int
                     FROM daily_performance dp
                     WHERE dp.channel IN ('meta', 'google')
                       AND dp.performance_date BETWEEN %s::date AND %s::date
                       {level_clause}
-                    """,
-                    (date_from, date_to, *level_params),
-                )
+                    """
+                sql, bound = bind_tenant(sql, (date_from, date_to, *level_params), ["dp.tenant_id"])
+                cur.execute(sql, bound)
                 return int(cur.fetchone()[0] or 0)
     except Exception as exc:
         logger.warning("count_pg_meta_facts: %s", exc)

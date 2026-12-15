@@ -39,6 +39,9 @@ def pg_connection() -> Iterator[Any]:
         raise PgUnavailableError("psycopg2 not installed")
     conn = psycopg2.connect(database_url())
     try:
+        from ptt_meta.tenant_scope import apply_connection_scope
+
+        apply_connection_scope(conn)
         yield conn
     finally:
         conn.close()

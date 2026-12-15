@@ -19,15 +19,18 @@ def run_meta_clickhouse_export_job(job: dict[str, Any]) -> None:
     attempts = int(job.get("attempts") or 1)
     max_attempts = int(job.get("max_attempts") or 5)
 
+    from ptt_meta.tenant_scope import job_tenant_scope
+
     try:
-        if days > 1:
-            outcome = export_meta_facts_range(days=days, client_id=client_id, skip_if_no_ch=False)
-        else:
-            outcome = export_meta_facts_to_clickhouse(
-                fact_date=str(fact_date) if fact_date else None,
-                client_id=str(client_id) if client_id else None,
-                skip_if_no_ch=False,
-            )
+        with job_tenant_scope(payload):
+            if days > 1:
+                outcome = export_meta_facts_range(days=days, client_id=client_id, skip_if_no_ch=False)
+            else:
+                outcome = export_meta_facts_to_clickhouse(
+                    fact_date=str(fact_date) if fact_date else None,
+                    client_id=str(client_id) if client_id else None,
+                    skip_if_no_ch=False,
+                )
     except Exception as exc:
         logger.exception("meta_clickhouse_export failed job_id=%s", job_id)
         mark_job_failed(job_id, str(exc), attempts=attempts, max_attempts=max_attempts)

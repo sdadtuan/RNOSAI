@@ -6,6 +6,7 @@ import os
 from typing import Any
 
 from ptt_jobs.db import pg_connection
+from ptt_meta.tenant_scope import bind_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -44,17 +45,16 @@ def list_pixels(*, client_id: str | None = None, channel_account_id: str | None 
 
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                f"""
+            sql = f"""
                 SELECT mp.id::text, mp.client_channel_account_id::text, cca.client_id::text,
                        mp.pixel_id, mp.label, mp.is_primary, mp.capi_enabled, mp.created_at
                 FROM meta_pixels mp
                 JOIN client_channel_accounts cca ON cca.id = mp.client_channel_account_id
                 WHERE {' AND '.join(clauses)}
                 ORDER BY mp.is_primary DESC, mp.created_at ASC
-                """,
-                values,
-            )
+                """
+            sql, bound = bind_tenant(sql, values, ["cca.tenant_id"])
+            cur.execute(sql, bound)
             rows = cur.fetchall()
 
     pixels = [

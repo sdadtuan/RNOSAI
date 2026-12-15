@@ -6,6 +6,8 @@ import os
 from datetime import date, datetime, timezone
 from typing import Any
 
+from ptt_meta.tenant_scope import tenant_insert_sql
+
 logger = logging.getLogger(__name__)
 
 OPS_ALERT_TYPES = frozenset({"meta_account_disabled", "ad_disapproved"})
@@ -158,14 +160,15 @@ def insert_ops_alert(
     key = dedupe_key(alert_type, client_id, external_campaign_id)
     with pg_connection() as conn:
         with conn.cursor() as cur:
+            tenant_cols, tenant_vals, tenant_params = tenant_insert_sql()
             cur.execute(
-                """
+                f"""
                 INSERT INTO meta_alerts (
                     client_id, channel, external_campaign_id, alert_type, severity,
-                    metric_value, threshold_value, message, performance_date, dedupe_key
+                    metric_value, threshold_value, message, performance_date, dedupe_key{tenant_cols}
                 ) VALUES (
                     %s::uuid, 'meta', %s, %s, %s,
-                    NULL, NULL, %s, %s, %s
+                    NULL, NULL, %s, %s, %s{tenant_vals}
                 )
                 ON CONFLICT (dedupe_key) DO NOTHING
                 RETURNING id::text
@@ -178,6 +181,7 @@ def insert_ops_alert(
                     message,
                     _today(),
                     key,
+                    *tenant_params,
                 ),
             )
             row = cur.fetchone()

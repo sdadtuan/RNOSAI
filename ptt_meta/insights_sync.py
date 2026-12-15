@@ -17,6 +17,7 @@ from ptt_meta.account_locale import (
 )
 from ptt_meta.audit_stub import AuditEvent, record_audit
 from ptt_meta.graph_insights import fetch_campaign_insights, stub_campaign_insights
+from ptt_meta.tenant_scope import bind_tenant, tenant_insert_sql
 from ptt_meta.token_vault import normalize_ad_account_id, resolve_meta_access_token
 from ptt_jobs.db import json_dumps, pg_connection
 
@@ -119,14 +120,13 @@ def _attach_locale_columns(accounts: list[dict[str, Any]]) -> list[dict[str, Any
     try:
         with pg_connection() as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    """
+                sql = """
                     SELECT id::text, currency, timezone_name
                     FROM client_channel_accounts
                     WHERE id = ANY(%s::uuid[])
-                    """,
-                    (ids,),
-                )
+                    """
+                sql, bound = bind_tenant(sql, (ids,), ["tenant_id"])
+                cur.execute(sql, bound)
                 found = {
                     str(row[0]): {"currency": row[1], "timezone_name": row[2]}
                     for row in cur.fetchall()
@@ -199,6 +199,12 @@ def upsert_daily_performance(record: dict[str, Any]) -> None:
         extra_cols = ""
         extra_vals = ""
 
+    tenant_cols, tenant_vals, tenant_extra = tenant_insert_sql()
+    params: Any = rec
+    if tenant_extra:
+        # This statement uses pyformat placeholders, which cannot mix with %s.
+        tenant_vals = tenant_vals.replace("%s", "%(tenant_id)s", 1)
+        params = {**rec, "tenant_id": tenant_extra[0]}
     with pg_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -209,7 +215,7 @@ def upsert_daily_performance(record: dict[str, Any]) -> None:
                     currency, spend, impressions, clicks, reach, frequency,
                     cpc, cpm, ctr, leads_platform, leads_crm, conversions,
                     conversion_value, raw_insights, synced_at, sync_version
-                    {extra_cols}
+                    {extra_cols}{tenant_cols}
                 ) VALUES (
                     %(client_id)s::uuid, %(channel)s, %(external_account_id)s,
                     %(external_campaign_id)s, %(external_campaign_name)s,
@@ -218,7 +224,7 @@ def upsert_daily_performance(record: dict[str, Any]) -> None:
                     %(reach)s, %(frequency)s, %(cpc)s, %(cpm)s, %(ctr)s,
                     %(leads_platform)s, %(leads_crm)s, %(conversions)s,
                     %(conversion_value)s, %(raw_insights)s::jsonb, NOW(), 1
-                    {extra_vals}
+                    {extra_vals}{tenant_vals}
                 )
                 ON CONFLICT {conflict}
                 DO UPDATE SET
@@ -239,7 +245,7 @@ def upsert_daily_performance(record: dict[str, Any]) -> None:
                     synced_at = NOW(),
                     sync_version = daily_performance.sync_version + 1
                 """,
-                rec,
+                params,
             )
         conn.commit()
 

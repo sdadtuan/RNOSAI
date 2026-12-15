@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from ptt_jobs.channel_hub_fetch import fetch_meta_hub_for_client, portal_performance_link
 from ptt_jobs.report_schedule_gate import check_channel_report_gate
 from ptt_meta.report_export import build_meta_hub_pdf
+from ptt_meta.tenant_scope import bind_tenant
 from ptt_seo.notify import send_email_with_attachment
 from ptt_seo.report_schedule import compute_next_run
 
@@ -45,8 +46,7 @@ def list_due_schedules(*, as_of: str | None = None) -> list[dict[str, Any]]:
     today = as_of or _today_local().isoformat()
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                f"""
+            sql = f"""
                 SELECT id::text, client_id::text, report_scope, export_format, window_days,
                        cadence, day_of_week, day_of_month,
                        recipient_emails_json, cc_emails_json, bcc_emails_json,
@@ -54,9 +54,9 @@ def list_due_schedules(*, as_of: str | None = None) -> list[dict[str, Any]]:
                 FROM {SCHEDULE_TABLE}
                 WHERE active = TRUE AND next_run_at IS NOT NULL AND next_run_at <= %s::date
                 ORDER BY next_run_at ASC
-                """,
-                (today,),
-            )
+                """
+            sql, bound = bind_tenant(sql, (today,), ["tenant_id"])
+            cur.execute(sql, bound)
             rows = []
             for r in cur.fetchall():
                 rows.append(
@@ -84,7 +84,12 @@ def _fetch_client_label(client_id: str) -> str:
 
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT name FROM clients WHERE id = %s::uuid", (client_id,))
+            sql, bound = bind_tenant(
+                "SELECT name FROM clients WHERE id = %s::uuid",
+                (client_id,),
+                ["tenant_id"],
+            )
+            cur.execute(sql, bound)
             row = cur.fetchone()
             return str(row[0]) if row else f"Client {client_id[:8]}"
 
@@ -118,15 +123,14 @@ def run_schedule(schedule_id: str) -> dict[str, Any]:
 
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                f"""
+            sql = f"""
                 SELECT id::text, client_id::text, report_scope, export_format, window_days,
                        cadence, day_of_week, day_of_month,
                        recipient_emails_json, cc_emails_json, bcc_emails_json, portal_link_enabled
                 FROM {SCHEDULE_TABLE} WHERE id = %s::uuid
-                """,
-                (schedule_id,),
-            )
+                """
+            sql, bound = bind_tenant(sql, (schedule_id,), ["tenant_id"])
+            cur.execute(sql, bound)
             row = cur.fetchone()
             if not row:
                 return {"ok": False, "error": "schedule_not_found"}
@@ -214,14 +218,13 @@ def _finish_run(
     with pg_connection() as conn:
         with conn.cursor() as cur:
             if status == "sent":
-                cur.execute(
-                    f"""
+                sql = f"""
                     UPDATE {SCHEDULE_TABLE}
                     SET last_sent_at = NOW(), next_run_at = %s::date, updated_at = NOW()
                     WHERE id = %s::uuid
-                    """,
-                    (next_run, schedule_id),
-                )
+                    """
+                sql, bound = bind_tenant(sql, (next_run, schedule_id), ["tenant_id"])
+                cur.execute(sql, bound)
             cur.execute(
                 f"""
                 UPDATE {RUNS_TABLE}

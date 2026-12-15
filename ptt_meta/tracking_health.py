@@ -6,6 +6,7 @@ from typing import Any
 
 from ptt_jobs.db import pg_connection
 from ptt_meta.capi_dispatch import capi_stats, pg_capi_ready
+from ptt_meta.tenant_scope import bind_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -25,8 +26,7 @@ def list_tracking_accounts(*, client_id: str | None = None) -> list[dict[str, An
 
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                f"""
+            sql = f"""
                 SELECT
                    cca.id::text AS channel_account_id,
                    cca.client_id::text AS client_id,
@@ -42,9 +42,9 @@ def list_tracking_accounts(*, client_id: str | None = None) -> list[dict[str, An
                 JOIN clients c ON c.id = cca.client_id
                 WHERE {' AND '.join(clauses)}
                 ORDER BY c.code NULLS LAST, cca.display_name NULLS LAST
-                """,
-                params,
-            )
+                """
+            sql, bound = bind_tenant(sql, params, ["cca.tenant_id", "c.tenant_id"])
+            cur.execute(sql, bound)
             cols = [d[0] for d in cur.description]
             rows = [dict(zip(cols, row)) for row in cur.fetchall()]
 

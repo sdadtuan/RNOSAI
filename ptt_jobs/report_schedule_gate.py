@@ -22,6 +22,7 @@ def check_channel_report_gate(
     - latest performance_date for channel must be >= T-1 (yesterday UTC)
     """
     from ptt_jobs.db import pg_connection
+    from ptt_meta.tenant_scope import bind_tenant
 
     ch = channel.strip().lower()
     if ch not in ("meta", "zalo"):
@@ -32,8 +33,7 @@ def check_channel_report_gate(
 
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
+            sql = """
                 SELECT
                   COUNT(DISTINCT dp.external_campaign_id)
                     FILTER (WHERE dp.hub_campaign_map_id IS NULL) AS unmapped,
@@ -42,9 +42,9 @@ def check_channel_report_gate(
                 WHERE dp.client_id = %s::uuid
                   AND dp.channel = %s
                   AND dp.performance_date BETWEEN %s AND %s
-                """,
-                (client_id, ch, start, end),
-            )
+                """
+            sql, bound = bind_tenant(sql, (client_id, ch, start, end), ["dp.tenant_id"])
+            cur.execute(sql, bound)
             row = cur.fetchone()
             unmapped = int(row[0] or 0) if row else 0
             through = row[1] if row else None

@@ -1,6 +1,7 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { Pool } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
+import { pushMetaTenant, queryWithMetaTenant } from '../meta-alerts/meta-tenant-scope';
 import { formatDateOnly, parseDate, resolveDateWindow, toNumber } from '../performance/performance.util';
 import { B10_ANOMALY_TYPES, B11_STAT_ANOMALY_TYPES } from './meta-intelligence.util';
 
@@ -35,6 +36,10 @@ export class MetaIntelligenceRepository implements OnModuleDestroy {
   private pool: Pool | null = null;
 
   constructor(private readonly config: AppConfigService) {}
+
+  private bindTenant(clauses: string[], values: unknown[], columns: string[]): void {
+    for (const column of columns) pushMetaTenant(clauses, values, column);
+  }
 
   private get db(): Pool {
     if (!this.pool) {
@@ -85,8 +90,9 @@ export class MetaIntelligenceRepository implements OnModuleDestroy {
       clauses.push(`dp.client_id = $3::uuid`);
       values.push(params.clientId);
     }
+    this.bindTenant(clauses, values, ['dp.tenant_id']);
 
-    const perf = await this.db.query(
+    const perf = await queryWithMetaTenant(this.db,
       `SELECT COALESCE(SUM(dp.spend) FILTER (WHERE dp.hub_campaign_map_id IS NULL), 0) AS unmapped_spend,
               COALESCE(SUM(dp.spend), 0) AS total_spend,
               MAX(dp.performance_date)::date AS through_date
@@ -131,9 +137,12 @@ export class MetaIntelligenceRepository implements OnModuleDestroy {
       clauses.push(`ma.client_id = $${idx++}::uuid`);
       values.push(params.clientId);
     }
+    this.bindTenant(clauses, values, ['ma.tenant_id', 'c.tenant_id']);
+    idx = values.length + 1;
     values.push(Math.min(Math.max(params.limit, 1), 500));
 
-    const result = await this.db.query(
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT ma.id, ma.client_id, ma.external_campaign_id, ma.alert_type, ma.severity,
               ma.metric_value, ma.threshold_value, ma.message, ma.performance_date, ma.created_at,
               c.code AS client_code, c.name AS client_name
@@ -158,8 +167,10 @@ export class MetaIntelligenceRepository implements OnModuleDestroy {
       clauses.push(`dp.client_id = $3::uuid`);
       values.push(params.clientId);
     }
+    this.bindTenant(clauses, values, ['dp.tenant_id', 'c.tenant_id']);
 
-    const result = await this.db.query(
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT dp.client_id::text,
               c.code,
               c.name,
@@ -204,8 +215,10 @@ export class MetaIntelligenceRepository implements OnModuleDestroy {
       clauses.push(`dp.client_id = $3::uuid`);
       values.push(params.clientId);
     }
+    this.bindTenant(clauses, values, ['dp.tenant_id', 'c.tenant_id']);
 
-    const result = await this.db.query(
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT dp.client_id::text,
               c.code,
               c.name,
@@ -246,8 +259,10 @@ export class MetaIntelligenceRepository implements OnModuleDestroy {
       clauses.push(`dp.client_id = $3::uuid`);
       values.push(params.clientId);
     }
+    this.bindTenant(clauses, values, ['dp.tenant_id']);
 
-    const result = await this.db.query(
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT dp.performance_date::date,
               SUM(dp.spend) AS spend,
               SUM(dp.conversion_value) AS conversion_value
@@ -315,6 +330,8 @@ export class MetaIntelligenceRepository implements OnModuleDestroy {
       clauses.push(`dp.client_id = $${idx++}::uuid`);
       values.push(params.clientId);
     }
+    this.bindTenant(clauses, values, ['dp.tenant_id', 'c.tenant_id']);
+    idx = values.length + 1;
 
     const limit = Math.min(Math.max(params.limit ?? 500, 1), 2000);
     values.push(limit);
@@ -323,7 +340,8 @@ export class MetaIntelligenceRepository implements OnModuleDestroy {
       ? `, dp.external_adset_id, dp.external_adset_name, dp.insight_level`
       : `, '' AS external_adset_id, NULL::varchar AS external_adset_name, 'campaign' AS insight_level`;
 
-    const result = await this.db.query(
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT dp.client_id::text,
               c.code AS client_code,
               c.name AS client_name,
@@ -356,9 +374,12 @@ export class MetaIntelligenceRepository implements OnModuleDestroy {
       clauses.push(`ma.client_id = $${idx++}::uuid`);
       values.push(params.clientId);
     }
+    this.bindTenant(clauses, values, ['ma.tenant_id', 'c.tenant_id']);
+    idx = values.length + 1;
     values.push(Math.min(Math.max(params.limit, 1), 500));
 
-    const result = await this.db.query(
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT ma.id, ma.client_id, ma.external_campaign_id, ma.alert_type, ma.severity,
               ma.metric_value, ma.threshold_value, ma.message, ma.performance_date, ma.created_at,
               c.code AS client_code, c.name AS client_name
@@ -384,8 +405,10 @@ export class MetaIntelligenceRepository implements OnModuleDestroy {
       clauses.push(`dp.client_id = $3::uuid`);
       values.push(params.clientId);
     }
+    this.bindTenant(clauses, values, ['dp.tenant_id']);
 
-    const result = await this.db.query(
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT dp.performance_date::date,
               SUM(dp.spend) AS spend,
               SUM(dp.leads_crm) AS leads_crm
@@ -445,8 +468,9 @@ export class MetaIntelligenceRepository implements OnModuleDestroy {
       clauses.push(`cca.client_id = $${idx++}::uuid`);
       values.push(params.clientId);
     }
+    this.bindTenant(clauses, values, ['cca.tenant_id']);
 
-    const result = await this.db.query(
+    const result = await queryWithMetaTenant(this.db,
       `SELECT mp.id::text, mp.client_channel_account_id::text, cca.client_id::text,
               mp.pixel_id, mp.label, mp.is_primary, mp.capi_enabled, mp.created_at
        FROM meta_pixels mp
@@ -642,7 +666,8 @@ export class MetaIntelligenceRepository implements OnModuleDestroy {
       clauses.push(`dp.client_id = $4::uuid`);
       values.push(params.clientId);
     }
-    const result = await this.db.query(
+    this.bindTenant(clauses, values, ['dp.tenant_id']);
+    const result = await queryWithMetaTenant(this.db,
       `SELECT COALESCE(SUM(dp.spend), 0) AS total_spend
        FROM daily_performance dp
        WHERE ${clauses.join(' AND ')}`,

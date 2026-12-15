@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 from ptt_jobs.db import pg_connection
+from ptt_meta.tenant_scope import bind_tenant, tenant_insert_sql
 
 logger = logging.getLogger(__name__)
 
@@ -70,14 +71,15 @@ def _insert_alert(
 ) -> bool:
     with pg_connection() as conn:
         with conn.cursor() as cur:
+            tenant_cols, tenant_vals, tenant_params = tenant_insert_sql()
             cur.execute(
-                """
+                f"""
                 INSERT INTO meta_alerts (
                     client_id, channel, external_campaign_id, alert_type, severity,
-                    metric_value, threshold_value, message, performance_date, dedupe_key
+                    metric_value, threshold_value, message, performance_date, dedupe_key{tenant_cols}
                 ) VALUES (
                     %s::uuid, 'meta', %s, %s, %s,
-                    %s, %s, %s, %s, %s
+                    %s, %s, %s, %s, %s{tenant_vals}
                 )
                 ON CONFLICT (dedupe_key) DO NOTHING
                 RETURNING id
@@ -92,6 +94,7 @@ def _insert_alert(
                     message,
                     performance_date,
                     dedupe_key,
+                    *tenant_params,
                 ),
             )
             return cur.fetchone() is not None
@@ -127,8 +130,7 @@ def evaluate_meta_alerts(
 
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                f"""
+            sql = f"""
                 SELECT dp.client_id::text,
                        dp.external_campaign_id,
                        SUM(dp.spend) AS spend,
@@ -141,9 +143,9 @@ def evaluate_meta_alerts(
                   {client_filter}
                 GROUP BY dp.client_id, dp.external_campaign_id
                 HAVING SUM(dp.spend) > 0
-                """,
-                params,
-            )
+                """
+            sql, bound = bind_tenant(sql, params, ["dp.tenant_id"])
+            cur.execute(sql, bound)
             cpl_rows = cur.fetchall()
 
             for row in cpl_rows:
@@ -176,8 +178,7 @@ def evaluate_meta_alerts(
                 ):
                     created += 1
 
-            cur.execute(
-                f"""
+            sql = f"""
                 SELECT dp.client_id::text,
                        SUM(dp.spend) FILTER (WHERE dp.hub_campaign_map_id IS NULL) AS unmapped_spend,
                        SUM(dp.spend) AS total_spend
@@ -187,9 +188,9 @@ def evaluate_meta_alerts(
                   {client_filter}
                 GROUP BY dp.client_id
                 HAVING SUM(dp.spend) > 0
-                """,
-                params,
-            )
+                """
+            sql, bound = bind_tenant(sql, params, ["dp.tenant_id"])
+            cur.execute(sql, bound)
             for row in cur.fetchall():
                 cid = str(row[0])
                 unmapped = float(row[1] or 0)
@@ -218,8 +219,7 @@ def evaluate_meta_alerts(
             if client_id:
                 sync_filter = "AND cca.client_id = %s::uuid"
                 sync_params.append(client_id)
-            cur.execute(
-                f"""
+            sql = f"""
                 SELECT cca.client_id::text, cca.external_account_id, cca.token_status
                 FROM client_channel_accounts cca
                 WHERE cca.channel = 'meta'
@@ -229,9 +229,9 @@ def evaluate_meta_alerts(
                     OR (cca.access_token_encrypted IS NULL AND cca.token_status != 'revoked')
                   )
                   {sync_filter}
-                """,
-                sync_params,
-            )
+                """
+            sql, bound = bind_tenant(sql, sync_params, ["cca.tenant_id"])
+            cur.execute(sql, bound)
             for row in cur.fetchall():
                 cid = str(row[0])
                 acct = str(row[1] or "")

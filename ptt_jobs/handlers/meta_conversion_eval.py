@@ -20,11 +20,14 @@ def run_meta_conversion_eval_job(job: dict[str, Any]) -> None:
     attempts = int(job.get("attempts") or 1)
     max_attempts = int(job.get("max_attempts") or 5)
 
-    outcome = process_conversion_eval_payload(payload)
-    if outcome.get("ok") or outcome.get("skipped"):
-        mark_job_done(job_id)
-        logger.info("meta_conversion_eval done job_id=%s outcome=%s", job_id, outcome)
-        return
+    from ptt_meta.tenant_scope import job_tenant_scope
 
-    error = str(outcome.get("error") or "meta conversion eval failed")
-    mark_job_failed(job_id, error, attempts=attempts, max_attempts=max_attempts)
+    with job_tenant_scope(payload):
+        outcome = process_conversion_eval_payload(payload)
+        if outcome.get("ok") or outcome.get("skipped"):
+            mark_job_done(job_id)
+            logger.info("meta_conversion_eval done job_id=%s outcome=%s", job_id, outcome)
+            return
+
+        error = str(outcome.get("error") or "meta conversion eval failed")
+        mark_job_failed(job_id, error, attempts=attempts, max_attempts=max_attempts)

@@ -14,20 +14,23 @@ def run_meta_report_schedules_job(job: dict[str, Any]) -> None:
     job_id = str(job["id"])
     payload = job.get("payload") or {}
     schedule_id = str(payload.get("schedule_id") or "").strip()
+    from ptt_meta.tenant_scope import job_tenant_scope
+
     try:
-        if schedule_id:
-            outcome = run_schedule(schedule_id)
-        else:
-            outcome = run_due_schedules(as_of=payload.get("as_of"))
-        if outcome.get("ok"):
-            mark_job_done(job_id)
-            return
-        mark_job_failed(
-            job_id,
-            str(outcome.get("error") or "report_failed"),
-            attempts=int(job.get("attempts") or 1),
-            max_attempts=int(job.get("max_attempts") or 5),
-        )
+        with job_tenant_scope(payload):
+            if schedule_id:
+                outcome = run_schedule(schedule_id)
+            else:
+                outcome = run_due_schedules(as_of=payload.get("as_of"))
+            if outcome.get("ok"):
+                mark_job_done(job_id)
+                return
+            mark_job_failed(
+                job_id,
+                str(outcome.get("error") or "report_failed"),
+                attempts=int(job.get("attempts") or 1),
+                max_attempts=int(job.get("max_attempts") or 5),
+            )
     except Exception as exc:
         logger.exception("meta_report_schedules: %s", exc)
         mark_job_failed(
