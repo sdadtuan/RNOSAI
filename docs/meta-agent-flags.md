@@ -23,8 +23,8 @@ Không ghi giá trị bật vào file `.env` commit lên repo. Mẫu OFF nằm �
 | `PTT_META_AGENT_ZALO_ENABLED` | OFF | B7 | Đã gắn. Bật cùng cờ dispatch thì Critical/High gửi Zalo webhook theo URL tenant. `oa_zns` là NotImplemented. Tắt thì không gọi Zalo |
 | `PTT_META_AGENT_HOT_SYNC_ENABLED` | OFF | B8 | Đã gắn. Bật thì job `meta_hot_sync` chạy theo chu kỳ (mặc định 15 phút, không dưới 10) và đọc qua gateway. Tắt thì lịch `PTT_META_INSIGHTS_HOURLY` giữ nguyên |
 | `PTT_META_AGENT_DIGEST_ENABLED` | OFF | B9 | Đã gắn. Bật thì báo cáo ngày/tuần đi outbox in-app và Zalo. Tắt thì `run_schedule` giữ đường email cũ |
-| `PTT_META_AGENT_AUDIT_RULES_ENABLED` | OFF | B10 | Chạy luật audit chỉ đọc |
-| `PTT_META_AGENT_LEARNING_SYNC_ENABLED` | OFF | B10 | Đọc và lưu `learning_stage_info` |
+| `PTT_META_AGENT_AUDIT_RULES_ENABLED` | OFF | B10 | Đã gắn. Bật thì `run_audit` trả phát hiện và điểm, không ghi Meta. Tắt thì không chạy |
+| `PTT_META_AGENT_LEARNING_SYNC_ENABLED` | OFF | B10 | Đã gắn. Bật thì đọc `learning_stage_info` qua gateway hoặc reader mock. Thiếu trường thì UNKNOWN. Tắt thì không đọc |
 | `PTT_META_AGENT_ACCOUNT_HEALTH_ENABLED` | OFF | B11 | Job sức khoẻ tài khoản chỉ đọc |
 | `PTT_META_AGENT_SEASONALITY_ENABLED` | OFF | B12 | Đánh dấu mùa vụ trên cảnh báo |
 | `PTT_META_AGENT_HANDOFF_ENABLED` | OFF | B12 | Tạo handoff khi sync lỗi / dữ liệu cũ |
