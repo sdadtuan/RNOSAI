@@ -9,6 +9,7 @@ from pathlib import Path
 from ptt_meta.audit_stub import ListAuditSink, set_audit_sink
 from ptt_meta.budget_recommend import recommend_budget_change
 from ptt_meta.recommendations import (
+    RecommendationError,
     RecommendationStore,
     build_budget_recommendation,
     confidence_for,
@@ -22,12 +23,13 @@ from ptt_meta.recommendations import (
 ROOT = Path(__file__).resolve().parents[1]
 TENANT_A = "00000000-0000-4000-8000-00000000000a"
 TENANT_B = "00000000-0000-4000-8000-00000000000b"
+CLIENT_A = "00000000-0000-4000-8000-0000000000c1"
 NOW = datetime(2026, 12, 15, tzinfo=timezone.utc)
 
 
 def _source() -> dict:
     return {
-        "client_id": "client-a1",
+        "client_id": CLIENT_A,
         "external_campaign_id": "camp-1",
         "recommendation_type": "decrease_budget",
         "current_daily_spend_vnd": 100000,
@@ -59,6 +61,8 @@ class TestRecommendations(unittest.TestCase):
     def test_idempotent_save_and_weak_before_after_label(self) -> None:
         store = RecommendationStore()
         row = build_budget_recommendation(_source(), tenant_id=TENANT_A, ad_account_id="act_000001", now=NOW)
+        self.assertEqual(row.risk_level, "chua_cau_hinh")
+        self.assertEqual(row.client_id, CLIENT_A)
         self.assertEqual(row.confidence, "thấp")
         self.assertEqual(row.weak_label, "chỉ báo yếu")
         self.assertEqual(confidence_for("before_after"), ("thấp", "chỉ báo yếu"))
@@ -96,6 +100,16 @@ class TestRecommendations(unittest.TestCase):
         self.assertEqual(raised.exception.code, "reason_required")
         self.assertEqual(len(store.list_for(TENANT_A)), 1)
         self.assertIsNone(store.by_id(TENANT_B, row.id))
+        with self.assertRaises(RecommendationError) as blocked:
+            decide_feedback(
+                store,
+                tenant_id=TENANT_B,
+                recommendation_id=row.id,
+                decision="accept",
+                decided_by="staff-b",
+                now=NOW,
+            )
+        self.assertEqual(blocked.exception.code, "not_found")
 
     def test_kpi_counts_edit_accept(self) -> None:
         store = RecommendationStore()
@@ -132,7 +146,15 @@ class TestRecommendations(unittest.TestCase):
         down = (ROOT / "docs/specs/2026-12-15-meta-agent-gd2-recommendations.down.sql").read_text(encoding="utf-8")
         self.assertIn("FORCE ROW LEVEL SECURITY", up)
         self.assertIn("tenant_id          UUID NOT NULL", up)
+        self.assertIn("client_id          UUID NOT NULL", up)
         self.assertIn("UNIQUE (tenant_id, idempotency_key)", up)
+        self.assertIn("ON DELETE RESTRICT", up)
+        self.assertIn("CHECK (status IN", up)
+        self.assertIn("CHECK (confidence IN", up)
+        self.assertIn("CHECK (decision IN", up)
+        self.assertIn("CHECK (risk_level IN ('chua_cau_hinh'))", up)
+        self.assertIn("idx_meta_recommendations_list", up)
+        self.assertIn("idx_meta_recommendation_feedback_rec", up)
         self.assertIn("DROP TABLE IF EXISTS meta_recommendations", down)
         url = os.environ.get("PTT_META_TENANT_TEST_DATABASE_URL")
         if not url:

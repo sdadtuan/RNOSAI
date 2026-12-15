@@ -1,6 +1,8 @@
+import { ForbiddenException } from '@nestjs/common';
 import { RecommendationsService } from './recommendations.service';
 import { setMetaTenantSession } from '../meta-alerts/meta-tenant-scope';
 import { recommendationsImports } from './recommendations.module';
+import { TENANT_ROLE_TEMPLATES } from '../meta-intelligence/meta-rbac.util';
 
 const TENANT_A = '00000000-0000-4000-8000-00000000000a';
 
@@ -18,7 +20,8 @@ describe('meta recommendations API', () => {
     const pool = {
       query: jest.fn(async (text: string, values?: unknown[]) => {
         calls.push({ text, values });
-        return { rows: [], rowCount: 0 };
+        const rowCount = text.startsWith('UPDATE') ? 1 : 0;
+        return { rows: [], rowCount };
       }),
       connect: jest.fn(),
       end: jest.fn(),
@@ -63,5 +66,42 @@ describe('meta recommendations API', () => {
     const out = await api.feedback('00000000-0000-4000-8000-0000000000c1', { decision: 'reject' }, ['meta_agent_rec:decide']);
     expect(out.error).toBe('reason_required');
     expect(calls).toEqual([]);
+  });
+
+  it('returns 403 when the role cannot decide', async () => {
+    process.env.PTT_META_AGENT_RECOMMENDATIONS_ENABLED = '1';
+    setMetaTenantSession(TENANT_A);
+    const { api } = service();
+    expect(TENANT_ROLE_TEMPLATES.client_viewer).toEqual(['client_portal:read']);
+    expect(TENANT_ROLE_TEMPLATES.client_viewer).not.toContain('meta_agent_rec:decide');
+    expect(TENANT_ROLE_TEMPLATES.approver).toContain('meta_agent_rec:decide');
+    expect(TENANT_ROLE_TEMPLATES.admin_tenant).toContain('meta_agent_rec:decide');
+    await expect(
+      api.feedback('00000000-0000-4000-8000-0000000000c1', { decision: 'accept' }, TENANT_ROLE_TEMPLATES.client_viewer),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('blocks feedback when the row is not in the session tenant', async () => {
+    process.env.PTT_META_AGENT_RECOMMENDATIONS_ENABLED = '1';
+    setMetaTenantSession(TENANT_A);
+    const calls: Array<{ text: string }> = [];
+    const pool = {
+      query: jest.fn(async (text: string) => {
+        calls.push({ text });
+        return { rows: [], rowCount: 0 };
+      }),
+      connect: jest.fn(),
+      end: jest.fn(),
+    };
+    const api = new RecommendationsService({ databaseUrl: 'postgres://127.0.0.1/unused' } as never);
+    (api as unknown as { pool: typeof pool }).pool = pool;
+    await expect(
+      api.feedback(
+        '00000000-0000-4000-8000-0000000000c1',
+        { decision: 'accept', decided_by: 'staff-ops' },
+        TENANT_ROLE_TEMPLATES.approver,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(calls.map((call) => call.text).join('\n')).not.toContain('INSERT INTO meta_recommendation_feedback');
   });
 });

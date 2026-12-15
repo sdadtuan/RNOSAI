@@ -1,4 +1,4 @@
-import { Injectable, OnModuleDestroy } from '@nestjs/common';
+import { ForbiddenException, Injectable, OnModuleDestroy } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { Pool } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
@@ -33,7 +33,7 @@ export class RecommendationsService implements OnModuleDestroy {
     if (!recommendationsEnabled()) return 'recommendations_disabled';
     const tenantId = getMetaTenantSession();
     if (!tenantId) return 'tenant_scope_denied';
-    if (!caps.includes(needed)) return 'missing_cap';
+    if (!caps.includes(needed)) throw new ForbiddenException({ error: 'missing_cap' });
     return null;
   }
 
@@ -98,12 +98,15 @@ export class RecommendationsService implements OnModuleDestroy {
       status === 'accepted_manual'
         ? { kind: 'manual_ads_manager', waiting_on: 'Q-N2', summary: 'Người phụ trách tự làm trên Ads Manager' }
         : null;
-    await queryWithMetaTenant(
+    const updated = await queryWithMetaTenant(
       this.db,
       `UPDATE meta_recommendations SET status = $3
        WHERE id = $1::uuid AND tenant_id = $2::uuid AND status = 'chờ duyệt'`,
       [id, tenantId, status],
     );
+    if ((updated.rowCount ?? 0) < 1) {
+      throw new ForbiddenException({ error: 'tenant_scope_denied' });
+    }
     await queryWithMetaTenant(
       this.db,
       `INSERT INTO meta_recommendation_feedback
