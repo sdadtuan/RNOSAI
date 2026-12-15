@@ -66,51 +66,192 @@ def lock_key(tenant_id: str, ad_account_id: str, playbook: str) -> str:
 
 
 class SqlInsightCatalog:
-    """Read snapshot age and objects for the current tenant only."""
+    """Read owned snapshots and insights for one client and ad account.
 
-    def load(self, conn: Any, *, ad_account_id: str, client_id: str, now: datetime) -> dict[str, Any]:
-        tenant = current_tenant_id()
+    Rows that do not name both a client and an ad account are left out.
+    `as_of` keeps only facts strictly before that time.
+    """
+
+    def load(
+        self,
+        conn: Any,
+        *,
+        ad_account_id: str,
+        client_id: str,
+        now: datetime,
+        as_of: datetime | None = None,
+        period_start: datetime | None = None,
+    ) -> dict[str, Any]:
+        cutoff = as_of or now
+        snapshots = fetch_owned_snapshots(
+            conn,
+            client_id=client_id,
+            ad_account_id=ad_account_id,
+            period_start=period_start,
+            period_end=cutoff,
+        )
+        insights = fetch_owned_insights(
+            conn,
+            client_id=client_id,
+            ad_account_id=ad_account_id,
+            period_start=period_start,
+            period_end=cutoff,
+        )
+        return materialize_inputs(snapshots, insights, now=now, as_of=cutoff)
+
+
+def fetch_owned_snapshots(
+    conn: Any,
+    *,
+    client_id: str,
+    ad_account_id: str,
+    period_start: datetime | None,
+    period_end: datetime,
+) -> list[dict[str, Any]]:
+    tenant = current_tenant_id()
+    sql = """
+        SELECT external_id, body, captured_at
+        FROM meta_entity_snapshots
+        WHERE tenant_id = %s::uuid
+          AND captured_at < %s
+          AND COALESCE(body->>'client_id', '') = %s
+          AND COALESCE(body->>'ad_account_id', '') = %s
+    """
+    params: list[Any] = [tenant, period_end, client_id, ad_account_id]
+    if period_start is not None:
+        sql += " AND captured_at >= %s"
+        params.append(period_start)
+    sql += " ORDER BY captured_at, external_id"
+    with conn.cursor() as cur:
+        cur.execute(sql, tuple(params))
+        fetched = cur.fetchall()
+    rows = []
+    for external_id, body, captured in fetched:
+        if isinstance(body, str):
+            body = json.loads(body)
+        if not isinstance(body, dict) or not isinstance(captured, datetime):
+            continue
+        stamp = captured if captured.tzinfo else captured.replace(tzinfo=timezone.utc)
+        rows.append({"external_id": str(external_id), "body": body, "captured_at": stamp})
+    return rows
+
+
+def fetch_owned_insights(
+    conn: Any,
+    *,
+    client_id: str,
+    ad_account_id: str,
+    period_start: datetime | None,
+    period_end: datetime,
+) -> list[dict[str, Any]]:
+    """Insight rows attributed to this client and account, with their day before period_end."""
+    tenant = current_tenant_id()
+    try:
         with conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.daily_performance')")
+            if cur.fetchone()[0] is None:
+                return []
             cur.execute(
                 """
-                SELECT body, captured_at
-                FROM meta_entity_snapshots
-                WHERE tenant_id = %s::uuid
-                ORDER BY captured_at DESC
-                LIMIT 500
-                """,
-                (tenant,),
+                SELECT column_name FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'daily_performance'
+                """
             )
-            rows = cur.fetchall()
-        adsets: list[dict[str, Any]] = []
-        ads: list[dict[str, Any]] = []
-        newest: datetime | None = None
-        for body, captured in rows:
-            if isinstance(body, str):
-                body = json.loads(body)
-            if not isinstance(body, dict):
-                continue
-            if body.get("ad_account_id") and str(body.get("ad_account_id")) != ad_account_id:
-                continue
-            if body.get("client_id") and str(body.get("client_id")) != client_id:
-                continue
-            if isinstance(captured, datetime):
-                stamp = captured if captured.tzinfo else captured.replace(tzinfo=timezone.utc)
-                if newest is None or stamp > newest:
-                    newest = stamp
-            if body.get("adset_id") or str(body.get("entity_type") or "") == "ad":
-                ads.append(body)
-            else:
-                adsets.append(body)
-        age = None if newest is None else (now - newest).total_seconds() / 60
-        return {
-            "data_age_minutes": age,
-            "adsets": adsets,
-            "ads": ads,
-            "objects": adsets,
-            "checks": [],
-            "pins": None,
-        }
+            columns = {str(row[0]) for row in cur.fetchall()}
+    except Exception:
+        return []
+    if not {"tenant_id", "spend"} <= columns:
+        return []
+    if "client_id" not in columns or "ad_account_id" not in columns or "external_ad_id" not in columns:
+        return []
+    day_col = "date" if "date" in columns else "performance_date" if "performance_date" in columns else None
+    if day_col is None:
+        return []
+    adset_expr = "external_adset_id" if "external_adset_id" in columns else "NULL"
+    impressions_expr = "impressions" if "impressions" in columns else "NULL"
+    clicks_expr = "clicks" if "clicks" in columns else "NULL"
+    sql = f"""
+        SELECT external_ad_id, {adset_expr}, spend, {impressions_expr}, {clicks_expr}, {day_col}
+        FROM daily_performance
+        WHERE tenant_id = %s::uuid
+          AND client_id = %s::uuid
+          AND ad_account_id = %s
+          AND {day_col} < %s::date
+    """
+    params = [tenant, client_id, ad_account_id, period_end.date()]
+    if period_start is not None:
+        sql += f" AND {day_col} >= %s::date"
+        params.append(period_start.date())
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, tuple(params))
+            fetched = cur.fetchall()
+    except Exception:
+        return []
+    rows = []
+    for ad_id, adset_id, spend, impressions, clicks, day in fetched:
+        rows.append(
+            {
+                "id": str(ad_id or adset_id or ""),
+                "adset_id": None if adset_id is None else str(adset_id),
+                "spend": spend,
+                "impressions": impressions,
+                "clicks": clicks,
+                "day": day,
+            }
+        )
+    return rows
+
+
+def materialize_inputs(
+    snapshots: list[dict[str, Any]],
+    insights: list[dict[str, Any]],
+    *,
+    now: datetime,
+    as_of: datetime,
+) -> dict[str, Any]:
+    latest: dict[str, dict[str, Any]] = {}
+    newest: datetime | None = None
+    for row in snapshots:
+        if row["captured_at"] >= as_of:
+            continue
+        latest[row["external_id"]] = row
+        if newest is None or row["captured_at"] > newest:
+            newest = row["captured_at"]
+    insight_by_id: dict[str, dict[str, Any]] = {}
+    for row in insights:
+        day = row.get("day")
+        if hasattr(day, "year") and day >= as_of.date():
+            continue
+        if row.get("id"):
+            insight_by_id[str(row["id"])] = row
+    adsets: list[dict[str, Any]] = []
+    ads: list[dict[str, Any]] = []
+    for row in latest.values():
+        body = dict(row["body"])
+        extra = insight_by_id.get(str(body.get("id") or row["external_id"]))
+        if extra:
+            if extra.get("spend") is not None:
+                body["spend"] = extra["spend"]
+            impressions = extra.get("impressions")
+            clicks = extra.get("clicks")
+            if impressions not in (None, 0) and clicks is not None:
+                body["ctr"] = float(clicks) / float(impressions)
+            if extra.get("spend") not in (None, 0) and body.get("results") not in (None, 0):
+                body["cpa"] = float(extra["spend"]) / float(body["results"])
+        if body.get("adset_id") or str(body.get("entity_type") or "") == "ad":
+            ads.append(body)
+        else:
+            adsets.append(body)
+    age = None if newest is None else (now - newest).total_seconds() / 60
+    return {
+        "data_age_minutes": age,
+        "adsets": adsets,
+        "ads": ads,
+        "objects": adsets,
+        "checks": [],
+        "pins": None,
+    }
 
 
 def start_loop(

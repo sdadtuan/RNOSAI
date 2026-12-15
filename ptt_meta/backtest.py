@@ -51,6 +51,8 @@ def run_backtest(
     ad_account_id: str,
     playbook: str,
     seed: str,
+    period_start: datetime | None = None,
+    period_end: datetime | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     empty = {"ok": False, "skipped": True, "l2_ready": False, "cr_ids": [], "write_requests": [], "passed": None}
@@ -60,50 +62,92 @@ def run_backtest(
         return {**empty, "ok": True, "reason": "backtest_disabled"}
     if conn is None:
         return {**empty, "reason": "no_connection"}
-    moment = now or datetime.now(timezone.utc)
+    moment = period_end or now or datetime.now(timezone.utc)
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
+    if period_start is None:
+        return {**empty, "ok": True, "reason": "period_required", "l2_ready": False}
+    if period_start.tzinfo is None:
+        period_start = period_start.replace(tzinfo=timezone.utc)
     with tenant_context(tenant_id):
         apply_connection_scope(conn)
-        history = _load_history(conn, client_id, ad_account_id)
-        decisions = _load_decisions(conn, client_id)
-        pins = read_pin_state(tenant_id, client_id, conn=conn)
-    pin_ids = set(pins.ids) if pins.state == "known" else None
-    activations = _replay(playbook, history, pin_ids, tenant_id, client_id, moment, seed)
-    agreed = _agreements(activations, decisions)
-    rate = None if not activations else agreed / len(activations)
-    false_positive = None if not activations else (len(activations) - agreed) / len(activations)
+        from ptt_meta.agent_loop import fetch_owned_insights, fetch_owned_snapshots
+
+        history = fetch_owned_snapshots(
+            conn,
+            client_id=client_id,
+            ad_account_id=ad_account_id,
+            period_start=period_start,
+            period_end=moment,
+        )
+        insights = fetch_owned_insights(
+            conn,
+            client_id=client_id,
+            ad_account_id=ad_account_id,
+            period_start=period_start,
+            period_end=moment,
+        )
+        decisions = _load_decisions(conn, client_id, tenant_id)
+        pin_rows, pin_assumption = _pin_rows(conn, client_id)
+    steps = _steps(period_start, moment)
+    activations = _replay(
+        playbook,
+        history,
+        insights,
+        pin_rows,
+        pin_assumption,
+        tenant_id,
+        client_id,
+        steps,
+        seed,
+    )
+    compared = _match(activations, decisions, tenant_id, client_id, playbook)
+    rate = compared["agreement_rate"]
     violations = sum(1 for item in activations if item["cap_violation"])
     allow = policy_param("backtest.allow_cap_violations").value
     min_agree = policy_param("backtest.min_agreement_rate").value
-    max_fp = policy_param("backtest.max_false_positive_rate").value
+    max_unmatched = policy_param("backtest.max_false_positive_rate").value
     min_history = policy_param("backtest.min_history_days").value
     shadow_rate_min = policy_param("shadow.min_agreement_rate").value
     history_days = _history_days(history)
-    thresholds_missing = any(value is None for value in (min_agree, max_fp, min_history, shadow_rate_min))
+    thresholds_missing = any(value is None for value in (min_agree, max_unmatched, min_history, shadow_rate_min))
     cap_ok = None if allow is None else violations <= int(allow)
     passed = None if thresholds_missing else False
     reason = UNSET_REASON if thresholds_missing else "không đạt"
-    if not thresholds_missing and cap_ok is True and rate is not None and false_positive is not None:
-        if rate >= float(min_agree) and false_positive <= float(max_fp) and history_days >= int(min_history):
-            passed = True
-            reason = "đạt"
-    l2_ready = passed is True and cap_ok is True
+    if (
+        not thresholds_missing
+        and cap_ok is True
+        and rate is not None
+        and compared["unmatched_rate"] is not None
+        and rate >= float(min_agree)
+        and compared["unmatched_rate"] <= float(max_unmatched)
+        and history_days >= int(min_history)
+        and pin_assumption is None
+    ):
+        passed = True
+        reason = "đạt"
+    l2_ready = passed is True and cap_ok is True and pin_assumption is None
     metrics = {
         "activations": len(activations),
         "activation_times": [item["at"].isoformat() for item in activations],
+        "object_ids": [item["object_id"] for item in activations],
         "agreement_rate": rate,
-        "false_positive_rate": false_positive,
+        "unmatched_rate": compared["unmatched_rate"],
+        "no_action_matched": compared["no_action_matched"],
         "cap_violations": violations,
         "allow_cap_violations": allow,
         "history_days": history_days,
         "min_history_days": min_history,
         "min_agreement_rate": min_agree,
-        "max_false_positive_rate": max_fp,
+        "max_false_positive_rate": max_unmatched,
         "shadow_min_agreement_rate": shadow_rate_min,
-        "pins": pins.state,
+        "steps": len(steps),
+        "step_minutes": policy_param("backtest.step_minutes").value,
+        "step_source": "backtest.step_minutes" if policy_param("backtest.step_minutes").value is not None else "agent_loop_hour_bucket",
+        "pins": "as_of",
+        "pin_assumption": pin_assumption,
         "look_ahead": False,
-        "assumption": "quyet dinh tai t chi dung snapshot co captured_at truoc t",
+        "assumption": "quyet dinh tai t chi dung snapshot va insight co moc truoc t",
         "seed": str(seed),
     }
     row = {
@@ -136,26 +180,58 @@ def run_backtest(
     }
 
 
+def _steps(start: datetime, end: datetime) -> list[datetime]:
+    """Hour buckets, the same grain as the agent loop, unless step_minutes is set."""
+    from ptt_meta.agent_loop import time_bucket
+
+    raw = policy_param("backtest.step_minutes").value
+    minutes = 60 if raw is None else int(raw)
+    if minutes <= 0:
+        minutes = 60
+    cap = policy_param("backtest.max_steps").value
+    cursor = start
+    found: list[datetime] = []
+    while cursor <= end:
+        if raw is None:
+            cursor = cursor.replace(minute=0, second=0, microsecond=0)
+            if cursor < start:
+                cursor = start
+        if not found or time_bucket(found[-1]) != time_bucket(cursor) or raw is not None:
+            found.append(cursor)
+        if cap is not None and len(found) >= int(cap):
+            break
+        nxt = cursor + timedelta(minutes=minutes)
+        if nxt <= cursor:
+            break
+        cursor = nxt
+    if not found or found[-1] < end:
+        if cap is None or len(found) < int(cap):
+            found.append(end)
+    return found
+
+
 def _replay(
     playbook: str,
     history: list[dict[str, Any]],
-    pins: set[str] | None,
+    insights: list[dict[str, Any]],
+    pin_rows: list[dict[str, Any]] | None,
+    pin_assumption: str | None,
     tenant_id: str,
     client_id: str,
-    now: datetime,
+    steps: list[datetime],
     seed: str,
 ) -> list[dict[str, Any]]:
-    engines = production_engines()
-    engine = engines.get(playbook)
-    if engine is None or pins is None:
+    from ptt_meta.agent_loop import _engine, materialize_inputs
+
+    del pin_assumption
+    if pin_rows is None or playbook not in production_engines():
         return []
-    times = sorted({row["captured_at"] for row in history})
-    if not times or times[-1] < now:
-        times.append(now)
     found: list[dict[str, Any]] = []
-    for moment in times:
-        visible = _before(history, moment)
-        proposals = _call_engine(engine, playbook, visible, pins, tenant_id, client_id, moment)
+    for moment in steps:
+        loaded = materialize_inputs(history, insights, now=moment, as_of=moment)
+        loaded["pins"] = _pins_at(pin_rows, moment)
+        proposals = _engine(playbook, loaded, tenant_id=tenant_id, client_id=client_id, now=moment)
+        proposals = [row for row in proposals if row]
         for proposal in proposals:
             found.append(
                 {
@@ -170,76 +246,100 @@ def _replay(
     return found
 
 
-def _call_engine(
-    engine: Any,
-    playbook: str,
-    visible: list[dict[str, Any]],
-    pins: set[str],
+def _match(
+    activations: list[dict[str, Any]],
+    decisions: list[dict[str, Any]],
     tenant_id: str,
     client_id: str,
-    moment: datetime,
-) -> list[dict[str, Any]]:
-    bodies = [row["body"] for row in visible]
-    if playbook == "PB-02":
-        return list(engine(bodies, tenant_id=tenant_id, client_id=client_id, pins=pins))
-    if playbook == "PB-03":
-        return list(engine(bodies, tenant_id=tenant_id, client_id=client_id, pins=pins))
-    if playbook == "PB-04":
-        return [row for row in engine(bodies, tenant_id=tenant_id, pins=pins) if row]
-    if playbook == "PB-12":
-        return list(engine(bodies, now=moment, timezone_name="Asia/Ho_Chi_Minh", existing=[]))
-    if playbook == "PB-13":
-        rows = []
-        for body in bodies:
-            row = engine(body, [])
-            if row:
-                rows.append(row)
-        return rows
-    if playbook == "PB-14":
-        rows = []
-        for body in bodies:
-            row = engine(body)
-            if row and row.get("proposed") is not False:
-                rows.append(row)
-        return rows
-    return []
+    playbook: str,
+) -> dict[str, Any]:
+    from ptt_meta.agent_loop import compare_shadow
+
+    shadows = [
+        {
+            "tenant_id": tenant_id,
+            "client_id": client_id,
+            "object_ref": item["object_id"],
+            "playbook_code": playbook,
+            "action": item["action"],
+            "proposed_at": item["at"],
+        }
+        for item in activations
+    ]
+    compared = compare_shadow(shadows, decisions)
+    unmatched = None if not activations else compared["agent_only"] / len(activations)
+    return {
+        "agreement_rate": compared["agreement_rate"],
+        "unmatched_rate": unmatched,
+        "no_action_matched": compared["no_action_matched"],
+    }
 
 
-def _before(history: list[dict[str, Any]], moment: datetime) -> list[dict[str, Any]]:
-    latest: dict[str, dict[str, Any]] = {}
-    for row in history:
-        if row["captured_at"] < moment:
-            latest[row["external_id"]] = row
-    return [latest[key] for key in sorted(latest)]
+def _pins_at(rows: list[dict[str, Any]], moment: datetime) -> set[str]:
+    active: set[str] = set()
+    for row in rows:
+        created = row.get("created_at")
+        until = row.get("until_at")
+        removed = row.get("removed_at")
+        if not isinstance(created, datetime) or created >= moment:
+            continue
+        if isinstance(until, datetime) and until <= moment:
+            continue
+        if isinstance(removed, datetime) and removed <= moment:
+            continue
+        active.add(str(row["object_id"]))
+    return active
 
 
-def _agreements(activations: list[dict[str, Any]], decisions: list[dict[str, Any]]) -> int:
-    window_hours = policy_param("shadow.match_window_hours").value
-    if window_hours is None:
-        return 0
-    window = timedelta(hours=float(window_hours))
-    used: set[int] = set()
-    agreed = 0
-    for action in activations:
-        best = None
-        best_delta = None
-        for decision in decisions:
-            if id(decision) in used:
-                continue
-            if decision["object_ref"] != action["object_id"]:
-                continue
-            if action["action"] not in {decision["field"], decision["new_value"]}:
-                continue
-            if not action["at"] <= decision["detected_at"] <= action["at"] + window:
-                continue
-            delta = (decision["detected_at"] - action["at"]).total_seconds()
-            if best is None or best_delta is None or delta < best_delta:
-                best = decision
-                best_delta = delta
-        if best is not None:
-            used.add(id(best))
-            agreed += 1
-    return agreed
+def _pin_rows(conn: Any, client_id: str) -> tuple[list[dict[str, Any]] | None, str | None]:
+    tenant = current_tenant()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.meta_object_pins')")
+            if cur.fetchone()[0] is None:
+                return None, "không có bảng pin nên không dựng lại được trạng thái tại t"
+            cur.execute(
+                """
+                SELECT object_id, created_at, until_at
+                FROM meta_object_pins
+                WHERE tenant_id = %s::uuid AND client_id = %s::uuid
+                """,
+                (tenant, client_id),
+            )
+            pins = [
+                {"object_id": row[0], "created_at": _aware(row[1]), "until_at": _aware(row[2]), "removed_at": None}
+                for row in cur.fetchall()
+            ]
+            cur.execute("SELECT to_regclass('public.meta_agent_audit_log')")
+            audit_table = cur.fetchone()[0]
+    except Exception:
+        return None, "không đọc được lịch sử pin"
+    if audit_table is None:
+        return pins, "không có lịch sử gỡ pin, pin đã xoá không dựng lại được"
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT action, object_ref, created_at
+                FROM meta_agent_audit_log
+                WHERE tenant_id = %s::uuid
+                  AND action IN ('autonomy.pin.add', 'autonomy.pin.remove')
+                ORDER BY created_at
+                """,
+                (tenant,),
+            )
+            events = cur.fetchall()
+    except Exception:
+        return pins, "không đọc được lịch sử gỡ pin"
+    if not events and pins:
+        return pins, "không có lịch sử gỡ pin, pin đã xoá không dựng lại được"
+    return pins, None
+
+
+def _aware(value: Any) -> datetime | None:
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
 def _over_cap(proposal: dict[str, Any]) -> bool:
@@ -267,41 +367,11 @@ def _history_days(history: list[dict[str, Any]]) -> int:
     return span.days
 
 
-def _load_history(conn: Any, client_id: str, ad_account_id: str) -> list[dict[str, Any]]:
-    with conn.cursor() as cur:
-        cur.execute("SELECT to_regclass('public.meta_entity_snapshots')")
-        if cur.fetchone()[0] is None:
-            return []
-        cur.execute(
-            """
-            SELECT external_id, body, captured_at
-            FROM meta_entity_snapshots
-            WHERE tenant_id = %s::uuid
-            ORDER BY captured_at, external_id
-            """,
-            (current_tenant(),),
-        )
-        fetched = cur.fetchall()
-    rows = []
-    for external_id, body, captured in fetched:
-        if isinstance(body, str):
-            body = json.loads(body)
-        if not isinstance(body, dict) or not isinstance(captured, datetime):
-            continue
-        if body.get("client_id") and str(body["client_id"]) != client_id:
-            continue
-        if body.get("ad_account_id") and str(body["ad_account_id"]) != ad_account_id:
-            continue
-        stamp = captured if captured.tzinfo else captured.replace(tzinfo=timezone.utc)
-        rows.append({"external_id": str(external_id), "body": body, "captured_at": stamp})
-    return rows
-
-
-def _load_decisions(conn: Any, client_id: str) -> list[dict[str, Any]]:
+def _load_decisions(conn: Any, client_id: str, tenant_id: str) -> list[dict[str, Any]]:
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT object_ref, field, new_value, detected_at
+            SELECT id::text, object_ref, field, new_value, detected_at
             FROM meta_human_decisions
             WHERE tenant_id = %s::uuid AND client_id = %s::uuid
             ORDER BY detected_at, object_ref
@@ -310,11 +380,23 @@ def _load_decisions(conn: Any, client_id: str) -> list[dict[str, Any]]:
         )
         fetched = cur.fetchall()
     rows = []
-    for object_ref, field, new_value, detected in fetched:
+    for row_id, object_ref, field, new_value, detected in fetched:
         if not isinstance(detected, datetime):
             continue
         stamp = detected if detected.tzinfo else detected.replace(tzinfo=timezone.utc)
-        rows.append({"object_ref": str(object_ref), "field": str(field or ""), "new_value": str(new_value or ""), "detected_at": stamp})
+        rows.append(
+            {
+                "id": str(row_id),
+                "tenant_id": tenant_id,
+                "client_id": client_id,
+                "object_ref": str(object_ref),
+                "field": str(field or ""),
+                "action": str(field or ""),
+                "playbook_code": str(field or ""),
+                "new_value": str(new_value or ""),
+                "decided_at": stamp,
+            }
+        )
     return rows
 
 

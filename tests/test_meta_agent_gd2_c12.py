@@ -30,6 +30,7 @@ class TestBacktest(unittest.TestCase):
         files = [
             "docs/specs/2026-12-15-meta-agent-structure-audit.sql",
             "docs/specs/2026-12-15-meta-agent-human-decisions.sql",
+            "docs/specs/2026-12-15-meta-agent-gd2-agent-runs.sql",
             "docs/specs/2026-12-15-meta-agent-gd2-agent-run-durability.sql",
             "docs/specs/2026-12-15-meta-agent-gd2-autonomy.sql",
             "docs/specs/2026-12-15-meta-agent-gd2-backtest.sql",
@@ -44,6 +45,25 @@ class TestBacktest(unittest.TestCase):
             )
             self._snapshot("bt-ad-2", EARLY, _ad("bt-ad-2", spend=1, results=5))
             self._snapshot("bt-ad-1", LATE, _ad("bt-ad-1", spend=100, results=0))
+            self._snapshot("bt-unowned", LATE, {"id": "bt-unowned", "campaign_id": "camp-bt", "status": "active", "spend": 100, "target_cpl": 10, "results": 0, "hours_since_start": 48})
+            self._snapshot(
+                "bt-b-1",
+                LATE,
+                _ad("bt-b-1", spend=100, results=0) | {"client_id": "00000000-0000-4000-8000-0000000000c2"},
+            )
+            self._snapshot(
+                "bt-b-2",
+                EARLY,
+                _ad("bt-b-2", spend=1, results=5) | {"client_id": "00000000-0000-4000-8000-0000000000c2"},
+            )
+            cur.execute("DELETE FROM meta_object_pins WHERE object_id = 'bt-ad-1'")
+            cur.execute(
+                """
+                INSERT INTO meta_object_pins (id, tenant_id, client_id, object_id, actor_id, created_at)
+                VALUES (%s::uuid, %s::uuid, %s::uuid, 'bt-ad-1', 'approver-1', %s)
+                """,
+                (str(uuid4()), TENANT, CLIENT, NOW + timedelta(days=1)),
+            )
             cur.execute(
                 """
                 INSERT INTO meta_human_decisions (
@@ -92,7 +112,8 @@ class TestBacktest(unittest.TestCase):
             ad_account_id="act-bt",
             playbook="PB-02",
             seed="42",
-            now=NOW,
+            period_start=EARLY,
+            period_end=NOW,
         )
         second = run_backtest(
             self.conn,
@@ -101,15 +122,22 @@ class TestBacktest(unittest.TestCase):
             ad_account_id="act-bt",
             playbook="PB-02",
             seed="42",
-            now=NOW,
+            period_start=EARLY,
+            period_end=NOW,
         )
         self.assertEqual(first["metrics"], second["metrics"])
         self.assertEqual(first["code_version"], CODE_VERSION)
         self.assertEqual(first["metrics"]["activations"], 1)
+        self.assertEqual(first["metrics"]["object_ids"], ["bt-ad-1"])
         self.assertEqual(first["metrics"]["activation_times"], [NOW.isoformat()])
         self.assertNotIn(LATE.isoformat(), first["metrics"]["activation_times"])
+        self.assertNotIn("false_positive_rate", first["metrics"])
+        self.assertIn("unmatched_rate", first["metrics"])
         self.assertFalse(first["metrics"]["look_ahead"])
         self.assertEqual(first["metrics"]["cap_violations"], 0)
+        self.assertIsNotNone(first["metrics"]["pin_assumption"])
+        self.assertGreater(first["metrics"]["steps"], 2)
+        self.assertLess(first["metrics"]["steps"], 20 * 24)
         self.assertIsNone(first["passed"])
         self.assertEqual(first["reason"], "chưa có ngưỡng")
         self.assertFalse(first["l2_ready"])
@@ -135,6 +163,45 @@ class TestBacktest(unittest.TestCase):
         )
         self.assertEqual(stopped["reason"], "backtest_disabled")
         self.assertFalse(stopped["l2_ready"])
+        os.environ["PTT_META_AGENT_BACKTEST_ENABLED"] = "1"
+        other = run_backtest(
+            self.conn,
+            tenant_id=TENANT,
+            client_id="00000000-0000-4000-8000-0000000000c2",
+            ad_account_id="act-bt",
+            playbook="PB-02",
+            seed="42",
+            period_start=EARLY,
+            period_end=NOW,
+        )
+        self.assertEqual(other["metrics"]["object_ids"], ["bt-b-1"])
+        self.assertNotIn("bt-ad-1", other["metrics"]["object_ids"])
+
+    def test_replay_steps_follow_the_hour_bucket_not_each_snapshot(self) -> None:
+        from ptt_meta.backtest import run_backtest
+        from ptt_meta.policy_params import policy_param
+
+        self.assertIsNone(policy_param("backtest.step_minutes").value)
+        start = datetime(2026, 12, 12, 0, tzinfo=timezone.utc)
+        end = start + timedelta(hours=1)
+        for index in range(8):
+            self._snapshot(
+                f"bt-step-{index}",
+                start + timedelta(minutes=index),
+                _ad(f"bt-step-{index}", spend=1, results=5),
+            )
+        result = run_backtest(
+            self.conn,
+            tenant_id=TENANT,
+            client_id=CLIENT,
+            ad_account_id="act-bt",
+            playbook="PB-02",
+            seed="7",
+            period_start=start,
+            period_end=end,
+        )
+        self.assertEqual(result["metrics"]["step_source"], "agent_loop_hour_bucket")
+        self.assertLess(result["metrics"]["steps"], 8)
 
     def _snapshot(self, external_id: str, captured_at: datetime, body: dict) -> None:
         with self.conn.cursor() as cur:
