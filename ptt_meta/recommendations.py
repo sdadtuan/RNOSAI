@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -28,6 +29,8 @@ REJECTED = "từ chối"
 POSTPONED = "hoãn"
 DECISIONS = {"accept", "edit_accept", "reject", "postpone"}
 DECIDED = {ACCEPTED, REJECTED, POSTPONED, EXPIRED}
+_UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+RISK_UNCONFIGURED = "chua_cau_hinh"
 
 
 def recommendations_enabled() -> bool:
@@ -156,11 +159,14 @@ def build_budget_recommendation(
         "new": source.get("suggested_daily_budget_vnd"),
         "children": [],
     }
+    client_id = str(source.get("client_id") or "")
+    if not _UUID.fullmatch(client_id):
+        raise RecommendationError("client_id_type")
     fingerprint = _digest(evidence["numbers"], evidence["date_from"], evidence["date_to"])
     key = _digest(tenant_id, "budget", str(source.get("external_campaign_id") or ""), action, fingerprint)
     return Recommendation(
         tenant_id=tenant_id,
-        client_id=str(source.get("client_id") or ""),
+        client_id=client_id,
         ad_account_id=ad_account_id,
         type=str(source.get("recommendation_type") or "budget"),
         object_id=str(source.get("external_campaign_id") or ""),
@@ -170,7 +176,7 @@ def build_budget_recommendation(
         expected_impact={"low": None, "high": None},
         confidence=confidence,
         measurement_method=method,
-        risk_level="chưa cấu hình",
+        risk_level=RISK_UNCONFIGURED,
         playbook_code="FR-6.1",
         status=OPEN,
         expires_at=expires_at(moment),
