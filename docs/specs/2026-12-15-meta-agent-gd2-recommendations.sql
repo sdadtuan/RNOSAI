@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS meta_recommendations (
     UNIQUE (tenant_id, id),
     CHECK (status IN ('chờ duyệt', 'hết hạn', 'accepted_manual', 'từ chối', 'hoãn')),
     CHECK (confidence IN ('thấp', 'trung bình', 'cao')),
-    CHECK (risk_level IN ('chua_cau_hinh'))
+    CHECK (risk_level IN ('chua_cau_hinh', 'R2'))
 );
 
 CREATE TABLE IF NOT EXISTS meta_recommendation_feedback (

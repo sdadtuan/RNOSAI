@@ -70,6 +70,7 @@ POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
     _row("PB-03.frequency_7d", 3.0, "4.6.2, Phụ lục A", STATUS_MD),
     _row("PB-03.frequency_7d_warm", None, "4.6.2, Phụ lục A", STATUS_UNSET),
     _row("PB-03.ctr_drop_from_peak_pct", 25, "4.6.2", STATUS_THIRD_PARTY),
+    _row("PB-03.recent_ctr_window_days", None, "4.6.2 không nêu số ngày cửa sổ CTR gần nhất", STATUS_UNSET),
     _row("PB-03.min_impressions", 5000, "Phụ lục A", STATUS_MD),
     _row("PB-03.weights", None, "4.6.2", STATUS_UNSET),
     _row("PB-04.min_results_per_adset", 5, "Phụ lục A", STATUS_MD),

@@ -4,8 +4,13 @@ from __future__ import annotations
 import unittest
 
 from ptt_meta.policy_params import policy_param
-from ptt_meta.rec_fatigue import propose_fatigue_pauses, score_ad
+from ptt_meta.rec_fatigue import ctr_drop_from_daily, propose_fatigue_pauses, score_ad
 from ptt_meta.rec_pause import pinned_object_ids, propose_pauses
+from ptt_meta.recommendations import RecommendationStore, publish_pause_and_fatigue
+
+RULES = {"field": "audience", "cold": ["cold"], "warm": ["warm"]}
+TENANT = "00000000-0000-4000-8000-00000000000a"
+CLIENT = "00000000-0000-4000-8000-0000000000c1"
 
 
 def _adset(**kwargs):
@@ -60,29 +65,162 @@ class TestFatigue(unittest.TestCase):
     def test_score_uses_only_signals_that_have_thresholds(self) -> None:
         self.assertIsNone(policy_param("PB-03.weights").value)
         self.assertIsNone(policy_param("PB-03.frequency_7d_warm").value)
-        tired = score_ad({"impressions": 6000, "audience": "cold", "frequency_7d": 4.2, "ctr_drop_pct": 40})
+        tired = score_ad(
+            {"impressions": 6000, "audience": "cold", "frequency_7d": 4.2, "ctr_drop_pct": 40},
+            audience_rules=RULES,
+        )
+        self.assertEqual(tired["audience"], "cold")
         self.assertEqual(tired["score"], 100)
         self.assertTrue(tired["recommend"])
         self.assertIn("trọng số chưa cấu hình", tired["notes"][0])
-        fresh = score_ad({"impressions": 6000, "audience": "cold", "frequency_7d": 1.2, "ctr_drop_pct": 5})
+        fresh = score_ad(
+            {"impressions": 6000, "audience": "cold", "frequency_7d": 1.2, "ctr_drop_pct": 5},
+            audience_rules=RULES,
+        )
         self.assertEqual(fresh["score"], 0)
         self.assertFalse(fresh["recommend"])
-        small = score_ad({"impressions": 100, "audience": "cold", "frequency_7d": 9, "ctr_drop_pct": 80})
+        small = score_ad(
+            {"impressions": 100, "audience": "cold", "frequency_7d": 9, "ctr_drop_pct": 80},
+            audience_rules=RULES,
+        )
         self.assertFalse(small["eligible"])
-        warm = score_ad({"impressions": 6000, "audience": "warm", "frequency_7d": 9, "ctr_drop_pct": 40})
-        self.assertNotIn("frequency_7d_warm", warm["signals"])
+        unknown = score_ad({"impressions": 6000, "frequency_7d": 9, "ctr_drop_pct": 1})
+        self.assertEqual(unknown["audience"], "unknown")
+        self.assertNotIn("frequency_7d", unknown["signals"])
+        self.assertIn("không xác định lạnh/ấm", " ".join(unknown["notes"]))
 
-    def test_pause_needs_another_good_ad(self) -> None:
-        tired = {"id": "ad-1", "adset_id": "set-1", "impressions": 8000, "audience": "cold", "frequency_7d": 5, "ctr_drop_pct": 30}
-        good = {"id": "ad-2", "adset_id": "set-1", "impressions": 8000, "audience": "cold", "frequency_7d": 1, "ctr_drop_pct": 1, "backup_creative_id": None}
-        rows = propose_fatigue_pauses([tired, good])
+    def test_good_ad_must_be_running_and_eligible(self) -> None:
+        tired = {
+            "id": "ad-1",
+            "adset_id": "set-1",
+            "status": "active",
+            "impressions": 8000,
+            "audience": "cold",
+            "frequency_7d": 5,
+            "ctr_drop_pct": 30,
+        }
+        good = {
+            "id": "ad-2",
+            "adset_id": "set-1",
+            "status": "active",
+            "impressions": 8000,
+            "audience": "cold",
+            "frequency_7d": 1,
+            "ctr_drop_pct": 1,
+        }
+        rows = propose_fatigue_pauses([tired, good], tenant_id=TENANT, audience_rules=RULES)
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["creative_task"], "tạo việc cho đội creative")
-        only = propose_fatigue_pauses([tired])
-        self.assertEqual(only, [])
-        backed = propose_fatigue_pauses([{**tired, "backup_creative_id": "cr-9"}, good])
-        self.assertEqual(backed[0]["backup_creative_id"], "cr-9")
-        self.assertIsNone(backed[0]["creative_task"])
+        newbie = {**good, "id": "ad-new", "impressions": 100}
+        self.assertEqual(
+            propose_fatigue_pauses([tired, newbie], tenant_id=TENANT, audience_rules=RULES),
+            [],
+        )
+        paused = {**good, "status": "paused"}
+        self.assertEqual(
+            propose_fatigue_pauses([tired, paused], tenant_id=TENANT, audience_rules=RULES),
+            [],
+        )
+
+    def test_ctr_peak_is_computed_and_recent_window_stays_null(self) -> None:
+        self.assertIsNone(policy_param("PB-03.recent_ctr_window_days").value)
+        result = ctr_drop_from_daily(
+            [
+                {"date": "2026-12-01", "impressions": 0, "clicks": 0},
+                {"date": "2026-12-02", "impressions": 1000, "clicks": 40},
+                {"date": "2026-12-03", "impressions": 1000, "clicks": 10},
+                {"date": "2026-12-04", "impressions": 1000, "clicks": 20},
+                {"date": "2026-12-05", "impressions": 1000, "clicks": 5},
+            ]
+        )
+        self.assertEqual(result["evidence"]["first_delivery_days"], ["2026-12-02", "2026-12-03", "2026-12-04"])
+        self.assertEqual(result["evidence"]["peak_ctr"], 0.04)
+        self.assertIsNone(result["ctr_drop_pct"])
+        self.assertIsNone(result["evidence"]["recent_window_days"])
+        self.assertIn("không có trong spec", result["evidence"]["question"])
+
+    def test_pinned_ad_is_not_paused(self) -> None:
+        tired = {
+            "id": "ad-1",
+            "adset_id": "set-1",
+            "status": "active",
+            "impressions": 8000,
+            "audience": "cold",
+            "frequency_7d": 5,
+            "ctr_drop_pct": 30,
+        }
+        good = {
+            "id": "ad-2",
+            "adset_id": "set-1",
+            "status": "active",
+            "impressions": 8000,
+            "audience": "cold",
+            "frequency_7d": 1,
+            "ctr_drop_pct": 1,
+        }
+        self.assertEqual(
+            propose_fatigue_pauses([tired, good], tenant_id=TENANT, pins={"ad-1"}, audience_rules=RULES),
+            [],
+        )
+        self.assertEqual(pinned_object_ids(TENANT), set())
+
+    def test_engine_persists_only_when_the_flag_is_on(self) -> None:
+        import os
+        from datetime import datetime, timedelta, timezone
+
+        from ptt_meta.audit_stub import NullAuditSink, set_audit_sink
+
+        set_audit_sink(NullAuditSink())
+        previous = os.environ.get("PTT_META_AGENT_RECOMMENDATIONS_ENABLED")
+        now = datetime(2026, 12, 15, tzinfo=timezone.utc)
+        adsets = [_adset(), _adset(id="adset-2", spend=10, results=4)]
+        store = RecommendationStore()
+        try:
+            os.environ["PTT_META_AGENT_RECOMMENDATIONS_ENABLED"] = "0"
+            self.assertEqual(
+                publish_pause_and_fatigue(
+                    store=store,
+                    tenant_id=TENANT,
+                    client_id=CLIENT,
+                    ad_account_id="act_000001",
+                    adsets=adsets,
+                    ads=[],
+                    now=now,
+                ),
+                [],
+            )
+            self.assertEqual(store.write_requests, [])
+            os.environ["PTT_META_AGENT_RECOMMENDATIONS_ENABLED"] = "1"
+            saved = publish_pause_and_fatigue(
+                store=store,
+                tenant_id=TENANT,
+                client_id=CLIENT,
+                ad_account_id="act_000001",
+                adsets=adsets,
+                ads=[],
+                now=now,
+            )
+            again = publish_pause_and_fatigue(
+                store=store,
+                tenant_id=TENANT,
+                client_id=CLIENT,
+                ad_account_id="act_000001",
+                adsets=adsets,
+                ads=[],
+                now=now,
+            )
+            self.assertEqual(len(saved), 1)
+            self.assertEqual(saved[0].id, again[0].id)
+            self.assertEqual(saved[0].confidence, "thấp")
+            self.assertEqual(saved[0].risk_level, "R2")
+            self.assertEqual(saved[0].playbook_code, "PB-02")
+            self.assertEqual(saved[0].expires_at, now + timedelta(hours=24))
+            self.assertEqual(store.write_requests, [])
+        finally:
+            if previous is None:
+                os.environ.pop("PTT_META_AGENT_RECOMMENDATIONS_ENABLED", None)
+            else:
+                os.environ["PTT_META_AGENT_RECOMMENDATIONS_ENABLED"] = previous
+            set_audit_sink(NullAuditSink())
 
 
 if __name__ == "__main__":
