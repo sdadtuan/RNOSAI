@@ -183,23 +183,75 @@ def count_crm_leads(*, client_id: str, campaign_id: str, perf_date: date) -> int
             return int(cur.fetchone()[0] or 0)
 
 
+AD_LEVEL_FLAG = "PTT_META_AGENT_AD_LEVEL_INSIGHTS_ENABLED"
+DUPLICATE_GROUP_SQL = """
+SELECT COUNT(*)::int
+FROM (
+    SELECT 1
+    FROM daily_performance
+    GROUP BY tenant_id,
+             client_id,
+             channel,
+             external_campaign_id,
+             COALESCE(external_adset_id, ''),
+             COALESCE(insight_level, ''),
+             performance_date,
+             COALESCE(external_ad_id, '')
+    HAVING COUNT(*) > 1
+) duplicate_groups
+"""
+AD_CONFLICT = """(
+    tenant_id, client_id, channel, external_campaign_id, external_adset_id,
+    insight_level, performance_date, (COALESCE(external_ad_id, ''))
+)"""
+
+
+def ad_level_insights_enabled() -> bool:
+    return _truthy(AD_LEVEL_FLAG)
+
+
+def format_duplicate_group_count(count: int | None) -> str:
+    if count is None:
+        return "potential_duplicate_groups=unavailable"
+    return f"potential_duplicate_groups={int(count)}"
+
+
 def upsert_daily_performance(record: dict[str, Any]) -> None:
     from ptt_crm.pg_schema import pg_daily_performance_insight_level_ready
+    from ptt_meta.tenant_scope import current_tenant_id
 
     rec = dict(record)
+    ad_on = ad_level_insights_enabled() and pg_daily_performance_insight_level_ready()
     if pg_daily_performance_insight_level_ready():
         rec.setdefault("insight_level", "campaign")
         rec.setdefault("external_adset_id", "")
         rec.setdefault("external_adset_name", None)
-        conflict = "(client_id, channel, external_campaign_id, external_adset_id, insight_level, performance_date)"
-        extra_cols = ", insight_level, external_adset_id, external_adset_name"
-        extra_vals = ", %(insight_level)s, %(external_adset_id)s, %(external_adset_name)s"
+        if ad_on:
+            rec.setdefault("external_ad_id", "")
+            rec.setdefault("external_ad_name", None)
+            if not rec.get("tenant_id"):
+                rec["tenant_id"] = current_tenant_id()
+            if not rec.get("tenant_id"):
+                raise ValueError("tenant_required")
+            conflict = AD_CONFLICT
+            extra_cols = ", insight_level, external_adset_id, external_adset_name, external_ad_id, external_ad_name"
+            extra_vals = (
+                ", %(insight_level)s, %(external_adset_id)s, %(external_adset_name)s"
+                ", %(external_ad_id)s, %(external_ad_name)s"
+            )
+        else:
+            conflict = "(client_id, channel, external_campaign_id, external_adset_id, insight_level, performance_date)"
+            extra_cols = ", insight_level, external_adset_id, external_adset_name"
+            extra_vals = ", %(insight_level)s, %(external_adset_id)s, %(external_adset_name)s"
     else:
         conflict = "(client_id, channel, external_campaign_id, performance_date)"
         extra_cols = ""
         extra_vals = ""
 
     tenant_cols, tenant_vals, tenant_extra = tenant_insert_sql()
+    if ad_on and not tenant_cols:
+        extra_cols += ", tenant_id"
+        extra_vals += ", %(tenant_id)s::uuid"
     params: Any = rec
     if tenant_extra:
         # This statement uses pyformat placeholders, which cannot mix with %s.
@@ -359,32 +411,42 @@ def sync_account_insights(
         cache_account_locale(str(account.get("id") or ""), currency, zone_name)
 
     day = target_date.isoformat()
-    if stub or meta_insights_stub_mode():
-        rows = stub_campaign_insights(since=day, until=day, ad_account_id=ad_account_id)
-        fetch_error = None
-    else:
-        from ptt_meta.gateway import gateway_enabled
+    from ptt_meta.gateway import gateway_enabled
+    from ptt_meta.graph_insights import stub_ad_insights
 
+    def _fetch(level: str) -> tuple[list[dict[str, Any]], str | None]:
+        if stub or meta_insights_stub_mode():
+            if level == "ad":
+                return stub_ad_insights(since=day, until=day, ad_account_id=ad_account_id), None
+            return stub_campaign_insights(since=day, until=day, ad_account_id=ad_account_id), None
         if gateway_enabled():
-            rows, fetch_error = fetch_campaign_insights(
+            return fetch_campaign_insights(
                 ad_account_id=ad_account_id,
                 access_token="",
                 since=day,
                 until=day,
                 account=account,
+                level=level,
             )
-        else:
-            token = resolve_meta_access_token(account)
-            if not token:
-                return {"ok": False, "error": "missing_access_token", "upserted": 0}
-            rows, fetch_error = fetch_campaign_insights(
-                ad_account_id=ad_account_id,
-                access_token=token,
-                since=day,
-                until=day,
-            )
-        if fetch_error:
-            return {"ok": False, "error": fetch_error, "upserted": 0}
+        token = resolve_meta_access_token(account)
+        if not token:
+            return [], "missing_access_token"
+        return fetch_campaign_insights(
+            ad_account_id=ad_account_id,
+            access_token=token,
+            since=day,
+            until=day,
+            level=level,
+        )
+
+    rows, fetch_error = _fetch("campaign")
+    if fetch_error:
+        return {"ok": False, "error": fetch_error, "upserted": 0}
+    if ad_level_insights_enabled():
+        ad_rows, ad_error = _fetch("ad")
+        if ad_error:
+            return {"ok": False, "error": ad_error, "upserted": 0}
+        rows.extend(ad_rows)
 
     upserted = 0
     for row in rows:
@@ -418,6 +480,14 @@ def sync_account_insights(
             "conversion_value": Decimal("0"),
             "raw_insights": json_dumps(row.get("raw_insights") or {}),
         }
+        if ad_level_insights_enabled():
+            record["insight_level"] = row.get("insight_level") or "campaign"
+            record["external_adset_id"] = row.get("external_adset_id") or ""
+            record["external_adset_name"] = row.get("external_adset_name")
+            record["external_ad_id"] = row.get("external_ad_id") or ""
+            record["external_ad_name"] = row.get("external_ad_name")
+            if account.get("tenant_id"):
+                record["tenant_id"] = str(account["tenant_id"])
         upsert_daily_performance(record)
         upserted += 1
 
