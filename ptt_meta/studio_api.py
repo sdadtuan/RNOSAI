@@ -20,6 +20,7 @@ SCREENS = {
     "brand": "Brand Kit và Knowledge Base",
     "portal-kb": "Nguồn của khách",
     "sac": "Khai báo SAC",
+    "handoff": "Handoff",
 }
 
 
@@ -58,11 +59,12 @@ def seed() -> None:
         ("kpi", "tenant-a", "client-a1", "CPL mục tiêu", "120000", "đã duyệt", "seed"),
         ("kpi", "tenant-a", "client-a2", "CPL khách A2", "90000", "nháp", "seed"),
         ("kpi", "tenant-b", "client-b1", "CPL tenant B", "150000", "nháp", "seed"),
-        ("notify", "tenant-a", "client-a1", "Zalo đã đồng ý", "không có số điện thoại", "đã duyệt", "seed"),
+        ("notify", "tenant-a", "client-a1", "Zalo đã đồng ý", "bật", "đã duyệt", "seed"),
         ("digest", "tenant-a", "client-a1", "Báo cáo ngày", "CPQL: chưa đủ dữ liệu", "nháp", "seed"),
         ("audit", "tenant-a", "client-a1", "AUD-01", "Không gắn pixel", "nháp", "seed"),
         ("health", "tenant-a", "client-a1", "Tài khoản ACTIVE", "checklist đủ", "đã duyệt", "seed"),
         ("season", "tenant-a", "client-a1", "Đợt riêng", "không có ngày lễ sẵn", "nháp", "seed"),
+        ("handoff", "tenant-a", "client-a1", "Handoff sync", "chưa mở", "nháp", "seed"),
         ("signal", "tenant-a", "client-a1", "Purchase", "chưa đặt ngưỡng", "nháp", "seed"),
         ("baseline", "tenant-a", "client-a1", "Độ đầy đủ", "thiếu 1 ngày", "nháp", "seed"),
         ("brand", "tenant-a", "client-a1", "Bảng giá", "store://tenant-a/bang-gia", "nháp", "maker-a"),
@@ -126,6 +128,8 @@ def create_app() -> Flask:
             return error
         sql = "SELECT id::text, title, detail, status, created_by, note FROM meta_studio_items WHERE screen = %s AND tenant_id = %s"
         params: list[Any] = [screen, session["tenant"]]
+        if request.headers.get("X-Fail") == "1":
+            return jsonify({"error": "api_error", "message": "Lỗi API."}), 500
         if session["kind"] == "client":
             sql += " AND client_id = %s"
             params.append(session["client"])
@@ -137,7 +141,14 @@ def create_app() -> Flask:
                     {"id": row[0], "title": row[1], "detail": row[2], "status": row[3], "created_by": row[4], "note": row[5]}
                     for row in cur.fetchall()
                 ]
-        return jsonify({"title": SCREENS[screen], "items": rows, "note": "chưa đặt ngưỡng" if screen == "signal" else ""})
+        if request.headers.get("X-Empty") == "1":
+            rows = []
+        note = ""
+        if screen == "signal":
+            note = "chưa đặt ngưỡng. chỉ số nội bộ, không phải EMQ của Meta"
+        elif screen == "digest":
+            note = "chưa đủ dữ liệu"
+        return jsonify({"title": SCREENS[screen], "items": rows, "note": note, "empty_label": "không có dữ liệu"})
 
     @app.route("/api/v1/meta-studio/<screen>", methods=["POST"])
     def create_item(screen: str):
@@ -147,6 +158,37 @@ def create_app() -> Flask:
         if error:
             return error
         body = request.get_json(silent=True) or {}
+        action = str(body.get("action") or "create")
+        if action in {"save", "toggle", "confirm", "open"}:
+            item_id = str(body.get("id") or "")
+            with _conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT detail, tenant_id, client_id FROM meta_studio_items WHERE id = %s::uuid AND screen = %s",
+                        (item_id, screen),
+                    )
+                    row = cur.fetchone()
+                    if not row or row[1] != session["tenant"]:
+                        return jsonify({"error": "not_found"}), 404
+                    if session["kind"] == "client" and row[2] != session["client"]:
+                        return jsonify({"error": "not_found"}), 404
+                    if action == "toggle":
+                        detail = "tắt" if row[0] == "bật" else "bật"
+                        cur.execute("UPDATE meta_studio_items SET detail = %s WHERE id = %s::uuid", (detail, item_id))
+                    elif action == "confirm":
+                        cur.execute("UPDATE meta_studio_items SET status = 'đã xác nhận' WHERE id = %s::uuid", (item_id,))
+                    elif action == "open":
+                        cur.execute("UPDATE meta_studio_items SET status = 'đang mở', detail = 'đang mở' WHERE id = %s::uuid", (item_id,))
+                    else:
+                        title = str(body.get("title") or "").strip()
+                        detail = str(body.get("detail") or "").strip()
+                        if not title or not detail:
+                            return jsonify({"error": "validation", "message": "Cần đủ tiêu đề và nội dung."}), 400
+                        cur.execute(
+                            "UPDATE meta_studio_items SET title = %s, detail = %s WHERE id = %s::uuid",
+                            (title, detail, item_id),
+                        )
+            return jsonify({"ok": True})
         title = str(body.get("title") or "").strip()
         detail = str(body.get("detail") or "").strip()
         if not title or not detail:

@@ -1,80 +1,79 @@
 'use client';
 
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState, type ReactNode } from 'react';
+import { StaffPageShell } from '@/components/layout';
+import { getStoredUser, hasCap, type StoredStaffUser } from '@/lib/auth';
 
-type Item = { id: string; title: string; detail: string; status: string; created_by: string; note: string };
+type Item = { id: string; title: string; detail: string; status: string; created_by: string };
 
-const API = process.env.NEXT_PUBLIC_PTT_STUDIO_URL ?? 'http://127.0.0.1:5055';
-
-export const META_STUDIO_NAV = [
-  { href: '/meta/kpi-targets', label: 'Mục tiêu KPI' },
-  { href: '/meta/notifications', label: 'Thông báo Zalo' },
-  { href: '/meta/digest', label: 'Báo cáo' },
-  { href: '/meta/audit', label: 'Audit' },
-  { href: '/meta/account-health', label: 'Sức khoẻ tài khoản' },
-  { href: '/meta/seasonality', label: 'Mùa vụ' },
-  { href: '/meta/signal-quality', label: 'Chất lượng tín hiệu' },
-  { href: '/meta/baseline', label: 'Độ đầy đủ' },
-  { href: '/meta/brand-kb', label: 'Brand Kit' },
-  { href: '/meta/sac', label: 'Khai báo SAC' },
-];
+const API = process.env.NEXT_PUBLIC_PTT_STUDIO_URL ?? 'http://127.0.0.1:3000';
 
 export function MetaStudioScreen({
   screen,
+  mode,
   enabled,
   offText,
-  nav,
 }: {
   screen: string;
+  mode: 'edit' | 'toggle' | 'confirm' | 'add' | 'brand' | 'sac' | 'read';
   enabled: boolean;
   offText: string;
-  nav?: { href: string; label: string }[];
 }) {
+  const [user, setUser] = useState<StoredStaffUser | null>(null);
   const [items, setItems] = useState<Item[]>([]);
+  const [handoffs, setHandoffs] = useState<Item[]>([]);
   const [title, setTitle] = useState('');
   const [detail, setDetail] = useState('');
   const [note, setNote] = useState('');
+  const [emptyLabel, setEmptyLabel] = useState('không có dữ liệu');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(enabled);
-  const [actor, setActor] = useState('staff-ops');
-  const [caps, setCaps] = useState('meta_agent:approve');
-  const [tenant, setTenant] = useState('tenant-a');
-  const [client, setClient] = useState('client-a1');
-  const [kind, setKind] = useState('staff');
+  const [emptyShot, setEmptyShot] = useState(false);
+  const loadSeq = useRef(0);
+  const busy = useRef(false);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('actor')) setActor(params.get('actor') || '');
-    if (params.get('caps') != null) setCaps(params.get('caps') || '');
-    if (params.get('tenant')) setTenant(params.get('tenant') || '');
-    if (params.get('client') != null) setClient(params.get('client') || '');
-    if (params.get('kind')) setKind(params.get('kind') || 'staff');
+    setUser(getStoredUser());
+    setEmptyShot(window.sessionStorage.getItem('studio-empty') === '1');
   }, []);
 
-  function headers(): HeadersInit {
+  function headers(fail = false): HeadersInit {
+    const caps = (user?.caps ?? [])
+      .map((cap) => `${cap.section}:${cap.action}`)
+      .join(',');
     return {
       'Content-Type': 'application/json',
-      'X-Tenant-Id': tenant,
-      'X-Client-Id': client,
-      'X-Actor': actor,
+      'X-Tenant-Id': user?.tenant || '',
+      'X-Client-Id': user?.client_ids?.[0] || '',
+      'X-Actor': user?.id || '',
       'X-Caps': caps,
-      'X-Kind': kind,
+      'X-Kind': 'staff',
+      'X-Empty': emptyShot ? '1' : '',
+      'X-Fail': fail ? '1' : '',
     };
   }
 
-  async function load() {
+  async function load(fail = false) {
+    const seq = ++loadSeq.current;
     setLoading(true);
     setError('');
     try {
-      const response = await fetch(`${API}/api/v1/meta-studio/${screen}`, { headers: headers() });
+      const response = await fetch(`${API}/api/v1/meta-studio/${screen}`, { headers: headers(fail) });
       const body = await response.json();
+      if (seq !== loadSeq.current) return;
       if (!response.ok) {
-        setError(body.message || body.error || 'Không tải được dữ liệu.');
+        setError(body.message || 'Lỗi API.');
         setItems([]);
         return;
       }
       setItems(body.items || []);
       setNote(body.note || '');
+      setEmptyLabel(body.empty_label || 'không có dữ liệu');
+      if (mode === 'add') {
+        const handoff = await fetch(`${API}/api/v1/meta-studio/handoff`, { headers: headers(false) });
+        const handoffBody = await handoff.json();
+        setHandoffs(handoff.ok ? handoffBody.items || [] : []);
+      }
     } catch {
       setError('Lỗi API.');
       setItems([]);
@@ -84,9 +83,32 @@ export function MetaStudioScreen({
   }
 
   useEffect(() => {
-    if (enabled) void load();
+    if (enabled && user) void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, tenant, client, kind, actor]);
+  }, [enabled, user, emptyShot]);
+
+  async function send(path: string, payload: Record<string, string>) {
+    if (busy.current) return;
+    busy.current = true;
+    try {
+    const response = await fetch(`${API}/api/v1/meta-studio/${path}`, {
+      method: 'POST',
+      headers: headers(),
+      body: JSON.stringify(payload),
+    });
+    const body = await response.json();
+    if (!response.ok) {
+      setError(body.error === 'creator_cannot_approve' ? 'Người tạo không tự duyệt được.' : body.message || 'Không lưu được.');
+      return;
+    }
+    setTitle('');
+    setDetail('');
+    setError('');
+    await load();
+    } finally {
+      busy.current = false;
+    }
+  }
 
   async function onCreate(event: FormEvent) {
     event.preventDefault();
@@ -94,69 +116,28 @@ export function MetaStudioScreen({
       setError('Cần đủ tiêu đề và nội dung.');
       return;
     }
-    const response = await fetch(`${API}/api/v1/meta-studio/${screen}`, {
-      method: 'POST',
-      headers: headers(),
-      body: JSON.stringify({ title, detail }),
-    });
-    const body = await response.json();
-    if (!response.ok) {
-      setError(body.message || 'Không lưu được.');
-      return;
-    }
-    setTitle('');
-    setDetail('');
-    setError('');
-    await load();
+    await send(screen, { action: 'create', title, detail });
   }
 
-  async function decide(id: string, decision: 'approve' | 'reject') {
-    const response = await fetch(`${API}/api/v1/meta-studio/${screen}/${id}`, {
-      method: 'POST',
-      headers: headers(),
-      body: JSON.stringify({ decision }),
-    });
-    const body = await response.json();
-    if (!response.ok) {
-      setError(body.error === 'creator_cannot_approve' ? 'Người tạo không tự duyệt được.' : body.message || 'Không duyệt được.');
-      return;
-    }
-    setError('');
-    await load();
-  }
+  const canApprove = hasCap(user, 'meta_agent', 'approve');
+  const shell = (children: ReactNode) => (
+    <StaffPageShell user={user} onLogout={() => undefined}>
+      <main data-testid="studio-main" style={{ overflowX: 'auto' }}>{children}</main>
+    </StaffPageShell>
+  );
 
   if (!enabled) {
-    return (
-      <main style={{ padding: '2rem' }}>
-        <p>{offText}</p>
-      </main>
-    );
+    return shell(<p>{offText}</p>);
   }
 
-  const canApprove = caps.split(',').includes('meta_agent:approve');
-
-  return (
-    <div className="studio-shell" style={{ display: 'flex', minHeight: '100vh', background: 'var(--page-bg, #ecefea)', color: 'var(--text, #0f2418)', fontFamily: 'var(--font, system-ui, sans-serif)' }}>
-      <style>{`@media (max-width: 767px) { .studio-shell { flex-direction: column; } .studio-nav { width: 100% !important; } }`}</style>
-      <aside className="studio-nav" style={{ width: 220, background: '#17692f', color: '#fff', padding: '1rem' }}>
-        <strong>RNOSAI</strong>
-        {nav ? (
-          <nav aria-label="Meta agent">
-            {nav.map((item) => (
-              <a key={item.href} href={item.href} style={{ display: 'block', color: '#fff', marginTop: '0.5rem' }}>
-                {item.label}
-              </a>
-            ))}
-          </nav>
-        ) : null}
-      </aside>
-      <main className="card" style={{ flex: 1, minWidth: 0, margin: '1rem', padding: '1rem', background: '#fff' }}>
-        <h1>{screen === 'signal' ? 'Chất lượng tín hiệu' : 'Meta agent'}</h1>
-        {loading ? <p>Đang tải…</p> : null}
-        {error ? <p role="alert">{error}</p> : null}
-        {note ? <p>{note}</p> : null}
-        {!loading && items.length === 0 ? <p>không có dữ liệu</p> : null}
-        <div style={{ overflowX: 'auto', maxWidth: '100%' }}>
+  return shell(
+    <>
+      <h1>{screen === 'signal' ? 'Chất lượng tín hiệu' : 'Meta Agent'}</h1>
+      {loading ? <p>Đang tải…</p> : null}
+      {error ? <p role="status">{error}</p> : null}
+      {note ? <p>{note}</p> : null}
+      {!loading && items.length === 0 ? <p>{emptyLabel}</p> : null}
+      <div style={{ overflowX: 'auto', maxWidth: '100%' }}>
         <table>
           <thead>
             <tr>
@@ -173,12 +154,27 @@ export function MetaStudioScreen({
                 <td>{item.detail}</td>
                 <td>{item.status}</td>
                 <td>
-                  {canApprove && item.created_by !== actor ? (
+                  {mode === 'edit' || mode === 'brand' ? (
+                    <button type="button" onClick={() => void send(screen, { action: 'save', id: item.id, title: item.title, detail: mode === 'edit' ? '130000' : 'store://sua' })}>
+                      Sửa
+                    </button>
+                  ) : null}
+                  {mode === 'toggle' ? (
+                    <button type="button" onClick={() => void send(screen, { action: 'toggle', id: item.id })}>
+                      Bật hoặc tắt
+                    </button>
+                  ) : null}
+                  {mode === 'confirm' ? (
+                    <button type="button" onClick={() => void send(screen, { action: 'confirm', id: item.id })}>
+                      Xác nhận
+                    </button>
+                  ) : null}
+                  {canApprove && item.created_by !== user?.id && (mode === 'brand' || mode === 'sac') ? (
                     <>
-                      <button type="button" onClick={() => void decide(item.id, 'approve')}>
+                      <button type="button" onClick={() => void send(`${screen}/${item.id}`, { decision: 'approve' })}>
                         Duyệt
                       </button>
-                      <button type="button" onClick={() => void decide(item.id, 'reject')}>
+                      <button type="button" onClick={() => void send(`${screen}/${item.id}`, { decision: 'reject' })}>
                         Từ chối
                       </button>
                     </>
@@ -188,7 +184,8 @@ export function MetaStudioScreen({
             ))}
           </tbody>
         </table>
-        </div>
+      </div>
+      {mode === 'edit' || mode === 'add' || mode === 'brand' || mode === 'sac' ? (
         <form onSubmit={onCreate}>
           <label>
             Tiêu đề
@@ -198,9 +195,30 @@ export function MetaStudioScreen({
             Nội dung
             <input aria-label="Nội dung" value={detail} onChange={(event) => setDetail(event.target.value)} />
           </label>
-          <button type="submit">Lưu</button>
+          <button type="submit">{mode === 'sac' ? 'Khai báo' : 'Lưu'}</button>
         </form>
-      </main>
-    </div>
+      ) : null}
+      {mode === 'add' ? (
+        <section>
+          <h2>Handoff</h2>
+          {handoffs.map((item) => (
+            <p key={item.id}>
+              {item.title} — {item.status}
+              <button type="button" onClick={() => void send('handoff', { action: 'open', id: item.id })}>
+                Mở
+              </button>
+            </p>
+          ))}
+          <button type="button" onClick={() => void send('handoff', { action: 'create', title: 'Handoff mới', detail: 'đang mở' })}>
+            Thêm handoff
+          </button>
+        </section>
+      ) : null}
+      {mode === 'read' ? (
+        <button type="button" onClick={() => void load(true)}>
+          Tải lỗi
+        </button>
+      ) : null}
+    </>,
   );
 }

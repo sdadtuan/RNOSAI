@@ -13,6 +13,18 @@ import { emailGateAEnabled, emailJourneysEnabled, emailModuleEnabled } from '@/l
 import { winKpiSolutionEnabled } from '@/lib/win/flags';
 import { canViewEmailGateA, canViewEmailHub, canWriteEmailHub } from '@/lib/email/caps';
 import { canViewMetaAdsOps, canViewMetaHub, canViewMetaIntelligence, canViewMetaTracking } from '@/lib/meta/caps';
+import {
+  metaAccountHealthEnabled,
+  metaAlertDispatchEnabled,
+  metaAuditRulesEnabled,
+  metaBrandKbEnabled,
+  metaDecisionLogEnabled,
+  metaDigestEnabled,
+  metaKpiTargetsEnabled,
+  metaSacAuditEnabled,
+  metaSeasonalityEnabled,
+  metaSignalQualityEnabled,
+} from '@/lib/meta/flags';
 import { ceoCommandEnabled } from '@/lib/crm/ceo-command-flags';
 import { canSeeAmNav } from '@/lib/crm/am-nav.util';
 import { canSeeAePerformanceNav, canSeeAeTeamNav } from '@/lib/crm/ae-team-nav.util';
@@ -383,6 +395,21 @@ export function buildNavTree(user: StoredStaffUser | null, opts: BuildNavTreeOpt
     ads.push(child('ads-migrate', 'Meta Migration', '/meta/migration'));
   }
   if (ads.length) items.push(parent('ads', 'Quảng cáo', 'megaphone', ads));
+
+  const agent: NavChild[] = [];
+  if (canMetaAds) {
+    if (metaKpiTargetsEnabled()) agent.push(child('agent-kpi', 'Mục tiêu KPI', '/meta/kpi-targets'));
+    if (metaAlertDispatchEnabled()) agent.push(child('agent-notify', 'Thông báo Zalo', '/meta/notifications'));
+    if (metaDigestEnabled()) agent.push(child('agent-digest', 'Báo cáo', '/meta/digest'));
+    if (metaAuditRulesEnabled()) agent.push(child('agent-audit', 'Audit', '/meta/audit'));
+    if (metaAccountHealthEnabled()) agent.push(child('agent-health', 'Sức khoẻ tài khoản', '/meta/account-health'));
+    if (metaSeasonalityEnabled()) agent.push(child('agent-season', 'Mùa vụ', '/meta/seasonality'));
+    if (metaSignalQualityEnabled()) agent.push(child('agent-signal', 'Chất lượng tín hiệu', '/meta/signal-quality'));
+    if (metaDecisionLogEnabled()) agent.push(child('agent-baseline', 'Độ đầy đủ', '/meta/baseline'));
+    if (metaBrandKbEnabled()) agent.push(child('agent-brand', 'Brand Kit', '/meta/brand-kb'));
+    if (metaSacAuditEnabled()) agent.push(child('agent-sac', 'Khai báo SAC', '/meta/sac'));
+  }
+  if (agent.length) items.push(parent('meta-agent', 'Meta Agent', 'megaphone', agent));
 
   // 8. SEO / AEO
   const seo: NavChild[] = [];

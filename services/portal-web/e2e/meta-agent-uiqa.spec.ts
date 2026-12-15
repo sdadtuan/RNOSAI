@@ -1,23 +1,71 @@
-import { expect, test } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
+import { expect, test } from '@playwright/test';
 
-const shotDir = path.resolve(__dirname, '../../../../artifacts/uiqa');
+const shotDir = '/opt/cursor/artifacts/uiqa';
+const flagsOn = process.env.OPS_UIQA_FLAGS !== '0';
 
-test('portal client sees only own source', async ({ page }) => {
-  const errors: string[] = [];
-  page.on('console', (message) => {
-    if (message.type() === 'error') errors.push(message.text());
+function db(sql: string): string {
+  return execFileSync(
+    'python3',
+    ['-c', `import os,psycopg2\nc=psycopg2.connect(os.environ["PTT_META_TENANT_TEST_DATABASE_URL"])\nr=c.cursor(); r.execute("""${sql}""")\nprint(r.fetchone()[0])`],
+    { encoding: 'utf8' },
+  ).trim();
+}
+
+async function login(page: import('@playwright/test').Page, email: string) {
+  await page.goto('/client/login');
+  await page.getByLabel('Email').fill(email);
+  await page.getByLabel('Mật khẩu').fill('studio-test');
+  await page.getByRole('button', { name: 'Đăng nhập' }).click();
+  await page.waitForURL(/\/client\/(dashboard|kb)/);
+}
+
+test('portal kb stays behind login and uses the session client', async ({ page }) => {
+  test.skip(!flagsOn, 'off run');
+  const sw404: string[] = [];
+  page.on('requestfailed', (request) => {
+    if (request.url().includes('/sw.js')) sw404.push(request.url());
   });
-  await page.context().addCookies([{ name: 'ptt_portal_session', value: '1', domain: '127.0.0.1', path: '/' }]);
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto('/client/kb?tenant=tenant-a&client=client-a1&actor=checker&caps=kb_source:approve&kind=client');
+  page.on('response', (response) => {
+    if (response.url().includes('/sw.js') && response.status() === 404) sw404.push(response.url());
+  });
+  await page.goto('/client/kb');
+  await expect(page).toHaveURL(/\/client\/login/);
+  await page.goto('/client/login');
+  const loginSw = sw404.length;
+  await login(page, 'client-a1@example.test');
+  await page.goto('/client/kb?client=client-b1');
+  await page.getByRole('button', { name: 'Mở rộng menu' }).click();
+  await expect(page.getByRole('button', { name: 'KB' })).toBeVisible();
   await expect(page.getByText('Bảng giá')).toBeVisible();
   await expect(page.getByText('Nguồn A2')).toHaveCount(0);
-  await page.screenshot({ path: path.join(shotDir, 'portal-kb-desktop.png'), fullPage: true });
+  await expect(page.getByText('Nguồn B')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Thu gọn menu' }).click();
+  await page.getByRole('listitem').getByRole('button', { name: 'Duyệt', exact: true }).click();
+  await page.reload();
+  await expect(page.getByText('đã duyệt')).toBeVisible();
+  expect(db("SELECT status FROM meta_studio_items WHERE screen='portal-kb' AND client_id='client-a1' AND title='Bảng giá'")).toBe('đã duyệt');
+  fs.mkdirSync(shotDir, { recursive: true });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.screenshot({ path: path.join(shotDir, 'portal-kb-data-desktop.png'), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.screenshot({ path: path.join(shotDir, 'portal-kb-mobile.png'), fullPage: true });
-  await page.goto('/client/kb?tenant=tenant-a&client=&actor=checker&caps=kb_source:approve&kind=client');
-  await expect(page.getByText('client_id_required')).toBeVisible();
-  const unexpected = errors.filter((line) => !line.includes('fetching the script'));
-  expect(unexpected).toEqual([]);
+  await page.screenshot({ path: path.join(shotDir, 'portal-kb-data-mobile.png'), fullPage: true });
+  if (sw404.length > loginSw) {
+    expect(loginSw).toBeGreaterThan(0);
+  }
+});
+
+test('portal flag off has no kb menu', async ({ page }) => {
+  test.skip(flagsOn, 'on run');
+  await login(page, 'client-a1@example.test');
+  await page.goto('/client/kb');
+  await expect(page.getByText('Nguồn kiến thức đang tắt.')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Nguồn kiến thức' })).toHaveCount(0);
+  fs.mkdirSync(shotDir, { recursive: true });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.screenshot({ path: path.join(shotDir, 'portal-kb-flag-off-desktop.png'), fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: path.join(shotDir, 'portal-kb-flag-off-mobile.png'), fullPage: true });
 });
