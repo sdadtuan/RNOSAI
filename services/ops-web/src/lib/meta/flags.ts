@@ -68,6 +68,18 @@ export function metaCreativeRegistryEnabled(): boolean {
   );
 }
 
+export function metaAuditRulesEnabled(): boolean {
+  return ['1', 'true', 'yes', 'on'].includes(
+    (process.env.NEXT_PUBLIC_PTT_META_AGENT_AUDIT_RULES_ENABLED ?? '0').trim().toLowerCase(),
+  );
+}
+
+export function metaLearningSyncEnabled(): boolean {
+  return ['1', 'true', 'yes', 'on'].includes(
+    (process.env.NEXT_PUBLIC_PTT_META_AGENT_LEARNING_SYNC_ENABLED ?? '0').trim().toLowerCase(),
+  );
+}
+
 export function metaAdsOpsEnabled(): boolean {
   return ['1', 'true', 'yes', 'on'].includes(
     (process.env.NEXT_PUBLIC_PTT_META_ADS_OPS_ENABLED ?? '0').trim().toLowerCase(),

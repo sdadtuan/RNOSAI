@@ -15,7 +15,8 @@ import { useMetaHub } from '@/hooks/meta/useMetaHub';
 import { useMetaHubCampaigns } from '@/hooks/meta/useMetaHubCampaigns';
 import { useMetaHubTab } from '@/hooks/meta/useMetaHubTab';
 import { getAccessToken } from '@/lib/auth';
-import { metaAlertDispatchEnabled } from '@/lib/meta/flags';
+import { MetaAuditPanel } from '@/components/meta/MetaAuditPanel';
+import { metaAlertDispatchEnabled, metaAuditRulesEnabled, metaLearningSyncEnabled } from '@/lib/meta/flags';
 
 export function MetaFacebookAdsContent() {
   const hub = useMetaHub();
@@ -114,6 +115,11 @@ export function MetaFacebookAdsContent() {
         showInAppStatus={metaAlertDispatchEnabled()}
         settingsClientId={hub.clientId}
         settingsToken={getAccessToken()}
+      />
+      <MetaAuditPanel
+        enabled={metaAuditRulesEnabled() || metaLearningSyncEnabled()}
+        findings={[]}
+        learning={[]}
       />
     </MetaPageShell>
   );
