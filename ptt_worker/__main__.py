@@ -108,6 +108,10 @@ def run_worker(*, poll_interval: float = 1.0, once: bool = False) -> int:
                 from ptt_jobs.handlers.meta_alerts_eval import run_meta_alerts_eval_job
 
                 run_meta_alerts_eval_job(job)
+            elif job_type == "meta_landing_audit":
+                from ptt_jobs.handlers.meta_landing_audit import run_meta_landing_audit_job
+
+                run_meta_landing_audit_job(job)
             elif job_type == "meta_audit_chain":
                 from ptt_jobs.handlers.meta_audit_chain import run_meta_audit_chain_job
 
