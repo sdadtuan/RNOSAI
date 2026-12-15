@@ -198,7 +198,16 @@ def _deny(reason: str) -> dict[str, Any]:
 
 
 def _assigned(conn: Any | None, actor_id: str, client_id: str) -> bool:
-    """staff_user_clients is the assignment table. Missing table or missing row fails closed."""
+    """Match staff_user_clients from the R3-A DDL.
+
+    File: docs/specs/2026-08-07-postgresql-ddl-staff-user-clients.sql
+    Apply: scripts/apply_pg_ddl_staff_user_clients_r3_a.sh
+    Columns: user_id (staff_users.id), client_id, granted_at, granted_by.
+    Primary key (user_id, client_id). The table has no tenant_id.
+    Writes: StaffUserClientsRepository.replaceUserClients in
+    services/ptt-crm-api/src/staff-client-scope/staff-user-clients.repository.ts.
+    A missing table, a missing row, or a non-UUID actor fails closed.
+    """
     if conn is None:
         return False
     try:
@@ -209,7 +218,7 @@ def _assigned(conn: Any | None, actor_id: str, client_id: str) -> bool:
             cur.execute(
                 """
                 SELECT 1 FROM staff_user_clients
-                WHERE user_id::text = %s AND client_id::text = %s
+                WHERE user_id = %s::uuid AND client_id = %s::uuid
                 """,
                 (actor_id, client_id),
             )
