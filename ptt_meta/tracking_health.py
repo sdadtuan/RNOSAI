@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from typing import Any
 
 from ptt_jobs.db import pg_connection
@@ -74,6 +75,15 @@ def list_tracking_accounts(*, client_id: str | None = None) -> list[dict[str, An
             }
         )
     return accounts
+
+
+def capi_is_silent(last_sent_at: datetime | None, now: datetime, max_age_minutes: int | None) -> bool:
+    """True only when a silence window is configured and the last send is older than it."""
+    if max_age_minutes is None or last_sent_at is None:
+        return False
+    start = last_sent_at if last_sent_at.tzinfo else last_sent_at.replace(tzinfo=timezone.utc)
+    current = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    return (current - start).total_seconds() >= max_age_minutes * 60
 
 
 def tracking_health(*, client_id: str | None = None, window_days: int = 7) -> dict[str, Any]:

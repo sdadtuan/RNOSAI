@@ -55,6 +55,54 @@ def _roas_min_spend() -> float:
         return 500_000.0
 
 
+def safe_cpa(spend: float, conversions: float | None) -> float | None:
+    """CPA = spend / conversions. Zero or missing conversions do not divide."""
+    if conversions is None or conversions <= 0:
+        return None
+    if spend < 0:
+        return None
+    return float(spend) / float(conversions)
+
+
+def cpa_exceeds_target(spend: float, conversions: float | None, target_cpa: float | None, multiple: float | None = None) -> bool:
+    value = safe_cpa(spend, conversions)
+    if value is None or target_cpa is None or target_cpa <= 0:
+        return False
+    factor = 1.0 if multiple is None else multiple
+    return value > target_cpa * factor
+
+
+def spend_without_leads(spend: float, leads: int, target: float | None, multiple: float | None) -> bool:
+    """PB-02: spend >= multiple x target and zero results. No alert when multiple or target is unset."""
+    if multiple is None or target is None or target <= 0 or leads != 0:
+        return False
+    return spend >= multiple * target
+
+
+def pacing_off_plan(forecast_spend: float | None, month_budget: float | None, alert_pct: float | None) -> bool:
+    """Spec leaves allocation.pacing_alert_pct empty. Alert only when that percent is configured."""
+    if alert_pct is None or month_budget is None or month_budget <= 0 or forecast_spend is None:
+        return False
+    gap = abs(forecast_spend - month_budget) / month_budget * 100.0
+    return gap > alert_pct
+
+
+def delivery_dropped(current: float | None, previous: float | None, drop_pct: float | None) -> bool:
+    if drop_pct is None or previous is None or previous <= 0 or current is None:
+        return False
+    return (previous - current) / previous * 100.0 > drop_pct
+
+
+def frequency_high(frequency: float | None, impressions: int, *, limit: float, min_impressions: int) -> bool:
+    if frequency is None or impressions < min_impressions:
+        return False
+    return frequency > limit
+
+
+def ad_rejected(status: str | None) -> bool:
+    return str(status or "").strip().lower() in {"disapproved", "rejected", "with_issues"}
+
+
 def compute_spike_pct(current: float, baseline_median: float) -> float | None:
     if baseline_median <= 0 or current <= baseline_median:
         return None

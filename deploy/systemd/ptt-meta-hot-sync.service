@@ -1,0 +1,8 @@
+# File only. Do not install or enable this unit on a server from this batch.
+
+[Unit]
+Description=PTT Meta hot sync oneshot (repo file only, not installed)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/echo meta_hot_sync_not_installed
