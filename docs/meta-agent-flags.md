@@ -52,7 +52,7 @@ C0 chỉ thêm dòng. Không sửa dòng GĐ1 ở trên. Chưa có code nào đ�
 | `PTT_META_AGENT_CLIENT_MEMORY_ENABLED` | OFF | C13 | Đã gắn. Bật thì ghi bộ nhớ theo tenant và khách, và chỉ đổi thứ tự đề xuất. Tắt thì không ghi và thứ tự theo thời gian. Không đổi policy. Không có embedding |
 | `PTT_META_AGENT_AGENT_ROLES_ENABLED` | OFF | C14 | Đã gắn. Bật thì khung bảy vai trò chạy. Vai trò cần LLM trả `llm_deferred`. Tắt thì Monitor, Compliance luật và Verifier vẫn chạy. Executor không có tool. Verifier chặn số lệch trước khi ghi |
 | `PTT_META_AGENT_LLM_ENABLED` | OFF | C15 | Đã gắn. Bật thì vai trò lời kể đi qua gateway và mock hoặc transport được truyền vào. Tắt thì không gọi model. Trần hệ thống và trần tenant đều được kiểm. Không có lời gọi Anthropic trong test |
-| `PTT_META_AGENT_CHAT_ENABLED` | OFF | C16 | Chat READ. Tắt thì không có endpoint |
+| `PTT_META_AGENT_CHAT_ENABLED` | OFF | C16 | Đã gắn. Bật thì chat chỉ đọc qua tool READ, gateway và Verifier. Tắt thì không trả lời. Không tạo CR. Lịch sử đã che PII, retention null |
 | `PTT_META_AGENT_NARRATIVE_REPORT_ENABLED` | OFF | C17 | Báo cáo dạng kể. Tắt thì báo cáo GĐ1 giữ nguyên |
 | `PTT_META_AGENT_UTM_CAPTURE_ENABLED` | OFF | C18 | Mapper ghi đủ trường UTM. Tắt thì mapper y hệt |
 | `PTT_META_AGENT_PROJECT_DIM_ENABLED` | OFF | C18 | Chiều dự án sau khi câu 43 được chốt. Tắt thì không tính |

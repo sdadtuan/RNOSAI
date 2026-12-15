@@ -79,7 +79,7 @@ class TestGateway(unittest.TestCase):
             prompt="Có 3 leads.",
             facts=FACTS,
             gates=GATES,
-            spent=ZERO,
+            _test_ledger={"spent": dict(ZERO), "rows": []},
             input_tokens=20,
             output_tokens_estimate=8,
         )
@@ -87,16 +87,87 @@ class TestGateway(unittest.TestCase):
         self.assertNotIn("test-key-not-real", str(denied))
         mock = MockTransport()
         os.environ["PTT_META_AGENT_LLM_ENABLED"] = "0"
-        skipped = complete(task="report", prompt="Có 3 leads.", transport=mock, spent=ZERO, input_tokens=20)
+        skipped = complete(task="report", prompt="Có 3 leads.", transport=mock, _test_ledger={"spent": dict(ZERO), "rows": []}, input_tokens=20)
         self.assertEqual(skipped["reason"], "llm_disabled")
         self.assertEqual(mock.calls, [])
         os.environ["PTT_META_AGENT_LLM_ENABLED"] = "1"
-        image = complete(task="image", prompt="x", transport=mock, spent=ZERO, input_tokens=1)
+        image = complete(task="image", prompt="x", transport=mock, _test_ledger={"spent": dict(ZERO), "rows": []}, input_tokens=1)
         self.assertEqual(image["reason"], "media_not_configured")
         self.assertEqual(mock.calls, [])
-        huge = complete(task="report", prompt="x", transport=mock, spent=ZERO, input_tokens=100001, output_tokens_estimate=1)
+        huge = complete(task="report", prompt="x", transport=mock, _test_ledger={"spent": dict(ZERO), "rows": []}, input_tokens=100001, output_tokens_estimate=1)
         self.assertEqual(huge["reason"], "light_context_exceeded")
+        self.assertEqual(huge["text"], "Nội dung vượt giới hạn ngữ cảnh của mô hình nhẹ.")
+        self.assertNotEqual(huge["text"], "Số liệu chưa khớp nguồn đã kiểm. Không dùng bản này.")
         self.assertEqual(mock.calls, [])
+        from ptt_meta.policy_params import STATUS_MD
+
+        self.assertEqual(policy_param("llm.cap_timezone").status, STATUS_MD)
+        self.assertEqual(policy_param("llm.cap_timezone").source, "MĐ đề xuất, chờ owner xác nhận")
+        self.assertEqual(policy_param("llm.strong_hard_risk_tiers").status, STATUS_MD)
+        bare = complete(task="report", prompt="Có 3 leads.", input_tokens=20, output_tokens_estimate=8)
+        self.assertEqual(bare["reason"], "ledger_required")
+
+    def test_max_tokens_caps_the_reply_and_cross_check_shares_the_task_budget(self) -> None:
+        from ptt_meta.llm_gateway import complete
+
+        class Over(MockTransport):
+            def __call__(self, request: dict) -> dict:
+                self.calls.append(dict(request))
+                return {"ok": True, "text": "Có 3 leads.", "input_tokens": 1000, "output_tokens": 10000}
+
+        ledger: dict = {"spent": dict(ZERO), "rows": []}
+        over = Over()
+        blocked = complete(
+            task="report",
+            prompt="Có 3 leads.",
+            facts=FACTS,
+            gates=GATES,
+            transport=over,
+            _test_ledger=ledger,
+            input_tokens=1000,
+            output_tokens_estimate=10,
+            risk_tier="R1",
+        )
+        self.assertEqual(blocked["reason"], "max_tokens")
+        self.assertEqual(over.calls[0]["max_tokens"], 10)
+        self.assertEqual(blocked["text"], "Câu trả lời vượt số token đã giới hạn.")
+        posted = [row for row in ledger["rows"] if row["status"] == "posted"]
+        self.assertTrue(posted)
+        self.assertIn("actual_over_reserve", posted[-1]["warning"])
+        self.assertGreater(posted[-1]["cost"], ledger["rows"][0]["cost"])
+        broke = MockTransport()
+        unfunded = complete(
+            task="analysis",
+            prompt="x",
+            facts=FACTS,
+            gates=GATES,
+            transport=broke,
+            _test_ledger={"spent": dict(ZERO), "rows": []},
+            input_tokens=125_000,
+            output_tokens_estimate=8,
+            risk_tier="R4",
+        )
+        self.assertEqual(unfunded["reason"], "cross_check_unfunded")
+        self.assertEqual(broke.calls, [])
+        shared: dict = {"spent": dict(ZERO), "rows": []}
+        cross = MockTransport("Có 3 leads.", block=True)
+        checked = complete(
+            task="analysis",
+            prompt="x",
+            facts=FACTS,
+            gates=GATES,
+            transport=cross,
+            _test_ledger=shared,
+            input_tokens=20,
+            output_tokens_estimate=8,
+            risk_tier="R4",
+        )
+        self.assertEqual(checked["reason"], "llm_cross_check")
+        self.assertEqual(cross.calls[-1]["purpose"], "cross_check")
+        self.assertIn("max_tokens", cross.calls[-1])
+        tasks = [row["task"] for row in shared["rows"]]
+        self.assertIn("cross_check", tasks)
+        self.assertLessEqual(sum(row["cost"] for row in shared["rows"] if row["cost"] > 0 and row["status"] == "posted"), Decimal("0.50") + Decimal("0.01"))
 
     def test_output_is_masked_verified_and_a_cross_check_cannot_pass_a_block(self) -> None:
         from ptt_meta.agent_roles import TEMPLATE, run_role
@@ -120,7 +191,7 @@ class TestGateway(unittest.TestCase):
                 facts=FACTS,
                 gates=GATES,
                 transport=mock,
-                spent=ZERO,
+                _test_ledger={"spent": dict(ZERO), "rows": []},
                 input_tokens=20,
                 output_tokens_estimate=8,
                 risk_tier="R1",
@@ -139,7 +210,7 @@ class TestGateway(unittest.TestCase):
                 facts=FACTS,
                 gates=GATES,
                 transport=bad,
-                spent=ZERO,
+                _test_ledger={"spent": dict(ZERO), "rows": []},
                 input_tokens=20,
                 output_tokens_estimate=8,
                 risk_tier="R4",
@@ -155,7 +226,7 @@ class TestGateway(unittest.TestCase):
                 facts=FACTS,
                 gates=GATES,
                 transport=added,
-                spent=ZERO,
+                _test_ledger={"spent": dict(ZERO), "rows": []},
                 input_tokens=20,
                 output_tokens_estimate=8,
                 risk_tier="R4",
@@ -180,7 +251,7 @@ class TestGateway(unittest.TestCase):
                 usage="chat",
                 role_name="client",
                 transport=MockTransport(),
-                spent=ZERO,
+                _test_ledger={"spent": dict(ZERO), "rows": []},
                 input_tokens=10,
                 output_tokens_estimate=1,
             )

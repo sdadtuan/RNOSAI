@@ -21,7 +21,24 @@ from ptt_meta.tenant_scope import apply_connection_scope, tenant_context
 logger = logging.getLogger("ptt_meta.llm_gateway")
 
 FLAG = "PTT_META_AGENT_LLM_ENABLED"
-TEMPLATE = "Chưa có lời diễn giải. Dùng số liệu đã kiểm."
+_SENTENCES = {
+    "llm_disabled": "Mô hình ngôn ngữ đang tắt.",
+    "task_cap": "Tác vụ vượt trần chi phí cho phép.",
+    "cb-06": "Đã chạm trần chi phí. Tạm dừng lời gọi mô hình.",
+    "light_context_exceeded": "Nội dung vượt giới hạn ngữ cảnh của mô hình nhẹ.",
+    "max_tokens": "Câu trả lời vượt số token đã giới hạn.",
+    "cross_check_unfunded": "Không đủ ngân sách cho bước kiểm tra chéo.",
+    "llm_cross_check": "Bước kiểm tra chéo không cho dùng bản này.",
+    "media_not_configured": "Chưa cấu hình mô hình ảnh hoặc video.",
+    "anthropic_api_key_missing": "Chưa có khoá API.",
+    "live_transport_disabled": "Chưa bật đường gọi mạng.",
+    "role_unmapped": "Vai trò chưa có trần chat.",
+    "unknown_task": "Chưa có kiểu tác vụ.",
+    "provider_rejected": "Nhà cung cấp không được phép.",
+    "ledger_required": "Chưa có sổ chi phí.",
+    "llm_error": "Lời gọi mô hình không thành công.",
+    "token_estimate_required": "Chưa có ước tính token đầu vào.",
+}
 LIGHT_TASKS = frozenset({"summary", "report", "classify", "monitor"})
 STRONG_TASKS = frozenset({"analysis", "recommendation", "creative", "content"})
 MEDIA_TASKS = frozenset({"image", "video"})
@@ -97,6 +114,89 @@ def quote(
     return cost, warnings
 
 
+def _unit_prices(model: str, input_tokens: int) -> tuple[Decimal, Decimal]:
+    table = policy_param("llm.prices").value["usd_per_million"][model]
+    if "break_tokens" in table:
+        over = Decimal(input_tokens) > Decimal(table["break_tokens"])
+        return (
+            Decimal(table["input_gt_break"] if over else table["input_le_break"]),
+            Decimal(table["output_gt_break"] if over else table["output_le_break"]),
+        )
+    return Decimal(table["input"]), Decimal(table["output"])
+
+
+def _affordable_tokens(remaining: Decimal, per_million: Decimal) -> int:
+    if remaining <= 0 or per_million <= 0:
+        return 0
+    return int((remaining * _MILLION) / per_million)
+
+
+def _budget_plan(
+    model: str,
+    input_tokens: int,
+    output_tokens_estimate: int | None,
+    *,
+    cross_check: bool,
+    risk_tier: str | None,
+    cache_read_tokens: int,
+    cache_write_tokens: int,
+) -> dict[str, Any]:
+    """One task budget. Primary and cross-check share llm.task_cap_usd."""
+    task_cap = Decimal(policy_param("llm.task_cap_usd").value)
+    input_cost, warnings = quote(
+        model,
+        input_tokens,
+        0,
+        cache_read_tokens=cache_read_tokens,
+        cache_write_tokens=cache_write_tokens,
+    )
+    if input_cost > task_cap:
+        return {"ok": False, "reason": "task_cap"}
+    room = task_cap - input_cost
+    _in_price, out_price = _unit_prices(model, input_tokens)
+    tiers = set(policy_param("llm.strong_hard_risk_tiers").value or ())
+    needs_cross = bool(cross_check and risk_tier in tiers)
+    if needs_cross:
+        hard, _reason = choose_model("analysis", risk_tier, cross_check=True)
+        cross_in, cross_out = _unit_prices(hard or model, 0)
+        one_out = cross_out / _MILLION
+        if room <= one_out or hard is None:
+            return {"ok": False, "reason": "cross_check_unfunded"}
+        denom = out_price + cross_in
+        max_out = int(((room - one_out) * _MILLION) / denom) if denom > 0 else 0
+        if max_out < 1:
+            return {"ok": False, "reason": "cross_check_unfunded"}
+        primary_max = max_out if output_tokens_estimate is None else min(output_tokens_estimate, max_out)
+        return {
+            "ok": True,
+            "reserve": task_cap,
+            "primary_max": primary_max,
+            "needs_cross": True,
+            "warnings": warnings,
+        }
+    affordable = _affordable_tokens(room, out_price)
+    if output_tokens_estimate is None:
+        primary_max = affordable
+    elif output_tokens_estimate > affordable:
+        return {"ok": False, "reason": "task_cap"}
+    else:
+        primary_max = output_tokens_estimate
+    planned, more = quote(
+        model,
+        input_tokens,
+        primary_max,
+        cache_read_tokens=cache_read_tokens,
+        cache_write_tokens=cache_write_tokens,
+    )
+    return {
+        "ok": True,
+        "reserve": planned,
+        "primary_max": primary_max,
+        "needs_cross": False,
+        "warnings": warnings + more,
+    }
+
+
 def narrate(
     role: str,
     *,
@@ -106,7 +206,7 @@ def narrate(
     risk_tier: str | None = None,
     transport: Transport | None = None,
     conn: Any | None = None,
-    spent: dict[str, Decimal] | None = None,
+    _test_ledger: dict[str, Any] | None = None,
     tenant_id: str | None = None,
     client_id: str | None = None,
     user_id: str = "agent",
@@ -125,7 +225,7 @@ def narrate(
         role_name=role,
         transport=transport,
         conn=conn,
-        spent=spent,
+        _test_ledger=_test_ledger,
         tenant_id=tenant_id,
         client_id=client_id,
         user_id=user_id,
@@ -146,7 +246,7 @@ def complete(
     role_name: str = "",
     transport: Transport | None = None,
     conn: Any | None = None,
-    spent: dict[str, Decimal] | None = None,
+    _test_ledger: dict[str, Any] | None = None,
     tenant_id: str | None = None,
     client_id: str | None = None,
     user_id: str = "",
@@ -175,21 +275,20 @@ def complete(
     limit = int(policy_param("llm.light_max_context_tokens").value)
     if model == policy_param("agents.model_routing.light").value and input_tokens > limit:
         return _stopped("light_context_exceeded")
-    output_tokens = 0 if output_tokens_estimate is None else output_tokens_estimate
-    estimate, price_warnings = quote(
+    plan = _budget_plan(
         model,
         input_tokens,
-        output_tokens,
+        output_tokens_estimate,
+        cross_check=cross_check,
+        risk_tier=risk_tier,
         cache_read_tokens=cache_read_tokens,
         cache_write_tokens=cache_write_tokens,
     )
-    if output_tokens_estimate is None:
-        estimate = max(estimate, Decimal(policy_param("llm.task_cap_usd").value))
-        price_warnings.append("output_unknown_reserved_task_cap")
-    if estimate > Decimal(policy_param("llm.task_cap_usd").value):
-        return _stopped("task_cap")
-    if conn is None and spent is None:
+    if not plan["ok"]:
+        return _stopped(str(plan["reason"]))
+    if conn is None and _test_ledger is None:
         return _stopped("ledger_required")
+    caller = transport or default_transport
     if conn is not None:
         return _complete_locked(
             conn,
@@ -206,41 +305,164 @@ def complete(
             gates=gates,
             risk_tier=risk_tier,
             input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            estimate=estimate,
-            price_warnings=price_warnings,
-            transport=transport or default_transport,
+            output_tokens_estimate=output_tokens_estimate,
+            plan=plan,
+            transport=caller,
             now=now,
             cross_check=cross_check,
             cache_read_tokens=cache_read_tokens,
             cache_write_tokens=cache_write_tokens,
         )
-    decision = cap_decision(_decimals(spent or {}), estimate, usage=usage)
-    if decision["blocked"]:
-        return _stopped(decision["reason"], alert=decision["reason"] == "cb-06", extra=decision)
-    forced = decision["light_only"]
-    if forced:
-        model, route_reason = choose_model(task, risk_tier, light_only=True)
-        if input_tokens > limit:
-            return _stopped("light_context_exceeded", extra={"downgraded": True})
-        estimate, price_warnings = quote(model, input_tokens, output_tokens)
-    reply = (transport or default_transport)({"model": model, "prompt": masked, "purpose": "primary"})
-    _log_call(model, input_tokens, reply.get("output_tokens"), estimate)
+    return _complete_memory(
+        _test_ledger or {},
+        task=task,
+        usage=usage,
+        model=model,
+        route_reason=route_reason,
+        masked=masked,
+        facts=facts or {},
+        gates=gates,
+        risk_tier=risk_tier,
+        input_tokens=input_tokens,
+        output_tokens_estimate=output_tokens_estimate,
+        plan=plan,
+        transport=caller,
+        cross_check=cross_check,
+        cache_read_tokens=cache_read_tokens,
+        cache_write_tokens=cache_write_tokens,
+        limit=limit,
+    )
+
+
+def _apply_light(decision: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    if not decision.get("light_only"):
+        return {"ok": True, "changed": False}
+    tiers = set(policy_param("llm.strong_hard_risk_tiers").value or ())
+    if kwargs["cross_check"] and kwargs["risk_tier"] in tiers:
+        return {"ok": False, "reason": "cross_check_unfunded"}
+    if kwargs["input_tokens"] > kwargs["limit"]:
+        return {"ok": False, "reason": "light_context_exceeded", "downgraded": True}
+    model, route_reason = choose_model(kwargs["task"], kwargs["risk_tier"], light_only=True)
+    plan = _budget_plan(
+        model or "",
+        kwargs["input_tokens"],
+        kwargs["output_tokens_estimate"],
+        cross_check=False,
+        risk_tier=kwargs["risk_tier"],
+        cache_read_tokens=kwargs["cache_read_tokens"],
+        cache_write_tokens=kwargs["cache_write_tokens"],
+    )
+    if not plan["ok"]:
+        return plan
+    plan["changed"] = True
+    plan["model"] = model
+    plan["route_reason"] = route_reason
+    return plan
+
+
+def _request(model: str, prompt: str, purpose: str, max_tokens: int) -> dict[str, Any]:
+    return {"model": model, "prompt": prompt, "purpose": purpose, "max_tokens": max_tokens}
+
+
+def _judge_primary(reply: dict[str, Any], max_tokens: int, model: str, input_tokens: int, reserve: Decimal, **caches: int) -> dict[str, Any]:
     if not reply.get("ok"):
-        return _stopped(str(reply.get("reason") or "llm_error"))
-    return _accept_text(
-        str(reply.get("text") or ""),
-        facts or {},
-        gates,
+        return {"action": "release", "reason": str(reply.get("reason") or "llm_error")}
+    out = int(reply.get("output_tokens") or 0)
+    used_in = int(reply["input_tokens"]) if reply.get("input_tokens") is not None else input_tokens
+    actual, warnings = quote(
+        model,
+        used_in,
+        out,
+        cache_read_tokens=int(reply.get("cache_read_tokens") or caches.get("cache_read_tokens") or 0),
+        cache_write_tokens=int(reply.get("cache_write_tokens") or caches.get("cache_write_tokens") or 0),
+    )
+    if actual > reserve:
+        warnings.append("actual_over_reserve")
+    if out > max_tokens:
+        return {"action": "block", "reason": "max_tokens", "actual": actual, "out": out, "warnings": warnings, "text": ""}
+    return {
+        "action": "use",
+        "text": str(reply.get("text") or ""),
+        "actual": actual,
+        "out": out,
+        "warnings": warnings,
+    }
+
+
+def _ledger_add(ledger: dict[str, Any], delta: Decimal, row: dict[str, Any], *, usage: str) -> None:
+    spent = ledger.setdefault("spent", {})
+    for key in ("platform_day", "platform_month", "tenant_day", "tenant_month"):
+        spent[key] = Decimal(str(spent.get(key, 0))) + delta
+    if usage == "chat":
+        spent["role_month"] = Decimal(str(spent.get("role_month", 0))) + delta
+    ledger.setdefault("rows", []).append(row)
+
+
+def _complete_memory(ledger: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    plan = kwargs["plan"]
+    model = kwargs["model"]
+    route_reason = kwargs["route_reason"]
+    usage = kwargs["usage"]
+    decision = cap_decision(_decimals(ledger.get("spent") or {}), plan["reserve"], usage=usage)
+    if decision["blocked"]:
+        return _stopped("cb-06", alert=True, extra=decision)
+    adjusted = _apply_light(decision, **kwargs)
+    if not adjusted["ok"]:
+        return _stopped(str(adjusted["reason"]), extra={"downgraded": True} if adjusted.get("downgraded") else None)
+    if adjusted.get("changed"):
+        plan = adjusted
+        model = adjusted["model"]
+        route_reason = adjusted["route_reason"]
+        decision = cap_decision(_decimals(ledger.get("spent") or {}), plan["reserve"], usage=usage)
+        if decision["blocked"]:
+            return _stopped("cb-06", alert=True, extra=decision)
+    _ledger_add(
+        ledger,
+        plan["reserve"],
+        {"task": kwargs["task"], "model": model, "status": "reserved", "cost": plan["reserve"], "warning": ""},
+        usage=usage,
+    )
+    reply = kwargs["transport"](_request(model, kwargs["masked"], "primary", plan["primary_max"]))
+    _log_call(model, kwargs["input_tokens"], reply.get("output_tokens"), plan["reserve"])
+    judged = _judge_primary(
+        reply,
+        plan["primary_max"],
+        model,
+        kwargs["input_tokens"],
+        plan["reserve"],
+        cache_read_tokens=kwargs["cache_read_tokens"],
+        cache_write_tokens=kwargs["cache_write_tokens"],
+    )
+    if judged["action"] == "release":
+        _ledger_add(ledger, -plan["reserve"], {"task": kwargs["task"], "status": "released", "cost": -plan["reserve"]}, usage=usage)
+        return _stopped(str(judged["reason"]))
+    _ledger_add(
+        ledger,
+        judged["actual"] - plan["reserve"],
+        {
+            "task": kwargs["task"],
+            "model": model,
+            "status": "posted",
+            "cost": judged["actual"],
+            "warning": ",".join(judged["warnings"]),
+            "output_tokens": judged["out"],
+        },
+        usage=usage,
+    )
+    if judged["action"] == "block":
+        return _stopped("max_tokens")
+    return _finish_answer(
+        judged["text"],
+        kwargs,
+        ledger=ledger,
+        conn=None,
         model=model,
         route_reason=route_reason,
         decision=decision,
-        price_warnings=price_warnings,
-        risk_tier=risk_tier,
-        transport=transport or default_transport,
-        masked=masked,
-        cross_check=cross_check and not forced,
-        input_tokens=input_tokens,
+        plan=plan,
+        actual=judged["actual"],
+        out=judged["out"],
+        warnings=judged["warnings"],
     )
 
 
@@ -280,10 +502,12 @@ def cap_decision(spent: dict[str, Decimal], estimate: Decimal, *, usage: str) ->
 
 def _complete_locked(conn: Any, **kwargs: Any) -> dict[str, Any]:
     tenant_id = kwargs["tenant_id"]
-    estimate = kwargs["estimate"]
     usage = kwargs["usage"]
     role_name = kwargs["role_name"]
     now = kwargs["now"]
+    plan = kwargs["plan"]
+    model = kwargs["model"]
+    route_reason = kwargs["route_reason"]
     row_id = str(uuid4())
     previous = getattr(conn, "autocommit", True)
     conn.autocommit = False
@@ -292,21 +516,24 @@ def _complete_locked(conn: Any, **kwargs: Any) -> dict[str, Any]:
             apply_connection_scope(conn)
             _lock(conn)
             spent = _spent(conn, tenant_id, kwargs["user_id"], role_name, usage, now)
-            decision = cap_decision(spent, estimate, usage=usage)
+            decision = cap_decision(spent, plan["reserve"], usage=usage)
             if decision["blocked"]:
                 conn.rollback()
                 return _stopped("cb-06", alert=True, extra=decision)
-            model = kwargs["model"]
-            route_reason = kwargs["route_reason"]
-            input_tokens = kwargs["input_tokens"]
-            limit = int(policy_param("llm.light_max_context_tokens").value)
-            if decision["light_only"]:
-                model, route_reason = choose_model(kwargs["task"], kwargs["risk_tier"], light_only=True)
-                if input_tokens > limit:
+            kwargs["limit"] = int(policy_param("llm.light_max_context_tokens").value)
+            adjusted = _apply_light(decision, **kwargs)
+            if not adjusted["ok"]:
+                conn.rollback()
+                extra = {"downgraded": True} if adjusted.get("downgraded") else None
+                return _stopped(str(adjusted["reason"]), extra=extra)
+            if adjusted.get("changed"):
+                plan = adjusted
+                model = adjusted["model"]
+                route_reason = adjusted["route_reason"]
+                decision = cap_decision(spent, plan["reserve"], usage=usage)
+                if decision["blocked"]:
                     conn.rollback()
-                    return _stopped("light_context_exceeded", extra={"downgraded": True})
-                estimate, warnings = quote(model, input_tokens, kwargs["output_tokens"])
-                kwargs["price_warnings"] = warnings
+                    return _stopped("cb-06", alert=True, extra=decision)
             day, month = _periods(now)
             _insert_spend(
                 conn,
@@ -318,142 +545,185 @@ def _complete_locked(conn: Any, **kwargs: Any) -> dict[str, Any]:
                 task=kwargs["task"],
                 model=model,
                 usage=usage,
-                input_tokens=input_tokens,
-                output_tokens=kwargs["output_tokens"],
-                cost=estimate,
-                warning=",".join(kwargs["price_warnings"]),
+                input_tokens=kwargs["input_tokens"],
+                output_tokens=plan["primary_max"],
+                cost=plan["reserve"],
+                warning=",".join(plan["warnings"]),
                 day=day,
                 month=month,
                 status="reserved",
             )
-            _add_platform(conn, day, month, estimate)
+            _add_platform(conn, day, month, plan["reserve"])
         conn.commit()
     except Exception:
         conn.rollback()
         raise
     finally:
         conn.autocommit = previous
-    reply = kwargs["transport"]({"model": model, "prompt": kwargs["masked"], "purpose": "primary"})
-    _log_call(model, input_tokens, reply.get("output_tokens"), estimate)
-    if not reply.get("ok"):
-        _release(conn, tenant_id, row_id, estimate, now)
-        return _stopped(str(reply.get("reason") or "llm_error"))
-    actual_out = int(reply.get("output_tokens") if reply.get("output_tokens") is not None else kwargs["output_tokens"])
-    actual, warnings = quote(
+    reply = kwargs["transport"](_request(model, kwargs["masked"], "primary", plan["primary_max"]))
+    _log_call(model, kwargs["input_tokens"], reply.get("output_tokens"), plan["reserve"])
+    judged = _judge_primary(
+        reply,
+        plan["primary_max"],
         model,
-        int(reply.get("input_tokens") if reply.get("input_tokens") is not None else input_tokens),
-        actual_out,
-        cache_read_tokens=int(reply.get("cache_read_tokens") or kwargs["cache_read_tokens"]),
-        cache_write_tokens=int(reply.get("cache_write_tokens") or kwargs["cache_write_tokens"]),
+        kwargs["input_tokens"],
+        plan["reserve"],
+        cache_read_tokens=kwargs["cache_read_tokens"],
+        cache_write_tokens=kwargs["cache_write_tokens"],
     )
-    _settle(conn, tenant_id, row_id, estimate, actual, actual_out, ",".join(warnings), now)
-    cross_id = None
-    cross_reserve = Decimal(policy_param("llm.task_cap_usd").value)
-    tiers = set(policy_param("llm.strong_hard_risk_tiers").value or ())
-    if kwargs["cross_check"] and not decision["light_only"] and kwargs["risk_tier"] in tiers:
-        cross_id = _try_reserve(
-            conn,
-            tenant_id=tenant_id,
-            client_id=kwargs["client_id"],
-            user_id=kwargs["user_id"],
-            role_name=role_name,
-            task="cross_check",
-            model=policy_param("agents.model_routing.strong_hard").value,
-            usage="background",
-            cost=cross_reserve,
-            now=now,
-        )
-    accepted = _accept_text(
-        str(reply.get("text") or ""),
-        kwargs["facts"],
-        kwargs["gates"],
+    if judged["action"] == "release":
+        _release(conn, tenant_id, row_id, plan["reserve"], now)
+        return _stopped(str(judged["reason"]))
+    _settle(conn, tenant_id, row_id, plan["reserve"], judged["actual"], judged["out"], ",".join(judged["warnings"]), now)
+    if judged["action"] == "block":
+        return _stopped("max_tokens")
+    accepted = _finish_answer(
+        judged["text"],
+        kwargs,
+        ledger=None,
+        conn=conn,
         model=model,
         route_reason=route_reason,
         decision=decision,
-        price_warnings=warnings,
-        risk_tier=kwargs["risk_tier"],
-        transport=kwargs["transport"],
-        masked=kwargs["masked"],
-        cross_check=cross_id is not None,
-        input_tokens=input_tokens,
+        plan=plan,
+        actual=judged["actual"],
+        out=judged["out"],
+        warnings=judged["warnings"],
     )
-    accepted["cost_usd"] = str(actual)
-    if cross_id is not None:
-        usage = accepted.get("cross_usage") or {}
-        if usage.get("input_tokens") is None:
-            _release(conn, tenant_id, cross_id, cross_reserve, now)
-        else:
-            cross_cost, cross_warnings = quote(
-                str(usage["model"]),
-                int(usage["input_tokens"]),
-                int(usage.get("output_tokens") or 0),
-            )
-            _settle(conn, tenant_id, cross_id, cross_reserve, cross_cost, int(usage.get("output_tokens") or 0), ",".join(cross_warnings), now)
-            accepted["cross_cost_usd"] = str(cross_cost)
+    accepted["cost_usd"] = str(judged["actual"])
     return accepted
 
 
-def _accept_text(
+def _finish_answer(
     text: str,
-    facts: dict[str, Any],
-    gates: dict[str, Any] | None,
+    kwargs: dict[str, Any],
     *,
+    ledger: dict[str, Any] | None,
+    conn: Any | None,
     model: str,
     route_reason: str,
     decision: dict[str, Any],
-    price_warnings: list[str],
-    risk_tier: str | None,
-    transport: Transport,
-    masked: str,
-    cross_check: bool,
-    input_tokens: int,
+    plan: dict[str, Any],
+    actual: Decimal,
+    out: int,
+    warnings: list[str],
 ) -> dict[str, Any]:
     from ptt_meta.agent_roles import verify_before_write
 
-    verified = verify_before_write(text, facts, gates)
-    extra_block = None
-    cross_usage = None
-    if verified["ok"] and cross_check and risk_tier in set(policy_param("llm.strong_hard_risk_tiers").value or ()):
-        extra_block, cross_usage = _cross_block(transport, text, risk_tier)
-    if not verified["ok"] or extra_block:
-        mismatches = list(verified["mismatches"])
-        if extra_block:
-            mismatches.append(extra_block)
+    verified = verify_before_write(text, kwargs["facts"], kwargs["gates"])
+    if not verified["ok"]:
         return {
             "ok": False,
-            "reason": "verifier_blocked" if not verified["ok"] else extra_block,
-            "text": verified["text"] if not verified["ok"] else TEMPLATE,
-            "mismatches": mismatches,
+            "reason": "verifier_blocked",
+            "text": verified["text"],
+            "mismatches": list(verified["mismatches"]),
             "llm": False,
             "writes_meta": False,
             "model": model,
             "loosens_gates": False,
-            "cross_usage": cross_usage,
         }
+    if not plan["needs_cross"]:
+        return _ok_answer(verified["text"], model, route_reason, decision, warnings)
+    hard, _reason = choose_model("analysis", kwargs["risk_tier"], cross_check=True)
+    cross_in_cost, _ignored = quote(hard or "", out, 0)
+    _cross_in_price, cross_out_price = _unit_prices(hard or "", 0)
+    left = plan["reserve"] - actual - cross_in_cost
+    cross_max = _affordable_tokens(left, cross_out_price)
+    if hard is None or cross_max < 1:
+        return _stopped("cross_check_unfunded")
+    check = kwargs["transport"](_request(hard, mask_text(text), "cross_check", cross_max))
+    _log_call(hard, check.get("input_tokens"), check.get("output_tokens"), None)
+    cout = int(check.get("output_tokens") or 0)
+    cin = int(check["input_tokens"]) if check.get("input_tokens") is not None else out
+    cross_actual, cross_warnings = quote(hard, cin, cout)
+    remainder = plan["reserve"] - actual
+    if cout > cross_max or cross_actual > remainder:
+        cross_warnings.append("actual_over_reserve")
+    _book_cross(ledger, conn, kwargs, hard, cross_actual, cin, cout, cross_warnings)
+    if cout > cross_max:
+        return _stopped("max_tokens")
+    if check.get("block") is True:
+        return _stopped("llm_cross_check")
+    answer = _ok_answer(verified["text"], model, route_reason, decision, warnings)
+    answer["cross_cost_usd"] = str(cross_actual)
+    return answer
+
+
+def _ok_answer(text: str, model: str, route_reason: str, decision: dict[str, Any], warnings: list[str]) -> dict[str, Any]:
     return {
         "ok": True,
         "reason": route_reason,
-        "text": verified["text"],
+        "text": text,
         "llm": True,
         "writes_meta": False,
         "model": model,
         "warn": decision["warn"],
         "light_only": decision["light_only"],
-        "price_warnings": price_warnings,
+        "price_warnings": warnings,
         "tools": ("read_metrics", "read_memory"),
-        "cross_usage": cross_usage,
     }
 
 
-def _cross_block(transport: Transport, text: str, risk_tier: str | None) -> tuple[str | None, dict[str, Any] | None]:
-    """A second model may add a block. It cannot clear a block the rule verifier already made."""
-    hard, _reason = choose_model("analysis", risk_tier, cross_check=True)
-    check = transport({"model": hard, "prompt": mask_text(text), "purpose": "cross_check"})
-    _log_call(hard, check.get("input_tokens"), check.get("output_tokens"), None)
-    usage = {"model": hard, "input_tokens": check.get("input_tokens"), "output_tokens": check.get("output_tokens")}
-    if check.get("block") is True:
-        return "llm_cross_check", usage
-    return None, usage
+def _book_cross(
+    ledger: dict[str, Any] | None,
+    conn: Any | None,
+    kwargs: dict[str, Any],
+    model: str,
+    cost: Decimal,
+    input_tokens: int,
+    output_tokens: int,
+    warnings: list[str],
+) -> None:
+    if ledger is not None:
+        _ledger_add(
+            ledger,
+            cost,
+            {
+                "task": "cross_check",
+                "model": model,
+                "status": "posted",
+                "cost": cost,
+                "warning": ",".join(warnings),
+                "output_tokens": output_tokens,
+            },
+            usage=kwargs["usage"],
+        )
+        return
+    if conn is None:
+        return
+    row_id = str(uuid4())
+    previous = getattr(conn, "autocommit", True)
+    conn.autocommit = False
+    try:
+        with tenant_context(kwargs["tenant_id"]):
+            apply_connection_scope(conn)
+            _lock(conn)
+            day, month = _periods(kwargs["now"])
+            _insert_spend(
+                conn,
+                row_id=row_id,
+                tenant_id=kwargs["tenant_id"],
+                client_id=kwargs["client_id"],
+                user_id=kwargs["user_id"],
+                role_name=kwargs["role_name"],
+                task="cross_check",
+                model=model,
+                usage=kwargs["usage"],
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cost=cost,
+                warning=",".join(warnings),
+                day=day,
+                month=month,
+                status="posted",
+            )
+            _add_platform(conn, day, month, cost)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.autocommit = previous
 
 
 def _cache_cost(
@@ -500,15 +770,19 @@ def _log_call(model: str | None, input_tokens: int | None, output_tokens: Any, c
     )
 
 
+def _sentence(reason: str) -> str:
+    return _SENTENCES.get(reason, "Không dùng bản này.")
+
+
 def _stopped(reason: str, *, alert: bool = False, extra: dict[str, Any] | None = None) -> dict[str, Any]:
     body = {
         "ok": False,
         "reason": reason,
-        "text": TEMPLATE,
+        "text": _sentence(reason),
         "llm": False,
         "writes_meta": False,
         "model": None,
-        "alert": {"channel": "in_app", "message": TEMPLATE, "sent": False, "audience": "admin"} if alert else None,
+        "alert": {"channel": "in_app", "message": _sentence(reason), "sent": False, "audience": "admin"} if alert else None,
     }
     if extra:
         body["cap"] = {key: str(value) if isinstance(value, Decimal) else value for key, value in extra.items() if key != "ratios"}
@@ -624,48 +898,6 @@ def _add_platform(conn: Any, day: Any, month: Any, delta: Decimal) -> None:
                 """,
                 (kind, start, delta),
             )
-
-
-def _try_reserve(conn: Any, **kwargs: Any) -> str | None:
-    row_id = str(uuid4())
-    previous = getattr(conn, "autocommit", True)
-    conn.autocommit = False
-    try:
-        with tenant_context(kwargs["tenant_id"]):
-            apply_connection_scope(conn)
-            _lock(conn)
-            spent = _spent(conn, kwargs["tenant_id"], kwargs["user_id"], kwargs["role_name"], kwargs["usage"], kwargs["now"])
-            decision = cap_decision(spent, kwargs["cost"], usage=kwargs["usage"])
-            if decision["blocked"] or decision["light_only"]:
-                conn.rollback()
-                return None
-            day, month = _periods(kwargs["now"])
-            _insert_spend(
-                conn,
-                row_id=row_id,
-                tenant_id=kwargs["tenant_id"],
-                client_id=kwargs["client_id"],
-                user_id=kwargs["user_id"],
-                role_name=kwargs["role_name"],
-                task=kwargs["task"],
-                model=kwargs["model"],
-                usage=kwargs["usage"],
-                input_tokens=0,
-                output_tokens=0,
-                cost=kwargs["cost"],
-                warning="cross_check_reserve",
-                day=day,
-                month=month,
-                status="reserved",
-            )
-            _add_platform(conn, day, month, kwargs["cost"])
-        conn.commit()
-        return row_id
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.autocommit = previous
 
 
 def _release(conn: Any, tenant_id: str, row_id: str, estimate: Decimal, now: datetime | None) -> None:
