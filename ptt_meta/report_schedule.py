@@ -5,6 +5,7 @@ import csv
 import io
 import json
 import logging
+import os
 from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -17,6 +18,11 @@ from ptt_seo.notify import send_email_with_attachment
 from ptt_seo.report_schedule import compute_next_run
 
 logger = logging.getLogger(__name__)
+
+def digest_schedule_enabled() -> bool:
+    """B9 flag. Off means run_schedule keeps the existing email path."""
+    return os.environ.get("PTT_META_AGENT_DIGEST_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
+
 
 SCHEDULE_TABLE = "meta_report_schedules"
 RUNS_TABLE = "meta_report_schedule_runs"

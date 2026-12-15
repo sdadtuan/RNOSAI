@@ -313,4 +313,29 @@ export class ChannelReportSchedulesRepository implements OnModuleDestroy {
     );
     return { ok: true };
   }
+
+  async createDigest(params: {
+    clientId: string;
+    tenantId: string;
+    reportKind: 'daily_digest' | 'weekly_digest';
+    channels: string[];
+    sendTimezone: string;
+  }): Promise<{ id: string }> {
+    const values: unknown[] = [
+      params.clientId,
+      params.tenantId,
+      params.reportKind,
+      JSON.stringify(params.channels),
+      params.sendTimezone,
+    ];
+    const result = await queryWithMetaTenant(
+      this.db,
+      `INSERT INTO meta_report_schedules (
+         client_id, tenant_id, report_kind, channels, send_timezone, report_scope, export_format, cadence
+       ) VALUES ($1::uuid, $2::uuid, $3, $4::jsonb, $5, 'clients', 'pdf', 'weekly')
+       RETURNING id`,
+      values,
+    );
+    return { id: String(result.rows[0]?.id ?? '') };
+  }
 }
