@@ -310,3 +310,81 @@ def acceptance_kpi(store: RecommendationStore, tenant_id: str) -> list[dict[str,
             }
         )
     return out
+
+
+def _playbook_row(
+    proposal: dict[str, Any],
+    *,
+    tenant_id: str,
+    client_id: str,
+    ad_account_id: str,
+    now: datetime,
+) -> Recommendation:
+    if not _UUID.fullmatch(client_id):
+        raise RecommendationError("client_id_type")
+    playbook = str(proposal.get("playbook_code") or "")
+    risk = "R2" if playbook == "PB-02" else RISK_UNCONFIGURED
+    confidence, label = confidence_for("threshold")
+    evidence = dict(proposal.get("evidence") or {})
+    evidence["min_data"] = "chưa cấu hình" if policy_param("recommendation.min_data").value is None else "đã cấu hình"
+    action = {"old": "active", "new": "pause", "children": []}
+    fingerprint = _digest(proposal.get("object_id"), playbook, evidence)
+    return Recommendation(
+        tenant_id=tenant_id,
+        client_id=client_id,
+        ad_account_id=ad_account_id,
+        type=str(proposal.get("type") or playbook),
+        object_id=str(proposal.get("object_id") or ""),
+        action=action,
+        reason=playbook,
+        evidence=evidence,
+        expected_impact={"low": None, "high": None},
+        confidence=confidence,
+        measurement_method="threshold",
+        risk_level=risk,
+        playbook_code=playbook,
+        status=OPEN,
+        expires_at=expires_at(now),
+        idempotency_key=_digest(tenant_id, playbook, proposal.get("object_id"), action, fingerprint),
+        data_fingerprint=fingerprint,
+        weak_label=label,
+    )
+
+
+def publish_pause_and_fatigue(
+    *,
+    store: RecommendationStore | None,
+    tenant_id: str,
+    client_id: str,
+    ad_account_id: str,
+    adsets: list[dict[str, Any]],
+    ads: list[dict[str, Any]],
+    now: datetime | None = None,
+    pins: set[str] | None = None,
+    audience_rules: dict[str, Any] | None = None,
+) -> list[Recommendation]:
+    """Persist PB-02 and PB-03 only when the recommendations flag is on."""
+    if not recommendations_enabled() or store is None:
+        return []
+    from ptt_meta.rec_fatigue import propose_fatigue_pauses
+    from ptt_meta.rec_pause import propose_pauses
+
+    moment = now or datetime.now(timezone.utc)
+    saved: list[Recommendation] = []
+    proposals = propose_pauses(adsets, tenant_id=tenant_id, pins=pins) + propose_fatigue_pauses(
+        ads, tenant_id=tenant_id, pins=pins, audience_rules=audience_rules
+    )
+    for proposal in proposals:
+        saved.append(
+            save_recommendation(
+                store,
+                _playbook_row(
+                    proposal,
+                    tenant_id=tenant_id,
+                    client_id=client_id,
+                    ad_account_id=ad_account_id,
+                    now=moment,
+                ),
+            )
+        )
+    return saved
