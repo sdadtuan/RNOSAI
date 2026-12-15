@@ -96,6 +96,10 @@ def run_worker(*, poll_interval: float = 1.0, once: bool = False) -> int:
                 from ptt_jobs.handlers.meta_audit_chain import run_meta_audit_chain_job
 
                 run_meta_audit_chain_job(job)
+            elif job_type == "notification_dispatch":
+                from ptt_jobs.handlers.notification_dispatch import run_notification_dispatch_job
+
+                run_notification_dispatch_job(job)
             elif job_type == "meta_ops_webhook":
                 from ptt_jobs.handlers.meta_ops_webhook import run_meta_ops_webhook_job
 

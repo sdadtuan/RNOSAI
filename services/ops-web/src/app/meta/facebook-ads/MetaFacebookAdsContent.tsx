@@ -15,6 +15,7 @@ import { useMetaHub } from '@/hooks/meta/useMetaHub';
 import { useMetaHubCampaigns } from '@/hooks/meta/useMetaHubCampaigns';
 import { useMetaHubTab } from '@/hooks/meta/useMetaHubTab';
 import { getAccessToken } from '@/lib/auth';
+import { metaAlertDispatchEnabled } from '@/lib/meta/flags';
 
 export function MetaFacebookAdsContent() {
   const hub = useMetaHub();
@@ -110,6 +111,7 @@ export function MetaFacebookAdsContent() {
         alertsError={alerts.error}
         ackBusyId={alerts.ackBusyId}
         onAck={(id) => void alerts.acknowledge(id)}
+        showInAppStatus={metaAlertDispatchEnabled()}
         settingsClientId={hub.clientId}
         settingsToken={getAccessToken()}
       />

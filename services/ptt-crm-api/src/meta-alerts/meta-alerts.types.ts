@@ -11,6 +11,7 @@ export interface MetaAlertRow {
   performance_date: string | null;
   dedupe_key: string;
   acknowledged_at: string | null;
+  notified_at?: string | null;
   created_at: string;
   client_code?: string | null;
   client_name?: string | null;

@@ -28,6 +28,7 @@ interface MetaHubTabPanelsProps {
   alertsError: string;
   ackBusyId: string | null;
   onAck: (id: string) => void;
+  showInAppStatus?: boolean;
   settingsClientId?: string;
   settingsToken?: string | null;
 }
@@ -50,6 +51,7 @@ export function MetaHubTabPanels({
   alertsError,
   ackBusyId,
   onAck,
+  showInAppStatus = false,
   settingsClientId = '',
   settingsToken = null,
 }: MetaHubTabPanelsProps) {
@@ -92,6 +94,7 @@ export function MetaHubTabPanels({
           loading={alertsLoading}
           ackBusyId={ackBusyId}
           onAck={(id) => void onAck(id)}
+          showInAppStatus={showInAppStatus}
         />
       </>
     );
