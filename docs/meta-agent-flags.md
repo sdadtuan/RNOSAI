@@ -51,7 +51,7 @@ C0 chỉ thêm dòng. Không sửa dòng GĐ1 ở trên. Chưa có code nào đ�
 | `PTT_META_AGENT_BACKTEST_ENABLED` | OFF | C12 | Đã gắn. Bật thì chạy lại playbook production trên snapshot trước thời điểm quyết định. Ngưỡng null thì "chưa có ngưỡng" và không gắn đủ điều kiện L2. Tắt thì không chạy. Không ghi Meta, không tạo CR, không đổi autonomy |
 | `PTT_META_AGENT_CLIENT_MEMORY_ENABLED` | OFF | C13 | Đã gắn. Bật thì ghi bộ nhớ theo tenant và khách, và chỉ đổi thứ tự đề xuất. Tắt thì không ghi và thứ tự theo thời gian. Không đổi policy. Không có embedding |
 | `PTT_META_AGENT_AGENT_ROLES_ENABLED` | OFF | C14 | Đã gắn. Bật thì khung bảy vai trò chạy. Vai trò cần LLM trả `llm_deferred`. Tắt thì Monitor, Compliance luật và Verifier vẫn chạy. Executor không có tool. Verifier chặn số lệch trước khi ghi |
-| `PTT_META_AGENT_LLM_ENABLED` | OFF | C15 | Cho gọi LLM qua LLMGateway chỉ khi tenant có trần và hạng model đã cấu hình. Tắt thì không có lời gọi LLM |
+| `PTT_META_AGENT_LLM_ENABLED` | OFF | C15 | Đã gắn. Bật thì vai trò lời kể đi qua gateway và mock hoặc transport được truyền vào. Tắt thì không gọi model. Trần hệ thống và trần tenant đều được kiểm. Không có lời gọi Anthropic trong test |
 | `PTT_META_AGENT_CHAT_ENABLED` | OFF | C16 | Chat READ. Tắt thì không có endpoint |
 | `PTT_META_AGENT_NARRATIVE_REPORT_ENABLED` | OFF | C17 | Báo cáo dạng kể. Tắt thì báo cáo GĐ1 giữ nguyên |
 | `PTT_META_AGENT_UTM_CAPTURE_ENABLED` | OFF | C18 | Mapper ghi đủ trường UTM. Tắt thì mapper y hệt |

@@ -62,6 +62,7 @@ def run_role(
     task: str = "read",
     untrusted: bool = False,
     disabled_roles: tuple[str, ...] = (),
+    **kwargs: Any,
 ) -> dict[str, Any]:
     if role not in ROLES:
         return {"ok": False, "reason": "unknown_role"}
@@ -73,29 +74,43 @@ def run_role(
     if role in LLM_ROLES and task == "narrate":
         if not roles_enabled():
             return {"ok": False, "reason": "role_disabled", "llm": False, "tools": tools}
-        route = model_route(role)
-        return {
-            "ok": False,
-            "reason": "llm_deferred",
-            "deferred_to": "C15",
-            "llm": False,
-            "model": route["model"],
-            "tools": tools,
-            "writes_meta": False,
-        }
+        from ptt_meta.llm_gateway import narrate
+
+        result = narrate(
+            role,
+            text=str(kwargs.get("text") or ""),
+            facts=kwargs.get("facts"),
+            gates=kwargs.get("gates"),
+            risk_tier=kwargs.get("risk_tier"),
+            transport=kwargs.get("transport"),
+            conn=kwargs.get("conn"),
+            spent=kwargs.get("spent"),
+            tenant_id=kwargs.get("tenant_id"),
+            client_id=kwargs.get("client_id"),
+            user_id=str(kwargs.get("user_id") or "agent"),
+            input_tokens=kwargs.get("input_tokens"),
+            output_tokens_estimate=kwargs.get("output_tokens_estimate"),
+        )
+        result["tools"] = tools
+        result["writes_meta"] = False
+        return result
     return {"ok": True, "role": role, "llm": False, "tools": tools, "writes_meta": False}
 
 
-def model_route(role: str) -> dict[str, Any]:
-    """Routing stays unset until the owner picks a model. No network call."""
+def model_route(role: str, *, task: str | None = None, risk_tier: str | None = None) -> dict[str, Any]:
+    """Read the owner routing table. This does not call a model."""
+    from ptt_meta.llm_gateway import choose_model
+
     light = policy_param("agents.model_routing.light")
     strong = policy_param("agents.model_routing.strong")
+    chosen = task or {"Analyst": "analysis", "Creative": "creative", "Reporter": "report", "Monitor": "monitor"}.get(role)
+    model, reason = choose_model(chosen or "read", risk_tier)
     return {
         "role": role,
-        "model": None,
+        "model": model,
         "light": light.value,
         "strong": strong.value,
-        "reason": "model_unset",
+        "reason": reason,
     }
 
 
