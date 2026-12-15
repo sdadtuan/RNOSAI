@@ -64,6 +64,7 @@ POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
     _row("causality.min_confidence_for_auto", "medium", "Phụ lục A", STATUS_MD),
     _row("PB-02.spend_multiple_of_target_cpl", 2, "Phụ lục A", STATUS_MD),
     _row("PB-02.min_hours_since_start", 24, "Phụ lục A", STATUS_MD),
+    _row("PB-02.skip_last_active_adset", True, "4.6.4, Phụ lục A", STATUS_MD),
     _row("pause.cpl_multiple_m", None, "4.6.4", STATUS_UNSET),
     _row("PB-03.fatigue_score_threshold", 70, "Phụ lục A", STATUS_MD),
     _row("PB-03.frequency_7d", 3.0, "4.6.2, Phụ lục A", STATUS_MD),
