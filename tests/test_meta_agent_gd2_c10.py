@@ -576,8 +576,10 @@ class TestAgentLoopAndShadow(unittest.TestCase):
                     cur.execute("SELECT COUNT(*) FROM campaign_write_requests")
                     before = cur.fetchone()[0]
             durability = (ROOT / "docs/specs/2026-12-15-meta-agent-gd2-agent-run-durability.sql").read_text(encoding="utf-8")
+            shadow_account = (ROOT / "docs/specs/2026-12-15-meta-agent-gd2-shadow-account.sql").read_text(encoding="utf-8")
             with conn.cursor() as cur:
                 _apply(cur, durability)
+                _apply(cur, shadow_account)
             other.autocommit = False
             conn.autocommit = False
             self.assertTrue(try_xact_lock(conn, TENANT_A, "act-lock", "PB-02"))
@@ -616,6 +618,8 @@ class TestAgentLoopAndShadow(unittest.TestCase):
                     cur.execute("SELECT COUNT(*) FROM campaign_write_requests")
                     self.assertEqual(cur.fetchone()[0], before)
                 durable_down = (ROOT / "docs/specs/2026-12-15-meta-agent-gd2-agent-run-durability.down.sql").read_text(encoding="utf-8")
+                shadow_down = (ROOT / "docs/specs/2026-12-15-meta-agent-gd2-shadow-account.down.sql").read_text(encoding="utf-8")
+                _apply(cur, shadow_down)
                 _apply(cur, durable_down)
                 _apply(cur, down)
         finally:
