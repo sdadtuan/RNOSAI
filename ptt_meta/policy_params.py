@@ -7,10 +7,16 @@ spec marked the value MĐ and an owner still has to approve it.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 # D2. A tenant may set a lower cap. Nothing may raise this.
 PLATFORM_AUTO_CAP_PCT = 10
+
+
+def basis_points(value: Any) -> int:
+    """Hundredths of a percent. 10.01% is 1001, so it does not collapse to 10."""
+    return int((Decimal(str(value)) * Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 STATUS_MD = "mặc định đề xuất, cần duyệt"
 STATUS_DECIDED = "đã chốt"
@@ -49,6 +55,7 @@ POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
         STATUS_MD,
     ),
     _row("velocity.max_budget_shift_pct_per_day", 30, "Phụ lục A", STATUS_MD),
+    _row("velocity.meta_min_seconds_between_edits", 30, "Phụ lục A, 4.9.5", STATUS_MD),
     _row("velocity.max_agent_crs_per_day_per_ad_account", 10, "Phụ lục A, 4.9.5", STATUS_MD),
     _row("velocity.manual_edit_yield_hours", 24, "Phụ lục A, FR-7.19", STATUS_MD),
     _row("velocity.human_undo_lock_days", 7, "Phụ lục A, FR-7.23", STATUS_MD),
@@ -76,6 +83,8 @@ POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
     _row("PB-03.weights", None, "4.6.2", STATUS_UNSET),
     _row("PB-04.min_results_per_adset", 5, "Phụ lục A", STATUS_MD),
     _row("PB-04.min_gap_pct", None, "4.6.3, PB-04 không nêu số cho chênh lệch hiệu quả đủ lớn", STATUS_UNSET),
+    _row("PB-13.auto_pause", False, "Phụ lục A, FR-9.30", STATUS_MD),
+    _row("PB-14.enabled", False, "Phụ lục A", STATUS_MD),
     _row("allocation.max_step_pct", 10, "Phụ lục A, D2", STATUS_DECIDED),
     _row("allocation.pacing_alert_pct", None, "FR-6.28", STATUS_UNSET),
     _row("allocation.lift_max_age_days", None, "FR-6.27", STATUS_UNSET),
