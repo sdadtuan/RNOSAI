@@ -19,8 +19,8 @@ from crm_facebook_config import (
 )
 from crm_lead_store import create_lead, lead_row_to_dict, normalize_email, normalize_phone
 from crm_lead_webhooks import facebook_page_access_token, parse_facebook_webhook
+from ptt_meta.graph_version import graph_api_version
 
-_GRAPH_VER = "v19.0"
 _RATE_LIMIT_CODES = frozenset({80005, 80006})
 _DEFAULT_RATE_LIMIT_BACKOFF_MIN = 15
 _rate_limit_mono: float = 0.0
@@ -128,7 +128,7 @@ def _graph_get(path: str, *, token: str | None = None, params: dict[str, str] | 
         return {"_graph_error": "Thiếu Page Access Token."}
     q = dict(params or {})
     q["access_token"] = tok
-    url = f"https://graph.facebook.com/{_GRAPH_VER}/{path.lstrip('/')}?{urllib.parse.urlencode(q)}"
+    url = f"https://graph.facebook.com/{graph_api_version()}/{path.lstrip('/')}?{urllib.parse.urlencode(q)}"
     try:
         with urllib.request.urlopen(url, timeout=20) as resp:
             data = json.loads(resp.read().decode())
@@ -160,7 +160,7 @@ def _graph_post(path: str, *, token: str | None = None, params: dict[str, str] |
     if not tok:
         return {"_graph_error": "Thiếu Page Access Token."}
     form = dict(params or {})
-    url = f"https://graph.facebook.com/{_GRAPH_VER}/{path.lstrip('/')}?{urllib.parse.urlencode({'access_token': tok})}"
+    url = f"https://graph.facebook.com/{graph_api_version()}/{path.lstrip('/')}?{urllib.parse.urlencode({'access_token': tok})}"
     body = urllib.parse.urlencode(form).encode()
     req = urllib.request.Request(
         url,
@@ -200,7 +200,7 @@ def _graph_delete(path: str, *, token: str | None = None, params: dict[str, str]
         return {"_graph_error": "Thiếu access token."}
     q = dict(params or {})
     q["access_token"] = tok
-    url = f"https://graph.facebook.com/{_GRAPH_VER}/{path.lstrip('/')}?{urllib.parse.urlencode(q)}"
+    url = f"https://graph.facebook.com/{graph_api_version()}/{path.lstrip('/')}?{urllib.parse.urlencode(q)}"
     req = urllib.request.Request(url, method="DELETE")
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:

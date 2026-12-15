@@ -3,17 +3,26 @@
 from __future__ import annotations
 
 import json
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
+_ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from ptt_meta.graph_version import graph_api_version
+
 ENV = Path("/var/www/rnosai/.env")
 PAGE_ID = "1222371747615610"
 FORM_ID = "1062082956684532"
 KEY = "CRM_FACEBOOK_PAGE_ACCESS_TOKEN"
-VERSION = "v19.0"
+
+
+def _graph_version() -> str:
+    return graph_api_version()
 
 
 def graph(token: str, path: str, fields: str | None = None, extra: dict | None = None) -> tuple[int, dict]:
@@ -22,7 +31,7 @@ def graph(token: str, path: str, fields: str | None = None, extra: dict | None =
         q["fields"] = fields
     if extra:
         q.update(extra)
-    url = f"https://graph.facebook.com/{VERSION}/{path}?{urllib.parse.urlencode(q)}"
+    url = f"https://graph.facebook.com/{_graph_version()}/{path}?{urllib.parse.urlencode(q)}"
     req = urllib.request.Request(url)
     try:
         with urllib.request.urlopen(req, timeout=25) as res:

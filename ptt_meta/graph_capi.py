@@ -8,7 +8,8 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from ptt_meta.graph_insights import _GRAPH_VER, graph_error
+from ptt_meta.graph_insights import graph_error
+from ptt_meta.graph_version import graph_api_version
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +39,7 @@ def send_pixel_events(
     if test_event_code.strip():
         body["test_event_code"] = test_event_code.strip()
 
-    url = f"https://graph.facebook.com/{_GRAPH_VER}/{pid}/events"
+    url = f"https://graph.facebook.com/{graph_api_version()}/{pid}/events"
     payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
     try:
         req = urllib.request.Request(

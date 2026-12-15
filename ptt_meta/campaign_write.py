@@ -9,10 +9,10 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from ptt_meta.graph_version import graph_api_version
 from ptt_meta.token_vault import normalize_ad_account_id, resolve_meta_access_token
 
 logger = logging.getLogger(__name__)
-_GRAPH_VER = "v19.0"
 
 
 def _truthy(name: str, default: str = "0") -> bool:
@@ -93,7 +93,7 @@ def apply_daily_budget(
         "access_token": token,
     }
     path = f"{external_campaign_id}"
-    url = f"https://graph.facebook.com/{_GRAPH_VER}/{path}?{urllib.parse.urlencode(params)}"
+    url = f"https://graph.facebook.com/{graph_api_version()}/{path}?{urllib.parse.urlencode(params)}"
     req = urllib.request.Request(url, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:

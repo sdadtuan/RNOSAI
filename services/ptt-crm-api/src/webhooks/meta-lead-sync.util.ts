@@ -1,3 +1,5 @@
+import { DEFAULT_GRAPH_API_VERSION } from '../meta-agent/graph-version';
+
 export const FACEBOOK_SYNC_DEFAULT_LIMIT = 50;
 export const FACEBOOK_SYNC_MAX_LIMIT = 100;
 
@@ -104,7 +106,7 @@ export function redactGraphToken(message: string): string {
 }
 
 export function facebookLeadgenFormsUrl(pageId: string, token: string, graphApiVersion: string): string {
-  const version = graphApiVersion.trim() || 'v19.0';
+  const version = graphApiVersion.trim() || DEFAULT_GRAPH_API_VERSION;
   const params = new URLSearchParams({
     fields: 'id,name,status',
     limit: '100',
@@ -173,7 +175,7 @@ export function facebookFormLeadsUrl(
   graphApiVersion: string,
   limit: number,
 ): string {
-  const version = graphApiVersion.trim() || 'v19.0';
+  const version = graphApiVersion.trim() || DEFAULT_GRAPH_API_VERSION;
   const params = new URLSearchParams({
     fields: 'id,created_time',
     limit: String(limit),

@@ -9,7 +9,8 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from ptt_meta.graph_insights import _GRAPH_VER, graph_error
+from ptt_meta.graph_insights import graph_error
+from ptt_meta.graph_version import graph_api_version
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +53,7 @@ def exchange_long_lived_token(current_token: str) -> dict[str, Any]:
             "fb_exchange_token": token,
         }
     )
-    url = f"https://graph.facebook.com/{_GRAPH_VER}/oauth/access_token?{q}"
+    url = f"https://graph.facebook.com/{graph_api_version()}/oauth/access_token?{q}"
     try:
         with urllib.request.urlopen(url, timeout=30) as resp:
             data = json.loads(resp.read().decode())
