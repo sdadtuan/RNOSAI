@@ -1,6 +1,7 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { Pool } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
+import { metaTenantSql, queryWithMetaTenant } from '../meta-alerts/meta-tenant-scope';
 import { COMPLIANCE_EXPORT_VERSION } from './meta-compliance.types';
 
 @Injectable()
@@ -22,35 +23,50 @@ export class MetaComplianceRepository implements OnModuleDestroy {
   }
 
   async clientExists(clientId: string): Promise<boolean> {
-    const result = await this.db.query(`SELECT 1 FROM clients WHERE id = $1::uuid LIMIT 1`, [clientId]);
+    const values: unknown[] = [clientId];
+    const tenant = metaTenantSql('tenant_id', 2, values);
+    const result = await queryWithMetaTenant(
+      this.db,
+      `SELECT 1 FROM clients WHERE id = $1::uuid${tenant.sql} LIMIT 1`,
+      values,
+    );
     return (result.rowCount ?? 0) > 0;
   }
 
   async fetchClient(clientId: string): Promise<Record<string, unknown> | null> {
-    const result = await this.db.query(
+    const values: unknown[] = [clientId];
+    const tenant = metaTenantSql('tenant_id', 2, values);
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT id::text, code, name, status, created_at, updated_at
-       FROM clients WHERE id = $1::uuid LIMIT 1`,
-      [clientId],
+       FROM clients WHERE id = $1::uuid${tenant.sql} LIMIT 1`,
+      values,
     );
     return (result.rows[0] as Record<string, unknown> | undefined) ?? null;
   }
 
   async fetchChannelAccounts(clientId: string): Promise<Array<Record<string, unknown>>> {
-    const result = await this.db.query(
+    const values: unknown[] = [clientId];
+    const tenant = metaTenantSql('tenant_id', 2, values);
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT id::text, channel, external_account_id, display_name, status,
               token_status, credential_ref,
               CASE WHEN access_token_encrypted IS NOT NULL THEN '[REDACTED]' ELSE NULL END AS access_token,
               meta, created_at, updated_at
        FROM client_channel_accounts
-       WHERE client_id = $1::uuid AND channel = 'meta'
+       WHERE client_id = $1::uuid AND channel = 'meta'${tenant.sql}
        ORDER BY updated_at DESC`,
-      [clientId],
+      values,
     );
     return result.rows as Array<Record<string, unknown>>;
   }
 
   async fetchPerformanceSummary(clientId: string, days: number): Promise<Record<string, unknown>> {
-    const result = await this.db.query(
+    const values: unknown[] = [clientId, days];
+    const tenant = metaTenantSql('tenant_id', 3, values);
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT COALESCE(SUM(spend), 0) AS spend,
               COALESCE(SUM(leads_crm), 0) AS leads_crm,
               COALESCE(SUM(leads_platform), 0) AS leads_platform,
@@ -61,8 +77,8 @@ export class MetaComplianceRepository implements OnModuleDestroy {
        FROM daily_performance
        WHERE client_id = $1::uuid
          AND channel = 'meta'
-         AND performance_date >= CURRENT_DATE - ($2::int - 1)`,
-      [clientId, days],
+         AND performance_date >= CURRENT_DATE - ($2::int - 1)${tenant.sql}`,
+      values,
     );
     const row = result.rows[0] ?? {};
     const spend = Number(row.spend ?? 0);
@@ -82,16 +98,19 @@ export class MetaComplianceRepository implements OnModuleDestroy {
 
   async fetchOpenAlerts(clientId: string, limit = 50): Promise<Array<Record<string, unknown>>> {
     try {
-      const result = await this.db.query(
+      const values: unknown[] = [clientId, limit];
+      const tenant = metaTenantSql('tenant_id', 3, values);
+      const result = await queryWithMetaTenant(
+        this.db,
         `SELECT id::text, alert_type, severity, message, external_campaign_id,
                 performance_date::text, created_at, dedupe_key
          FROM meta_alerts
          WHERE client_id = $1::uuid
            AND channel = 'meta'
-           AND acknowledged_at IS NULL
+           AND acknowledged_at IS NULL${tenant.sql}
          ORDER BY created_at DESC
          LIMIT $2`,
-        [clientId, limit],
+        values,
       );
       return result.rows as Array<Record<string, unknown>>;
     } catch {
@@ -101,15 +120,18 @@ export class MetaComplianceRepository implements OnModuleDestroy {
 
   async fetchRecentCampaignWrites(clientId: string, limit = 20): Promise<Array<Record<string, unknown>>> {
     try {
-      const result = await this.db.query(
+      const values: unknown[] = [clientId, limit];
+      const tenant = metaTenantSql('tenant_id', 3, values);
+      const result = await queryWithMetaTenant(
+        this.db,
         `SELECT id::text, request_type, status, external_campaign_id, payload,
                 created_at, updated_at, approved_at, executed_at, error_message
          FROM campaign_write_requests
          WHERE client_id = $1::uuid
-           AND channel = 'meta'
+           AND channel = 'meta'${tenant.sql}
          ORDER BY created_at DESC
          LIMIT $2`,
-        [clientId, limit],
+        values,
       );
       return (result.rows as Array<Record<string, unknown>>).map((row) => ({
         ...row,

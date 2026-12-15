@@ -7,6 +7,7 @@ from typing import Any
 
 from ptt_jobs.db import pg_connection
 from ptt_meta.roas import compute_roas
+from ptt_meta.tenant_scope import bind_tenant
 
 
 def _truthy(name: str, default: str = "0") -> bool:
@@ -118,8 +119,7 @@ def fetch_budget_recommendations(
 
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                f"""
+            sql = f"""
                 SELECT dp.client_id::text,
                        c.code,
                        c.name,
@@ -138,9 +138,9 @@ def fetch_budget_recommendations(
                   {client_filter}
                 GROUP BY dp.client_id, c.code, c.name, dp.external_campaign_id
                 HAVING SUM(dp.spend) > 0
-                """,
-                params,
-            )
+                """
+            sql, bound = bind_tenant(sql, params, ["dp.tenant_id", "c.tenant_id"])
+            cur.execute(sql, bound)
             rows = cur.fetchall()
 
     recommendations: list[dict[str, Any]] = []

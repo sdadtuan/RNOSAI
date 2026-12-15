@@ -10,6 +10,7 @@ from typing import Any
 from ptt_agency.channel_vault import compute_token_status, vault_columns_ready
 from ptt_jobs.db import json_dumps, pg_connection
 from ptt_meta.graph_tokens import exchange_long_lived_token
+from ptt_meta.tenant_scope import bind_tenant
 from ptt_meta.token_vault import resolve_meta_access_token
 
 logger = logging.getLogger(__name__)
@@ -72,8 +73,7 @@ def list_meta_accounts_for_maintenance() -> list[dict[str, Any]]:
 
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
+            sql = """
                 SELECT cca.id, cca.client_id, cca.channel, cca.external_account_id,
                        cca.display_name, cca.credential_ref, cca.access_token_encrypted,
                        cca.token_expires_at, cca.token_status, cca.meta,
@@ -86,7 +86,8 @@ def list_meta_accounts_for_maintenance() -> list[dict[str, Any]]:
                   AND COALESCE(cca.token_status, '') <> 'revoked'
                 ORDER BY cca.token_expires_at NULLS LAST, c.code, cca.external_account_id
                 """
-            )
+            sql, bound = bind_tenant(sql, [], ["cca.tenant_id", "c.tenant_id"])
+            cur.execute(sql, bound)
             cols = [d[0] for d in cur.description]
             rows: list[dict[str, Any]] = []
             for row in cur.fetchall():
@@ -117,13 +118,14 @@ def _mark_alert_sent(account_id: str, *, expires_at: datetime | None) -> None:
     expires_key = expires_at.isoformat() if expires_at else "unknown"
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
+            sql = """
                 UPDATE client_channel_accounts
                 SET meta = COALESCE(meta, '{}'::jsonb) || %s::jsonb,
                     updated_at = NOW()
                 WHERE id = %s::uuid
-                """,
+                """
+            sql, bound = bind_tenant(
+                sql,
                 (
                     json_dumps(
                         {
@@ -133,24 +135,25 @@ def _mark_alert_sent(account_id: str, *, expires_at: datetime | None) -> None:
                     ),
                     account_id,
                 ),
+                ["tenant_id"],
             )
+            cur.execute(sql, bound)
             conn.commit()
 
 
 def _clear_alert_marker(account_id: str) -> None:
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
+            sql = """
                 UPDATE client_channel_accounts
                 SET meta = COALESCE(meta, '{}'::jsonb)
                      - 'token_expiry_alert_for'
                      - 'token_expiry_alert_sent_at',
                     updated_at = NOW()
                 WHERE id = %s::uuid
-                """,
-                (account_id,),
-            )
+                """
+            sql, bound = bind_tenant(sql, (account_id,), ["tenant_id"])
+            cur.execute(sql, bound)
             conn.commit()
 
 

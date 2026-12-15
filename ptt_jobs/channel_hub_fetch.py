@@ -35,16 +35,21 @@ def fetch_meta_hub_for_client(*, client_id: str, window_days: int = 7) -> dict[s
 
 def fetch_zalo_hub_for_client(*, client_id: str, window_days: int = 7) -> dict[str, Any]:
     from ptt_jobs.db import pg_connection
+    from ptt_meta.tenant_scope import bind_tenant
 
     end = datetime.now(timezone.utc).date() - timedelta(days=1)
     start = end - timedelta(days=max(1, min(int(window_days), 90)) - 1)
 
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT code, name FROM clients WHERE id = %s::uuid", (client_id,))
+            sql, bound = bind_tenant(
+                "SELECT code, name FROM clients WHERE id = %s::uuid",
+                (client_id,),
+                ["tenant_id"],
+            )
+            cur.execute(sql, bound)
             client_row = cur.fetchone()
-            cur.execute(
-                """
+            sql = """
                 SELECT
                   SUM(dp.spend) AS spend,
                   SUM(dp.leads_crm) AS leads_crm,
@@ -61,9 +66,9 @@ def fetch_zalo_hub_for_client(*, client_id: str, window_days: int = 7) -> dict[s
                 WHERE dp.client_id = %s::uuid
                   AND dp.channel = 'zalo'
                   AND dp.performance_date BETWEEN %s AND %s
-                """,
-                (client_id, start, end),
-            )
+                """
+            sql, bound = bind_tenant(sql, (client_id, start, end), ["dp.tenant_id"])
+            cur.execute(sql, bound)
             perf = cur.fetchone()
 
     spend = float(perf[0] or 0) if perf else 0.0

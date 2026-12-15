@@ -1,3 +1,5 @@
+import type { Pool, QueryResult, QueryResultRow } from 'pg';
+
 /**
  * Application-layer tenant filter for Meta queries.
  * The tenant id comes from the session, never from a request parameter.
@@ -25,8 +27,6 @@ export function readMetaTenantScope(env: NodeJS.ProcessEnv = process.env): MetaT
   const enabled = TRUTHY.has((env.PTT_META_AGENT_TENANT_RLS_ENABLED ?? '').trim().toLowerCase());
   return { enabled, tenantId: enabled ? sessionTenantId : null };
 }
-
-import type { Pool, QueryResult, QueryResultRow } from 'pg';
 
 /**
  * Flag off uses pool.query unchanged.
@@ -78,4 +78,20 @@ export function metaTenantClause(
     values: [scope.tenantId],
     nextIndex: index + 1,
   };
+}
+
+/** Append a tenant predicate. Flag off leaves clauses and values unchanged. */
+export function pushMetaTenant(clauses: string[], values: unknown[], column: string): void {
+  const clause = metaTenantClause(readMetaTenantScope(), column, values.length + 1);
+  if (!clause.text) return;
+  clauses.push(clause.text);
+  values.push(...clause.values);
+}
+
+/** SQL fragment for a query that is not built from a clause list. Empty when the flag is off. */
+export function metaTenantSql(column: string, index: number, values: unknown[]): { sql: string; index: number } {
+  const clause = metaTenantClause(readMetaTenantScope(), column, index);
+  if (!clause.text) return { sql: '', index };
+  values.push(...clause.values);
+  return { sql: ` AND ${clause.text}`, index: clause.nextIndex };
 }

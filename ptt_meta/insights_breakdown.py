@@ -9,6 +9,7 @@ from decimal import Decimal
 from typing import Any
 
 from ptt_jobs.db import json_dumps, pg_connection
+from ptt_meta.tenant_scope import bind_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -240,14 +241,13 @@ def campaign_spend_total(
 
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                f"""
+            sql = f"""
                 SELECT COALESCE(SUM(dp.spend), 0)
                 FROM daily_performance dp
                 WHERE {' AND '.join(clauses)}
-                """,
-                values,
-            )
+                """
+            sql, bound = bind_tenant(sql, values, ["dp.tenant_id"])
+            cur.execute(sql, bound)
             return float(cur.fetchone()[0] or 0)
 
 

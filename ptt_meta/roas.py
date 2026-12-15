@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from ptt_jobs.db import pg_connection
+from ptt_meta.tenant_scope import bind_tenant
 
 
 def _truthy(name: str, default: str = "0") -> bool:
@@ -60,8 +61,7 @@ def fetch_roas_series(
 
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                f"""
+            sql = f"""
                 SELECT dp.performance_date::date,
                        SUM(dp.spend) AS spend,
                        SUM(dp.conversion_value) AS conversion_value
@@ -71,13 +71,12 @@ def fetch_roas_series(
                   {client_filter}
                 GROUP BY dp.performance_date
                 ORDER BY dp.performance_date ASC
-                """,
-                params,
-            )
+                """
+            sql, bound = bind_tenant(sql, params, ["dp.tenant_id"])
+            cur.execute(sql, bound)
             rows = cur.fetchall()
 
-            cur.execute(
-                f"""
+            sql = f"""
                 SELECT COALESCE(SUM(dp.spend) FILTER (WHERE dp.hub_campaign_map_id IS NULL), 0),
                        COALESCE(SUM(dp.spend), 0),
                        MAX(dp.performance_date)::date
@@ -85,9 +84,9 @@ def fetch_roas_series(
                 WHERE dp.channel = 'meta'
                   AND dp.performance_date BETWEEN %s::date AND %s::date
                   {client_filter}
-                """,
-                params,
-            )
+                """
+            sql, bound = bind_tenant(sql, params, ["dp.tenant_id"])
+            cur.execute(sql, bound)
             unmapped_row = cur.fetchone()
 
     series: list[dict[str, Any]] = []

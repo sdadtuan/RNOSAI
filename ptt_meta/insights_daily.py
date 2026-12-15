@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from ptt_jobs.db import pg_connection
+from ptt_meta.tenant_scope import bind_tenant
 
 VALID_LEVELS = frozenset({"campaign", "adset", "ad"})
 
@@ -96,8 +97,7 @@ def fetch_daily_insights(
 
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                f"""
+            sql = f"""
                 SELECT dp.client_id::text,
                        c.code AS client_code,
                        c.name AS client_name,
@@ -115,9 +115,9 @@ def fetch_daily_insights(
                 WHERE {' AND '.join(clauses)}
                 ORDER BY dp.performance_date DESC, dp.spend DESC
                 LIMIT %s
-                """,
-                params,
-            )
+                """
+            sql, bound = bind_tenant(sql, params[:-1], ["dp.tenant_id", "c.tenant_id"])
+            cur.execute(sql, [*bound, params[-1]])
             raw_rows = cur.fetchall()
             cols = [d[0] for d in cur.description]
 

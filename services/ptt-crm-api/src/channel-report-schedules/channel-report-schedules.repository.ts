@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { Pool } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
+import { metaTenantSql, queryWithMetaTenant, readMetaTenantScope } from '../meta-alerts/meta-tenant-scope';
 import {
   ChannelReportCadence,
   ChannelReportFormat,
@@ -125,18 +126,30 @@ export class ChannelReportSchedulesRepository implements OnModuleDestroy {
     const { schedule } = tableNames(params.kind);
     const limit = Math.min(100, Math.max(1, Number(params.limit) || 50));
     const offset = Math.max(0, Number(params.offset) || 0);
-    const count = await this.db.query<{ c: string }>(
-      `SELECT COUNT(*) AS c FROM ${schedule} WHERE client_id = $1::uuid`,
-      [params.clientId],
+    const countValues: unknown[] = [params.clientId];
+    const countTenant =
+      params.kind === 'meta' ? metaTenantSql('tenant_id', 2, countValues) : { sql: '', index: 2 };
+    const count = await queryWithMetaTenant(
+      this.db,
+      `SELECT COUNT(*) AS c FROM ${schedule} WHERE client_id = $1::uuid${countTenant.sql}`,
+      countValues,
     );
-    const result = await this.db.query(
+    const listValues: unknown[] = [params.clientId, limit, offset];
+    const scheduleTenant =
+      params.kind === 'meta' ? metaTenantSql('rs.tenant_id', 4, listValues) : { sql: '', index: 4 };
+    const clientTenant =
+      params.kind === 'meta'
+        ? metaTenantSql('cl.tenant_id', scheduleTenant.index, listValues)
+        : { sql: '', index: scheduleTenant.index };
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT rs.*, cl.name AS client_name
        FROM ${schedule} rs
        JOIN clients cl ON cl.id = rs.client_id
-       WHERE rs.client_id = $1::uuid
+       WHERE rs.client_id = $1::uuid${scheduleTenant.sql}${clientTenant.sql}
        ORDER BY rs.created_at DESC
        LIMIT $2 OFFSET $3`,
-      [params.clientId, limit, offset],
+      listValues,
     );
     return {
       items: result.rows.map((r) => this.mapRow(r as Record<string, unknown>)),
@@ -148,12 +161,17 @@ export class ChannelReportSchedulesRepository implements OnModuleDestroy {
 
   async get(kind: ChannelReportKind, id: string): Promise<ChannelReportScheduleRow | null> {
     const { schedule } = tableNames(kind);
-    const result = await this.db.query(
+    const values: unknown[] = [id];
+    const scheduleTenant = kind === 'meta' ? metaTenantSql('rs.tenant_id', 2, values) : { sql: '', index: 2 };
+    const clientTenant =
+      kind === 'meta' ? metaTenantSql('cl.tenant_id', scheduleTenant.index, values) : { sql: '', index: scheduleTenant.index };
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT rs.*, cl.name AS client_name
        FROM ${schedule} rs
        JOIN clients cl ON cl.id = rs.client_id
-       WHERE rs.id = $1::uuid`,
-      [id],
+       WHERE rs.id = $1::uuid${scheduleTenant.sql}${clientTenant.sql}`,
+      values,
     );
     if (!result.rowCount) return null;
     return this.mapRow(result.rows[0] as Record<string, unknown>);
@@ -185,27 +203,40 @@ export class ChannelReportSchedulesRepository implements OnModuleDestroy {
     }
     const windowDays = Math.min(90, Math.max(1, Number(params.windowDays) || 7));
     const nextRun = this.computeNextRun(cadence, params.dayOfWeek ?? 0, params.dayOfMonth ?? 1);
-    const result = await this.db.query(
+    const insertValues: unknown[] = [
+      params.clientId,
+      reportScope,
+      exportFormat,
+      windowDays,
+      cadence,
+      params.dayOfWeek ?? 0,
+      params.dayOfMonth ?? 1,
+      JSON.stringify(params.recipientEmails ?? []),
+      JSON.stringify(params.ccEmails ?? []),
+      JSON.stringify(params.bccEmails ?? []),
+      params.portalLinkEnabled !== false,
+      nextRun,
+    ];
+    let tenantColumn = '';
+    let tenantValue = '';
+    if (params.kind === 'meta' && readMetaTenantScope().enabled) {
+      const scope = readMetaTenantScope();
+      if (!scope.tenantId) {
+        throw new NotFoundException({ error: 'tenant_scope_denied' });
+      }
+      tenantColumn = ', tenant_id';
+      tenantValue = `, $${insertValues.length + 1}::uuid`;
+      insertValues.push(scope.tenantId);
+    }
+    const result = await queryWithMetaTenant(
+      this.db,
       `INSERT INTO ${schedule} (
          client_id, report_scope, export_format, window_days, cadence,
          day_of_week, day_of_month, recipient_emails_json, cc_emails_json, bcc_emails_json,
-         portal_link_enabled, next_run_at
-       ) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12::date)
+         portal_link_enabled, next_run_at${tenantColumn}
+       ) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12::date${tenantValue})
        RETURNING id`,
-      [
-        params.clientId,
-        reportScope,
-        exportFormat,
-        windowDays,
-        cadence,
-        params.dayOfWeek ?? 0,
-        params.dayOfMonth ?? 1,
-        JSON.stringify(params.recipientEmails ?? []),
-        JSON.stringify(params.ccEmails ?? []),
-        JSON.stringify(params.bccEmails ?? []),
-        params.portalLinkEnabled !== false,
-        nextRun,
-      ],
+      insertValues,
     );
     const id = String(result.rows[0]?.id ?? '');
     const row = await this.get(params.kind, id);
@@ -258,7 +289,12 @@ export class ChannelReportSchedulesRepository implements OnModuleDestroy {
       assign('next_run_at', this.computeNextRun(cadence, dayOfWeek, dayOfMonth));
     }
 
-    await this.db.query(`UPDATE ${schedule} SET ${sets.join(', ')} WHERE id = $1::uuid`, values);
+    const updateTenant = kind === 'meta' ? metaTenantSql('tenant_id', idx, values) : { sql: '', index: idx };
+    await queryWithMetaTenant(
+      this.db,
+      `UPDATE ${schedule} SET ${sets.join(', ')} WHERE id = $1::uuid${updateTenant.sql}`,
+      values,
+    );
     const updated = await this.get(kind, id);
     if (!updated) throw new NotFoundException({ error: 'schedule_not_found' });
     return updated;
@@ -268,7 +304,13 @@ export class ChannelReportSchedulesRepository implements OnModuleDestroy {
     const { schedule } = tableNames(kind);
     const existing = await this.get(kind, id);
     if (!existing) throw new NotFoundException({ error: 'schedule_not_found' });
-    await this.db.query(`DELETE FROM ${schedule} WHERE id = $1::uuid`, [id]);
+    const deleteValues: unknown[] = [id];
+    const deleteTenant = kind === 'meta' ? metaTenantSql('tenant_id', 2, deleteValues) : { sql: '', index: 2 };
+    await queryWithMetaTenant(
+      this.db,
+      `DELETE FROM ${schedule} WHERE id = $1::uuid${deleteTenant.sql}`,
+      deleteValues,
+    );
     return { ok: true };
   }
 }

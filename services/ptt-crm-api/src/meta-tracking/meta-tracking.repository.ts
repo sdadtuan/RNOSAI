@@ -1,6 +1,7 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { Pool } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
+import { metaTenantSql, pushMetaTenant, queryWithMetaTenant } from '../meta-alerts/meta-tenant-scope';
 import {
   CapiEventRow,
   ConversionRuleRow,
@@ -91,7 +92,10 @@ export class MetaTrackingRepository implements OnModuleDestroy {
       clientClause = ' AND cca.client_id = $1::uuid';
       values.push(clientId);
     }
-    const result = await this.db.query(
+    const accountTenant = metaTenantSql('cca.tenant_id', values.length + 1, values);
+    const clientTenant = metaTenantSql('c.tenant_id', accountTenant.index, values);
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT
          cca.id::text AS channel_account_id,
          cca.client_id::text AS client_id,
@@ -108,7 +112,7 @@ export class MetaTrackingRepository implements OnModuleDestroy {
        JOIN clients c ON c.id = cca.client_id
        WHERE cca.channel = 'meta'
          AND COALESCE(cca.status, 'active') = 'active'
-         ${clientClause}
+         ${clientClause}${accountTenant.sql}${clientTenant.sql}
        ORDER BY c.code NULLS LAST, cca.display_name NULLS LAST`,
       values,
     );
@@ -172,12 +176,15 @@ export class MetaTrackingRepository implements OnModuleDestroy {
       clauses.push(`cel.event_name = $${idx++}`);
       values.push(params.eventName);
     }
+    pushMetaTenant(clauses, values, 'c.tenant_id');
+    idx = values.length + 1;
 
     const limit = Math.min(Math.max(params.limit ?? 50, 1), 200);
     const offset = Math.max(params.offset ?? 0, 0);
     values.push(limit, offset);
 
-    const result = await this.db.query(
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT cel.*, c.code AS client_code, c.name AS client_name
        FROM capi_event_log cel
        JOIN clients c ON c.id = cel.client_id
@@ -328,12 +335,15 @@ export class MetaTrackingRepository implements OnModuleDestroy {
   }
 
   async getCapiEventById(logId: string): Promise<CapiEventRow | null> {
-    const result = await this.db.query(
+    const values: unknown[] = [logId];
+    const tenant = metaTenantSql('c.tenant_id', 2, values);
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT cel.*, c.code AS client_code, c.name AS client_name
        FROM capi_event_log cel
        JOIN clients c ON c.id = cel.client_id
-       WHERE cel.id = $1::uuid`,
-      [logId],
+       WHERE cel.id = $1::uuid${tenant.sql}`,
+      values,
     );
     const row = result.rows[0];
     return row ? this.mapCapiEventRow(row) : null;
@@ -375,12 +385,14 @@ export class MetaTrackingRepository implements OnModuleDestroy {
       clientClause = ' AND cel.client_id = $2::uuid';
       values.push(params.clientId);
     }
-    const result = await this.db.query(
+    const tenant = metaTenantSql('c.tenant_id', values.length + 1, values);
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT cel.*, c.code AS client_code, c.name AS client_name
        FROM capi_event_log cel
        JOIN clients c ON c.id = cel.client_id
        WHERE cel.status IN ('pending', 'failed')
-       ${clientClause}
+       ${clientClause}${tenant.sql}
        ORDER BY cel.created_at ASC
        LIMIT $1`,
       values,
@@ -389,13 +401,16 @@ export class MetaTrackingRepository implements OnModuleDestroy {
   }
 
   async getChannelAccountMetaJson(clientId: string): Promise<Record<string, unknown>> {
-    const result = await this.db.query(
+    const values: unknown[] = [clientId];
+    const tenant = metaTenantSql('tenant_id', 2, values);
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT meta FROM client_channel_accounts
        WHERE client_id = $1::uuid AND channel = 'meta'
-         AND COALESCE(status, 'active') = 'active'
+         AND COALESCE(status, 'active') = 'active'${tenant.sql}
        ORDER BY created_at ASC
        LIMIT 1`,
-      [clientId],
+      values,
     );
     return this.parseMeta(result.rows[0]?.meta);
   }
@@ -405,14 +420,17 @@ export class MetaTrackingRepository implements OnModuleDestroy {
     windowDays = 7,
   ): Promise<{ total_spend: number; unmapped_spend: number; unmapped_spend_pct: number | null }> {
     const days = Math.min(Math.max(windowDays, 1), 90);
-    const result = await this.db.query(
+    const values: unknown[] = [clientId, days];
+    const tenant = metaTenantSql('tenant_id', 3, values);
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT
          COALESCE(SUM(spend), 0)::float AS total_spend,
          COALESCE(SUM(spend) FILTER (WHERE hub_campaign_map_id IS NULL), 0)::float AS unmapped_spend
        FROM daily_performance
        WHERE client_id = $1::uuid
-         AND performance_date >= CURRENT_DATE - ($2::text || ' days')::interval`,
-      [clientId, days],
+         AND performance_date >= CURRENT_DATE - ($2::text || ' days')::interval${tenant.sql}`,
+      values,
     );
     const total = Number(result.rows[0]?.total_spend ?? 0);
     const unmapped = Number(result.rows[0]?.unmapped_spend ?? 0);
@@ -440,19 +458,22 @@ export class MetaTrackingRepository implements OnModuleDestroy {
     accountId: string,
     ok: boolean,
   ): Promise<void> {
-    await this.db.query(
+    const values: unknown[] = [
+      clientId,
+      accountId,
+      JSON.stringify({
+        pixel_test_ok_at: new Date().toISOString(),
+        pixel_test_ok: ok,
+      }),
+    ];
+    const tenant = metaTenantSql('tenant_id', 4, values);
+    await queryWithMetaTenant(
+      this.db,
       `UPDATE client_channel_accounts
        SET meta = COALESCE(meta, '{}'::jsonb) || $3::jsonb,
            updated_at = NOW()
-       WHERE client_id = $1::uuid AND id = $2::uuid AND channel = 'meta'`,
-      [
-        clientId,
-        accountId,
-        JSON.stringify({
-          pixel_test_ok_at: new Date().toISOString(),
-          pixel_test_ok: ok,
-        }),
-      ],
+       WHERE client_id = $1::uuid AND id = $2::uuid AND channel = 'meta'${tenant.sql}`,
+      values,
     );
   }
 
@@ -467,15 +488,18 @@ export class MetaTrackingRepository implements OnModuleDestroy {
     credential_ref: string | null;
     meta: Record<string, unknown>;
   } | null> {
-    const result = await this.db.query(
+    const values: unknown[] = [clientId, accountId];
+    const tenant = metaTenantSql('tenant_id', 3, values);
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT id::text AS account_id, client_id::text, meta,
               access_token_encrypted, credential_ref
        FROM client_channel_accounts
        WHERE client_id = $1::uuid
          AND id = $2::uuid
-         AND channel = 'meta'
+         AND channel = 'meta'${tenant.sql}
        LIMIT 1`,
-      [clientId, accountId],
+      values,
     );
     const row = result.rows[0];
     if (!row) return null;

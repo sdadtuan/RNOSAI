@@ -11,6 +11,7 @@ superuser.
 """
 from __future__ import annotations
 
+import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Iterator
@@ -66,6 +67,99 @@ def app_tenant_predicate(column: str) -> tuple[str, list[Any]]:
     if not tenant:
         return " AND FALSE", []
     return f" AND {column} = %s::uuid", [tenant]
+
+
+_TAIL_WORDS = ("GROUP BY", "ORDER BY", "HAVING", "LIMIT", "RETURNING", "ON CONFLICT", "FOR UPDATE")
+
+
+def _depth0_index(sql: str, words: tuple[str, ...]) -> int | None:
+    """Index of the first depth-0 keyword, or None."""
+    depth = 0
+    in_single = False
+    i = 0
+    upper = sql.upper()
+    length = len(sql)
+    while i < length:
+        ch = sql[i]
+        if ch == "'" and not in_single:
+            in_single = True
+            i += 1
+            continue
+        if in_single:
+            if ch == "'" and i + 1 < length and sql[i + 1] == "'":
+                i += 2
+                continue
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            for word in words:
+                if upper.startswith(word, i):
+                    before = sql[i - 1] if i else " "
+                    after_i = i + len(word)
+                    after = sql[after_i] if after_i < length else " "
+                    if not before.isalnum() and before != "_" and not after.isalnum() and after != "_":
+                        return i
+        i += 1
+    return None
+
+
+def bind_tenant(sql: str, params: Any, columns: list[str]) -> tuple[str, list[Any]]:
+    """Add tenant predicates. Flag off returns the original SQL and parameters."""
+    bound = list(params or [])
+    if not tenant_rls_enabled():
+        return sql, bound
+    pieces: list[str] = []
+    for column in columns:
+        text, extra = app_tenant_predicate(column)
+        if text:
+            pieces.append(text)
+            bound.extend(extra)
+    if not pieces:
+        return sql, bound
+    addition = "".join(pieces)
+    insert_at = _depth0_index(sql, _TAIL_WORDS)
+    head = sql if insert_at is None else sql[:insert_at]
+    if _depth0_index(head, ("WHERE",)) is None:
+        addition = " WHERE TRUE" + addition
+    placeholder_count = len(re.findall(r"%\([^)]+\)s|(?<!%)%s", head))
+    extras = bound[len(list(params or [])) :]
+    head_params = list(params or [])
+    merged = head_params[:placeholder_count] + extras + head_params[placeholder_count:]
+    if insert_at is None:
+        return sql.rstrip() + addition, merged
+    return sql[:insert_at] + addition + " " + sql[insert_at:], merged
+
+
+def tenant_insert_sql() -> tuple[str, str, list[Any]]:
+    """Extra INSERT column. Empty when the flag is off, so old INSERT text stays valid."""
+    if not tenant_rls_enabled():
+        return "", "", []
+    tenant = current_tenant_id()
+    if not tenant:
+        raise TenantScopeDenied()
+    return ", tenant_id", ", %s::uuid", [tenant]
+
+
+@contextmanager
+def job_tenant_scope(payload: Any) -> Iterator[None]:
+    """Set the job's tenant from its payload, else the configured platform tenant."""
+    data = payload if isinstance(payload, dict) else {}
+    explicit = str(data.get("tenant_id") or "").strip()
+    import os
+
+    fallback = os.environ.get("PTT_META_AGENT_DEFAULT_TENANT_ID", "").strip()
+    tenant = explicit or (fallback if tenant_rls_enabled() else "")
+    if tenant:
+        with tenant_context(tenant):
+            yield
+        return
+    yield
 
 
 def job_list_meta_alert_ids(cursor: Any) -> list[str]:

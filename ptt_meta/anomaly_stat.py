@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from ptt_jobs.db import pg_connection
+from ptt_meta.tenant_scope import bind_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -121,8 +122,7 @@ def evaluate_stat_anomaly_alerts(
 
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                f"""
+            sql = f"""
                 SELECT dp.client_id::text, dp.external_campaign_id,
                        dp.performance_date::date,
                        SUM(dp.spend) AS spend,
@@ -131,9 +131,9 @@ def evaluate_stat_anomaly_alerts(
                 WHERE {' AND '.join(clauses)}
                 GROUP BY dp.client_id, dp.external_campaign_id, dp.performance_date
                 ORDER BY dp.client_id, dp.external_campaign_id, dp.performance_date DESC
-                """,
-                values,
-            )
+                """
+            sql, bound = bind_tenant(sql, values, ["dp.tenant_id"])
+            cur.execute(sql, bound)
             rows = cur.fetchall()
 
     by_campaign: dict[str, list[tuple[date, float, int]]] = {}

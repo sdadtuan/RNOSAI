@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ptt_jobs.db import pg_connection
+from ptt_meta.tenant_scope import bind_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -66,8 +67,7 @@ def create_intelligence_snapshot(
 
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                f"""
+            sql = f"""
                 SELECT dp.client_id::text, dp.performance_date::date,
                        SUM(dp.spend) AS spend,
                        SUM(dp.leads_crm) AS leads_crm,
@@ -76,9 +76,9 @@ def create_intelligence_snapshot(
                 WHERE {' AND '.join(clauses)}
                 GROUP BY dp.client_id, dp.performance_date
                 ORDER BY dp.client_id, dp.performance_date
-                """,
-                values,
-            )
+                """
+            sql, bound = bind_tenant(sql, values, ["dp.tenant_id"])
+            cur.execute(sql, bound)
             perf_rows = cur.fetchall()
 
     payload = {

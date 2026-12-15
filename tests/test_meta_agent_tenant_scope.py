@@ -13,10 +13,20 @@ from ptt_meta.tenant_scope import (
     TenantScopeDenied,
     app_tenant_predicate,
     apply_connection_scope,
+    bind_tenant,
     job_insert_meta_alert,
     job_list_meta_alert_ids,
     tenant_context,
     tenant_rls_enabled,
+)
+
+SCOPED_TABLES = (
+    "clients",
+    "client_channel_accounts",
+    "daily_performance",
+    "meta_alerts",
+    "campaign_write_requests",
+    "meta_report_schedules",
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -101,6 +111,22 @@ class TestTenantPredicate(unittest.TestCase):
         self.assertEqual(calls[0][1], ("on",))
         self.assertEqual(calls[1][1], (TENANT_A,))
 
+    def test_bind_tenant_flag_off_keeps_sql(self) -> None:
+        sql = "SELECT id FROM clients WHERE id = %s"
+        with patch.dict(os.environ, {TENANT_RLS_FLAG: "0"}, clear=False):
+            out, params = bind_tenant(sql, ["x"], ["tenant_id"])
+        self.assertEqual(out, sql)
+        self.assertEqual(params, ["x"])
+
+    def test_bind_tenant_puts_session_before_limit(self) -> None:
+        sql = "SELECT id FROM meta_alerts WHERE channel = 'meta' ORDER BY id LIMIT %s"
+        with patch.dict(os.environ, {TENANT_RLS_FLAG: "1"}, clear=False):
+            with tenant_context(TENANT_A):
+                out, params = bind_tenant(sql, [5], ["tenant_id"])
+        self.assertLess(out.index("tenant_id"), out.index("ORDER BY"))
+        self.assertNotIn(TENANT_B, params)
+        self.assertEqual(params, [TENANT_A, 5])
+
 
 class TestTenantMigrationAndRls(unittest.TestCase):
     def test_down_scripts_reverse_not_null_and_columns(self) -> None:
@@ -131,7 +157,23 @@ class TestTenantMigrationAndRls(unittest.TestCase):
                 cur.execute("INSERT INTO clients (id) VALUES (%s::uuid)", (client_id,))
                 cur.execute("SELECT set_config('app.default_tenant_id', %s, false)", (PTT,))
                 _exec_file(cur, UP)
-                self.assertTrue(_has_column(cur, "meta_alerts", "tenant_id"))
+                for table in SCOPED_TABLES:
+                    self.assertTrue(_has_column(cur, table, "tenant_id"), table)
+                    cur.execute(
+                        """
+                        SELECT c.relrowsecurity, c.relforcerowsecurity, p.polname
+                        FROM pg_class c
+                        JOIN pg_namespace n ON n.oid = c.relnamespace
+                        LEFT JOIN pg_policy p
+                          ON p.polrelid = c.oid AND p.polname = %s
+                        WHERE n.nspname = 'public' AND c.relname = %s
+                        """,
+                        (f"ptt_meta_tenant_{table}", table),
+                    )
+                    rls, force, policy = cur.fetchone()
+                    self.assertTrue(rls, table)
+                    self.assertTrue(force, table)
+                    self.assertEqual(policy, f"ptt_meta_tenant_{table}")
                 cur.execute("SELECT tenant_id::text FROM clients WHERE id = %s::uuid", (client_id,))
                 self.assertEqual(cur.fetchone()[0], PTT)
 
