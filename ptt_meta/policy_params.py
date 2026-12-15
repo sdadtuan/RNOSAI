@@ -161,8 +161,8 @@ POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
     _row(
         "llm.strong_hard_risk_tiers",
         ("R3", "R4"),
-        "owner 15/12/2026; FR-A.7 không nêu tiêu chí khó",
-        STATUS_DECIDED,
+        "MĐ đề xuất, chờ owner xác nhận",
+        STATUS_MD,
     ),
     _row("llm.light_max_context_tokens", 100000, "owner 15/12/2026", STATUS_DECIDED),
     _row(
@@ -220,8 +220,8 @@ POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
     _row(
         "llm.cap_timezone",
         "Asia/Ho_Chi_Minh",
-        "owner 15/12/2026; spec 3.12 tính ngày ngân sách theo ad account",
-        STATUS_DECIDED,
+        "MĐ đề xuất, chờ owner xác nhận",
+        STATUS_MD,
     ),
     _row("llm.image_provider", None, "owner 15/12/2026 chưa chọn", STATUS_UNSET),
     _row("llm.video_provider", None, "owner 15/12/2026 chưa chọn", STATUS_UNSET),

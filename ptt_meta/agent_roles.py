@@ -84,7 +84,7 @@ def run_role(
             risk_tier=kwargs.get("risk_tier"),
             transport=kwargs.get("transport"),
             conn=kwargs.get("conn"),
-            spent=kwargs.get("spent"),
+            _test_ledger=kwargs.get("_test_ledger"),
             tenant_id=kwargs.get("tenant_id"),
             client_id=kwargs.get("client_id"),
             user_id=str(kwargs.get("user_id") or "agent"),
