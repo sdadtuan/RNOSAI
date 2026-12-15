@@ -48,7 +48,7 @@ C0 chỉ thêm dòng. Không sửa dòng GĐ1 ở trên. Chưa có code nào đ�
 | `PTT_META_AGENT_AGENT_LOOP_ENABLED` | OFF | C10 | Đã gắn. Bật thì chạy một vòng trong `ptt_jobs`: độ tươi lấy từ cổng C4, engine playbook đọc dữ liệu trong tenant, dòng `running` rồi `completed` hoặc `failed`. Không cài timer. Tắt thì không chạy. Không ghi Meta và không tạo CR. Quyết định sống không bao giờ là ALLOW_AUTO |
 | `PTT_META_AGENT_SHADOW_ENABLED` | OFF | C10 | Đã gắn. Bật thì ghi hành động xem trước và so với quyết định của người cùng tenant, cùng khách, trong cửa sổ thời gian. Tắt thì không ghi. `min_agreement_rate` null nên không kết luận đạt |
 | `PTT_META_AGENT_TRUST_SCORE_ENABLED` | OFF | C11 | Đã gắn. Bật thì ghi điểm theo ad account và loại hành động. Thành phần (b) là chỉ báo yếu. Ngưỡng null thì không đủ điều kiện nâng. Tắt thì không tính. Không nâng mức, không ghi Meta |
-| `PTT_META_AGENT_BACKTEST_ENABLED` | OFF | C12 | Chạy backtest. Tắt thì không chạy |
+| `PTT_META_AGENT_BACKTEST_ENABLED` | OFF | C12 | Đã gắn. Bật thì chạy lại playbook production trên snapshot trước thời điểm quyết định. Ngưỡng null thì "chưa có ngưỡng" và không gắn đủ điều kiện L2. Tắt thì không chạy. Không ghi Meta, không tạo CR, không đổi autonomy |
 | `PTT_META_AGENT_CLIENT_MEMORY_ENABLED` | OFF | C13 | Bộ nhớ và xếp hạng. Tắt thì thứ tự theo thời gian |
 | `PTT_META_AGENT_AGENT_ROLES_ENABLED` | OFF | C14 | Khung vai trò và Verifier cho đầu ra mới. Tắt thì Verifier bản GĐ1 giữ nguyên |
 | `PTT_META_AGENT_LLM_ENABLED` | OFF | C15 | Cho gọi LLM qua LLMGateway chỉ khi tenant có trần và hạng model đã cấu hình. Tắt thì không có lời gọi LLM |

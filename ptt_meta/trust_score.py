@@ -6,14 +6,18 @@ eligible to rise. The live level stays L1. No Meta write and no change request.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from uuid import uuid4
 
+from ptt_meta.account_locale import account_timezone_name
 from ptt_meta.agent_flags import flag_enabled
-from ptt_meta.agent_loop import NO_ACTION, compare_shadow_db
+from ptt_meta.agent_loop import NO_ACTION
 from ptt_meta.policy_params import policy_param
 from ptt_meta.tenant_scope import apply_connection_scope, tenant_context
+
+DEFAULT_SCORE_ZONE = "Asia/Ho_Chi_Minh"
 
 FLAG = "PTT_META_AGENT_TRUST_SCORE_ENABLED"
 UNSET_REASON = "chưa có ngưỡng, không đủ điều kiện nâng"
@@ -31,6 +35,7 @@ def compute_trust_score(
     ad_account_id: str,
     action_type: str,
     now: datetime | None = None,
+    zone_name: str | None = None,
 ) -> dict[str, Any]:
     empty = {"ok": False, "skipped": True, "raises_level": False, "cr_ids": [], "write_requests": []}
     if not str(tenant_id or "").strip() or not str(client_id or "").strip():
@@ -40,13 +45,15 @@ def compute_trust_score(
     if conn is None:
         return {**empty, "reason": "no_connection"}
     moment = now or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
     window_days = policy_param("trust_score.window_days").value
     if window_days is None:
         return {**empty, "ok": True, "reason": UNSET_REASON, "score": None, "eligible": False}
     since = moment - timedelta(days=float(window_days))
+    zone_name = zone_name or _account_zone(conn, client_id, ad_account_id) or DEFAULT_SCORE_ZONE
     with tenant_context(tenant_id):
         apply_connection_scope(conn)
-        compare_shadow_db(conn, tenant_id=tenant_id, client_id=client_id, now=moment)
         acceptance_rate, n_acceptance, n_accepted = _acceptance(
             conn, tenant_id, client_id, ad_account_id, action_type, since
         )
@@ -79,7 +86,7 @@ def compute_trust_score(
         "client_id": client_id,
         "ad_account_id": ad_account_id,
         "action_type": action_type,
-        "score_date": moment.date(),
+        "score_date": local_score_date(moment, zone_name),
         "acceptance_rate": acceptance_rate,
         "improve_72h_rate": improve_rate,
         "rollback_rate": rollback_rate,
@@ -156,16 +163,16 @@ def _shadow_agreement(
     action_type: str,
     since: datetime,
 ) -> tuple[float | None, int, int]:
-    del ad_account_id
     with conn.cursor() as cur:
         cur.execute(
             """
             SELECT action, playbook_code, agreement
             FROM meta_shadow_actions
-            WHERE tenant_id = %s::uuid AND client_id = %s::uuid AND proposed_at >= %s
+            WHERE tenant_id = %s::uuid AND client_id = %s::uuid AND ad_account_id = %s
+              AND proposed_at >= %s
               AND (playbook_code = %s OR action = %s)
             """,
-            (tenant_id, client_id, since, action_type, action_type),
+            (tenant_id, client_id, ad_account_id, since, action_type, action_type),
         )
         rows = cur.fetchall()
     real = [row for row in rows if str(row[0]) != NO_ACTION and row[2] is not None]
@@ -174,6 +181,52 @@ def _shadow_agreement(
         return None, 0, len(quiet)
     agreed = sum(1 for row in real if row[2] is True)
     return agreed / len(real), len(real), len(quiet)
+
+
+def local_score_date(moment: datetime, zone_name: str | None = None) -> date:
+    """Civil date in the account zone. The default matches pacing, UTC+7."""
+    name = zone_name or DEFAULT_SCORE_ZONE
+    try:
+        zone = ZoneInfo(name)
+    except ZoneInfoNotFoundError:
+        zone = ZoneInfo(DEFAULT_SCORE_ZONE)
+    aware = moment if moment.tzinfo is not None else moment.replace(tzinfo=timezone.utc)
+    return aware.astimezone(zone).date()
+
+
+def _account_zone(conn: Any, client_id: str, ad_account_id: str) -> str | None:
+    """Account IANA zone when the cache has one. Otherwise the caller uses the default."""
+    own_tx = not getattr(conn, "autocommit", True)
+    try:
+        with conn.cursor() as cur:
+            if own_tx:
+                cur.execute("SAVEPOINT trust_zone_lookup")
+            cur.execute("SELECT to_regclass('public.client_channel_accounts')")
+            if cur.fetchone()[0] is None:
+                if own_tx:
+                    cur.execute("RELEASE SAVEPOINT trust_zone_lookup")
+                return None
+            cur.execute(
+                """
+                SELECT timezone_name
+                FROM client_channel_accounts
+                WHERE client_id = %s::uuid AND external_account_id = %s AND channel = 'meta'
+                ORDER BY updated_at DESC
+                LIMIT 1
+                """,
+                (client_id, ad_account_id),
+            )
+            row = cur.fetchone()
+            if own_tx:
+                cur.execute("RELEASE SAVEPOINT trust_zone_lookup")
+    except Exception:
+        if own_tx:
+            with conn.cursor() as cur:
+                cur.execute("ROLLBACK TO SAVEPOINT trust_zone_lookup")
+        return None
+    if not row:
+        return None
+    return account_timezone_name({"timezone_name": row[0]})
 
 
 def _save(conn: Any, row: dict[str, Any]) -> None:

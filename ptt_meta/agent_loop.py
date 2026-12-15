@@ -433,6 +433,8 @@ def _work(
             "id": str(uuid4()),
             "tenant_id": tenant_id,
             "client_id": client_id,
+            "run_id": run_id,
+            "ad_account_id": ad_account_id,
             "object_ref": object_ref,
             "action": action,
             "playbook_code": playbook,
@@ -670,16 +672,18 @@ def _insert_shadow(conn: Any, shadow: dict[str, Any]) -> None:
         cur.execute(
             """
             INSERT INTO meta_shadow_actions (
-                id, tenant_id, client_id, object_ref, action, playbook_code, proposed_at,
-                matched_decision_id, agreement, cr_ids
+                id, tenant_id, client_id, run_id, ad_account_id, object_ref, action, playbook_code,
+                proposed_at, matched_decision_id, agreement, cr_ids
             ) VALUES (
-                %s::uuid, %s::uuid, %s::uuid, %s, %s, %s, %s, %s, %s, %s::jsonb
+                %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s::jsonb
             )
             """,
             (
                 shadow["id"],
                 shadow["tenant_id"],
                 shadow["client_id"],
+                shadow["run_id"],
+                shadow["ad_account_id"],
                 shadow["object_ref"],
                 shadow["action"],
                 shadow["playbook_code"],

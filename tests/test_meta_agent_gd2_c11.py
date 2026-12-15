@@ -80,12 +80,14 @@ class TestDurableLoop(unittest.TestCase):
         runs = (ROOT / "docs/specs/2026-12-15-meta-agent-gd2-agent-runs.sql").read_text(encoding="utf-8")
         runs_down = (ROOT / "docs/specs/2026-12-15-meta-agent-gd2-agent-runs.down.sql").read_text(encoding="utf-8")
         durable = (ROOT / "docs/specs/2026-12-15-meta-agent-gd2-agent-run-durability.sql").read_text(encoding="utf-8")
+        shadow_account = (ROOT / "docs/specs/2026-12-15-meta-agent-gd2-shadow-account.sql").read_text(encoding="utf-8")
         decisions = (ROOT / "docs/specs/2026-12-15-meta-agent-human-decisions.sql").read_text(encoding="utf-8")
         with self.conn.cursor() as cur:
             _apply(cur, runs_down)
             _apply(cur, runs)
             _apply(cur, decisions)
             _apply(cur, durable)
+            _apply(cur, shadow_account)
 
     def tearDown(self) -> None:
         for name, value in self.saved.items():
@@ -448,6 +450,7 @@ class TestTrustScore(unittest.TestCase):
             "docs/specs/2026-12-15-meta-agent-gd2-agent-runs.sql",
             "docs/specs/2026-12-15-meta-agent-human-decisions.sql",
             "docs/specs/2026-12-15-meta-agent-gd2-agent-run-durability.sql",
+            "docs/specs/2026-12-15-meta-agent-gd2-shadow-account.sql",
             "docs/specs/2026-12-15-meta-agent-gd2-trust.sql",
         ]
         with self.conn.cursor() as cur:
@@ -539,6 +542,113 @@ class TestTrustScore(unittest.TestCase):
         self.assertEqual(skipped["reason"], "trust_score_disabled")
         self.assertFalse(skipped["raises_level"])
 
+    def test_score_date_uses_vietnam_midnight(self) -> None:
+        from datetime import date
+
+        from ptt_meta.trust_score import compute_trust_score, local_score_date
+
+        moment = datetime(2026, 12, 14, 17, 30, tzinfo=timezone.utc)
+        self.assertEqual(moment.date(), date(2026, 12, 14))
+        self.assertEqual(local_score_date(moment), date(2026, 12, 15))
+        self._seed()
+        result = compute_trust_score(
+            self.conn,
+            tenant_id=TENANT_A,
+            client_id=CLIENT_A,
+            ad_account_id="act-trust",
+            action_type="PB-02",
+            now=moment,
+        )
+        self.assertEqual(result["row"]["score_date"], date(2026, 12, 15))
+
+    def test_compute_reads_agreement_and_the_job_matches_first(self) -> None:
+        from ptt_jobs.handlers.meta_trust_score import run_meta_trust_score_job
+        from ptt_meta.trust_score import compute_trust_score
+
+        score_source = (ROOT / "ptt_meta" / "trust_score.py").read_text(encoding="utf-8")
+        job_source = (ROOT / "ptt_jobs" / "handlers" / "meta_trust_score.py").read_text(encoding="utf-8")
+        self.assertNotIn("compare_shadow_db", score_source)
+        self.assertIn("compare_shadow_db", job_source)
+        shadow_id = str(uuid4())
+        proposed = self.now - timedelta(hours=2)
+        with self.conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO meta_shadow_actions (
+                    id, tenant_id, client_id, ad_account_id, object_ref, action, playbook_code,
+                    proposed_at, agreement, cr_ids
+                ) VALUES (%s::uuid, %s::uuid, %s::uuid, 'act-trust', 'trust-unread', 'pause_adset', 'PB-02', %s, NULL, '[]'::jsonb)
+                """,
+                (shadow_id, TENANT_A, CLIENT_A, proposed),
+            )
+        compute_trust_score(
+            self.conn,
+            tenant_id=TENANT_A,
+            client_id=CLIENT_A,
+            ad_account_id="act-trust",
+            action_type="PB-02",
+            now=self.now,
+        )
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT agreement FROM meta_shadow_actions WHERE id = %s::uuid", (shadow_id,))
+            self.assertIsNone(cur.fetchone()[0])
+            cur.execute(
+                """
+                INSERT INTO meta_human_decisions (
+                    id, tenant_id, client_id, object_ref, field, old_value, new_value, actor, detected_at, source
+                ) VALUES (%s::uuid, %s::uuid, %s::uuid, 'trust-unread', 'PB-02', '', 'pause_adset', 'buyer-1', %s, 'manual_snapshot')
+                """,
+                (str(uuid4()), TENANT_A, CLIENT_A, self.now - timedelta(hours=1)),
+            )
+        run_meta_trust_score_job(
+            {
+                "tenant_id": TENANT_A,
+                "client_id": CLIENT_A,
+                "ad_account_id": "act-trust",
+                "action_type": "PB-02",
+            },
+            now=self.now,
+            conn=self.conn,
+        )
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT agreement FROM meta_shadow_actions WHERE id = %s::uuid", (shadow_id,))
+            self.assertTrue(cur.fetchone()[0])
+
+    def test_backfill_copies_ad_account_from_the_run(self) -> None:
+        run_id = str(uuid4())
+        shadow_id = str(uuid4())
+        with self.conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO meta_agent_runs (
+                    id, tenant_id, client_id, ad_account_id, playbook_code, workflow_id,
+                    status, started_at, cr_ids, idempotency_key
+                ) VALUES (
+                    %s::uuid, %s::uuid, %s::uuid, 'act-backfill', 'PB-02', 'agent:act-backfill:PB-02:1',
+                    'completed', %s, '[]'::jsonb, 'agent:act-backfill:PB-02:1'
+                )
+                """,
+                (run_id, TENANT_A, CLIENT_A, self.now),
+            )
+            cur.execute(
+                """
+                INSERT INTO meta_shadow_actions (
+                    id, tenant_id, client_id, run_id, object_ref, action, playbook_code, proposed_at, cr_ids
+                ) VALUES (%s::uuid, %s::uuid, %s::uuid, %s::uuid, 'ad-bf', 'pause_adset', 'PB-02', %s, '[]'::jsonb)
+                """,
+                (shadow_id, TENANT_A, CLIENT_A, run_id, self.now),
+            )
+            cur.execute(
+                """
+                UPDATE meta_shadow_actions AS s
+                SET ad_account_id = r.ad_account_id
+                FROM meta_agent_runs AS r
+                WHERE s.run_id = r.id AND s.tenant_id = r.tenant_id AND s.ad_account_id IS NULL
+                """
+            )
+            cur.execute("SELECT ad_account_id FROM meta_shadow_actions WHERE id = %s::uuid", (shadow_id,))
+            self.assertEqual(cur.fetchone()[0], "act-backfill")
+
     def _seed(self) -> None:
         rec_accept = str(uuid4())
         rec_reject = str(uuid4())
@@ -603,33 +713,21 @@ class TestTrustScore(unittest.TestCase):
                 (TENANT_A,),
             )
             proposed = self.now - timedelta(hours=2)
-            decided = self.now - timedelta(hours=1)
-            for object_ref, action, with_decision in (
-                ("trust-a", "pause_adset", True),
-                ("trust-b", "pause_adset", False),
-                ("trust-c", "no_action", False),
+            for object_ref, action, agreement, account in (
+                ("trust-a", "pause_adset", True, "act-trust"),
+                ("trust-b", "pause_adset", False, "act-trust"),
+                ("trust-c", "no_action", True, "act-trust"),
+                ("trust-other", "pause_adset", True, "act-other"),
             ):
                 cur.execute(
                     """
                     INSERT INTO meta_shadow_actions (
-                        id, tenant_id, client_id, object_ref, action, playbook_code, proposed_at, cr_ids
-                    ) VALUES (%s::uuid, %s::uuid, %s::uuid, %s, %s, 'PB-02', %s, '[]'::jsonb)
+                        id, tenant_id, client_id, ad_account_id, object_ref, action, playbook_code,
+                        proposed_at, agreement, cr_ids
+                    ) VALUES (%s::uuid, %s::uuid, %s::uuid, %s, %s, %s, 'PB-02', %s, %s, '[]'::jsonb)
                     """,
-                    (str(uuid4()), TENANT_A, CLIENT_A, object_ref, action, proposed),
+                    (str(uuid4()), TENANT_A, CLIENT_A, account, object_ref, action, proposed, agreement),
                 )
-                if with_decision:
-                    cur.execute(
-                        """
-                        INSERT INTO meta_human_decisions (
-                            id, tenant_id, client_id, object_ref, field, old_value, new_value,
-                            actor, detected_at, source
-                        ) VALUES (
-                            %s::uuid, %s::uuid, %s::uuid, %s, 'PB-02', '', 'pause_adset',
-                            'buyer-1', %s, 'manual_snapshot'
-                        )
-                        """,
-                        (str(uuid4()), TENANT_A, CLIENT_A, object_ref, decided),
-                    )
 
 
 def _apply(cur, sql: str) -> None:
