@@ -185,6 +185,15 @@ export function buildPortalNavSections(ctx: PortalNavContext): PortalNavSection[
     });
   }
 
+  if (['1', 'true', 'yes', 'on'].includes((process.env.NEXT_PUBLIC_PTT_META_AGENT_ENABLED ?? '0').trim().toLowerCase())) {
+    sections.push({
+      id: 'kb',
+      label: 'Knowledge Base',
+      shortLabel: 'KB',
+      links: [{ href: '/kb', label: 'Nguồn kiến thức' }],
+    });
+  }
+
   sections.push({
     id: 'settings',
     label: 'Cài đặt',

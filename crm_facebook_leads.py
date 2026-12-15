@@ -19,7 +19,7 @@ from crm_facebook_config import (
 )
 from crm_lead_store import create_lead, lead_row_to_dict, normalize_email, normalize_phone
 from crm_lead_webhooks import facebook_page_access_token, parse_facebook_webhook
-from ptt_meta.graph_version import graph_api_version
+from ptt_meta.graph_version import GRAPH_VERSION_UNSET, crm_graph_api_version as graph_api_version
 
 _RATE_LIMIT_CODES = frozenset({80005, 80006})
 _DEFAULT_RATE_LIMIT_BACKOFF_MIN = 15
@@ -126,9 +126,12 @@ def _graph_get(path: str, *, token: str | None = None, params: dict[str, str] | 
     tok = (token or facebook_page_access_token() or "").strip()
     if not tok:
         return {"_graph_error": "Thiếu Page Access Token."}
+    version = graph_api_version()
+    if not version:
+        return {"_graph_error": GRAPH_VERSION_UNSET}
     q = dict(params or {})
     q["access_token"] = tok
-    url = f"https://graph.facebook.com/{graph_api_version()}/{path.lstrip('/')}?{urllib.parse.urlencode(q)}"
+    url = f"https://graph.facebook.com/{version}/{path.lstrip('/')}?{urllib.parse.urlencode(q)}"
     try:
         with urllib.request.urlopen(url, timeout=20) as resp:
             data = json.loads(resp.read().decode())
@@ -159,8 +162,11 @@ def _graph_post(path: str, *, token: str | None = None, params: dict[str, str] |
     tok = (token or facebook_page_access_token() or "").strip()
     if not tok:
         return {"_graph_error": "Thiếu Page Access Token."}
+    version = graph_api_version()
+    if not version:
+        return {"_graph_error": GRAPH_VERSION_UNSET}
     form = dict(params or {})
-    url = f"https://graph.facebook.com/{graph_api_version()}/{path.lstrip('/')}?{urllib.parse.urlencode({'access_token': tok})}"
+    url = f"https://graph.facebook.com/{version}/{path.lstrip('/')}?{urllib.parse.urlencode({'access_token': tok})}"
     body = urllib.parse.urlencode(form).encode()
     req = urllib.request.Request(
         url,
@@ -198,9 +204,12 @@ def _graph_delete(path: str, *, token: str | None = None, params: dict[str, str]
     tok = (token or facebook_page_access_token() or "").strip()
     if not tok:
         return {"_graph_error": "Thiếu access token."}
+    version = graph_api_version()
+    if not version:
+        return {"_graph_error": GRAPH_VERSION_UNSET}
     q = dict(params or {})
     q["access_token"] = tok
-    url = f"https://graph.facebook.com/{graph_api_version()}/{path.lstrip('/')}?{urllib.parse.urlencode(q)}"
+    url = f"https://graph.facebook.com/{version}/{path.lstrip('/')}?{urllib.parse.urlencode(q)}"
     req = urllib.request.Request(url, method="DELETE")
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:

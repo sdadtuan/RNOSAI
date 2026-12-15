@@ -13,7 +13,7 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
-from ptt_meta.graph_version import graph_api_version
+from ptt_meta.graph_version import crm_graph_api_version as graph_api_version
 
 ENV = Path("/var/www/rnosai/.env")
 PAGE_ID = "1222371747615610"
@@ -21,17 +21,20 @@ FORM_ID = "1062082956684532"
 KEY = "CRM_FACEBOOK_PAGE_ACCESS_TOKEN"
 
 
-def _graph_version() -> str:
+def _graph_version() -> str | None:
     return graph_api_version()
 
 
 def graph(token: str, path: str, fields: str | None = None, extra: dict | None = None) -> tuple[int, dict]:
+    version = _graph_version()
+    if not version:
+        return 0, {"_graph_error": "graph_version_unset"}
     q: dict[str, str] = {"access_token": token}
     if fields:
         q["fields"] = fields
     if extra:
         q.update(extra)
-    url = f"https://graph.facebook.com/{_graph_version()}/{path}?{urllib.parse.urlencode(q)}"
+    url = f"https://graph.facebook.com/{version}/{path}?{urllib.parse.urlencode(q)}"
     req = urllib.request.Request(url)
     try:
         with urllib.request.urlopen(req, timeout=25) as res:

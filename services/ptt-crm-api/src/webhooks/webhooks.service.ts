@@ -197,7 +197,7 @@ export class WebhooksService {
       ? await exchangeForPageAccessToken(
           rawPageToken,
           ctx.pageIds[0] ?? '',
-          metaConfigFromEnv().graphApiVersion,
+          metaConfigFromEnv().graphApiVersion ?? '',
         )
       : rawPageToken;
     const effectiveClientId =

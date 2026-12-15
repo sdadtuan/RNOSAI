@@ -12,7 +12,7 @@ from ptt_meta.graph_tokens import exchange_long_lived_token, meta_app_credential
 
 class TestGraphTokens(unittest.TestCase):
     def test_missing_app_credentials(self) -> None:
-        with patch.dict(os.environ, {}, clear=True):
+        with patch.dict(os.environ, {"PTT_META_GRAPH_VERSION": "v22.0"}, clear=True):
             out = exchange_long_lived_token("EAA-test")
             self.assertIn("_graph_error", out)
 
@@ -25,7 +25,7 @@ class TestGraphTokens(unittest.TestCase):
 
         with patch.dict(
             os.environ,
-            {"META_APP_ID": "123", "META_APP_SECRET": "secret"},
+            {"META_APP_ID": "123", "META_APP_SECRET": "secret", "PTT_META_GRAPH_VERSION": "v22.0"},
             clear=False,
         ):
             out = exchange_long_lived_token("EAA-old")

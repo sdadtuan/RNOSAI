@@ -27,7 +27,7 @@ export type MetaLeadSyncGraph = {
   listFormLeadIds: (
     formId: string,
     token: string,
-    version: string,
+    version: string | null,
     limit: number,
   ) => Promise<{ ids: string[]; errorMessage?: string }>;
   fetchLead: (leadgenId: string, config: MetaWebhookConfig) => Promise<LegacyLeadRow>;
@@ -50,11 +50,12 @@ export type MetaLeadSyncResult = {
 async function defaultListFormLeadIds(
   formId: string,
   token: string,
-  version: string,
+  version: string | null,
   limit: number,
 ): Promise<{ ids: string[]; errorMessage?: string }> {
   const ids: string[] = [];
   let url: string | null = facebookFormLeadsUrl(formId, token, version, Math.min(limit, 50));
+  if (!url) return { ids, errorMessage: 'graph_version_unset' };
   while (url && ids.length < limit) {
     const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
     const payload = (await res.json().catch(() => ({}))) as unknown;
@@ -119,7 +120,7 @@ export class MetaLeadSyncService {
     for (const pageId of new Set(targets.map((t) => t.pageId))) {
       tokenByPage.set(
         pageId,
-        await this.exchangePageToken(token, pageId, baseConfig.graphApiVersion),
+        await this.exchangePageToken(token, pageId, baseConfig.graphApiVersion ?? ''),
       );
     }
 
@@ -249,7 +250,7 @@ export class MetaLeadSyncService {
         message: 'Thiếu Page Access Token (tab Kênh hoặc CRM_FACEBOOK_PAGE_ACCESS_TOKEN).',
       });
     }
-    const version = metaConfigFromEnv().graphApiVersion;
+    const version = metaConfigFromEnv().graphApiVersion ?? '';
     const pageToken = await this.exchangePageToken(token, pageId, version);
     const listed = await this.listLeadgenFormsFromGraph(pageId, pageToken, version);
     if (listed.errorMessage) {

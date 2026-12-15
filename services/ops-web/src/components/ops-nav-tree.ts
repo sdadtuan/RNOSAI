@@ -13,6 +13,7 @@ import { emailGateAEnabled, emailJourneysEnabled, emailModuleEnabled } from '@/l
 import { winKpiSolutionEnabled } from '@/lib/win/flags';
 import { canViewEmailGateA, canViewEmailHub, canWriteEmailHub } from '@/lib/email/caps';
 import { canViewMetaAdsOps, canViewMetaHub, canViewMetaIntelligence, canViewMetaTracking } from '@/lib/meta/caps';
+import { buildMetaAgentNav } from '@/components/ops-nav-meta-agent';
 import { ceoCommandEnabled } from '@/lib/crm/ceo-command-flags';
 import { canSeeAmNav } from '@/lib/crm/am-nav.util';
 import { canSeeAePerformanceNav, canSeeAeTeamNav } from '@/lib/crm/ae-team-nav.util';
@@ -383,6 +384,9 @@ export function buildNavTree(user: StoredStaffUser | null, opts: BuildNavTreeOpt
     ads.push(child('ads-migrate', 'Meta Migration', '/meta/migration'));
   }
   if (ads.length) items.push(parent('ads', 'Quảng cáo', 'megaphone', ads));
+
+  const metaAgent = buildMetaAgentNav(user);
+  if (metaAgent) items.push(metaAgent);
 
   // 8. SEO / AEO
   const seo: NavChild[] = [];

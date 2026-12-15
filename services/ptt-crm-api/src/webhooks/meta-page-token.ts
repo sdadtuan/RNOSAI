@@ -1,4 +1,4 @@
-import { DEFAULT_GRAPH_API_VERSION } from '../meta-agent/graph-version';
+import { GRAPH_VERSION_UNSET } from '../meta-agent/graph-version';
 import {
   pageAccessTokenFromPageNode,
   pickPageAccessTokenFromAccounts,
@@ -13,7 +13,8 @@ async function graphJson(
   token: string,
   fields: string,
 ): Promise<unknown> {
-  const ver = version.trim() || DEFAULT_GRAPH_API_VERSION;
+  const ver = version.trim();
+  if (!/^v\d+\.\d+$/.test(ver)) return { error: GRAPH_VERSION_UNSET };
   const url = `https://graph.facebook.com/${ver}/${path}?${new URLSearchParams({
     fields,
     access_token: token,

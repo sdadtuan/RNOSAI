@@ -72,10 +72,17 @@ export function PortalSidebar({
 
   useEffect(() => {
     if (controlledExpanded !== undefined) return;
-    const expanded = readSidebarExpanded();
+    const mobile = window.matchMedia('(max-width: 768px)').matches;
+    const expanded = mobile ? false : readSidebarExpanded();
     setInternalExpanded(expanded);
     applyShellClasses(expanded);
   }, [controlledExpanded]);
+
+  useEffect(() => {
+    if (!isMobileNav || controlledExpanded !== undefined) return;
+    setInternalExpanded(false);
+    applyShellClasses(false);
+  }, [isMobileNav, controlledExpanded]);
 
   const sections = buildPortalNavSections({
     user,
@@ -101,7 +108,7 @@ export function PortalSidebar({
     return () => window.clearTimeout(id);
   }, [prefetchAll, menuHrefs]);
 
-  const showExpandedNav = sidebarExpanded || isMobileNav;
+  const showExpandedNav = sidebarExpanded;
   const displayName = branding?.display_name ?? branding?.client_name ?? 'Cổng khách hàng';
 
   function toggleSidebar() {

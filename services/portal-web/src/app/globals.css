@@ -1226,17 +1226,23 @@ body:has(.portal-sidebar) .portal-page {
     --sidebar-width: 0px;
   }
 
-  .portal-sidebar {
-    transform: translateX(-100%);
-    width: min(280px, 88vw);
-    z-index: 100;
-    transition: transform 0.2s ease;
+  .portal-nav-drawer-backdrop {
+    z-index: 90;
   }
 
-  html.portal-shell-expanded .portal-sidebar,
-  html.portal-mobile-nav-open .portal-sidebar {
+  .portal-sidebar {
+    transform: translateX(-100%);
+    visibility: hidden;
+    pointer-events: none;
+    width: min(280px, 88vw);
+    z-index: 110;
+    transition: transform 0.2s ease, visibility 0.2s ease;
+  }
+
+  .portal-sidebar.portal-sidebar--expanded {
     transform: translateX(0);
-    --sidebar-width: min(280px, 88vw);
+    visibility: visible;
+    pointer-events: auto;
   }
 
   .portal-nav-drawer {

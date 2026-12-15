@@ -7,7 +7,7 @@ import {
 import { MetaTrackingRepository } from './meta-tracking.repository';
 import { TestPixelResponse } from './meta-tracking.types';
 
-const GRAPH_VERSION = process.env.PTT_META_GRAPH_VERSION ?? 'v21.0';
+import { GRAPH_VERSION_UNSET, crmGraphApiVersion as graphApiVersion } from '../meta-agent/graph-version';
 
 @Injectable()
 export class MetaPixelTestService {
@@ -99,7 +99,11 @@ export class MetaPixelTestService {
       body.test_event_code = testCode;
     }
 
-    const url = `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(account.pixel_id)}/events`;
+    const version = graphApiVersion();
+    if (!version) {
+      return { ok: false, pixel_id: account.pixel_id, error: GRAPH_VERSION_UNSET };
+    }
+    const url = `https://graph.facebook.com/${version}/${encodeURIComponent(account.pixel_id)}/events`;
     let response: Response;
     try {
       response = await fetch(url, {

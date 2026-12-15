@@ -80,6 +80,18 @@ export function metaLearningSyncEnabled(): boolean {
   );
 }
 
+export function metaDigestEnabled(): boolean {
+  return ['1', 'true', 'yes', 'on'].includes(
+    (process.env.NEXT_PUBLIC_PTT_META_AGENT_DIGEST_ENABLED ?? '0').trim().toLowerCase(),
+  );
+}
+
+export function metaKpiTargetsEnabled(): boolean {
+  return ['1', 'true', 'yes', 'on'].includes(
+    (process.env.NEXT_PUBLIC_PTT_META_AGENT_GATEWAY_ENABLED ?? '0').trim().toLowerCase(),
+  );
+}
+
 export function metaSacAuditEnabled(): boolean {
   return ['1', 'true', 'yes', 'on'].includes(
     (process.env.NEXT_PUBLIC_PTT_META_AGENT_SAC_AUDIT_ENABLED ?? '0').trim().toLowerCase(),

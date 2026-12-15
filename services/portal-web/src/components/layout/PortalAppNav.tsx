@@ -1,6 +1,6 @@
 'use client';
 
-import { useLayoutEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import type { PortalSettingsResponse } from '@/lib/api';
 import type { StoredUser } from '@/lib/auth';
 import {
@@ -30,10 +30,35 @@ export function PortalAppNav(props: PortalAppNavProps) {
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
 
   useLayoutEffect(() => {
-    const expanded = readSidebarExpanded();
+    const mobile = window.matchMedia('(max-width: 768px)').matches;
+    const expanded = mobile ? false : readSidebarExpanded();
     setSidebarExpanded(expanded);
     applyShellClasses(expanded);
   }, []);
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 768px)');
+    const closeOnPhone = () => {
+      if (!mq.matches) return;
+      setSidebarExpanded(false);
+      applyShellClasses(false);
+    };
+    mq.addEventListener('change', closeOnPhone);
+    return () => mq.removeEventListener('change', closeOnPhone);
+  }, []);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || !sidebarExpanded) return;
+      setSidebarExpanded(false);
+      applyShellClasses(false);
+      if (window.matchMedia('(max-width: 768px)').matches) {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, '0');
+      }
+    }
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [sidebarExpanded]);
 
   function toggleSidebar() {
     setSidebarExpanded((prev) => {

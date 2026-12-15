@@ -6,7 +6,7 @@ import {
   parseWebhookJson,
 } from './webhook-lead.mapper';
 import { extractMetaLeadgenContext } from './meta-webhook-context';
-import { graphApiVersion as readGraphApiVersion } from '../meta-agent/graph-version';
+import { crmGraphApiVersion as readGraphApiVersion } from '../meta-agent/graph-version';
 import type { LegacyLeadRow, NormalizedLeadPayload } from './webhook-lead.types';
 
 export type { LegacyLeadRow, NormalizedLeadPayload } from './webhook-lead.types';
@@ -15,7 +15,7 @@ export interface MetaWebhookConfig {
   verifyToken: string;
   appSecrets: string[];
   pageAccessToken: string;
-  graphApiVersion: string;
+  graphApiVersion: string | null;
 }
 
 export interface MetaParseResult {
@@ -87,6 +87,14 @@ export async function fetchFacebookLeadFromGraph(
   config: MetaWebhookConfig,
 ): Promise<LegacyLeadRow> {
   const token = config.pageAccessToken;
+  if (!config.graphApiVersion) {
+    return {
+      full_name: '',
+      phone: '',
+      email: '',
+      meta: { facebook_leadgen_id: leadgenId, fetch: 'graph_version_unset' },
+    };
+  }
   if (!token) {
     return {
       full_name: '',
