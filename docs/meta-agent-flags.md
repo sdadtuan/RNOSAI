@@ -54,7 +54,7 @@ C0 chỉ thêm dòng. Không sửa dòng GĐ1 ở trên. Chưa có code nào đ�
 | `PTT_META_AGENT_LLM_ENABLED` | OFF | C15 | Đã gắn. Bật thì vai trò lời kể đi qua gateway và mock hoặc transport được truyền vào. Tắt thì không gọi model. Trần hệ thống và trần tenant đều được kiểm. Không có lời gọi Anthropic trong test |
 | `PTT_META_AGENT_CHAT_ENABLED` | OFF | C16 | Đã gắn. Bật thì chat chỉ đọc qua tool READ, gateway và Verifier. Tắt thì không trả lời. Không tạo CR. Lịch sử đã che PII, retention null |
 | `PTT_META_AGENT_NARRATIVE_REPORT_ENABLED` | OFF | C17 | Đã gắn. Bật thì lời kể đi qua gateway nền và Verifier. Lệch số thì giữ mẫu GĐ1. Tắt thì chỉ mẫu câu. Không tự gửi Zalo hay email |
-| `PTT_META_AGENT_UTM_CAPTURE_ENABLED` | OFF | C18 | Mapper ghi đủ trường UTM. Tắt thì mapper y hệt |
-| `PTT_META_AGENT_PROJECT_DIM_ENABLED` | OFF | C18 | Chiều dự án sau khi câu 43 được chốt. Tắt thì không tính |
+| `PTT_META_AGENT_UTM_CAPTURE_ENABLED` | OFF | C18 | Đã gắn. Bật thì mapper giữ utm_source, medium, content, term nếu không phải PII, và kiểm URL chỉ để đề xuất. Tắt thì mapper y hệt. Không ghi UTM lên Meta |
+| `PTT_META_AGENT_PROJECT_DIM_ENABLED` | OFF | C18 | Đã gắn. Bật thì chỉ kiểm schema `re_project_id` và `hub_campaign_map`. Tắt thì không kiểm. Chưa tạo `meta_project_daily` vì câu 43 còn null |
 
 Ngưỡng số (phần trăm, số phút, số lần) không nằm trong module cờ. Khi một đợt sau cần ngưỡng, ngưỡng là cấu hình, giá trị mặc định lấy theo spec và ghi "mặc định đề xuất, cần duyệt". Trần tự áp dụng 10% (quyết định D2) là trần nền tảng, không đặt ở B0. C0 nạp tham số policy ở `ptt_meta/policy_params.py`; giá trị spec để trống giữ `null`.

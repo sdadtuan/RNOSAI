@@ -239,23 +239,41 @@ class TestChatRead(unittest.TestCase):
             self.assertIsNone(row[1])
             buyer_id = "00000000-0000-4000-8000-0000000000d9"
             with conn.cursor() as cur:
+                cur.execute("SELECT to_regclass('public.staff_users')")
+                self.created_staff = cur.fetchone()[0] is None
                 cur.execute("SELECT to_regclass('public.staff_user_clients')")
                 self.created_assignment = cur.fetchone()[0] is None
-                cur.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS staff_user_clients (
-                        user_id UUID NOT NULL,
-                        client_id UUID NOT NULL,
-                        granted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                        granted_by VARCHAR(255) NOT NULL DEFAULT '',
-                        PRIMARY KEY (user_id, client_id)
+                if self.created_staff:
+                    cur.execute(
+                        """
+                        CREATE TABLE staff_users (
+                            id UUID PRIMARY KEY,
+                            email VARCHAR(255) NOT NULL UNIQUE,
+                            password_hash VARCHAR(255) NOT NULL,
+                            display_name VARCHAR(255) NOT NULL DEFAULT '',
+                            position_id INTEGER NOT NULL,
+                            active BOOLEAN NOT NULL DEFAULT TRUE,
+                            last_login_at TIMESTAMPTZ,
+                            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                        )
+                        """
                     )
-                    """
-                )
                 cur.execute(
                     """
-                    INSERT INTO staff_user_clients (user_id, client_id) VALUES (%s::uuid, %s::uuid)
-                    ON CONFLICT DO NOTHING
+                    INSERT INTO staff_users (id, email, password_hash, display_name, position_id)
+                    VALUES (%s::uuid, %s, 'not-used', 'scope', 0)
+                    ON CONFLICT (id) DO NOTHING
+                    """,
+                    (buyer_id, f"{buyer_id}@scope.invalid"),
+                )
+                if self.created_assignment:
+                    _apply(cur, (ROOT / "docs/specs/2026-08-07-postgresql-ddl-staff-user-clients.sql").read_text(encoding="utf-8"))
+                cur.execute(
+                    """
+                    INSERT INTO staff_user_clients (user_id, client_id, granted_by)
+                    VALUES (%s::uuid, %s::uuid, 'test')
+                    ON CONFLICT (user_id, client_id) DO NOTHING
                     """,
                     (buyer_id, CLIENT_A),
                 )
@@ -293,6 +311,15 @@ class TestChatRead(unittest.TestCase):
                     else:
                         cur.execute(
                             "DELETE FROM staff_user_clients WHERE user_id = %s::uuid",
+                            ("00000000-0000-4000-8000-0000000000d9",),
+                        )
+                if getattr(self, "created_staff", False):
+                    cur.execute("DROP TABLE IF EXISTS staff_users")
+                else:
+                    cur.execute("SELECT to_regclass('public.staff_users')")
+                    if cur.fetchone()[0] is not None:
+                        cur.execute(
+                            "DELETE FROM staff_users WHERE id = %s::uuid",
                             ("00000000-0000-4000-8000-0000000000d9",),
                         )
                 _apply(cur, (ROOT / "docs/specs/2026-12-15-meta-agent-gd2-chat.down.sql").read_text(encoding="utf-8"))
