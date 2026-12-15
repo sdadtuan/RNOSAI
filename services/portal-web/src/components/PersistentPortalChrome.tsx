@@ -46,6 +46,7 @@ const PUBLIC_PATH = [
   /^\/p(\/|$)/,
   /^\/proposals(\/|$)/,
   /^\/video-review(\/|$)/,
+  /^\/kb(\/|$)/,
 ];
 
 export function isPublicPortalPath(pathname: string): boolean {

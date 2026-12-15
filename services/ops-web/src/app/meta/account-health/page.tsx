@@ -1,19 +1,9 @@
 'use client';
 
+import { META_STUDIO_NAV, MetaStudioScreen } from '@/components/meta/MetaStudioScreen';
 import { metaAccountHealthEnabled } from '@/lib/meta/flags';
 
-export default function MetaAccountHealthPage() {
-  if (!metaAccountHealthEnabled()) {
-    return (
-      <main style={{ padding: '2rem' }}>
-        <p>Sức khoẻ tài khoản đang tắt.</p>
-      </main>
-    );
-  }
-  return (
-    <main style={{ padding: '2rem' }}>
-      <h1>Sức khoẻ tài khoản</h1>
-      <p>Chỉ đọc. Không sửa thanh toán, admin hay xác minh.</p>
-    </main>
-  );
+export default function Page() {
+  const enabled = metaAccountHealthEnabled();
+  return <MetaStudioScreen screen="health" enabled={enabled} offText="Sức khoẻ tài khoản đang tắt." nav={enabled ? META_STUDIO_NAV : undefined} />;
 }

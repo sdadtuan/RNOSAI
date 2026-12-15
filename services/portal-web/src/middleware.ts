@@ -12,6 +12,7 @@ const PUBLIC_PREFIXES = [
   '/p',
   '/proposals',
   '/video-review',
+  '/kb',
 ];
 
 function isPublicPath(pathname: string): boolean {

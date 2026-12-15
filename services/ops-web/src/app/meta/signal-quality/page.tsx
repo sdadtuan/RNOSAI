@@ -1,20 +1,9 @@
 'use client';
 
+import { META_STUDIO_NAV, MetaStudioScreen } from '@/components/meta/MetaStudioScreen';
 import { metaSignalQualityEnabled } from '@/lib/meta/flags';
 
-export default function MetaSignalQualityPage() {
-  if (!metaSignalQualityEnabled()) {
-    return (
-      <main style={{ padding: '2rem' }}>
-        <p>Chất lượng tín hiệu đang tắt.</p>
-      </main>
-    );
-  }
-  return (
-    <main style={{ padding: '2rem' }}>
-      <h1>Chất lượng tín hiệu</h1>
-      <p>Chỉ đọc. không có dữ liệu</p>
-      <p>chỉ số nội bộ, không phải EMQ của Meta</p>
-    </main>
-  );
+export default function Page() {
+  const enabled = metaSignalQualityEnabled();
+  return <MetaStudioScreen screen="signal" enabled={enabled} offText="Chất lượng tín hiệu đang tắt." nav={enabled ? META_STUDIO_NAV : undefined} />;
 }
