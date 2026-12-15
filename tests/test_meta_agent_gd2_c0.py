@@ -36,8 +36,11 @@ class TestGd2C0(unittest.TestCase):
         for row in unset:
             self.assertIsNone(row.value, row.key)
         self.assertIsNone(policy_param("shadow.min_agreement_rate").value)
-        self.assertIsNone(policy_param("llm.tenant_daily_cap_usd").value)
-        self.assertIsNone(policy_param("agents.model_routing.light").value)
+        self.assertEqual(policy_param("llm.tenant_daily_cap_usd").value, "3")
+        self.assertEqual(policy_param("agents.model_routing.light").value, "claude-haiku-5-5")
+        self.assertIsNone(policy_param("agents.model_routing.fallback_provider").value)
+        self.assertIsNone(policy_param("llm.image_provider").value)
+        self.assertIsNone(policy_param("llm.video_provider").value)
         self.assertIsNone(policy_param("pause.cpl_multiple_m").value)
         self.assertEqual(policy_param("learning.budget_change_significant_pct").value, 20)
         self.assertEqual(policy_param("consecutive_breach.checks").value, 2)
