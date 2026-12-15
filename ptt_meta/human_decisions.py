@@ -10,6 +10,13 @@ from ptt_meta.entity_sync import detect_manual_edits
 
 DECISION_FLAG = "PTT_META_AGENT_DECISION_LOG_ENABLED"
 DAILY_FIELDS = ("budget", "status", "learning_status", "spend", "results", "crm_leads")
+CRM_LEAD_COUNT_SQL = """
+SELECT COUNT(*)::int FROM crm_leads
+WHERE agency_client_id = %s::uuid
+  AND campaign_id = %s
+  AND DATE(COALESCE(received_at, created_at) AT TIME ZONE 'UTC') = %s
+  AND is_duplicate IS NOT TRUE
+"""
 
 
 def decision_log_enabled() -> bool:
@@ -65,6 +72,31 @@ def record_human_decisions(
         if row:
             written.append(str(row[0]))
     return written
+
+
+def fill_daily_crm(conn: Any, *, client_id: str, campaign_id: str, day: date) -> dict[str, Any]:
+    """Count CRM leads for one day. Deal rows stay empty when no crm_deal table exists."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT to_regclass('public.crm_leads')")
+        if cur.fetchone()[0] is None:
+            return {"crm_leads": None, "crm_deals": None, "lead_source": "missing_table", "deal_source": "absent"}
+        cur.execute(CRM_LEAD_COUNT_SQL, (client_id, campaign_id, day))
+        leads = int(cur.fetchone()[0] or 0)
+        cur.execute("SELECT to_regclass('public.crm_deal')")
+        deal_table = cur.fetchone()[0]
+    return {
+        "crm_leads": leads,
+        "crm_deals": None,
+        "lead_source": "crm_leads",
+        "deal_source": "crm_deal" if deal_table else "absent",
+    }
+
+
+def attach_crm_counts(fields: dict[str, Any], counts: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(fields)
+    if counts.get("crm_leads") is not None:
+        merged["crm_leads"] = counts["crm_leads"]
+    return merged
 
 
 def coverage_report(days: list[dict[str, Any]]) -> dict[str, Any]:

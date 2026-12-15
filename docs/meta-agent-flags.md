@@ -30,7 +30,7 @@ Không ghi giá trị bật vào file `.env` commit lên repo. Mẫu OFF nằm �
 | `PTT_META_AGENT_HANDOFF_ENABLED` | OFF | B12 | Đã gắn. Bật thì lỗi sync lặp hoặc quota tạo một handoff và outbox. Tắt thì không tạo |
 | `PTT_META_AGENT_SIGNAL_QUALITY_ENABLED` | OFF | B13 | Đã gắn. Bật thì đọc chất lượng tín hiệu từ fixture hoặc mock gateway. Tắt thì job không chạy. Không thu fbc/fbp/IP/UA |
 | `PTT_META_AGENT_DECISION_LOG_ENABLED` | OFF | B14 | Đã gắn. Bật thì chỉnh tay ghi `meta_human_decisions`. Tắt thì không ghi. Không tạo đề xuất |
-| `PTT_META_AGENT_BRAND_KB_ENABLED` | OFF | B15 | Bật route và màn hình Brand Kit / KB |
+| `PTT_META_AGENT_BRAND_KB_ENABLED` | OFF | B15 | Đã gắn. Tắt thì AppModule không gắn route Brand Kit. Bật thì nhập và duyệt nguồn. Không sinh nội dung |
 | `PTT_META_AGENT_SAC_AUDIT_ENABLED` | OFF | B16 | Luật audit Special Ad Categories và màn hình khai báo |
 
 Ngưỡng số (phần trăm, số phút, số lần) không nằm trong module cờ. Khi một đợt sau cần ngưỡng, ngưỡng là cấu hình, giá trị mặc định lấy theo spec và ghi "mặc định đề xuất, cần duyệt". Trần tự áp dụng 10% (quyết định D2) là trần nền tảng, không đặt ở B0.
