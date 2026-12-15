@@ -9,6 +9,20 @@ import { MetaAgentPageShell } from './MetaAgentPageShell';
 type Row = Record<string, unknown> & { id: string; status: string; created_by: string };
 
 const API = process.env.NEXT_PUBLIC_PTT_STUDIO_URL ?? 'http://127.0.0.1:3000';
+const vi = new Intl.NumberFormat('vi-VN');
+
+function formatMoney(value: unknown): string {
+  const raw = String(value ?? '').trim();
+  if (!/^-?\d+(\.\d+)?$/.test(raw)) return raw;
+  return vi.format(Number(raw));
+}
+
+function formatPercent(value: unknown): string {
+  if (value === null || value === undefined || value === '' || value === 'không có dữ liệu') return 'không có dữ liệu';
+  const raw = String(value).trim().replace('%', '');
+  if (!/^-?\d+(\.\d+)?$/.test(raw)) return String(value);
+  return `${vi.format(Number(raw))}%`;
+}
 
 function tone(status: string): string {
   if (status === 'đã duyệt' || status === 'đã xác nhận' || status === 'bật') return 'maa-badge--ok';
@@ -125,7 +139,7 @@ export function KpiScreen() {
             {state.rows.map((row) => (
               <tr key={row.id}>
                 <td>{String(row.metric)}</td>
-                <td>{String(row.target)}</td>
+                <td>{formatMoney(row.target)} {String(row.unit)}</td>
                 <td>{String(row.unit)}</td>
                 <td>{String(row.client)}</td>
                 <td>{String(row.campaign)}</td>
@@ -309,29 +323,29 @@ export function SignalScreen() {
     <Shell title="Chất lượng tín hiệu" subtitle="EMQ, khóa khớp và độ phủ. Không phải EMQ của Meta khi nguồn là nội bộ">
       {state.loading ? <p>Đang tải…</p> : null}
       {!state.loading && state.rows.length === 0 ? <p>không có dữ liệu</p> : null}
-      {state.rows.map((row) => (
-        <Card key={row.id}>
-          <p>{String(row.label)}</p>
-          <p>{String(row.threshold)}</p>
-          <div className="data-table-wrap">
-            <Table className="data-table">
-              <thead><tr><th>Dataset</th><th>Sự kiện</th><th>EMQ</th><th>Email khớp</th><th>Điện thoại khớp</th><th>Độ phủ</th><th>Nguồn</th><th>Tham số</th></tr></thead>
-              <tbody>
-                <tr>
-                  <td>{String(row.dataset)}</td>
-                  <td>{String(row.event)}</td>
-                  <td>{String(row.emq)}</td>
-                  <td>{String(row.match_email_pct)}</td>
-                  <td>{String(row.match_phone_pct)}</td>
-                  <td>{String(row.coverage)}</td>
-                  <td>{String(row.source)}</td>
-                  <td>{String(row.param_check)}</td>
-                </tr>
-              </tbody>
-            </Table>
-          </div>
-        </Card>
-      ))}
+      <div className="maa-note">
+        <Chip className="maa-badge--info" type="button">chỉ số nội bộ, không phải EMQ của Meta</Chip>
+        <Chip className="meta-badge--warn" type="button">chưa đặt ngưỡng</Chip>
+      </div>
+      <div className="data-table-wrap">
+        <Table className="data-table">
+          <thead><tr><th>Dataset</th><th>Sự kiện</th><th>EMQ</th><th>Email khớp</th><th>Điện thoại khớp</th><th>Độ phủ</th><th>Nguồn</th><th>Tham số</th></tr></thead>
+          <tbody>
+            {state.rows.map((row) => (
+              <tr key={row.id}>
+                <td>{String(row.dataset)}</td>
+                <td>{String(row.event)}</td>
+                <td>{formatPercent(row.emq)}</td>
+                <td>{formatPercent(row.match_email_pct)}</td>
+                <td>{formatPercent(row.match_phone_pct)}</td>
+                <td>{formatPercent(row.coverage)}</td>
+                <td>{String(row.source)}</td>
+                <td>{row.param_check ? String(row.param_check) : 'không có dữ liệu'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </Table>
+      </div>
     </Shell>
   );
 }
@@ -364,13 +378,23 @@ export function BrandScreen() {
       <Card>
         <h2>Brand Kit</h2>
         {!brand.loading && brand.rows.length === 0 ? <p>không có dữ liệu</p> : null}
+        <div className="maa-mobile-fields">
+          {brand.rows.map((row) => (
+            <div key={`m-${row.id}`}>
+              <span>Màu</span><b>{String(row.colors)}</b>
+              <span>Font</span><b>{String(row.fonts)}</b>
+              <span>Giọng văn</span><b>{String(row.voice)}</b>
+              <span>Thuật ngữ</span><b>{String(row.terms)}</b>
+            </div>
+          ))}
+        </div>
         <div className="data-table-wrap">
           <Table className="data-table">
             <thead><tr><th>Màu</th><th>Font</th><th>Giọng văn</th><th>Thuật ngữ</th><th>Trạng thái</th><th></th></tr></thead>
             <tbody>
               {brand.rows.map((row) => (
                 <tr key={row.id}>
-                  <td>{String(row.colors)}</td><td>{String(row.fonts)}</td><td>{String(row.voice)}</td><td>{String(row.terms)}</td>
+                  <td data-label="Màu">{String(row.colors)}</td><td data-label="Font">{String(row.fonts)}</td><td data-label="Giọng văn">{String(row.voice)}</td><td data-label="Thuật ngữ">{String(row.terms)}</td>
                   <td><StatusChip value={row.status} /></td>
                   <td>
                     {brand.canDecide(row) ? (

@@ -54,7 +54,17 @@ test('portal kb stays behind login and uses the session client', async ({ page }
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.screenshot({ path: path.join(shotDir, 'portal-kb-data-desktop.png'), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await expect(page.getByRole('cell', { name: 'Bảng giá' })).toBeVisible();
+  const drawer = await page.locator('.portal-sidebar').evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return { right: box.right, width: box.width };
+  });
+  expect(drawer.right).toBeLessThanOrEqual(1);
+  await expect(page.getByRole('cell', { name: 'Bảng giá' })).toBeVisible();
   await page.screenshot({ path: path.join(shotDir, 'portal-kb-data-mobile.png'), fullPage: true });
+  await page.getByRole('button', { name: 'Mở rộng menu' }).click();
+  await page.screenshot({ path: path.join(shotDir, 'portal-kb-drawer-open-mobile.png'), fullPage: true });
   if (sw404.length > loginSw) {
     expect(loginSw).toBeGreaterThan(0);
   }
