@@ -189,9 +189,10 @@ def propose_scale_step(obj: dict[str, Any], *, enabled: bool | None = None) -> d
         increases=list(obj.get("increase_history") or []),
         now=obj.get("now"),
         object_id=str(obj.get("id") or ""),
+        ad_account_id=str(obj.get("ad_account_id") or ""),
         meta_suggested_pct=obj.get("meta_suggested_pct"),
     )
-    if guard["over_count"] or guard["over_total"]:
+    if guard["over_count"] or guard["over_total"] or guard["over_count_account"] or guard["over_total_account"]:
         return {
             "proposed": False,
             "playbook_code": "PB-14",

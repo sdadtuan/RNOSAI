@@ -42,7 +42,7 @@ C0 chỉ thêm dòng. Không sửa dòng GĐ1 ở trên. Chưa có code nào đ�
 | `PTT_META_AGENT_RECOMMENDATIONS_ENABLED` | OFF | C1 | Đã gắn. Bật thì ghi `meta_recommendations` từ `budget_recommend` và mở API phản hồi. Tắt thì `budget_recommend` trả về y hệt và không ghi. Chấp nhận chỉ tạo việc tay, chờ Q-N2, không tạo CR |
 | `PTT_META_AGENT_PACING_FORECAST_ENABLED` | OFF | C3 | Dự báo pacing tháng. Tắt thì không tính |
 | `PTT_META_AGENT_POLICY_SIM_ENABLED` | OFF | C4 | Đã gắn. Bật thì `simulate_policy` chấm đề xuất và có thể lưu đánh giá giai đoạn `simulate`. Tắt thì ghi "chưa đánh giá policy" và không lưu. Không tạo CR |
-| `PTT_META_AGENT_AUTONOMY_CONFIG_ENABLED` | OFF | C7 | API mức tự chủ, playbook, ghim. Tắt thì mọi ad account ở L0 |
+| `PTT_META_AGENT_AUTONOMY_CONFIG_ENABLED` | OFF | C7 | Đã gắn. Bật thì cấu hình L0/L1, playbook và ghim. Tắt thì mức hiệu lực là L0 và không ghi. Không mở L2/L3 |
 | `PTT_META_AGENT_PREFLIGHT_ENABLED` | OFF | C8 | Pre-flight trên đề xuất. Tắt thì không chạy và không tải landing page |
 | `PTT_META_AGENT_AUDIT_FULL_ENABLED` | OFF | C9 | Luật AUD bổ sung và PDF. Tắt thì chỉ luật GĐ1 |
 | `PTT_META_AGENT_AGENT_LOOP_ENABLED` | OFF | C10 | Vòng agent theo lịch. Tắt thì không chạy vòng. Không bật `PTT_AI_ORCHESTRATOR_ENABLED` |
