@@ -10,17 +10,38 @@ from typing import Any
 from ptt_meta.policy_params import policy_param
 
 
+def read_pin_state(
+    tenant_id: str,
+    client_id: str | None = None,
+    *,
+    store: Any | None = None,
+    now: Any | None = None,
+    session: Any | None = None,
+    conn: Any | None = None,
+):
+    """Known pins, or unknown when the source cannot be read."""
+    if conn is not None:
+        from ptt_meta.autonomy_repo import load_pins
+
+        return load_pins(conn, client_id=client_id)
+    from ptt_meta.autonomy import read_pin_state as memory_pins
+
+    return memory_pins(tenant_id, client_id, store=store, now=now, session=session)
+
+
 def pinned_object_ids(
     tenant_id: str,
     client_id: str | None = None,
     *,
     store: Any | None = None,
     now: Any | None = None,
+    session: Any | None = None,
 ) -> set[str]:
-    """Object ids pinned for this tenant and client. Other scopes stay hidden."""
-    from ptt_meta.autonomy import pin_ids
-
-    return pin_ids(tenant_id, client_id, store=store, now=now)
+    """Known pin ids. An unknown read returns an empty set and must not be treated as unpinned."""
+    state = read_pin_state(tenant_id, client_id, store=store, now=now, session=session)
+    if state.state != "known":
+        return set()
+    return set(state.ids)
 
 
 def propose_pauses(
@@ -35,7 +56,13 @@ def propose_pauses(
     min_hours = policy_param("PB-02.min_hours_since_start").value
     skip_last = policy_param("PB-02.skip_last_active_adset").value
     cpl_multiple = policy_param("pause.cpl_multiple_m").value
-    held = pins if pins is not None else pinned_object_ids(tenant_id, client_id, store=pin_store)
+    if pins is None:
+        state = read_pin_state(tenant_id, client_id, store=pin_store)
+        if state.state != "known":
+            return []
+        held = set(state.ids)
+    else:
+        held = pins
     active = [row for row in adsets if row.get("status") == "active"]
     by_campaign: dict[str, list[dict[str, Any]]] = {}
     for row in active:

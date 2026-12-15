@@ -5,7 +5,7 @@ import unittest
 
 from ptt_meta.policy_params import policy_param
 from ptt_meta.rec_fatigue import ctr_drop_from_daily, propose_fatigue_pauses, score_ad
-from ptt_meta.rec_pause import pinned_object_ids, propose_pauses
+from ptt_meta.rec_pause import propose_pauses
 from ptt_meta.recommendations import RecommendationStore, publish_pause_and_fatigue
 
 RULES = {"field": "audience", "cold": ["cold"], "warm": ["warm"]}
@@ -33,13 +33,14 @@ class TestPause(unittest.TestCase):
         rows = propose_pauses(
             [_adset(), _adset(id="adset-2", spend=10, results=4, hours_since_start=48)],
             tenant_id="00000000-0000-4000-8000-00000000000a",
+            pins=set(),
         )
         self.assertEqual([row["object_id"] for row in rows], ["adset-1"])
         self.assertIn("spend_without_result", rows[0]["reasons"])
         self.assertNotIn("cpl_multiple", rows[0]["reasons"])
 
     def test_skips_the_last_active_adset_and_pins(self) -> None:
-        alone = propose_pauses([_adset()], tenant_id="t")
+        alone = propose_pauses([_adset()], tenant_id="t", pins=set())
         self.assertEqual(alone, [])
         pinned = propose_pauses(
             [_adset(), _adset(id="adset-2", results=3)],
@@ -47,7 +48,10 @@ class TestPause(unittest.TestCase):
             pins={"adset-1"},
         )
         self.assertEqual(pinned, [])
-        self.assertEqual(pinned_object_ids("t"), set())
+        from ptt_meta.rec_pause import read_pin_state
+
+        self.assertEqual(read_pin_state("t", None).state, "unknown")
+        self.assertEqual(propose_pauses([_adset(), _adset(id="adset-2", results=3)], tenant_id="t"), [])
 
     def test_null_cpl_multiple_does_not_fire(self) -> None:
         self.assertIsNone(policy_param("pause.cpl_multiple_m").value)
@@ -57,6 +61,7 @@ class TestPause(unittest.TestCase):
                 _adset(id="adset-2", spend=10, results=5, cpl=10, hours_since_start=48),
             ],
             tenant_id="t",
+            pins=set(),
         )
         self.assertEqual(rows, [])
 
@@ -108,16 +113,16 @@ class TestFatigue(unittest.TestCase):
             "frequency_7d": 1,
             "ctr_drop_pct": 1,
         }
-        rows = propose_fatigue_pauses([tired, good], tenant_id=TENANT, audience_rules=RULES)
+        rows = propose_fatigue_pauses([tired, good], tenant_id=TENANT, pins=set(), audience_rules=RULES)
         self.assertEqual(len(rows), 1)
         newbie = {**good, "id": "ad-new", "impressions": 100}
         self.assertEqual(
-            propose_fatigue_pauses([tired, newbie], tenant_id=TENANT, audience_rules=RULES),
+            propose_fatigue_pauses([tired, newbie], tenant_id=TENANT, pins=set(), audience_rules=RULES),
             [],
         )
         paused = {**good, "status": "paused"}
         self.assertEqual(
-            propose_fatigue_pauses([tired, paused], tenant_id=TENANT, audience_rules=RULES),
+            propose_fatigue_pauses([tired, paused], tenant_id=TENANT, pins=set(), audience_rules=RULES),
             [],
         )
 
@@ -161,7 +166,9 @@ class TestFatigue(unittest.TestCase):
             propose_fatigue_pauses([tired, good], tenant_id=TENANT, pins={"ad-1"}, audience_rules=RULES),
             [],
         )
-        self.assertEqual(pinned_object_ids(TENANT), set())
+        from ptt_meta.rec_pause import read_pin_state
+
+        self.assertEqual(read_pin_state(TENANT, None).reason, "pin_state_unknown")
 
     def test_engine_persists_only_when_the_flag_is_on(self) -> None:
         import os
@@ -198,6 +205,7 @@ class TestFatigue(unittest.TestCase):
                 adsets=adsets,
                 ads=[],
                 now=now,
+                pins=set(),
             )
             again = publish_pause_and_fatigue(
                 store=store,
@@ -207,6 +215,7 @@ class TestFatigue(unittest.TestCase):
                 adsets=adsets,
                 ads=[],
                 now=now,
+                pins=set(),
             )
             self.assertEqual(len(saved), 1)
             self.assertEqual(saved[0].id, again[0].id)
