@@ -152,7 +152,7 @@ class TestRecommendations(unittest.TestCase):
         self.assertIn("CHECK (status IN", up)
         self.assertIn("CHECK (confidence IN", up)
         self.assertIn("CHECK (decision IN", up)
-        self.assertIn("CHECK (risk_level IN ('chua_cau_hinh', 'R2'))", up)
+        self.assertIn("CHECK (risk_level IN ('chua_cau_hinh', 'R2', 'R3'))", up)
         self.assertIn("idx_meta_recommendations_list", up)
         self.assertIn("idx_meta_recommendation_feedback_rec", up)
         self.assertIn("DROP TABLE IF EXISTS meta_recommendations", down)
@@ -167,6 +167,7 @@ class TestRecommendations(unittest.TestCase):
         conn.autocommit = True
         try:
             with conn.cursor() as cur:
+                cur.execute(down)
                 cur.execute(up)
                 cur.execute("SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE relname = 'meta_recommendations'")
                 self.assertEqual(cur.fetchone()[0], True)

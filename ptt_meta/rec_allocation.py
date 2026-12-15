@@ -1,8 +1,14 @@
 """PB-04 combined budget suggestion. The total does not change.
 
-Objects are ranked by platform CPL (FR-6.27 branch 3). Lift and CPQL are not
-used. A shift above the 10% auto cap marks the whole suggestion as needing
-approval. Different currencies are never moved together.
+Money is an integer in the currency's minor unit (VND has no fraction).
+Each object moves by at most allocation.max_step_pct of its own budget.
+The amount moved in the day is at most velocity.max_budget_shift_pct_per_day
+percent of the group total. That daily figure is a cap on the sum, not the
+step size.
+
+A group is one tenant and client, one level, one campaign (ad set budgets,
+not CBO) or one objective (campaign budgets), one currency, and one budget
+kind. Daily and lifetime budgets are never mixed.
 """
 from __future__ import annotations
 
@@ -11,65 +17,272 @@ from typing import Any
 from ptt_meta.policy_params import policy_param
 from ptt_meta.rec_pause import pinned_object_ids
 
+_CAP_KEYS = (
+    "daily_ad_account",
+    "monthly_ad_account",
+    "daily_client",
+    "monthly_client",
+)
+
+
+def allocation_risk(changes: list[dict[str, Any]]) -> str:
+    """R2 when every object stays within the 10% step. Any breach makes the whole CR R3."""
+    step = int(policy_param("allocation.max_step_pct").value or 0)
+    if any(int(item["pct"]) > step for item in changes):
+        return "R3"
+    return "R2"
+
 
 def propose_allocation(
     objects: list[dict[str, Any]],
     *,
     tenant_id: str,
     pins: set[str] | None = None,
+    hard_caps: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     min_results = int(policy_param("PB-04.min_results_per_adset").value or 0)
     max_objects = int(policy_param("risk.max_objects_per_request").value or 0)
-    max_shift = float(policy_param("velocity.max_budget_shift_pct_per_day").value or 0)
-    auto_cap = float(policy_param("allocation.max_step_pct").value or 0)
+    shift_pct = int(policy_param("velocity.max_budget_shift_pct_per_day").value or 0)
+    step_pct = int(policy_param("allocation.max_step_pct").value or 0)
+    min_gap = policy_param("PB-04.min_gap_pct").value
     hours_rule = policy_param("velocity.min_hours_between_edits").value
-    budget_hours = float(hours_rule["budget"]) if isinstance(hours_rule, dict) else None
+    budget_hours = int(hours_rule["budget"]) if isinstance(hours_rule, dict) else None
     held = pins if pins is not None else pinned_object_ids(tenant_id)
-    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    groups: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
     for row in objects:
-        object_id = str(row.get("id") or "")
-        if row.get("learning") or object_id in held:
+        if not _eligible(row, tenant_id=tenant_id, held=held, min_results=min_results, budget_hours=budget_hours):
             continue
-        if budget_hours is not None and float(row.get("hours_since_edit") or 0) < budget_hours:
+        key = _group_key(row, tenant_id)
+        if key is None:
             continue
-        if int(row.get("results") or 0) < min_results:
-            continue
-        if row.get("cpl") is None or not row.get("currency") or not row.get("ad_account_id"):
-            continue
-        key = (str(row["ad_account_id"]), str(row["currency"]))
         groups.setdefault(key, []).append(row)
     proposals: list[dict[str, Any]] = []
-    for (account, currency), rows in groups.items():
-        ranked = sorted(rows, key=lambda item: float(item["cpl"]))[:max_objects]
-        if len(ranked) < 2:
+    for key, rows in groups.items():
+        proposal = _propose_group(
+            key,
+            rows,
+            max_objects=max_objects,
+            shift_pct=shift_pct,
+            step_pct=step_pct,
+            min_gap=min_gap,
+            hard_caps=hard_caps,
+        )
+        if proposal is not None:
+            proposals.append(proposal)
+    return proposals
+
+
+def _eligible(
+    row: dict[str, Any],
+    *,
+    tenant_id: str,
+    held: set[str],
+    min_results: int,
+    budget_hours: int | None,
+) -> bool:
+    object_id = str(row.get("id") or "")
+    if row.get("learning") or object_id in held:
+        return False
+    if row.get("level") == "adset" and row.get("cbo"):
+        return False
+    if str(row.get("tenant_id") or tenant_id) != tenant_id:
+        return False
+    if budget_hours is not None and int(row.get("hours_since_edit") or 0) < budget_hours:
+        return False
+    if int(row.get("results") or 0) < min_results:
+        return False
+    if row.get("cpl") is None:
+        return False
+    budget = row.get("budget")
+    if not isinstance(budget, int) or isinstance(budget, bool) or budget <= 0:
+        return False
+    return True
+
+
+def _group_key(row: dict[str, Any], tenant_id: str) -> tuple[Any, ...] | None:
+    level = row.get("level")
+    if level == "adset":
+        scope_name, scope_id = "campaign_id", row.get("campaign_id")
+    elif level == "campaign":
+        scope_name, scope_id = "objective", row.get("objective")
+    else:
+        return None
+    if not scope_id or not row.get("client_id") or not row.get("currency") or not row.get("budget_kind"):
+        return None
+    if row["budget_kind"] not in {"daily", "lifetime"}:
+        return None
+    return (
+        str(row.get("tenant_id") or tenant_id),
+        str(row["client_id"]),
+        str(level),
+        scope_name,
+        str(scope_id),
+        str(row["currency"]),
+        str(row["budget_kind"]),
+    )
+
+
+def _propose_group(
+    key: tuple[Any, ...],
+    rows: list[dict[str, Any]],
+    *,
+    max_objects: int,
+    shift_pct: int,
+    step_pct: int,
+    min_gap: Any,
+    hard_caps: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    ranked = sorted(rows, key=lambda item: (float(item["cpl"]), str(item["id"])))
+    best_cpl = float(ranked[0]["cpl"])
+    worst_cpl = float(ranked[-1]["cpl"])
+    if best_cpl == worst_cpl or len(ranked) < 2:
+        return None
+    evidence: dict[str, Any] = {
+        "metric": "CPL nền tảng",
+        "metric_branch": "FR-6.27 (3)",
+        "min_gap_pct": min_gap,
+        "question": None
+        if min_gap is not None
+        else "PB-04.min_gap_pct không có số trong spec; vẫn đề xuất khi CPL tốt nhất nhỏ hơn CPL kém nhất",
+        "confidence_note": "ngưỡng cỡ mẫu và chênh lệch hiệu quả chưa cấu hình; độ tin cậy thấp; chưa hiệu chỉnh theo lượng dữ liệu",
+        "money_unit": "số nguyên đơn vị nhỏ nhất của tiền tệ",
+    }
+    cap_note, blocked = _cap_note(hard_caps, currency=str(key[5]), total=sum(int(item["budget"]) for item in ranked))
+    evidence["hard_cap"] = cap_note
+    if blocked:
+        return None
+    midpoint = len(ranked) // 2
+    recipients = ranked[:midpoint]
+    cut = float(recipients[-1]["cpl"])
+    donors = [item for item in reversed(ranked[midpoint:]) if float(item["cpl"]) > cut]
+    chosen_up, chosen_down, excluded = _choose(recipients, donors, max_objects)
+    if not chosen_up or not chosen_down:
+        return None
+    evidence["excluded"] = [
+        {"id": str(item["id"]), "reason": "vượt max_objects_per_request; giữ đối tượng tốt nhất và kém nhất"}
+        for item in excluded
+    ]
+    group_total = sum(int(item["budget"]) for item in ranked)
+    shift_cap = group_total * shift_pct // 100
+    up_room = sum(_room(item, step_pct) for item in chosen_up)
+    down_room = sum(_room(item, step_pct) for item in chosen_down)
+    move = min(up_room, down_room, shift_cap)
+    if move <= 0:
+        return None
+    increases = _take_signed(chosen_up, move, step_pct, 1)
+    decreases = _take_signed(chosen_down, move, step_pct, -1)
+    changes = increases + decreases
+    changes.sort(key=lambda item: item["id"])
+    if len(changes) > max_objects:
+        return None
+    moved_up = sum(int(item["delta"]) for item in increases)
+    moved_down = sum(-int(item["delta"]) for item in decreases)
+    if moved_up != moved_down:
+        return None
+    changed = {item["id"]: int(item["new"]) for item in changes}
+    total_after = sum(changed.get(str(item["id"]), int(item["budget"])) for item in ranked)
+    if total_after != group_total:
+        return None
+    risk = allocation_risk(changes)
+    return {
+        "type": "allocate_budget",
+        "playbook_code": "PB-04",
+        "tenant_id": key[0],
+        "client_id": key[1],
+        "level": key[2],
+        "scope_name": key[3],
+        "scope_id": key[4],
+        "currency": key[5],
+        "budget_kind": key[6],
+        "ad_account_id": _one_account(ranked),
+        "object_id": f"{key[2]}:{key[4]}",
+        "metric": "CPL nền tảng",
+        "metric_branch": "FR-6.27 (3)",
+        "confidence": "thấp",
+        "risk_level": risk,
+        "needs_approval": risk == "R3",
+        "changes": changes,
+        "total_before": group_total,
+        "total_after": total_after,
+        "moved": moved_up,
+        "evidence": evidence,
+    }
+
+
+def _room(item: dict[str, Any], step_pct: int) -> int:
+    return int(item["budget"]) * step_pct // 100
+
+
+def _take_signed(items: list[dict[str, Any]], amount: int, step_pct: int, sign: int) -> list[dict[str, Any]]:
+    left = amount
+    out: list[dict[str, Any]] = []
+    for item in items:
+        if left <= 0:
+            break
+        room = _room(item, step_pct)
+        delta = min(room, left)
+        if delta <= 0:
             continue
-        best, worst = ranked[0], ranked[-1]
-        move = float(worst["budget"]) * max_shift / 100.0
-        changes = []
-        for item in ranked:
-            old = float(item["budget"])
-            if item["id"] == best["id"]:
-                new = old + move
-            elif item["id"] == worst["id"]:
-                new = old - move
-            else:
-                new = old
-            pct = abs(new - old) / old * 100 if old else 0
-            changes.append({"id": item["id"], "old": old, "new": new, "pct": pct})
-        total_before = sum(float(item["budget"]) for item in ranked)
-        total_after = sum(item["new"] for item in changes)
-        proposals.append(
+        old = int(item["budget"])
+        new = old + sign * delta
+        out.append(
             {
-                "type": "allocate_budget",
-                "playbook_code": "PB-04",
-                "ad_account_id": account,
-                "currency": currency,
-                "metric": "CPL nền tảng",
-                "metric_branch": "FR-6.27 (3)",
-                "needs_approval": any(item["pct"] > auto_cap for item in changes),
-                "changes": changes,
-                "total_before": total_before,
-                "total_after": total_after,
+                "id": str(item["id"]),
+                "old": old,
+                "new": new,
+                "delta": sign * delta,
+                "pct": abs(new - old) * 100 // old,
             }
         )
-    return proposals
+        left -= delta
+    return out
+
+
+def _choose(
+    recipients: list[dict[str, Any]],
+    donors: list[dict[str, Any]],
+    max_objects: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    if max_objects < 2:
+        return [], [], recipients + donors
+    chosen_up: list[dict[str, Any]] = []
+    chosen_down: list[dict[str, Any]] = []
+    i = 0
+    j = 0
+    while len(chosen_up) + len(chosen_down) < max_objects and (i < len(recipients) or j < len(donors)):
+        if (len(chosen_up) <= len(chosen_down) and i < len(recipients)) or j >= len(donors):
+            if i >= len(recipients):
+                break
+            chosen_up.append(recipients[i])
+            i += 1
+        else:
+            chosen_down.append(donors[j])
+            j += 1
+    if not chosen_up or not chosen_down:
+        return [], [], recipients + donors
+    return chosen_up, chosen_down, recipients[i:] + donors[j:]
+
+
+def _one_account(rows: list[dict[str, Any]]) -> str:
+    accounts = sorted({str(item.get("ad_account_id") or "") for item in rows if item.get("ad_account_id")})
+    if len(accounts) == 1:
+        return accounts[0]
+    return ""
+
+
+def _cap_note(hard_caps: dict[str, Any] | None, *, currency: str, total: int) -> tuple[str, bool]:
+    if not hard_caps:
+        return "chưa kiểm trần, thiếu cấu hình", False
+    present = False
+    for name in _CAP_KEYS:
+        raw = hard_caps.get(name)
+        if not isinstance(raw, dict) or raw.get("value") is None:
+            continue
+        present = True
+        if raw.get("currency") != currency:
+            return "trần khác tiền tệ, không quy đổi", True
+        if not isinstance(raw["value"], int) or raw["value"] < total:
+            return f"vượt trần cứng {name}", True
+    if not present:
+        return "chưa kiểm trần, thiếu cấu hình", False
+    return "đã kiểm trần, không vượt", False

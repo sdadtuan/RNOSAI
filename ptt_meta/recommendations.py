@@ -388,3 +388,60 @@ def publish_pause_and_fatigue(
             )
         )
     return saved
+
+
+def publish_allocation(
+    *,
+    store: RecommendationStore | None,
+    tenant_id: str,
+    objects: list[dict[str, Any]],
+    now: datetime | None = None,
+    pins: set[str] | None = None,
+    hard_caps: dict[str, Any] | None = None,
+) -> list[Recommendation]:
+    """Persist PB-04 only when the recommendations flag is on. No change request."""
+    if not recommendations_enabled() or store is None:
+        return []
+    from ptt_meta.rec_allocation import propose_allocation
+
+    moment = now or datetime.now(timezone.utc)
+    saved: list[Recommendation] = []
+    for proposal in propose_allocation(objects, tenant_id=tenant_id, pins=pins, hard_caps=hard_caps):
+        saved.append(save_recommendation(store, _allocation_row(proposal, tenant_id=tenant_id, now=moment)))
+    return saved
+
+
+def _allocation_row(proposal: dict[str, Any], *, tenant_id: str, now: datetime) -> Recommendation:
+    client_id = str(proposal.get("client_id") or "")
+    if not _UUID.fullmatch(client_id):
+        raise RecommendationError("client_id_type")
+    confidence, label = confidence_for("threshold")
+    evidence = dict(proposal.get("evidence") or {})
+    evidence["metric_branch"] = proposal.get("metric_branch")
+    evidence["min_data"] = "chưa cấu hình" if policy_param("recommendation.min_data").value is None else "đã cấu hình"
+    action = {
+        "old": proposal.get("total_before"),
+        "new": proposal.get("total_after"),
+        "children": list(proposal.get("changes") or []),
+    }
+    fingerprint = _digest(proposal.get("object_id"), "PB-04", action)
+    return Recommendation(
+        tenant_id=tenant_id,
+        client_id=client_id,
+        ad_account_id=str(proposal.get("ad_account_id") or ""),
+        type="allocate_budget",
+        object_id=str(proposal.get("object_id") or ""),
+        action=action,
+        reason="PB-04",
+        evidence=evidence,
+        expected_impact={"low": None, "high": None},
+        confidence=confidence,
+        measurement_method="threshold",
+        risk_level=str(proposal.get("risk_level") or RISK_UNCONFIGURED),
+        playbook_code="PB-04",
+        status=OPEN,
+        expires_at=expires_at(now),
+        idempotency_key=_digest(tenant_id, "PB-04", proposal.get("object_id"), action, fingerprint),
+        data_fingerprint=fingerprint,
+        weak_label=label,
+    )
