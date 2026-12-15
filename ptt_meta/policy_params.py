@@ -83,6 +83,8 @@ POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
     _row("PB-03.weights", None, "4.6.2", STATUS_UNSET),
     _row("PB-04.min_results_per_adset", 5, "Phụ lục A", STATUS_MD),
     _row("PB-04.min_gap_pct", None, "4.6.3, PB-04 không nêu số cho chênh lệch hiệu quả đủ lớn", STATUS_UNSET),
+    _row("PB-13.auto_pause", False, "Phụ lục A, FR-9.30", STATUS_MD),
+    _row("PB-14.enabled", False, "Phụ lục A", STATUS_MD),
     _row("allocation.max_step_pct", 10, "Phụ lục A, D2", STATUS_DECIDED),
     _row("allocation.pacing_alert_pct", None, "FR-6.28", STATUS_UNSET),
     _row("allocation.lift_max_age_days", None, "FR-6.27", STATUS_UNSET),

@@ -77,6 +77,7 @@ _RISK = {
 }
 _FRESHNESS = {"protect": "protect", "budget": "budget", "structure": "structure_creative"}
 _PROTECTIVE = frozenset({"PB-01", "PB-07"})
+_LEARNING_EXCEPTIONS = frozenset({"PB-01", "PB-07", "AUD-27"})
 _EDIT_KIND = {
     "budget_increase": "budget",
     "budget_decrease": "budget",
@@ -369,16 +370,18 @@ def _step_quota() -> dict[str, Any]:
 def _step_learning(action: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     code = str(action.get("code") or "")
     playbook = str(action.get("playbook_code") or "")
-    learning = ctx.get("learning")
-    if code not in {"budget_increase", "budget_decrease", "budget_reallocate"}:
+    if code not in {"budget_increase", "budget_decrease", "budget_reallocate", "ad_copy_apply", "targeting_change"}:
         return _check(11, "LEARNING", "PASS", "Hành động này không bị chặn bởi giai đoạn học.")
-    if playbook in _PROTECTIVE:
-        return _check(11, "LEARNING", "PASS", "Playbook bảo vệ vẫn được xét khi đối tượng đang học.")
-    if learning is None:
-        return _check(11, "LEARNING", "FAIL", "Không rõ giai đoạn học. Coi như đang học và không đề xuất tối ưu.")
-    if learning:
-        return _check(11, "LEARNING", "FAIL", "Đối tượng đang học. Không đề xuất đổi ngân sách.")
-    return _check(11, "LEARNING", "PASS", "Đối tượng không trong giai đoạn học.")
+    if action.get("hard_cap_breach") or playbook in _LEARNING_EXCEPTIONS:
+        return _check(11, "LEARNING", "PASS", "Ngoại lệ bảo vệ hoặc vượt trần cứng vẫn được xét khi đang học.")
+    learning = ctx.get("learning_status", ctx.get("learning"))
+    if learning is None or learning is True or learning == "UNKNOWN" or learning == "LEARNING":
+        return _check(11, "LEARNING", "FAIL", "Đối tượng đang học hoặc chưa rõ giai đoạn. Không đề xuất tối ưu.")
+    cooldown = policy_param("learning.cooldown_days_after_significant_edit").value
+    days = ctx.get("days_since_significant_edit")
+    if days is not None and cooldown is not None and int(days) < int(cooldown):
+        return _check(11, "LEARNING", "FAIL", f"Còn cooldown {cooldown} ngày sau thay đổi lớn.")
+    return _check(11, "LEARNING", "PASS", "Đối tượng không trong giai đoạn học và đã hết cooldown.")
 
 
 def _step_guards(action: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
