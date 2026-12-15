@@ -17,6 +17,18 @@ WHERE agency_client_id = %s::uuid
   AND DATE(COALESCE(received_at, created_at) AT TIME ZONE 'UTC') = %s
   AND is_duplicate IS NOT TRUE
 """
+CRM_DEAL_SQL = """
+SELECT COUNT(*)::int,
+       COALESCE(SUM(
+         NULLIF(regexp_replace(COALESCE(meta_json->>'deal_value_vnd', '0'), '[^0-9.-]', '', 'g'), '')::numeric
+       ), 0)
+FROM crm_leads
+WHERE agency_client_id = %s::uuid
+  AND campaign_id = %s
+  AND DATE(COALESCE(received_at, created_at) AT TIME ZONE 'UTC') = %s
+  AND is_duplicate IS NOT TRUE
+  AND LOWER(COALESCE(status, '')) IN ('chot', 'won', 'closed_won', 'closed won')
+"""
 
 
 def decision_log_enabled() -> bool:
@@ -82,13 +94,29 @@ def fill_daily_crm(conn: Any, *, client_id: str, campaign_id: str, day: date) ->
             return {"crm_leads": None, "crm_deals": None, "lead_source": "missing_table", "deal_source": "absent"}
         cur.execute(CRM_LEAD_COUNT_SQL, (client_id, campaign_id, day))
         leads = int(cur.fetchone()[0] or 0)
-        cur.execute("SELECT to_regclass('public.crm_deal')")
-        deal_table = cur.fetchone()[0]
+        cur.execute(
+            """
+            SELECT column_name FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'crm_leads'
+              AND column_name IN ('meta_json', 'status')
+            """
+        )
+        columns = {row[0] for row in cur.fetchall()}
+        deals = None
+        deal_value = None
+        deal_source = "absent"
+        if {"meta_json", "status"} <= columns:
+            cur.execute(CRM_DEAL_SQL, (client_id, campaign_id, day))
+            count, total = cur.fetchone()
+            deals = int(count or 0)
+            deal_value = float(total or 0)
+            deal_source = "crm_leads.meta_json.deal_value_vnd"
     return {
         "crm_leads": leads,
-        "crm_deals": None,
+        "crm_deals": deals,
+        "crm_deal_value_vnd": deal_value,
         "lead_source": "crm_leads",
-        "deal_source": "crm_deal" if deal_table else "absent",
+        "deal_source": deal_source,
     }
 
 

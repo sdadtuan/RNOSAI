@@ -89,6 +89,50 @@ def add_claim(
     return row_id
 
 
+def portal_list_sources(conn: Any, *, tenant_id: str, client_id: str | None) -> dict[str, Any]:
+    """Portal sessions must name their client. An empty client does not see the tenant."""
+    if not client_id:
+        return {"ok": False, "error": "client_id_required", "titles": []}
+    with conn.cursor() as cur:
+        cur.execute("SELECT set_config('app.meta_tenant_rls', 'on', false)")
+        cur.execute("SELECT set_config('app.tenant_id', %s, false)", (tenant_id,))
+        cur.execute("SELECT set_config('app.client_id', %s, false)", (client_id,))
+        cur.execute("SELECT title FROM kb_sources ORDER BY title")
+        titles = [str(row[0]) for row in cur.fetchall()]
+    return {"ok": True, "titles": titles}
+
+
+def portal_approve_source(
+    conn: Any,
+    *,
+    tenant_id: str,
+    client_id: str | None,
+    source_id: str,
+    approver_id: str,
+    caps: list[str],
+) -> dict[str, Any]:
+    if not client_id:
+        return {"ok": False, "error": "client_id_required"}
+    with conn.cursor() as cur:
+        cur.execute("SELECT set_config('app.meta_tenant_rls', 'on', false)")
+        cur.execute("SELECT set_config('app.tenant_id', %s, false)", (tenant_id,))
+        cur.execute("SELECT set_config('app.client_id', %s, false)", (client_id,))
+        cur.execute("SELECT client_id::text, provided_by FROM kb_sources WHERE id = %s::uuid", (source_id,))
+        row = cur.fetchone()
+    if not row:
+        return {"ok": False, "error": "not_found"}
+    if str(row[0]) != client_id:
+        return {"ok": False, "error": "client_scope_denied"}
+    return approve_source(
+        conn,
+        source_id=source_id,
+        approver_id=approver_id,
+        caps=caps,
+        session_tenant=tenant_id,
+        resource_tenant=tenant_id,
+    )
+
+
 def approve_source(
     conn: Any,
     *,

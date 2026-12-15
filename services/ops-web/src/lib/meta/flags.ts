@@ -80,6 +80,12 @@ export function metaLearningSyncEnabled(): boolean {
   );
 }
 
+export function metaSacAuditEnabled(): boolean {
+  return ['1', 'true', 'yes', 'on'].includes(
+    (process.env.NEXT_PUBLIC_PTT_META_AGENT_SAC_AUDIT_ENABLED ?? '0').trim().toLowerCase(),
+  );
+}
+
 export function metaBrandKbEnabled(): boolean {
   return ['1', 'true', 'yes', 'on'].includes(
     (process.env.NEXT_PUBLIC_PTT_META_AGENT_BRAND_KB_ENABLED ?? '0').trim().toLowerCase(),
