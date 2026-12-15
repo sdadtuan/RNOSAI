@@ -222,6 +222,7 @@ def confirm_checklist(
     actor_id: str,
     value: Any,
     sink: AuditSink,
+    conn: Any | None = None,
 ) -> dict[str, Any]:
     if item not in CHECKLIST_ITEMS:
         return {"ok": False, "error": "unknown_item", "writes_meta": False}
@@ -229,6 +230,10 @@ def confirm_checklist(
         stored = {"value": int(value), "meets_minimum": False}
     else:
         stored = {"value": value, "meets_minimum": True}
+    if conn is not None:
+        from ptt_meta.pg_rows import save_checklist
+
+        save_checklist(conn, tenant_id=tenant_id, item=item, value=value, actor_id=actor_id)
     event = record_audit(
         AuditEvent(
             action="onboarding_checklist_confirm",
@@ -247,6 +252,7 @@ def read_account_health(
     *,
     reader: Reader | None = None,
     now: datetime | None = None,
+    conn: Any | None = None,
 ) -> dict[str, Any]:
     if not account_health_enabled():
         return {"ok": True, "skipped": True, "reason": "account_health_disabled", "snapshot": None, "writes_meta": False}
@@ -265,6 +271,10 @@ def read_account_health(
             purpose="account_health",
         )
     snapshot = build_snapshot(account, body, now=now)
+    if conn is not None:
+        from ptt_meta.pg_rows import save_health_snapshot
+
+        save_health_snapshot(conn, snapshot)
     return {"ok": True, "skipped": False, "snapshot": snapshot, "writes_meta": False}
 
 

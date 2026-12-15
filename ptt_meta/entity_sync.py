@@ -75,7 +75,7 @@ def detect_manual_edits(
         if str(change.get("object_id") or "") == str(current.get("id") or ""):
             applied_fields.add(str(change.get("field") or ""))
     found: list[dict[str, Any]] = []
-    for field in ("daily_budget", "status", "targeting"):
+    for field in ("daily_budget", "status", "bid", "targeting"):
         if previous.get(field) == current.get(field):
             continue
         if field in applied_fields:
@@ -93,11 +93,33 @@ def detect_manual_edits(
     return found
 
 
+def persist_manual_edits(
+    conn: Any,
+    *,
+    tenant_id: str,
+    previous: dict[str, Any] | None,
+    current: dict[str, Any],
+    applied_change_requests: list[dict[str, Any]] | None = None,
+    actor: str | None = None,
+) -> list[str]:
+    from ptt_meta.human_decisions import record_human_decisions
+
+    return record_human_decisions(
+        conn,
+        tenant_id=tenant_id,
+        previous=previous,
+        current=current,
+        applied_change_requests=applied_change_requests,
+        actor=actor,
+    )
+
+
 def sync_entities(
     account: dict[str, Any],
     adsets: list[dict[str, Any]],
     *,
     reader: Reader | None = None,
+    conn: Any | None = None,
 ) -> dict[str, Any]:
     """Store learning fields from a read. Flag off does not call the reader."""
     if not learning_sync_enabled():
@@ -136,4 +158,11 @@ def sync_entities(
         }
         entities.append(entity)
         snapshots.append({"tenant_id": entity["tenant_id"], "external_id": entity["external_id"], **parsed})
+    if conn is not None:
+        from ptt_meta.pg_rows import save_entity, save_snapshot
+
+        for entity in entities:
+            save_entity(conn, entity)
+        for snapshot in snapshots:
+            save_snapshot(conn, snapshot)
     return {"ok": True, "skipped": False, "entities": entities, "snapshots": snapshots}

@@ -29,6 +29,7 @@ def add_entry(
     expected_effect: str,
     client_id: str | None = None,
     factor: float | None = None,
+    conn: Any | None = None,
 ) -> dict[str, Any]:
     if expected_effect not in {"tang", "giam"}:
         raise ValueError("expected_effect")
@@ -44,6 +45,10 @@ def add_entry(
         "factor": factor,
     }
     calendar.append(entry)
+    if conn is not None:
+        from ptt_meta.pg_rows import save_season
+
+        save_season(conn, entry)
     return entry
 
 

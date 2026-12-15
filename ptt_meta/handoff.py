@@ -47,6 +47,7 @@ def open_handoff(
     tenant_id: str,
     ad_account_id: str,
     reason_code: str,
+    conn: Any | None = None,
 ) -> dict[str, Any] | None:
     if not handoff_enabled():
         return None
@@ -64,6 +65,10 @@ def open_handoff(
     }
     store.append(row)
     _queue(box, tenant_id=tenant_id, account=ad_account_id, reason=reason_code)
+    if conn is not None:
+        from ptt_meta.pg_rows import save_handoff
+
+        save_handoff(conn, row)
     return row
 
 
