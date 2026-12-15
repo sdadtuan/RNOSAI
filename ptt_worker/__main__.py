@@ -116,6 +116,10 @@ def run_worker(*, poll_interval: float = 1.0, once: bool = False) -> int:
                 from ptt_jobs.handlers.meta_agent_loop import run_meta_agent_loop_job
 
                 run_meta_agent_loop_job(job)
+            elif job_type == "meta_trust_score":
+                from ptt_jobs.handlers.meta_trust_score import run_meta_trust_score_job
+
+                run_meta_trust_score_job(job)
             elif job_type == "meta_audit_chain":
                 from ptt_jobs.handlers.meta_audit_chain import run_meta_audit_chain_job
 

@@ -431,6 +431,207 @@ class TestDurableLoop(unittest.TestCase):
             self.assertIsNone(cur.fetchone()[0])
 
 
+class TestTrustScore(unittest.TestCase):
+    def setUp(self) -> None:
+        self.previous = os.environ.get("PTT_META_AGENT_TRUST_SCORE_ENABLED")
+        os.environ["PTT_META_AGENT_TRUST_SCORE_ENABLED"] = "1"
+        url = os.environ.get("PTT_META_TENANT_TEST_DATABASE_URL")
+        if not url:
+            self.skipTest("no test database")
+        import psycopg2
+
+        self.conn = psycopg2.connect(url)
+        self.conn.autocommit = True
+        self.now = datetime(2026, 12, 15, 12, tzinfo=timezone.utc)
+        files = [
+            "docs/specs/2026-12-15-meta-agent-gd2-recommendations.sql",
+            "docs/specs/2026-12-15-meta-agent-gd2-agent-runs.sql",
+            "docs/specs/2026-12-15-meta-agent-human-decisions.sql",
+            "docs/specs/2026-12-15-meta-agent-gd2-agent-run-durability.sql",
+            "docs/specs/2026-12-15-meta-agent-gd2-trust.sql",
+        ]
+        with self.conn.cursor() as cur:
+            for name in files:
+                _apply(cur, (ROOT / name).read_text(encoding="utf-8"))
+            cur.execute("SELECT to_regclass('public.meta_autonomy_settings')")
+            self.has_levels = cur.fetchone()[0] is not None
+            cur.execute("SELECT to_regclass('public.campaign_write_requests')")
+            self.has_requests = cur.fetchone()[0] is not None
+            self.levels_before = 0
+            self.requests_before = 0
+            if self.has_levels:
+                cur.execute("SELECT COUNT(*) FROM meta_autonomy_settings")
+                self.levels_before = cur.fetchone()[0]
+            if self.has_requests:
+                cur.execute("SELECT COUNT(*) FROM campaign_write_requests")
+                self.requests_before = cur.fetchone()[0]
+
+    def tearDown(self) -> None:
+        if self.previous is None:
+            os.environ.pop("PTT_META_AGENT_TRUST_SCORE_ENABLED", None)
+        else:
+            os.environ["PTT_META_AGENT_TRUST_SCORE_ENABLED"] = self.previous
+        if getattr(self, "conn", None) is not None:
+            down = (ROOT / "docs/specs/2026-12-15-meta-agent-gd2-trust.down.sql").read_text(encoding="utf-8")
+            with self.conn.cursor() as cur:
+                _apply(cur, down)
+            self.conn.close()
+
+    def test_null_thresholds_do_not_raise_the_level(self) -> None:
+        from ptt_meta.policy_params import policy_param
+        from ptt_meta.trust_score import compute_trust_score
+
+        self.assertIsNone(policy_param("trust_score.min_acceptance_rate").value)
+        self.assertIsNone(policy_param("trust_score.min_improvement_72h_rate").value)
+        self.assertIsNone(policy_param("trust_score.worsen_tolerance_pct").value)
+        self._seed()
+        result = compute_trust_score(
+            self.conn,
+            tenant_id=TENANT_A,
+            client_id=CLIENT_A,
+            ad_account_id="act-trust",
+            action_type="PB-02",
+            now=self.now,
+        )
+        self.assertFalse(result["raises_level"])
+        self.assertFalse(result["eligible"])
+        self.assertIsNone(result["score"])
+        self.assertTrue(result["weak_indicator"])
+        self.assertFalse(result["cb11_marked"])
+        self.assertEqual(result["reason"], "chưa có ngưỡng, không đủ điều kiện nâng")
+        self.assertEqual(result["cr_ids"], [])
+        self.assertEqual(result["write_requests"], [])
+        self.assertIsNone(result["row"]["improve_72h_rate"])
+        self.assertIsNone(result["row"]["rollback_rate"])
+        self.assertEqual(result["row"]["acceptance_rate"], 0.5)
+        self.assertEqual(result["row"]["n_acceptance"], 2)
+        self.assertEqual(result["row"]["shadow_agreement_rate"], 0.5)
+        self.assertEqual(result["row"]["n_shadow"], 2)
+        self.assertEqual(result["row"]["n_shadow_no_action"], 1)
+        with self.conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT score, eligible, weak_indicator
+                FROM meta_trust_scores
+                WHERE tenant_id = %s::uuid AND ad_account_id = 'act-trust' AND action_type = 'PB-02'
+                """,
+                (TENANT_A,),
+            )
+            score, eligible, weak = cur.fetchone()
+            self.assertIsNone(score)
+            self.assertFalse(eligible)
+            self.assertTrue(weak)
+            if self.has_levels:
+                cur.execute("SELECT COUNT(*) FROM meta_autonomy_settings")
+                self.assertEqual(cur.fetchone()[0], self.levels_before)
+            if self.has_requests:
+                cur.execute("SELECT COUNT(*) FROM campaign_write_requests")
+                self.assertEqual(cur.fetchone()[0], self.requests_before)
+        os.environ["PTT_META_AGENT_TRUST_SCORE_ENABLED"] = "0"
+        skipped = compute_trust_score(
+            self.conn,
+            tenant_id=TENANT_A,
+            client_id=CLIENT_A,
+            ad_account_id="act-trust",
+            action_type="PB-02",
+            now=self.now,
+        )
+        self.assertEqual(skipped["reason"], "trust_score_disabled")
+        self.assertFalse(skipped["raises_level"])
+
+    def _seed(self) -> None:
+        rec_accept = str(uuid4())
+        rec_reject = str(uuid4())
+        rec_other = str(uuid4())
+        with self.conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM meta_recommendation_feedback WHERE tenant_id IN (%s::uuid, %s::uuid)",
+                (TENANT_A, TENANT_B),
+            )
+            cur.execute(
+                "DELETE FROM meta_recommendations WHERE idempotency_key IN ('idem-accept', 'idem-reject', 'idem-other')"
+            )
+            for rec_id, client, tenant, account, idem in (
+                (rec_accept, CLIENT_A, TENANT_A, "act-trust", "idem-accept"),
+                (rec_reject, CLIENT_A, TENANT_A, "act-trust", "idem-reject"),
+                (rec_other, CLIENT_B, TENANT_B, "act-trust", "idem-other"),
+            ):
+                cur.execute(
+                    """
+                    INSERT INTO meta_recommendations (
+                        id, tenant_id, client_id, ad_account_id, type, object_id, action, reason,
+                        evidence, expected_impact, confidence, measurement_method, risk_level,
+                        playbook_code, status, expires_at, idempotency_key, data_fingerprint
+                    ) VALUES (
+                        %s::uuid, %s::uuid, %s::uuid, %s, 'pause_adset', 'ad-1', '{}'::jsonb, 'test',
+                        '{}'::jsonb, '{}'::jsonb, 'thấp', 'threshold', 'R2',
+                        'PB-02', 'chờ duyệt', %s, %s, 'fp'
+                    )
+                    """,
+                    (rec_id, tenant, client, account, self.now + timedelta(days=1), idem),
+                )
+            cur.execute(
+                """
+                INSERT INTO meta_recommendation_feedback (
+                    id, tenant_id, recommendation_id, decision, reason_code, decided_by, created_at
+                ) VALUES
+                    (%s::uuid, %s::uuid, %s::uuid, 'accept', NULL, 'buyer-1', %s),
+                    (%s::uuid, %s::uuid, %s::uuid, 'reject', 'not_now', 'buyer-1', %s),
+                    (%s::uuid, %s::uuid, %s::uuid, 'accept', NULL, 'buyer-2', %s)
+                """,
+                (
+                    str(uuid4()),
+                    TENANT_A,
+                    rec_accept,
+                    self.now - timedelta(days=1),
+                    str(uuid4()),
+                    TENANT_A,
+                    rec_reject,
+                    self.now - timedelta(days=1),
+                    str(uuid4()),
+                    TENANT_B,
+                    rec_other,
+                    self.now - timedelta(days=1),
+                ),
+            )
+            cur.execute(
+                "DELETE FROM meta_shadow_actions WHERE tenant_id = %s::uuid AND client_id = %s::uuid",
+                (TENANT_A, CLIENT_A),
+            )
+            cur.execute(
+                "DELETE FROM meta_human_decisions WHERE tenant_id = %s::uuid AND object_ref LIKE 'trust-%%'",
+                (TENANT_A,),
+            )
+            proposed = self.now - timedelta(hours=2)
+            decided = self.now - timedelta(hours=1)
+            for object_ref, action, with_decision in (
+                ("trust-a", "pause_adset", True),
+                ("trust-b", "pause_adset", False),
+                ("trust-c", "no_action", False),
+            ):
+                cur.execute(
+                    """
+                    INSERT INTO meta_shadow_actions (
+                        id, tenant_id, client_id, object_ref, action, playbook_code, proposed_at, cr_ids
+                    ) VALUES (%s::uuid, %s::uuid, %s::uuid, %s, %s, 'PB-02', %s, '[]'::jsonb)
+                    """,
+                    (str(uuid4()), TENANT_A, CLIENT_A, object_ref, action, proposed),
+                )
+                if with_decision:
+                    cur.execute(
+                        """
+                        INSERT INTO meta_human_decisions (
+                            id, tenant_id, client_id, object_ref, field, old_value, new_value,
+                            actor, detected_at, source
+                        ) VALUES (
+                            %s::uuid, %s::uuid, %s::uuid, %s, 'PB-02', '', 'pause_adset',
+                            'buyer-1', %s, 'manual_snapshot'
+                        )
+                        """,
+                        (str(uuid4()), TENANT_A, CLIENT_A, object_ref, decided),
+                    )
+
+
 def _apply(cur, sql: str) -> None:
     for statement in _statements(sql):
         cur.execute(statement)
