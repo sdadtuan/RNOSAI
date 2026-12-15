@@ -75,7 +75,7 @@ def normalize_insight_row(row: dict[str, Any]) -> dict[str, Any]:
     clicks = int(float(row.get("clicks") or 0))
     reach = row.get("reach")
     frequency = row.get("frequency")
-    return {
+    normalized = {
         "external_campaign_id": str(row.get("campaign_id") or ""),
         "external_campaign_name": str(row.get("campaign_name") or ""),
         "performance_date": str(row.get("date_start") or row.get("date_stop") or ""),
@@ -90,6 +90,19 @@ def normalize_insight_row(row: dict[str, Any]) -> dict[str, Any]:
         "leads_platform": _parse_actions(row.get("actions")),
         "raw_insights": row,
     }
+    if row.get("ad_id"):
+        normalized["insight_level"] = "ad"
+        normalized["external_ad_id"] = str(row.get("ad_id") or "")
+        normalized["external_ad_name"] = str(row.get("ad_name") or "")
+        normalized["external_adset_id"] = str(row.get("adset_id") or "")
+        normalized["external_adset_name"] = str(row.get("adset_name") or "")
+    return normalized
+
+
+def _insight_fields(level: str) -> str:
+    if level == "ad":
+        return _INSIGHTS_FIELDS + ",ad_id,ad_name,adset_id,adset_name"
+    return _INSIGHTS_FIELDS
 
 
 def fetch_campaign_insights(
@@ -99,23 +112,25 @@ def fetch_campaign_insights(
     since: str,
     until: str,
     account: dict[str, Any] | None = None,
+    level: str = "campaign",
 ) -> tuple[list[dict[str, Any]], str | None]:
-    """Fetch campaign-level daily insights for a date range (inclusive)."""
+    """Fetch daily insights for a date range (inclusive). Default level is campaign."""
     from ptt_meta.gateway import gateway_enabled, read_graph
 
+    insight_level = level if level in {"campaign", "ad"} else "campaign"
     if gateway_enabled():
         data, _record = read_graph(
             account=account,
             ad_account_id=ad_account_id,
             path=f"{ad_account_id if ad_account_id.startswith('act_') else 'act_' + ad_account_id}/insights",
             params={
-                "fields": _INSIGHTS_FIELDS,
-                "level": "campaign",
+                "fields": _insight_fields(insight_level),
+                "level": insight_level,
                 "time_range": json.dumps({"since": since, "until": until}),
                 "time_increment": "1",
                 "limit": "500",
             },
-            purpose="insights",
+            purpose="insights_ad" if insight_level == "ad" else "insights",
         )
         err = graph_error(data)
         if err:
@@ -126,16 +141,16 @@ def fetch_campaign_insights(
                 rows.append(normalize_insight_row(item))
         return rows, None
 
-    account = ad_account_id if ad_account_id.startswith("act_") else f"act_{ad_account_id}"
+    account_ref = ad_account_id if ad_account_id.startswith("act_") else f"act_{ad_account_id}"
     params = {
-        "fields": _INSIGHTS_FIELDS,
-        "level": "campaign",
+        "fields": _insight_fields(insight_level),
+        "level": insight_level,
         "time_range": json.dumps({"since": since, "until": until}),
         "time_increment": "1",
         "limit": "500",
     }
     rows: list[dict[str, Any]] = []
-    path = f"{account}/insights"
+    path = f"{account_ref}/insights"
     while path:
         if path.startswith("http"):
             url = path
@@ -304,6 +319,29 @@ def fetch_ad_account(
         return data, err
     data = _graph_get(path, access_token=access_token, params=params)
     return data, graph_error(data)
+
+
+def stub_ad_insights(*, since: str, until: str, ad_account_id: str) -> list[dict[str, Any]]:
+    """Deterministic ad-level rows. Used only when the ad-level flag is on."""
+    day = since if since == until else since
+    return [
+        normalize_insight_row(
+            {
+                "campaign_id": "stub_campaign_1",
+                "campaign_name": f"Stub Campaign ({ad_account_id})",
+                "adset_id": "stub_adset_1",
+                "adset_name": "Stub Ad Set",
+                "ad_id": "stub_ad_1",
+                "ad_name": "Stub Ad",
+                "date_start": day,
+                "date_stop": day,
+                "spend": "40000",
+                "impressions": "3000",
+                "clicks": "40",
+                "actions": [{"action_type": "lead", "value": "1"}],
+            }
+        )
+    ]
 
 
 def stub_campaign_insights(*, since: str, until: str, ad_account_id: str) -> list[dict[str, Any]]:

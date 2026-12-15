@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from ptt_jobs.db import pg_connection
+from ptt_meta.insights_sync import ad_level_insights_enabled
 from ptt_meta.tenant_scope import bind_tenant
 
 VALID_LEVELS = frozenset({"campaign", "adset", "ad"})
@@ -48,7 +49,8 @@ def fetch_daily_insights(
         return {"ok": False, "error": "invalid_insight_level", "level": level_norm}
 
     enabled_level = insights_level_enabled()
-    if level_norm != "campaign" and enabled_level != level_norm:
+    ad_read = level_norm == "ad" and ad_level_insights_enabled()
+    if level_norm != "campaign" and not ad_read and enabled_level != level_norm:
         return {
             "ok": True,
             "disabled": True,
@@ -94,6 +96,8 @@ def fetch_daily_insights(
     adset_cols = ""
     if pg_insight_level_column_ready():
         adset_cols = ", dp.external_adset_id, dp.external_adset_name, dp.insight_level"
+        if ad_level_insights_enabled():
+            adset_cols += ", dp.external_ad_id, dp.external_ad_name"
 
     with pg_connection() as conn:
         with conn.cursor() as cur:
@@ -142,6 +146,9 @@ def fetch_daily_insights(
                 "insight_level": item.get("insight_level") or level_norm,
             }
         )
+        if ad_level_insights_enabled():
+            rows[-1]["external_ad_id"] = item.get("external_ad_id")
+            rows[-1]["external_ad_name"] = item.get("external_ad_name")
 
     return {
         "ok": True,
