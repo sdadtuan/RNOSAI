@@ -129,6 +129,76 @@ class TestChatRead(unittest.TestCase):
         self.assertNotIn("4", blocked["text"])
         self.assertIsNone(blocked["cr_id"])
 
+    def test_staff_need_an_assignment_and_chat_routes_by_rule(self) -> None:
+        from ptt_meta.chat_read import ask, chat_task
+
+        self.assertEqual(chat_task("tóm tắt tuần này"), "report")
+        self.assertEqual(chat_task("vì sao CPL tăng"), "analysis")
+        self.assertEqual(chat_task("đề xuất tối ưu ngân sách"), "recommendation")
+        self.assertEqual(chat_task("xin chào"), "report")
+        seen: list[str] = []
+
+        def insights(args: dict) -> dict:
+            seen.append(str(args.get("client_id")))
+            return {"numbers": [{"type": "count", "value": 3, "ref": "leads"}]}
+
+        buyer = ActorSession(TENANT, CLIENT_A, "buyer-1", "media_buyer", ("meta_agent_memory:read",))
+        denied = ask(
+            buyer,
+            "tóm tắt",
+            tool_name="get_insights",
+            tool_args={"client_id": CLIENT_B},
+            catalog={"get_insights": insights},
+        )
+        self.assertEqual(denied["reason"], "client_scope_denied")
+        self.assertEqual(seen, [])
+        admin = ActorSession(TENANT, CLIENT_A, "admin-1", "admin_tenant", ("meta_agent:configure",))
+        mock = MockTransport()
+        wide = ask(
+            admin,
+            "tóm tắt",
+            tool_name="get_insights",
+            tool_args={"client_id": CLIENT_B},
+            catalog={"get_insights": insights},
+            transport=mock,
+            _test_ledger={"spent": dict(ZERO), "rows": []},
+            input_tokens=20,
+            output_tokens_estimate=8,
+        )
+        self.assertTrue(wide["ok"])
+        self.assertEqual(seen, [CLIENT_B])
+        self.assertEqual(mock.calls[0]["model"], "claude-haiku-5-5")
+        self.assertEqual(len(mock.calls), 1)
+        why = MockTransport()
+        routed = ask(
+            admin,
+            "vì sao chi tiêu tăng",
+            tool_name="get_insights",
+            catalog={"get_insights": insights},
+            transport=why,
+            _test_ledger={"spent": dict(ZERO), "rows": []},
+            input_tokens=20,
+            output_tokens_estimate=8,
+        )
+        self.assertEqual(why.calls[0]["model"], "claude-sonnet-5-5")
+        self.assertEqual([call["purpose"] for call in why.calls], ["primary"])
+        self.assertTrue(routed["ok"])
+        tight = MockTransport()
+        spent = dict(ZERO)
+        spent["tenant_day"] = Decimal("2.70")
+        downgraded = ask(
+            admin,
+            "vì sao chi tiêu tăng",
+            tool_name="get_insights",
+            catalog={"get_insights": insights},
+            transport=tight,
+            _test_ledger={"spent": spent, "rows": []},
+            input_tokens=20,
+            output_tokens_estimate=8,
+        )
+        self.assertEqual(tight.calls[0]["model"], "claude-haiku-5-5")
+        self.assertTrue(downgraded["ok"])
+
     def test_history_row_is_masked(self) -> None:
         url = os.environ.get("PTT_META_TENANT_TEST_DATABASE_URL")
         if not url:
@@ -167,11 +237,64 @@ class TestChatRead(unittest.TestCase):
             self.assertIn("[email]", row[0])
             self.assertNotIn("lead@example.com", row[0])
             self.assertIsNone(row[1])
+            buyer_id = "00000000-0000-4000-8000-0000000000d9"
+            with conn.cursor() as cur:
+                cur.execute("SELECT to_regclass('public.staff_user_clients')")
+                self.created_assignment = cur.fetchone()[0] is None
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS staff_user_clients (
+                        user_id UUID NOT NULL,
+                        client_id UUID NOT NULL,
+                        granted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        granted_by VARCHAR(255) NOT NULL DEFAULT '',
+                        PRIMARY KEY (user_id, client_id)
+                    )
+                    """
+                )
+                cur.execute(
+                    """
+                    INSERT INTO staff_user_clients (user_id, client_id) VALUES (%s::uuid, %s::uuid)
+                    ON CONFLICT DO NOTHING
+                    """,
+                    (buyer_id, CLIENT_A),
+                )
+            assigned = ActorSession(TENANT, CLIENT_A, buyer_id, "media_buyer", ("meta_agent_memory:read",))
+            allowed = ask(
+                assigned,
+                "tóm tắt",
+                tool_name="get_insights",
+                tool_args={"client_id": CLIENT_A},
+                catalog={"get_insights": lambda args: {"numbers": [{"type": "count", "value": 3, "ref": "leads"}]}},
+                transport=MockTransport(),
+                conn=conn,
+                input_tokens=20,
+                output_tokens_estimate=8,
+            )
+            self.assertTrue(allowed["ok"])
+            blocked_client = ask(
+                assigned,
+                "tóm tắt",
+                tool_name="get_insights",
+                tool_args={"client_id": CLIENT_B},
+                catalog={"get_insights": lambda args: {"numbers": [{"type": "count", "value": 3, "ref": "leads"}]}},
+                conn=conn,
+            )
+            self.assertEqual(blocked_client["reason"], "client_scope_denied")
         finally:
             with conn.cursor() as cur:
                 cur.execute("DELETE FROM meta_chat_turns WHERE tenant_id = %s::uuid", (TENANT,))
                 cur.execute("DELETE FROM meta_llm_spend WHERE tenant_id = %s::uuid", (TENANT,))
                 cur.execute("DELETE FROM meta_llm_platform_spend")
+                cur.execute("SELECT to_regclass('public.staff_user_clients')")
+                if cur.fetchone()[0] is not None:
+                    if getattr(self, "created_assignment", False):
+                        cur.execute("DROP TABLE IF EXISTS staff_user_clients")
+                    else:
+                        cur.execute(
+                            "DELETE FROM staff_user_clients WHERE user_id = %s::uuid",
+                            ("00000000-0000-4000-8000-0000000000d9",),
+                        )
                 _apply(cur, (ROOT / "docs/specs/2026-12-15-meta-agent-gd2-chat.down.sql").read_text(encoding="utf-8"))
             conn.close()
 
