@@ -11,6 +11,7 @@ import {
   type PortalNotificationRow,
 } from '@/lib/api';
 import { useToast } from '@/lib/toast';
+import { PortalAlertNotice } from '@/components/PortalAlertNotice';
 
 function formatWhen(iso: string): string {
   try {
@@ -24,6 +25,11 @@ function formatWhen(iso: string): string {
   } catch {
     return iso;
   }
+}
+
+function metaDispatchEnabled(): boolean {
+  const raw = (process.env.NEXT_PUBLIC_PTT_META_AGENT_ALERT_DISPATCH_ENABLED ?? '0').trim().toLowerCase();
+  return ['1', 'true', 'yes', 'on'].includes(raw);
 }
 
 function categoryLabel(category: string): string {
@@ -148,6 +154,12 @@ function NotificationsContent({ token }: { token: string }) {
           AM gửi creative.
         </p>
       ) : null}
+
+      {metaDispatchEnabled()
+        ? rows
+            .filter((row) => row.category === 'meta_alert')
+            .map((row) => <PortalAlertNotice key={row.id} text={row.body ?? row.title} />)
+        : null}
 
       {error ? <p className="error">{error}</p> : null}
       {loading ? (

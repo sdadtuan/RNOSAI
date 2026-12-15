@@ -11,6 +11,7 @@ interface MetaAlertsTableProps {
   loading: boolean;
   ackBusyId: string | null;
   onAck: (alertId: string) => void;
+  showInAppStatus?: boolean;
 }
 
 function alertTypeLabel(type: string): string {
@@ -30,7 +31,13 @@ function severityClass(severity: string): string {
   return '';
 }
 
-export function MetaAlertsTable({ alerts, loading, ackBusyId, onAck }: MetaAlertsTableProps) {
+export function MetaAlertsTable({
+  alerts,
+  loading,
+  ackBusyId,
+  onAck,
+  showInAppStatus = false,
+}: MetaAlertsTableProps) {
   return (
     <div className="card" id="alerts-table">
       <h2 style={{ marginTop: 0, fontSize: '1.1rem' }}>Meta alerts (PG)</h2>
@@ -48,7 +55,7 @@ export function MetaAlertsTable({ alerts, loading, ackBusyId, onAck }: MetaAlert
               <th>Ngày</th>
               <th>Message</th>
               <th>Action</th>
-              <th>Đã báo</th>
+              {showInAppStatus ? <th>Đã báo</th> : null}
               <th>Ack</th>
             </tr>
           </thead>
@@ -78,7 +85,9 @@ export function MetaAlertsTable({ alerts, loading, ackBusyId, onAck }: MetaAlert
                     <span className="muted">—</span>
                   )}
                 </td>
-                <td>{alert.notified_at ? fmtDateTime(alert.notified_at) : '—'}</td>
+                {showInAppStatus ? (
+                  <td>{alert.notified_at ? fmtDateTime(alert.notified_at) : '—'}</td>
+                ) : null}
                 <td>
                   <button
                     type="button"
@@ -94,7 +103,7 @@ export function MetaAlertsTable({ alerts, loading, ackBusyId, onAck }: MetaAlert
             })}
             {!loading && alerts.length === 0 ? (
               <tr>
-                <td colSpan={9} className="muted">
+                <td colSpan={showInAppStatus ? 9 : 8} className="muted">
                   Không có alert mở · bật <code>PTT_META_ALERTS_ENABLED=1</code> trên backend để eval
                 </td>
               </tr>

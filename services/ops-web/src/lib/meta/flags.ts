@@ -1,5 +1,10 @@
 /** Feature flags for Meta Enterprise B8/B9 UI. */
 
+export function metaAlertDispatchEnabled(): boolean {
+  const raw = (process.env.NEXT_PUBLIC_PTT_META_AGENT_ALERT_DISPATCH_ENABLED ?? '0').trim().toLowerCase();
+  return ['1', 'true', 'yes', 'on'].includes(raw);
+}
+
 export function metaAlertsEnabled(): boolean {
   const raw = (process.env.NEXT_PUBLIC_PTT_META_ALERTS_ENABLED ?? '0').trim().toLowerCase();
   return ['1', 'true', 'yes', 'on'].includes(raw);

@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
+from ptt_meta.log_mask import mask_text
 from ptt_meta.message_sanitize import sanitize_untrusted
 from ptt_meta.zalo_notifier import ZaloNotifier, notifier_from_tenant
 
@@ -47,14 +48,43 @@ def severity_key(severity: str) -> str:
     return "low"
 
 
-def channels_for(severity: str, alert_type: str, *, zalo_on: bool) -> list[str]:
+def portal_types(config: dict[str, Any] | None = None) -> frozenset[str]:
+    raw = (config or {}).get("share_with_client_portal")
+    if isinstance(raw, (list, tuple)) and raw:
+        return frozenset(str(item) for item in raw)
+    return PORTAL_TYPES
+
+
+def channels_for(
+    severity: str,
+    alert_type: str,
+    *,
+    zalo_on: bool,
+    config: dict[str, Any] | None = None,
+) -> list[str]:
     level = severity_key(severity)
-    channels = ["in_app_ops"]
+    if level == "low":
+        channels = ["in_app_digest"]
+    else:
+        channels = ["in_app_ops"]
     if level in {"critical", "high"} and zalo_on:
         channels.append("zalo")
-    if alert_type in PORTAL_TYPES:
+    if alert_type in portal_types(config):
         channels.append("in_app_portal")
+    if config and config.get("slack") is True:
+        channels.append("slack")
+    if config and config.get("email") is True:
+        channels.append("email")
     return channels
+
+
+def hourly_cap(config: dict[str, Any] | None) -> int | None:
+    if not config:
+        return None
+    raw = config.get("max_messages_per_recipient_per_hour")
+    if raw is None or str(raw).strip() == "":
+        return None
+    return int(raw)
 
 
 def should_escalate(severity: str, created_at: datetime, now: datetime) -> bool:
@@ -73,10 +103,11 @@ def group_key(dedupe_key: str, now: datetime, window_minutes: int = GROUP_WINDOW
 
 
 def render_message(*, severity: str, client_label: str, detail: str) -> str:
+    """Short Zalo/in-app line in the shape of Appendix B.4. No PII, no token."""
     level = severity_key(severity).upper()
-    label = sanitize_untrusted(client_label) or "khach"
-    body = sanitize_untrusted(detail)
-    return f"[PTT Ads – {level}] {label}: {body}"
+    label = mask_text(sanitize_untrusted(client_label)) or "khach"
+    body = mask_text(sanitize_untrusted(detail))
+    return f"[PTT Ads – {level}] {label}: {body}. Xem: /ops/meta"
 
 
 @dataclass
@@ -94,6 +125,9 @@ class OutboxRow:
     sent_at: str | None = None
     alert_id: str = ""
     count: int = 1
+    severity: str = "medium"
+    created_at: datetime | None = None
+    escalated: bool = False
 
 
 @dataclass
@@ -102,6 +136,7 @@ class MemoryDispatchStore:
     inbox: list[dict[str, str]] = field(default_factory=list)
     portal: list[dict[str, str]] = field(default_factory=list)
     notified: dict[str, str] = field(default_factory=dict)
+    digest: list[dict[str, str]] = field(default_factory=list)
     _seq: int = 0
 
     def bump(self, key: str) -> OutboxRow | None:
@@ -137,6 +172,7 @@ def enqueue_alert(
     recipient: str,
     now: datetime,
     zalo_on: bool,
+    config: dict[str, Any] | None = None,
 ) -> list[OutboxRow]:
     if not alert_dispatch_enabled():
         return []
@@ -146,7 +182,7 @@ def enqueue_alert(
     if existing is not None:
         return [existing]
     created: list[OutboxRow] = []
-    for channel in channels_for(severity, alert_type, zalo_on=zalo_on):
+    for channel in channels_for(severity, alert_type, zalo_on=zalo_on, config=config):
         row = OutboxRow(
             id="",
             tenant_id=tenant_id,
@@ -156,9 +192,68 @@ def enqueue_alert(
             dedupe_key=dedupe_key,
             group_key=key,
             alert_id=alert_id,
+            severity=severity,
+            created_at=now,
         )
         store.add(row)
         created.append(row)
+    return created
+
+
+@dataclass
+class ZaloRecipientRecord:
+    user_id: str
+    zalo_ref_encrypted: str
+    consented_at: datetime | None
+
+
+def register_zalo_recipient(
+    *,
+    user_id: str,
+    raw_ref: str,
+    consented_at: datetime | None,
+    encrypt: Any,
+) -> ZaloRecipientRecord:
+    cipher = str(encrypt(raw_ref))
+    if not cipher or cipher == raw_ref:
+        raise ValueError("zalo_ref_not_encrypted")
+    return ZaloRecipientRecord(user_id=user_id, zalo_ref_encrypted=cipher, consented_at=consented_at)
+
+
+def may_send_zalo(recipient: ZaloRecipientRecord | None) -> bool:
+    return bool(recipient and recipient.consented_at and recipient.zalo_ref_encrypted)
+
+
+def escalate_unacked(
+    store: MemoryDispatchStore,
+    *,
+    now: datetime,
+    next_recipient: str,
+) -> list[OutboxRow]:
+    """After escalate_after_minutes, queue one in-app row for the configured next person."""
+    if not next_recipient.strip():
+        return []
+    created: list[OutboxRow] = []
+    for row in list(store.rows):
+        if row.channel != "in_app_ops" or row.status != "sent" or row.escalated or row.created_at is None:
+            continue
+        if not should_escalate(row.severity, row.created_at, now):
+            continue
+        row.escalated = True
+        extra = OutboxRow(
+            id="",
+            tenant_id=row.tenant_id,
+            channel="in_app_ops",
+            recipient=next_recipient,
+            payload_text=row.payload_text,
+            dedupe_key=row.dedupe_key,
+            group_key=row.group_key + ":escalate",
+            alert_id=row.alert_id,
+            severity=row.severity,
+            created_at=now,
+        )
+        store.add(extra)
+        created.append(extra)
     return created
 
 
@@ -170,10 +265,12 @@ def dispatch_pending(
     max_attempts: int,
     max_per_hour: int | None = None,
     sent_this_hour: dict[str, int] | None = None,
+    zalo_recipients: dict[str, ZaloRecipientRecord] | None = None,
 ) -> dict[str, int]:
     sent = 0
     failed = 0
     hour_counts = sent_this_hour if sent_this_hour is not None else {}
+    recipients = zalo_recipients or {}
     for row in store.pending():
         recipient_key = f"{row.channel}:{row.recipient}"
         if max_per_hour is not None and hour_counts.get(recipient_key, 0) >= max_per_hour:
@@ -192,10 +289,18 @@ def dispatch_pending(
                 store.inbox.append({"recipient": row.recipient, "body": row.payload_text})
             elif row.channel == "in_app_portal":
                 store.portal.append({"recipient": row.recipient, "body": row.payload_text})
+            elif row.channel == "in_app_digest":
+                store.digest.append({"recipient": row.recipient, "body": row.payload_text})
             elif row.channel == "zalo":
                 if zalo is None or not zalo_dispatch_enabled():
                     row.status = "failed"
                     row.last_error = "zalo_disabled"
+                    failed += 1
+                    continue
+                person = recipients.get(row.recipient)
+                if recipients and not may_send_zalo(person):
+                    row.status = "failed"
+                    row.last_error = "consent_required"
                     failed += 1
                     continue
                 zalo.send(row.payload_text)
