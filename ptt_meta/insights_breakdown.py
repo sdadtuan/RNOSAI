@@ -134,16 +134,28 @@ def sync_account_breakdown_insights(
         )
         fetch_error = None
     else:
-        token = resolve_meta_access_token(account)
-        if not token:
-            return {"ok": False, "error": "missing_access_token", "upserted": 0}
-        rows, fetch_error = fetch_campaign_insights_breakdown(
-            ad_account_id=ad_account_id,
-            access_token=token,
-            since=day,
-            until=day,
-            breakdown_type=breakdown_type,
-        )
+        from ptt_meta.gateway import gateway_enabled
+
+        if gateway_enabled():
+            rows, fetch_error = fetch_campaign_insights_breakdown(
+                ad_account_id=ad_account_id,
+                access_token="",
+                since=day,
+                until=day,
+                breakdown_type=breakdown_type,
+                account=account,
+            )
+        else:
+            token = resolve_meta_access_token(account)
+            if not token:
+                return {"ok": False, "error": "missing_access_token", "upserted": 0}
+            rows, fetch_error = fetch_campaign_insights_breakdown(
+                ad_account_id=ad_account_id,
+                access_token=token,
+                since=day,
+                until=day,
+                breakdown_type=breakdown_type,
+            )
         if fetch_error:
             return {"ok": False, "error": fetch_error, "upserted": 0}
 

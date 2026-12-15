@@ -98,8 +98,34 @@ def fetch_campaign_insights(
     access_token: str,
     since: str,
     until: str,
+    account: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Fetch campaign-level daily insights for a date range (inclusive)."""
+    from ptt_meta.gateway import gateway_enabled, read_graph
+
+    if gateway_enabled():
+        data, _record = read_graph(
+            account=account,
+            ad_account_id=ad_account_id,
+            path=f"{ad_account_id if ad_account_id.startswith('act_') else 'act_' + ad_account_id}/insights",
+            params={
+                "fields": _INSIGHTS_FIELDS,
+                "level": "campaign",
+                "time_range": json.dumps({"since": since, "until": until}),
+                "time_increment": "1",
+                "limit": "500",
+            },
+            purpose="insights",
+        )
+        err = graph_error(data)
+        if err:
+            return [], err
+        rows: list[dict[str, Any]] = []
+        for item in data.get("data") or []:
+            if isinstance(item, dict) and item.get("campaign_id"):
+                rows.append(normalize_insight_row(item))
+        return rows, None
+
     account = ad_account_id if ad_account_id.startswith("act_") else f"act_{ad_account_id}"
     params = {
         "fields": _INSIGHTS_FIELDS,
@@ -148,8 +174,35 @@ def fetch_campaign_insights_breakdown(
     since: str,
     until: str,
     breakdown_type: str = "publisher_platform",
+    account: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Fetch campaign-level daily insights with a Graph breakdown dimension."""
+    from ptt_meta.gateway import gateway_enabled, read_graph
+
+    if gateway_enabled():
+        data, _record = read_graph(
+            account=account,
+            ad_account_id=ad_account_id,
+            path=f"{ad_account_id if ad_account_id.startswith('act_') else 'act_' + ad_account_id}/insights",
+            params={
+                "fields": _INSIGHTS_FIELDS,
+                "level": "campaign",
+                "breakdowns": breakdown_type,
+                "time_range": json.dumps({"since": since, "until": until}),
+                "time_increment": "1",
+                "limit": "500",
+            },
+            purpose="insights_breakdown",
+        )
+        err = graph_error(data)
+        if err:
+            return [], err
+        rows: list[dict[str, Any]] = []
+        for item in data.get("data") or []:
+            if isinstance(item, dict) and item.get("campaign_id"):
+                rows.append(normalize_breakdown_insight_row(item, breakdown_type))
+        return rows, None
+
     account = ad_account_id if ad_account_id.startswith("act_") else f"act_{ad_account_id}"
     params = {
         "fields": _INSIGHTS_FIELDS,
@@ -226,6 +279,31 @@ def _graph_get_url(url: str) -> dict[str, Any]:
             return {"_graph_error": f"Graph API HTTP {exc.code}"}
     except (urllib.error.URLError, json.JSONDecodeError, TimeoutError, OSError) as exc:
         return {"_graph_error": str(exc)}
+
+
+def fetch_ad_account(
+    *,
+    ad_account_id: str,
+    access_token: str,
+    account: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str | None]:
+    """Read ad account fields. Flag off uses the existing Graph GET."""
+    from ptt_meta.gateway import gateway_enabled, read_graph
+
+    path = ad_account_id if ad_account_id.startswith("act_") else f"act_{ad_account_id}"
+    params = {"fields": "currency,timezone_name,account_status"}
+    if gateway_enabled():
+        data, _record = read_graph(
+            account=account,
+            ad_account_id=ad_account_id,
+            path=path,
+            params=params,
+            purpose="ad_account",
+        )
+        err = graph_error(data)
+        return data, err
+    data = _graph_get(path, access_token=access_token, params=params)
+    return data, graph_error(data)
 
 
 def stub_campaign_insights(*, since: str, until: str, ad_account_id: str) -> list[dict[str, Any]]:

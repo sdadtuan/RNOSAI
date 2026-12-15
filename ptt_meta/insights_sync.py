@@ -363,15 +363,26 @@ def sync_account_insights(
         rows = stub_campaign_insights(since=day, until=day, ad_account_id=ad_account_id)
         fetch_error = None
     else:
-        token = resolve_meta_access_token(account)
-        if not token:
-            return {"ok": False, "error": "missing_access_token", "upserted": 0}
-        rows, fetch_error = fetch_campaign_insights(
-            ad_account_id=ad_account_id,
-            access_token=token,
-            since=day,
-            until=day,
-        )
+        from ptt_meta.gateway import gateway_enabled
+
+        if gateway_enabled():
+            rows, fetch_error = fetch_campaign_insights(
+                ad_account_id=ad_account_id,
+                access_token="",
+                since=day,
+                until=day,
+                account=account,
+            )
+        else:
+            token = resolve_meta_access_token(account)
+            if not token:
+                return {"ok": False, "error": "missing_access_token", "upserted": 0}
+            rows, fetch_error = fetch_campaign_insights(
+                ad_account_id=ad_account_id,
+                access_token=token,
+                since=day,
+                until=day,
+            )
         if fetch_error:
             return {"ok": False, "error": fetch_error, "upserted": 0}
 
