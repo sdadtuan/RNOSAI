@@ -19,8 +19,8 @@ Không ghi giá trị bật vào file `.env` commit lên repo. Mẫu OFF nằm �
 | `PTT_META_AGENT_TENANT_RBAC_ENABLED` | OFF | B4 | Đã gắn. Bật thì API gán và kiểm vai trò mẫu theo tenant của phiên. Tắt thì API trả `tenant_rbac_disabled` và không ghi |
 | `PTT_META_AGENT_GATEWAY_ENABLED` | OFF | B5 | Đã gắn cho lệnh đọc insights và ad account. Bật thì MetaGateway giải mã token, ghi `meta_api_calls` không kèm token, và chặn khi hết điểm. Tắt thì `graph_insights` gọi Graph như trước |
 | `PTT_META_AGENT_AD_LEVEL_INSIGHTS_ENABLED` | OFF | B6 | Đã gắn. Bật thì sync `level=ad` và upsert dùng index mới gồm `tenant_id` và `external_ad_id`. Tắt thì upsert giữ grain cũ, dòng campaign/ad set không đổi |
-| `PTT_META_AGENT_ALERT_DISPATCH_ENABLED` | OFF | B7 | Đẩy cảnh báo qua notification outbox |
-| `PTT_META_AGENT_ZALO_ENABLED` | OFF | B7 | Gửi tin Zalo qua ZaloNotifier mới |
+| `PTT_META_AGENT_ALERT_DISPATCH_ENABLED` | OFF | B7 | Đã gắn. Bật thì cảnh báo vào outbox rồi in-app. Tắt thì không gửi tin và `_insert_alert` giữ như cũ |
+| `PTT_META_AGENT_ZALO_ENABLED` | OFF | B7 | Đã gắn. Bật cùng cờ dispatch thì Critical/High gửi Zalo webhook theo URL tenant. `oa_zns` là NotImplemented. Tắt thì không gọi Zalo |
 | `PTT_META_AGENT_HOT_SYNC_ENABLED` | OFF | B8 | Job đồng bộ nóng thay dần sync theo giờ |
 | `PTT_META_AGENT_DIGEST_ENABLED` | OFF | B9 | Báo cáo ngày/tuần qua in-app và Zalo |
 | `PTT_META_AGENT_AUDIT_RULES_ENABLED` | OFF | B10 | Chạy luật audit chỉ đọc |

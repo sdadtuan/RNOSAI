@@ -156,6 +156,26 @@ def _send_slack(text: str) -> None:
         resp.read()
 
 
+def write_in_app_notification(
+    *,
+    recipient_id: str,
+    title: str,
+    body: str = "",
+    category: str = "system",
+    link_url: str = "",
+    meta: dict[str, Any] | None = None,
+) -> str | None:
+    """Shared in-app write used by agency ops and the Meta outbox."""
+    return create_notification(
+        recipient_id=recipient_id,
+        title=title,
+        body=body,
+        category=category,
+        link_url=link_url,
+        meta=meta,
+    )
+
+
 def notify_agency_ops(
     *,
     recipient_id: str,
@@ -185,7 +205,7 @@ def notify_agency_ops(
         logger.warning("agency alert Slack failed: %s", exc)
 
     try:
-        return create_notification(
+        return write_in_app_notification(
             recipient_id=recipient_id,
             title=title,
             body=body,

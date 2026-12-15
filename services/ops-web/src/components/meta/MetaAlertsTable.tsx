@@ -48,6 +48,7 @@ export function MetaAlertsTable({ alerts, loading, ackBusyId, onAck }: MetaAlert
               <th>Ngày</th>
               <th>Message</th>
               <th>Action</th>
+              <th>Đã báo</th>
               <th>Ack</th>
             </tr>
           </thead>
@@ -77,6 +78,7 @@ export function MetaAlertsTable({ alerts, loading, ackBusyId, onAck }: MetaAlert
                     <span className="muted">—</span>
                   )}
                 </td>
+                <td>{alert.notified_at ? fmtDateTime(alert.notified_at) : '—'}</td>
                 <td>
                   <button
                     type="button"
@@ -92,7 +94,7 @@ export function MetaAlertsTable({ alerts, loading, ackBusyId, onAck }: MetaAlert
             })}
             {!loading && alerts.length === 0 ? (
               <tr>
-                <td colSpan={8} className="muted">
+                <td colSpan={9} className="muted">
                   Không có alert mở · bật <code>PTT_META_ALERTS_ENABLED=1</code> trên backend để eval
                 </td>
               </tr>

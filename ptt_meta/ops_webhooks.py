@@ -188,6 +188,24 @@ def insert_ops_alert(
         conn.commit()
 
     if row:
+        if os.environ.get("PTT_META_AGENT_ALERT_DISPATCH_ENABLED", "0").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }:
+            try:
+                from ptt_meta.alert_dispatch import note_alert_for_dispatch
+
+                note_alert_for_dispatch(
+                    client_id=client_id,
+                    alert_type=alert_type,
+                    severity=severity,
+                    message=message,
+                    dedupe_key=key,
+                )
+            except Exception as exc:
+                logger.warning("ops alert enqueue skipped: %s", exc.__class__.__name__)
         return {"ok": True, "created": True, "alert_id": str(row[0]), "dedupe_key": key}
     return {"ok": True, "created": False, "dedupe_key": key, "idempotent": True}
 

@@ -51,6 +51,7 @@ export class MetaAlertsRepository implements OnModuleDestroy {
         : null,
       dedupe_key: String(row.dedupe_key),
       acknowledged_at: row.acknowledged_at ? new Date(String(row.acknowledged_at)).toISOString() : null,
+      notified_at: row.notified_at ? new Date(String(row.notified_at)).toISOString() : null,
       created_at: new Date(String(row.created_at)).toISOString(),
       client_code: row.client_code != null ? String(row.client_code) : null,
       client_name: row.client_name != null ? String(row.client_name) : null,

@@ -97,7 +97,26 @@ def _insert_alert(
                     *tenant_params,
                 ),
             )
-            return cur.fetchone() is not None
+            created = cur.fetchone() is not None
+    if created and os.environ.get("PTT_META_AGENT_ALERT_DISPATCH_ENABLED", "0").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        try:
+            from ptt_meta.alert_dispatch import note_alert_for_dispatch
+
+            note_alert_for_dispatch(
+                client_id=client_id,
+                alert_type=alert_type,
+                severity=severity,
+                message=message,
+                dedupe_key=dedupe_key,
+            )
+        except Exception as exc:
+            logger.warning("alert enqueue skipped: %s", exc.__class__.__name__)
+    return created
 
 
 def evaluate_meta_alerts(
