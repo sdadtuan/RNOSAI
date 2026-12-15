@@ -1,0 +1,108 @@
+"""B14 human decisions and baseline coverage. No LLM and no Meta writes."""
+from __future__ import annotations
+
+import os
+import unittest
+from datetime import date
+
+from ptt_meta.entity_sync import persist_manual_edits
+from ptt_meta.human_decisions import DECISION_FLAG, coverage_report, decision_log_enabled
+from tests.meta_agent_env import restored_env
+
+TENANT = "00000000-0000-4000-8000-0000000000e1"
+
+
+class TestCoverage(unittest.TestCase):
+    def test_gap_and_empty_field(self) -> None:
+        report = coverage_report(
+            [
+                {"date": date(2026, 12, 1), "fields": {"budget": 1, "status": "ACTIVE", "learning_status": "UNKNOWN", "spend": 10, "results": 1, "crm_leads": 1}},
+                {"date": date(2026, 12, 2), "fields": {"budget": 1, "status": "ACTIVE", "learning_status": "UNKNOWN", "spend": None, "results": 1, "crm_leads": 1}},
+                {"date": date(2026, 12, 4), "fields": {"budget": 1, "status": "ACTIVE", "learning_status": "UNKNOWN", "spend": 10, "results": 1, "crm_leads": 1}},
+            ]
+        )
+        self.assertEqual(report["missing_days"], 1)
+        self.assertEqual(report["consecutive_days"], 1)
+        self.assertEqual(report["missing_fields"], ["spend"])
+
+    def test_flag_off_does_not_write(self) -> None:
+        self.assertFalse(decision_log_enabled())
+        os.environ[DECISION_FLAG] = "0"
+        self.assertEqual(
+            persist_manual_edits(
+                None,
+                tenant_id=TENANT,
+                previous={"id": "as1", "daily_budget": 100, "status": "ACTIVE", "bid": 1, "targeting": {}},
+                current={"id": "as1", "daily_budget": 80, "status": "ACTIVE", "bid": 1, "targeting": {}},
+            ),
+            [],
+        )
+        os.environ.pop(DECISION_FLAG, None)
+
+
+class TestHumanDecisionRows(unittest.TestCase):
+    def setUp(self) -> None:
+        self.url = os.environ.get("PTT_META_TENANT_TEST_DATABASE_URL", "").strip()
+        if not self.url:
+            self.skipTest("PTT_META_TENANT_TEST_DATABASE_URL is not set")
+        import psycopg2
+
+        self.conn = psycopg2.connect(self.url, connect_timeout=3)
+        self.conn.autocommit = True
+        with self.conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS meta_human_decisions (
+                    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+                    tenant_id uuid NOT NULL,
+                    object_ref text NOT NULL,
+                    field text NOT NULL,
+                    old_value text,
+                    new_value text,
+                    actor text,
+                    detected_at timestamptz NOT NULL DEFAULT NOW(),
+                    source text NOT NULL,
+                    UNIQUE (tenant_id, object_ref, field, old_value, new_value)
+                )
+                """
+            )
+        self.conn.autocommit = False
+
+    def tearDown(self) -> None:
+        if getattr(self, "conn", None) is None:
+            return
+        self.conn.rollback()
+        self.conn.autocommit = True
+        with self.conn.cursor() as cur:
+            cur.execute("DROP TABLE IF EXISTS meta_human_decisions CASCADE")
+        self.conn.close()
+
+    def test_budget_change_is_one_row_and_a_system_cr_is_not(self) -> None:
+        previous = {"id": "as1", "daily_budget": 100, "status": "ACTIVE", "bid": 1, "targeting": {"geo": ["VN"], "email": "a@b.com"}}
+        current = {"id": "as1", "daily_budget": 80, "status": "ACTIVE", "bid": 1, "targeting": {"geo": ["VN"], "email": "a@b.com"}}
+        with restored_env(**{DECISION_FLAG: "1"}):
+            first = persist_manual_edits(self.conn, tenant_id=TENANT, previous=previous, current=current, actor="staff-1")
+            second = persist_manual_edits(self.conn, tenant_id=TENANT, previous=previous, current=current, actor="staff-1")
+            self.conn.commit()
+        self.assertEqual(len(first), 1)
+        self.assertEqual(second, [])
+        import psycopg2
+
+        other = psycopg2.connect(self.url)
+        try:
+            with other.cursor() as cur:
+                cur.execute("SELECT field, old_value, new_value FROM meta_human_decisions WHERE tenant_id = %s::uuid", (TENANT,))
+                rows = cur.fetchall()
+        finally:
+            other.close()
+        self.assertEqual(rows, [("daily_budget", "100", "80")])
+        with restored_env(**{DECISION_FLAG: "1"}):
+            skipped = persist_manual_edits(
+                self.conn,
+                tenant_id=TENANT,
+                previous=previous,
+                current={"id": "as1", "daily_budget": 70, "status": "ACTIVE", "bid": 1, "targeting": {"geo": ["VN"], "email": "a@b.com"}},
+                applied_change_requests=[{"object_id": "as1", "field": "daily_budget"}],
+            )
+            self.conn.commit()
+        self.assertEqual(skipped, [])
