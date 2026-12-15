@@ -13,7 +13,7 @@ Không ghi giá trị bật vào file `.env` commit lên repo. Mẫu OFF nằm �
 | Tên cờ | Mặc định | Đợt gắn hành vi | Tác dụng (khi bật; B0 chưa gắn) |
 |---|---|---|---|
 | `PTT_META_AGENT_ACCOUNT_CURRENCY_ENABLED` | OFF | B1 | Đã gắn trong `insights_sync.py`. Bật thì `currency` và ngày insights lấy theo ad account (`currency`, `timezone_name`). Tắt thì record vẫn `VND` và ngày vẫn là hôm qua theo UTC |
-| `PTT_META_AGENT_STRICT_TOKEN_VAULT_ENABLED` | OFF | B2 | `token_vault.py` chỉ đọc token đã mã hoá, từ chối đường `meta.access_token` thô |
+| `PTT_META_AGENT_STRICT_TOKEN_VAULT_ENABLED` | OFF | B2 | Đã gắn trong `token_vault.py`. Bật thì chỉ trả token giải mã từ `access_token_encrypted`; từ chối JSONB thô, `credential_ref` và token env. Tắt thì thứ tự đọc cũ giữ nguyên |
 | `PTT_META_AGENT_TENANT_RLS_ENABLED` | OFF | B3 | Policy RLS lọc theo tenant. Tắt thì policy cho qua |
 | `PTT_META_AGENT_AUDIT_LOG_ENABLED` | OFF | B4 | Ghi `meta_agent_audit_log` thật (thay stub B0) |
 | `PTT_META_AGENT_TENANT_RBAC_ENABLED` | OFF | B4 | Vai trò RBAC theo tenant |
