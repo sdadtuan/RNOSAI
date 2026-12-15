@@ -31,6 +31,28 @@ def _finding(code: str, severity: str, evidence: str, object_id: str) -> dict[st
     return {"code": code, "severity": severity, "evidence": evidence, "object_id": object_id, "writes_meta": False, "blocks": False}
 
 
+def required_sac_decision(
+    client: dict[str, Any],
+    campaign: dict[str, Any],
+    policy: dict[str, Any],
+) -> dict[str, Any]:
+    """FR-10.22. Does not invent a category when the case is not decided."""
+    advertiser = str(client.get("advertiser_country") or "").upper()
+    countries = {str(item).upper() for item in (campaign.get("countries") or [])}
+    restricted = {str(item).upper() for item in (policy.get("restricted_countries") or [])}
+    client_categories = {str(item).upper() for item in (client.get("sac_categories") or []) if item}
+    if not advertiser or not countries:
+        return {"status": "manual", "rule": "missing", "required": []}
+    if advertiser == "VN" and countries == {"VN"}:
+        return {"status": "decided", "rule": "vn_only_default_none", "required": ["NONE"]}
+    housing_client = "HOUSING" in client_categories
+    hits = bool(countries & restricted) or advertiser == "US"
+    if housing_client and hits:
+        rule = "us_advertiser" if advertiser == "US" else "restricted_country"
+        return {"status": "decided", "rule": rule, "required": ["HOUSING"]}
+    return {"status": "manual", "rule": "manual", "required": []}
+
+
 def evaluate_sac(
     client: dict[str, Any],
     campaigns: list[dict[str, Any]],

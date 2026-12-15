@@ -8,8 +8,10 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from ptt_meta.agent_flags import flag_enabled
 from ptt_meta.anomaly import frequency_high, spend_without_leads
 from ptt_meta.entity_sync import audit_rules_enabled
+from ptt_meta.log_mask import mask_text
 
 SPEC_COOLDOWN_DAYS = 7
 SPEC_LIMITED_ALERT_DAYS = 7
@@ -258,7 +260,65 @@ def evaluate_rules(snapshot: dict[str, Any], config: dict[str, Any] | None = Non
         missing.append("ad_account")
     if missing:
         found.append(_finding("AUD-28", "high", "policy", "onboarding", "Checklist chưa đủ: " + ",".join(missing), "Xác nhận tay", spend=0))
+    if flag_enabled("PTT_META_AGENT_AUDIT_FULL_ENABLED"):
+        found.extend(_gd2_full_rules(snapshot))
     return found
+
+
+def _unconfigured(code: str, group: str) -> dict[str, Any]:
+    return _finding(code, "low", group, "account", "chưa cấu hình", "Chờ ngưỡng", spend=0, counts_score=False)
+
+
+def _gd2_full_rules(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    primary = snapshot.get("primary_event")
+    if primary is None:
+        found.append(_unconfigured("AUD-03", "measurement"))
+    else:
+        for adset in snapshot.get("adsets") or []:
+            event = adset.get("optimization_event")
+            if event is not None and str(event) != str(primary):
+                found.append(_finding("AUD-03", "high", "measurement", str(adset.get("id") or ""), "Sự kiện tối ưu lệch sự kiện chính", "Đề xuất đổi sự kiện", spend=float(adset.get("spend") or 0)))
+    audiences: dict[str, list[str]] = {}
+    for adset in snapshot.get("adsets") or []:
+        if str(adset.get("status") or "") != "active":
+            continue
+        audience = adset.get("custom_audience_id")
+        if audience:
+            audiences.setdefault(str(audience), []).append(str(adset.get("id") or ""))
+    for audience, ids in audiences.items():
+        if len(ids) >= 2:
+            found.append(_finding("AUD-06", "high", "structure", audience, "Cùng custom audience trên nhiều ad set", "Đề xuất gộp hoặc loại trừ", spend=0))
+    found.append(_unconfigured("AUD-06", "structure"))
+    goals: dict[str, list[dict[str, Any]]] = {}
+    for campaign in snapshot.get("campaigns") or []:
+        goal = campaign.get("objective")
+        if goal:
+            goals.setdefault(str(goal), []).append(campaign)
+    for goal, rows in goals.items():
+        countries = [tuple(sorted(row.get("countries") or [])) for row in rows]
+        if len(rows) >= 2 and len(set(countries)) == 1 and countries[0]:
+            found.append(_finding("AUD-07", "medium", "structure", goal, "Campaign cùng mục tiêu và cùng quốc gia. Công cụ overlap Meta chưa kiểm", "Đề xuất gộp", spend=0, suggestion_only=True))
+    if snapshot.get("max_adsets_per_campaign") is None:
+        found.append(_unconfigured("AUD-09", "structure"))
+    for adset in snapshot.get("adsets") or []:
+        if adset.get("ads_count") == 1:
+            found.append(_finding("AUD-15", "low", "creative", str(adset.get("id") or ""), "Ad set chỉ có 1 ad", "Thêm biến thể", spend=float(adset.get("spend") or 0)))
+    found.append(_unconfigured("AUD-10", "structure"))
+    found.append(_unconfigured("AUD-11", "structure"))
+    found.append(_unconfigured("AUD-15", "creative"))
+    found.append(_unconfigured("AUD-17", "budget"))
+    found.append(_unconfigured("AUD-22", "policy"))
+    return found
+
+
+def audit_public_lines(findings: list[dict[str, Any]]) -> list[str]:
+    hidden = {"name", "full_name", "lead_name", "phone", "email", "sdt"}
+    lines: list[str] = []
+    for row in findings:
+        visible = {key: value for key, value in row.items() if key not in hidden}
+        lines.append(mask_text(f"{visible.get('code')} {visible.get('severity')} {visible.get('object_id')}"))
+    return lines
 
 
 def health_score(findings: list[dict[str, Any]], account_spend: float) -> dict[str, Any]:

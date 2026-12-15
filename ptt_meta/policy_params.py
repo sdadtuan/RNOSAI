@@ -119,6 +119,7 @@ POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
     _row("preflight.landing_keyword_match_min_pct", 30, "Phụ lục A", STATUS_MD),
     _row("preflight.new_rule_default_verdict", "WARN", "Phụ lục A", STATUS_MD),
     _row("preflight.banned_terms", None, "FR-10.10", STATUS_UNSET),
+    _row("preflight.probe_max_age_minutes", None, "FR-10.13 không nêu tuổi tối đa của kết quả đo landing", STATUS_UNSET),
     _row("geo.allowed_locations", None, "FR-10.14", STATUS_UNSET),
     _row("audit.extra_thresholds", None, "4.5.2", STATUS_UNSET),
     _row("shadow.match_window_hours", 24, "Phụ lục A", STATUS_MD),
