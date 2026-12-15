@@ -17,6 +17,21 @@ from urllib.parse import urlparse
 
 _LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 
+# Hosts of text-model APIs. The guard blocks every non-loopback host; these
+# names are listed so a later allow-list cannot quietly let an LLM through.
+LLM_HOST_SUFFIXES = (
+    "openai.com",
+    "anthropic.com",
+    "generativelanguage.googleapis.com",
+    "aiplatform.googleapis.com",
+    "api.groq.com",
+    "api.mistral.ai",
+    "api.cohere.com",
+    "api.cohere.ai",
+    "api.together.xyz",
+    "openrouter.ai",
+)
+
 
 class OutboundNetworkBlocked(RuntimeError):
     def __init__(self, target: object) -> None:
@@ -34,8 +49,18 @@ def is_loopback_host(host: object) -> bool:
     return _host_text(host) in _LOOPBACK
 
 
+def is_llm_host(host: object) -> bool:
+    text = _host_text(host)
+    if not text:
+        return False
+    for suffix in LLM_HOST_SUFFIXES:
+        if text == suffix or text.endswith("." + suffix):
+            return True
+    return False
+
+
 def reject_outbound_host(host: object) -> None:
-    if not is_loopback_host(host):
+    if is_llm_host(host) or not is_loopback_host(host):
         raise OutboundNetworkBlocked(host)
 
 

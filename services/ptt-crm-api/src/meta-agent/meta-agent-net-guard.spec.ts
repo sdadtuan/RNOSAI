@@ -5,6 +5,7 @@ import {
   hostFromHttpRequestArgs,
   installFetchGuard,
   installNodeHttpGuard,
+  isLlmHost,
 } from './meta-agent-net-guard';
 
 const nodeRequire = createRequire(__filename);
@@ -21,6 +22,9 @@ describe('meta-agent net guard', () => {
     await expect(guarded('https://openapi.zalo.me/v2.0/oa/getoa')).rejects.toBeInstanceOf(
       OutboundNetworkBlocked,
     );
+    await expect(guarded('https://api.openai.com/v1/chat/completions')).rejects.toBeInstanceOf(
+      OutboundNetworkBlocked,
+    );
     expect(inner).not.toHaveBeenCalled();
   });
 
@@ -30,6 +34,9 @@ describe('meta-agent net guard', () => {
     expect(() => assertLoopbackOrThrow('::1')).not.toThrow();
     expect(() => assertLoopbackOrThrow('graph.facebook.com')).toThrow(OutboundNetworkBlocked);
     expect(() => assertLoopbackOrThrow('1.1.1.1')).toThrow(OutboundNetworkBlocked);
+    expect(isLlmHost('api.openai.com')).toBe(true);
+    expect(isLlmHost('api.anthropic.com')).toBe(true);
+    expect(() => assertLoopbackOrThrow('api.openai.com')).toThrow(OutboundNetworkBlocked);
   });
 
   it('blocks https.request and restores the originals', () => {

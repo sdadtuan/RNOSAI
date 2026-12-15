@@ -33,6 +33,23 @@ export const META_AGENT_FLAG_CATALOG: readonly MetaAgentFlag[] = [
   { name: "PTT_META_AGENT_DECISION_LOG_ENABLED", batch: "B14" },
   { name: "PTT_META_AGENT_BRAND_KB_ENABLED", batch: "B15" },
   { name: "PTT_META_AGENT_SAC_AUDIT_ENABLED", batch: "B16" },
+  { name: "PTT_META_AGENT_RECOMMENDATIONS_ENABLED", batch: "C1" },
+  { name: "PTT_META_AGENT_PACING_FORECAST_ENABLED", batch: "C3" },
+  { name: "PTT_META_AGENT_POLICY_SIM_ENABLED", batch: "C4" },
+  { name: "PTT_META_AGENT_AUTONOMY_CONFIG_ENABLED", batch: "C7" },
+  { name: "PTT_META_AGENT_PREFLIGHT_ENABLED", batch: "C8" },
+  { name: "PTT_META_AGENT_AUDIT_FULL_ENABLED", batch: "C9" },
+  { name: "PTT_META_AGENT_AGENT_LOOP_ENABLED", batch: "C10" },
+  { name: "PTT_META_AGENT_SHADOW_ENABLED", batch: "C10" },
+  { name: "PTT_META_AGENT_TRUST_SCORE_ENABLED", batch: "C11" },
+  { name: "PTT_META_AGENT_BACKTEST_ENABLED", batch: "C12" },
+  { name: "PTT_META_AGENT_CLIENT_MEMORY_ENABLED", batch: "C13" },
+  { name: "PTT_META_AGENT_AGENT_ROLES_ENABLED", batch: "C14" },
+  { name: "PTT_META_AGENT_LLM_ENABLED", batch: "C15" },
+  { name: "PTT_META_AGENT_CHAT_ENABLED", batch: "C16" },
+  { name: "PTT_META_AGENT_NARRATIVE_REPORT_ENABLED", batch: "C17" },
+  { name: "PTT_META_AGENT_UTM_CAPTURE_ENABLED", batch: "C18" },
+  { name: "PTT_META_AGENT_PROJECT_DIM_ENABLED", batch: "C18" },
 ];
 
 const CATALOG_NAMES = new Set(META_AGENT_FLAG_CATALOG.map((flag) => flag.name));
