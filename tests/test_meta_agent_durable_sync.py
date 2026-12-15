@@ -51,6 +51,16 @@ class TestDurableSync(unittest.TestCase):
         os.environ.pop(HOT_SYNC_FLAG, None)
         if getattr(self, "conn", None) is not None:
             self.conn.rollback()
+            self.conn.autocommit = True
+            with self.conn.cursor() as cur:
+                for name in (
+                    "notification_outbox",
+                    "meta_verifier_results",
+                    "meta_alerts",
+                    "meta_hot_sync_freshness",
+                    "clients",
+                ):
+                    cur.execute(f"DROP TABLE IF EXISTS {name} CASCADE")
             self.conn.close()
 
     def test_two_processes_only_one_locks(self) -> None:
