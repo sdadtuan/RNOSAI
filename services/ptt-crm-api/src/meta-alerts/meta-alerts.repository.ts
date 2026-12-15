@@ -2,6 +2,7 @@ import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { Pool } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { MetaAlertRow } from './meta-alerts.types';
+import { metaTenantClause, queryWithMetaTenant, readMetaTenantScope } from './meta-tenant-scope';
 
 @Injectable()
 export class MetaAlertsRepository implements OnModuleDestroy {
@@ -72,10 +73,17 @@ export class MetaAlertsRepository implements OnModuleDestroy {
     if (params.openOnly !== false) {
       clauses.push('ma.acknowledged_at IS NULL');
     }
+    const tenant = metaTenantClause(readMetaTenantScope(), 'ma.tenant_id', idx);
+    if (tenant.text) {
+      clauses.push(tenant.text);
+      values.push(...tenant.values);
+      idx = tenant.nextIndex;
+    }
     const limit = Math.min(Math.max(params.limit ?? 100, 1), 500);
     values.push(limit);
 
-    const result = await this.db.query(
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT ma.*, c.code AS client_code, c.name AS client_name
        FROM meta_alerts ma
        JOIN clients c ON c.id = ma.client_id
@@ -112,15 +120,24 @@ export class MetaAlertsRepository implements OnModuleDestroy {
       clientClause = ` AND ma.client_id = $${idx++}::uuid`;
       values.push(params.clientId);
     }
+    const tenant = metaTenantClause(readMetaTenantScope(), 'ma.tenant_id', idx);
+    let tenantClause = '';
+    if (tenant.text) {
+      tenantClause = ` AND ${tenant.text}`;
+      values.push(...tenant.values);
+      idx = tenant.nextIndex;
+    }
     values.push(limit);
 
-    const result = await this.db.query(
+    const result = await queryWithMetaTenant(
+      this.db,
       `SELECT ma.*, c.code AS client_code, c.name AS client_name
        FROM meta_alerts ma
        JOIN clients c ON c.id = ma.client_id
        WHERE ma.acknowledged_at IS NULL
          AND ma.created_at >= NOW() - ($1::int || ' days')::interval
          ${clientClause}
+         ${tenantClause}
        ORDER BY
          CASE ma.severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END,
          ma.created_at DESC
@@ -161,13 +178,16 @@ export class MetaAlertsRepository implements OnModuleDestroy {
   }
 
   async acknowledgeAlert(alertId: string): Promise<MetaAlertRow | null> {
-    const result = await this.db.query(
+    const tenant = metaTenantClause(readMetaTenantScope(), 'ma.tenant_id', 2);
+    const tenantSql = tenant.text ? ` AND ${tenant.text}` : '';
+    const result = await queryWithMetaTenant(
+      this.db,
       `UPDATE meta_alerts ma
        SET acknowledged_at = COALESCE(acknowledged_at, NOW())
        FROM clients c
-       WHERE ma.id = $1::uuid AND c.id = ma.client_id
+       WHERE ma.id = $1::uuid AND c.id = ma.client_id${tenantSql}
        RETURNING ma.*, c.code AS client_code, c.name AS client_name`,
-      [alertId],
+      [alertId, ...tenant.values],
     );
     const row = result.rows[0];
     return row ? this.mapRow(row) : null;
