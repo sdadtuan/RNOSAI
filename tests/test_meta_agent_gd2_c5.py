@@ -5,9 +5,10 @@ import os
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from ptt_meta.meta_policy import simulate_policy
-from ptt_meta.policy_params import policy_param
+from ptt_meta.policy_params import STATUS_UNSET, PolicyParam, policy_param
 from ptt_meta.rec_learning import (
     LearningStore,
     attach_policy,
@@ -76,45 +77,125 @@ class TestLearningGate(unittest.TestCase):
 
 class TestPlaybooks(unittest.TestCase):
     def test_merge_breach_scale_and_creative_batch(self) -> None:
+        now = datetime(2026, 12, 15, 15, 0, tzinfo=timezone.utc)
+        common = {
+            "tenant_id": "t1",
+            "client_id": "c1",
+            "ad_account_id": "act_1",
+            "campaign_id": "camp-1",
+            "objective": "OUTCOME_LEADS",
+            "optimization_event": "LEAD",
+            "currency": "VND",
+            "level": "adset",
+        }
         merged = propose_merge(
             [
-                {"id": "a", "objective": "OUTCOME_LEADS", "ads": 1, "weekly_results": 10},
-                {"id": "b", "objective": "OUTCOME_LEADS", "ads": 1, "weekly_results": 20},
-                {"id": "c", "objective": "OUTCOME_LEADS", "ads": 5, "weekly_results": 40},
-                {"id": "d", "objective": "OUTCOME_SALES", "ads": 1, "weekly_results": 3},
-            ]
+                {**common, "id": "a", "ads": 1, "weekly_results": 10, "weekly_budget": 1000, "cpa": 10},
+                {**common, "id": "b", "ads": 1, "weekly_results": 20, "weekly_budget": 1000, "cpa": 10},
+                {**common, "id": "c", "ads": 5, "weekly_results": 40, "weekly_budget": 5000, "cpa": 10},
+                {**common, "id": "d", "objective": "OUTCOME_SALES", "ads": 1, "weekly_results": 3},
+                {**common, "id": "other", "ad_account_id": "act_2", "ads": 1, "weekly_results": 4},
+            ],
+            now=now,
+            timezone_name="Asia/Ho_Chi_Minh",
         )
         self.assertEqual(len(merged), 1)
-        self.assertEqual(merged[0]["risk_level"], "R3")
         self.assertEqual(merged[0]["adset_ids"], ["a", "b"])
-        self.assertEqual(merged[0]["weekly_results_estimate"], 30)
-        self.assertEqual(merged[0]["weekly_results_reference"], 50)
-        self.assertTrue(merged[0]["needs_approval"])
-        self.assertFalse(policy_param("PB-13.auto_pause").value)
-        breach = propose_consecutive_breach(
-            {"id": "adset-1", "target_cpl": 100},
-            [{"cpl": 140}, {"cpl": 131}],
+        self.assertEqual(merged[0]["ad_account_id"], "act_1")
+        self.assertIsNone(merged[0]["destination_adset_count"])
+        self.assertIsNone(merged[0]["weekly_results_per_destination"])
+        self.assertEqual(merged[0]["weekly_results_total"], 30)
+        self.assertIn("số ad set đích", merged[0]["question"])
+        self.assertEqual(merged[0]["audience_overlap"], "chưa kiểm")
+        self.assertIn("ít creative", merged[0]["signals"][0]["signals"])
+        self.assertEqual(merged[0]["batch"]["status"], "simulated")
+        self.assertEqual(
+            propose_merge(
+                [
+                    {**common, "id": "x", "ads": 1},
+                    {**common, "id": "y", "ad_account_id": "act_9", "ads": 1},
+                ],
+                now=now,
+                timezone_name="Asia/Ho_Chi_Minh",
+            ),
+            [],
         )
+        thin_budget = propose_merge(
+            [
+                {**common, "id": "p", "ads": 5, "weekly_budget": 100, "cpa": 10, "weekly_results": 1},
+                {**common, "id": "q", "ads": 5, "weekly_budget": 100, "cpa": 10, "weekly_results": 1},
+            ],
+            now=now,
+            timezone_name="Asia/Ho_Chi_Minh",
+        )
+        self.assertEqual(thin_budget[0]["adset_ids"], ["p", "q"])
+        self.assertIn("ngân sách không đủ kết quả tuần", thin_budget[0]["signals"][0]["signals"])
+        self.assertFalse(policy_param("PB-13.auto_pause").value)
+        self.assertIsNone(policy_param("PB-13.min_results").value)
+        checks = [
+            {"cpl": 140, "checked_at": "2026-12-01T00:00:00+07:00", "sequence": 1},
+            {"cpl": 131, "checked_at": "2026-12-02T00:00:00+07:00", "sequence": 2},
+        ]
+        breach = propose_consecutive_breach({"id": "adset-1", "target_cpl": 100}, checks)
         self.assertIsNotNone(breach)
         assert breach is not None
         self.assertFalse(breach["auto_pause"])
-        self.assertTrue(breach["needs_approval"])
-        self.assertEqual(breach["code"], "pause_adset")
-        self.assertIsNone(propose_consecutive_breach({"id": "adset-1", "target_cpl": 100}, [{"cpl": 140}]))
+        self.assertEqual(breach["confidence"], "thấp")
+        self.assertIn("chưa cấu hình", breach["evidence"]["min_data"])
+        self.assertIsNone(propose_consecutive_breach({"id": "adset-1", "target_cpl": 100}, checks[:1]))
         self.assertIsNone(
-            propose_consecutive_breach({"id": "adset-1", "target_cpl": 100}, [{"cpl": 130}, {"cpl": 140}])
+            propose_consecutive_breach(
+                {"id": "adset-1", "target_cpl": 100},
+                [
+                    {"cpl": 140, "checked_at": "2026-12-01T00:00:00+07:00", "sequence": 1},
+                    {"cpl": 140, "checked_at": "2026-12-03T00:00:00+07:00", "sequence": 3},
+                ],
+            )
+        )
+        self.assertIsNone(
+            propose_consecutive_breach(
+                {"id": "adset-1", "target_cpl": 100},
+                [
+                    {"cpl": 140, "checked_at": "2026-12-01T00:00:00+07:00", "sequence": 1},
+                    {"cpl": 140, "checked_at": "2026-12-01T00:00:00+07:00", "sequence": 2},
+                ],
+            )
         )
         self.assertFalse(policy_param("PB-14.enabled").value)
+        self.assertIsNone(policy_param("PB-14.stable_criteria").value)
         self.assertFalse(propose_scale_step({"learning_status": "SUCCESS", "days_since_scale_step": 3})["proposed"])
         stepped = propose_scale_step(
-            {"learning_status": "SUCCESS", "days_since_scale_step": 3, "currency": "VND", "days_since_significant_edit": 8},
+            {
+                "learning_status": "SUCCESS",
+                "days_since_scale_step": 3,
+                "currency": "VND",
+                "days_since_significant_edit": 8,
+                "crm_confirmed": True,
+            },
             enabled=True,
         )
         self.assertTrue(stepped["proposed"])
         self.assertEqual(stepped["pct"], 10)
+        self.assertTrue(stepped["needs_approval"])
+        self.assertEqual(stepped["shadow_if_l2"], "REQUIRE_APPROVAL")
+        self.assertTrue(stepped["guard"]["cb09_marked"])
+        self.assertFalse(stepped["guard"]["cb09_live"])
+        self.assertIn("không nêu tiêu chí", stepped["evidence"]["question"])
+        smaller = propose_scale_step(
+            {
+                "learning_status": "SUCCESS",
+                "days_since_scale_step": 3,
+                "days_since_significant_edit": 8,
+                "crm_confirmed": True,
+                "tenant_auto_increase_pct": 8,
+                "prior_pct_24h": 0,
+            },
+            enabled=True,
+        )
+        self.assertEqual(smaller["pct"], 8)
         self.assertFalse(
             propose_scale_step(
-                {"learning_status": "LEARNING", "days_since_scale_step": 3},
+                {"learning_status": "SUCCESS", "days_since_scale_step": 3, "days_since_significant_edit": 8},
                 enabled=True,
             )["proposed"]
         )
@@ -124,6 +205,8 @@ class TestPlaybooks(unittest.TestCase):
                 enabled=True,
             )["proposed"]
         )
+        self.assertIsNone(policy_param("creative_bandit.max_new_ads_per_batch").value)
+        self.assertEqual(policy_param("change_batching.max_creative_batches_per_window").value, 1)
         creative = propose_creative_batch(
             {"id": "set-1", "learning_status": "SUCCESS", "days_since_significant_edit": 8},
             ["cr-1", "cr-2"],
@@ -133,6 +216,7 @@ class TestPlaybooks(unittest.TestCase):
         assert creative is not None
         self.assertEqual(creative["batches"], 1)
         self.assertEqual(creative["window_days"], 7)
+        self.assertIn("FR-6.22", creative["evidence"]["question"])
         self.assertIsNone(
             propose_creative_batch(
                 {"id": "set-1", "learning_status": "SUCCESS", "days_since_significant_edit": 8},
@@ -148,8 +232,24 @@ class TestPlaybooks(unittest.TestCase):
             )
         )
 
+    def test_null_check_count_does_not_propose(self) -> None:
+        real = policy_param
+
+        def side(key: str):
+            if key == "consecutive_breach.checks":
+                return PolicyParam(key, None, "test", STATUS_UNSET)
+            return real(key)
+
+        checks = [
+            {"cpl": 200, "checked_at": "2026-12-01T00:00:00+07:00", "sequence": 1},
+            {"cpl": 200, "checked_at": "2026-12-02T00:00:00+07:00", "sequence": 2},
+        ]
+        with patch("ptt_meta.rec_learning.policy_param", side_effect=side):
+            self.assertIsNone(propose_consecutive_breach({"id": "adset-1", "target_cpl": 100}, checks))
+
     def test_batches_stay_on_tuesday_or_friday_and_cap_at_two(self) -> None:
         now = datetime(2026, 12, 15, 15, 0, tzinfo=timezone.utc)
+        tenant = "00000000-0000-4000-8000-00000000000a"
         first = place_change_batch(
             [
                 {"adset_id": "set-1", "recommendation_id": "r1"},
@@ -157,34 +257,68 @@ class TestPlaybooks(unittest.TestCase):
             ],
             existing=[],
             now=now,
-            tenant_id="00000000-0000-4000-8000-00000000000a",
+            tenant_id=tenant,
             ad_account_id="act_000001",
+            timezone_name="Asia/Ho_Chi_Minh",
         )
         self.assertEqual(first["status"], "simulated")
-        self.assertEqual(first["scheduled_at"].weekday(), 1)
+        self.assertIsNone(first["scheduled_at"])
+        self.assertEqual(first["scheduled_on"].weekday(), 4)
+        self.assertIn("preferred_hour", first["question"])
         self.assertEqual(first["adset_ids"], ["set-1"])
         self.assertEqual(first["recommendation_ids"], ["r1", "r2"])
-        wednesday = place_change_batch(
-            [{"adset_id": "set-2"}],
-            existing=[],
-            now=datetime(2026, 12, 16, 8, 0, tzinfo=timezone.utc),
-            tenant_id="t",
-            ad_account_id="act_000001",
+        other_account = place_change_batch(
+            [{"adset_id": "set-9"}],
+            existing=[
+                {"tenant_id": tenant, "ad_account_id": "act_000001", "week": first["week"], "status": "simulated"},
+                {"tenant_id": tenant, "ad_account_id": "act_000001", "week": first["week"], "status": "simulated"},
+            ],
+            now=now,
+            tenant_id=tenant,
+            ad_account_id="act_000002",
+            timezone_name="Asia/Ho_Chi_Minh",
         )
-        self.assertEqual(wednesday["scheduled_at"].weekday(), 4)
-        week = first["week"]
+        self.assertEqual(other_account["status"], "simulated")
         full = place_change_batch(
             [{"adset_id": "set-3"}],
-            existing=[{"week": week, "status": "simulated"}, {"week": week, "status": "simulated"}],
+            existing=[
+                {"tenant_id": tenant, "ad_account_id": "act_000001", "week": first["week"], "status": "simulated", "adset_ids": ["old"]},
+                {"tenant_id": tenant, "ad_account_id": "act_000001", "week": first["week"], "status": "simulated", "adset_ids": ["older"]},
+            ],
             now=now,
-            tenant_id="t",
+            tenant_id=tenant,
             ad_account_id="act_000001",
+            timezone_name="Asia/Ho_Chi_Minh",
         )
         self.assertEqual(full["status"], "skipped_full")
-        self.assertIsNone(full["scheduled_at"])
+        attached = place_change_batch(
+            [{"adset_id": "set-1", "recommendation_id": "r3"}],
+            existing=[{"id": "batch-1", "tenant_id": tenant, "ad_account_id": "act_000001", "week": first["week"], "status": "simulated", "adset_ids": ["set-1"]}],
+            now=now,
+            tenant_id=tenant,
+            ad_account_id="act_000001",
+            timezone_name="Asia/Ho_Chi_Minh",
+        )
+        self.assertEqual(attached["status"], "attached")
+        self.assertEqual(attached["batch_id"], "batch-1")
+        urgent = place_change_batch(
+            [{"adset_id": "set-1", "playbook_code": "PB-01"}],
+            existing=[],
+            now=now,
+            tenant_id=tenant,
+            ad_account_id="act_000001",
+            timezone_name="Asia/Ho_Chi_Minh",
+        )
+        self.assertEqual(urgent["status"], "not_batched")
 
     def test_policy_flag_and_publish_do_not_write_requests(self) -> None:
-        proposal = propose_consecutive_breach({"id": "adset-1", "target_cpl": 100}, [{"cpl": 140}, {"cpl": 150}])
+        proposal = propose_consecutive_breach(
+            {"id": "adset-1", "target_cpl": 100},
+            [
+                {"cpl": 140, "checked_at": "2026-12-01T00:00:00+07:00", "sequence": 1},
+                {"cpl": 150, "checked_at": "2026-12-02T00:00:00+07:00", "sequence": 2},
+            ],
+        )
         assert proposal is not None
         previous_policy = os.environ.get("PTT_META_AGENT_POLICY_SIM_ENABLED")
         previous_rec = os.environ.get("PTT_META_AGENT_RECOMMENDATIONS_ENABLED")
