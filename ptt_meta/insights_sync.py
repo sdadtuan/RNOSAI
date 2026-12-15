@@ -46,6 +46,10 @@ def _hourly_allowlist() -> set[str]:
 
 
 def _filter_hourly_accounts(accounts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    from ptt_meta.hot_sync import hot_sync_enabled
+
+    if hot_sync_enabled():
+        return accounts
     if not meta_insights_hourly_enabled():
         return accounts
     allow = _hourly_allowlist()

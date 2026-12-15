@@ -21,7 +21,7 @@ Không ghi giá trị bật vào file `.env` commit lên repo. Mẫu OFF nằm �
 | `PTT_META_AGENT_AD_LEVEL_INSIGHTS_ENABLED` | OFF | B6 | Đã gắn. Bật thì sync `level=ad` và upsert dùng index mới gồm `tenant_id` và `external_ad_id`. Tắt thì upsert giữ grain cũ, dòng campaign/ad set không đổi |
 | `PTT_META_AGENT_ALERT_DISPATCH_ENABLED` | OFF | B7 | Đã gắn. Bật thì cảnh báo vào outbox rồi in-app. Tắt thì không gửi tin và `_insert_alert` giữ như cũ |
 | `PTT_META_AGENT_ZALO_ENABLED` | OFF | B7 | Đã gắn. Bật cùng cờ dispatch thì Critical/High gửi Zalo webhook theo URL tenant. `oa_zns` là NotImplemented. Tắt thì không gọi Zalo |
-| `PTT_META_AGENT_HOT_SYNC_ENABLED` | OFF | B8 | Job đồng bộ nóng thay dần sync theo giờ |
+| `PTT_META_AGENT_HOT_SYNC_ENABLED` | OFF | B8 | Đã gắn. Bật thì job `meta_hot_sync` chạy theo chu kỳ (mặc định 15 phút, không dưới 10) và đọc qua gateway. Tắt thì lịch `PTT_META_INSIGHTS_HOURLY` giữ nguyên |
 | `PTT_META_AGENT_DIGEST_ENABLED` | OFF | B9 | Báo cáo ngày/tuần qua in-app và Zalo |
 | `PTT_META_AGENT_AUDIT_RULES_ENABLED` | OFF | B10 | Chạy luật audit chỉ đọc |
 | `PTT_META_AGENT_LEARNING_SYNC_ENABLED` | OFF | B10 | Đọc và lưu `learning_stage_info` |

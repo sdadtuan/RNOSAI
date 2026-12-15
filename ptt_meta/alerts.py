@@ -119,6 +119,15 @@ def _insert_alert(
     return created
 
 
+def build_hot_sync_alerts(snapshot: dict[str, Any]) -> list[dict[str, str]]:
+    """Alert rows for the hot path. Empty unless the hot-sync flag is on."""
+    from ptt_meta.hot_sync import evaluate_hot_rules, hot_sync_enabled
+
+    if not hot_sync_enabled():
+        return []
+    return evaluate_hot_rules(snapshot)
+
+
 def evaluate_meta_alerts(
     *,
     client_id: str | None = None,

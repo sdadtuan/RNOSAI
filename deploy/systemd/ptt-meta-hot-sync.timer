@@ -1,0 +1,14 @@
+# File only. Do not install or enable this timer on a server from this batch.
+# When PTT_META_AGENT_HOT_SYNC_ENABLED=1, use this instead of the hourly insights timer.
+# Default cycle is 15 minutes. The job refuses an interval below 10 minutes.
+
+[Unit]
+Description=PTT Meta hot sync timer (repo file only, not installed)
+
+[Timer]
+OnUnitActiveSec=15min
+AccuracySec=1min
+Persistent=false
+
+[Install]
+WantedBy=timers.target
