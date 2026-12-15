@@ -30,6 +30,7 @@ class TestBacktest(unittest.TestCase):
         files = [
             "docs/specs/2026-12-15-meta-agent-structure-audit.sql",
             "docs/specs/2026-12-15-meta-agent-human-decisions.sql",
+            "docs/specs/2026-12-15-meta-agent-gd2-agent-runs.sql",
             "docs/specs/2026-12-15-meta-agent-gd2-agent-run-durability.sql",
             "docs/specs/2026-12-15-meta-agent-gd2-autonomy.sql",
             "docs/specs/2026-12-15-meta-agent-gd2-backtest.sql",
