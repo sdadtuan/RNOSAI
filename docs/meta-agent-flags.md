@@ -33,4 +33,28 @@ Không ghi giá trị bật vào file `.env` commit lên repo. Mẫu OFF nằm �
 | `PTT_META_AGENT_BRAND_KB_ENABLED` | OFF | B15 | Đã gắn. Tắt thì AppModule không gắn route Brand Kit. Bật thì nhập và duyệt nguồn. Không sinh nội dung |
 | `PTT_META_AGENT_SAC_AUDIT_ENABLED` | OFF | B16 | Đã gắn. Bật thì audit SAC đọc danh sách quốc gia từ cấu hình. Tắt thì không chạy và màn hình không hiện form |
 
-Ngưỡng số (phần trăm, số phút, số lần) không nằm trong module cờ. Khi một đợt sau cần ngưỡng, ngưỡng là cấu hình, giá trị mặc định lấy theo spec và ghi "mặc định đề xuất, cần duyệt". Trần tự áp dụng 10% (quyết định D2) là trần nền tảng, không đặt ở B0.
+## Cờ GĐ2 (khai ở C0, chưa gắn hành vi)
+
+C0 chỉ thêm dòng. Không sửa dòng GĐ1 ở trên. Chưa có code nào đọc các cờ này để đổi hành vi. Tác dụng khi bật là việc của đợt ghi trong cột "Đợt gắn hành vi".
+
+| Tên cờ | Mặc định | Đợt gắn hành vi | Tác dụng (khi bật; C0 chưa gắn) |
+|---|---|---|---|
+| `PTT_META_AGENT_RECOMMENDATIONS_ENABLED` | OFF | C1 | Engine sinh đề xuất và API phản hồi. Tắt thì `budget_recommend` cũ giữ nguyên |
+| `PTT_META_AGENT_PACING_FORECAST_ENABLED` | OFF | C3 | Dự báo pacing tháng. Tắt thì không tính |
+| `PTT_META_AGENT_POLICY_SIM_ENABLED` | OFF | C4 | `simulate_policy` trên mọi đề xuất. Tắt thì đề xuất ghi "chưa đánh giá policy" |
+| `PTT_META_AGENT_AUTONOMY_CONFIG_ENABLED` | OFF | C7 | API mức tự chủ, playbook, ghim. Tắt thì mọi ad account ở L0 |
+| `PTT_META_AGENT_PREFLIGHT_ENABLED` | OFF | C8 | Pre-flight trên đề xuất. Tắt thì không chạy và không tải landing page |
+| `PTT_META_AGENT_AUDIT_FULL_ENABLED` | OFF | C9 | Luật AUD bổ sung và PDF. Tắt thì chỉ luật GĐ1 |
+| `PTT_META_AGENT_AGENT_LOOP_ENABLED` | OFF | C10 | Vòng agent theo lịch. Tắt thì không chạy vòng. Không bật `PTT_AI_ORCHESTRATOR_ENABLED` |
+| `PTT_META_AGENT_SHADOW_ENABLED` | OFF | C10 | Ghi và so shadow. Tắt thì không ghi |
+| `PTT_META_AGENT_TRUST_SCORE_ENABLED` | OFF | C11 | Tính Trust Score. Tắt thì không tính |
+| `PTT_META_AGENT_BACKTEST_ENABLED` | OFF | C12 | Chạy backtest. Tắt thì không chạy |
+| `PTT_META_AGENT_CLIENT_MEMORY_ENABLED` | OFF | C13 | Bộ nhớ và xếp hạng. Tắt thì thứ tự theo thời gian |
+| `PTT_META_AGENT_AGENT_ROLES_ENABLED` | OFF | C14 | Khung vai trò và Verifier cho đầu ra mới. Tắt thì Verifier bản GĐ1 giữ nguyên |
+| `PTT_META_AGENT_LLM_ENABLED` | OFF | C15 | Cho gọi LLM qua LLMGateway chỉ khi tenant có trần và hạng model đã cấu hình. Tắt thì không có lời gọi LLM |
+| `PTT_META_AGENT_CHAT_ENABLED` | OFF | C16 | Chat READ. Tắt thì không có endpoint |
+| `PTT_META_AGENT_NARRATIVE_REPORT_ENABLED` | OFF | C17 | Báo cáo dạng kể. Tắt thì báo cáo GĐ1 giữ nguyên |
+| `PTT_META_AGENT_UTM_CAPTURE_ENABLED` | OFF | C18 | Mapper ghi đủ trường UTM. Tắt thì mapper y hệt |
+| `PTT_META_AGENT_PROJECT_DIM_ENABLED` | OFF | C18 | Chiều dự án sau khi câu 43 được chốt. Tắt thì không tính |
+
+Ngưỡng số (phần trăm, số phút, số lần) không nằm trong module cờ. Khi một đợt sau cần ngưỡng, ngưỡng là cấu hình, giá trị mặc định lấy theo spec và ghi "mặc định đề xuất, cần duyệt". Trần tự áp dụng 10% (quyết định D2) là trần nền tảng, không đặt ở B0. C0 nạp tham số policy ở `ptt_meta/policy_params.py`; giá trị spec để trống giữ `null`.

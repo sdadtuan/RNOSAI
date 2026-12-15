@@ -11,6 +11,25 @@ const https = nodeRequire('https') as typeof import('https');
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '::1']);
 
+/** Text-model API hosts. Blocked even if a later change allow-lists some public hosts. */
+export const LLM_HOST_SUFFIXES = [
+  'openai.com',
+  'anthropic.com',
+  'generativelanguage.googleapis.com',
+  'aiplatform.googleapis.com',
+  'api.groq.com',
+  'api.mistral.ai',
+  'api.cohere.com',
+  'api.cohere.ai',
+  'api.together.xyz',
+  'openrouter.ai',
+] as const;
+
+export function isLlmHost(host: string): boolean {
+  const text = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return LLM_HOST_SUFFIXES.some((suffix) => text === suffix || text.endsWith(`.${suffix}`));
+}
+
 export class OutboundNetworkBlocked extends Error {
   readonly target: string;
 
@@ -27,7 +46,7 @@ export function isLoopbackHost(host: string): boolean {
 }
 
 export function assertLoopbackOrThrow(host: string): void {
-  if (!isLoopbackHost(host)) {
+  if (isLlmHost(host) || !isLoopbackHost(host)) {
     throw new OutboundNetworkBlocked(host);
   }
 }

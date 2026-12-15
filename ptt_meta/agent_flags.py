@@ -32,7 +32,7 @@ def is_agent_flag_name(name: str) -> bool:
 def _declared(name: str, batch: str) -> AgentFlag:
     if not is_agent_flag_name(name):
         raise ValueError(f"invalid agent flag name: {name}")
-    if not re.fullmatch(r"B\d+", batch):
+    if not re.fullmatch(r"(?:B|C)\d+", batch):
         raise ValueError(f"invalid batch id for {name}: {batch}")
     return AgentFlag(name=name, batch=batch)
 
@@ -60,6 +60,24 @@ CATALOG: tuple[AgentFlag, ...] = (
     _declared("PTT_META_AGENT_DECISION_LOG_ENABLED", "B14"),
     _declared("PTT_META_AGENT_BRAND_KB_ENABLED", "B15"),
     _declared("PTT_META_AGENT_SAC_AUDIT_ENABLED", "B16"),
+    # GĐ2 names only. C0 does not branch any behaviour on these.
+    _declared("PTT_META_AGENT_RECOMMENDATIONS_ENABLED", "C1"),
+    _declared("PTT_META_AGENT_PACING_FORECAST_ENABLED", "C3"),
+    _declared("PTT_META_AGENT_POLICY_SIM_ENABLED", "C4"),
+    _declared("PTT_META_AGENT_AUTONOMY_CONFIG_ENABLED", "C7"),
+    _declared("PTT_META_AGENT_PREFLIGHT_ENABLED", "C8"),
+    _declared("PTT_META_AGENT_AUDIT_FULL_ENABLED", "C9"),
+    _declared("PTT_META_AGENT_AGENT_LOOP_ENABLED", "C10"),
+    _declared("PTT_META_AGENT_SHADOW_ENABLED", "C10"),
+    _declared("PTT_META_AGENT_TRUST_SCORE_ENABLED", "C11"),
+    _declared("PTT_META_AGENT_BACKTEST_ENABLED", "C12"),
+    _declared("PTT_META_AGENT_CLIENT_MEMORY_ENABLED", "C13"),
+    _declared("PTT_META_AGENT_AGENT_ROLES_ENABLED", "C14"),
+    _declared("PTT_META_AGENT_LLM_ENABLED", "C15"),
+    _declared("PTT_META_AGENT_CHAT_ENABLED", "C16"),
+    _declared("PTT_META_AGENT_NARRATIVE_REPORT_ENABLED", "C17"),
+    _declared("PTT_META_AGENT_UTM_CAPTURE_ENABLED", "C18"),
+    _declared("PTT_META_AGENT_PROJECT_DIM_ENABLED", "C18"),
 )
 
 _BY_NAME = {flag.name: flag for flag in CATALOG}

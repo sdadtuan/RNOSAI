@@ -8,7 +8,7 @@ import urllib.request
 from ptt_meta.agent_flags import flag_enabled
 from ptt_meta.audit_stub import AuditEvent, ListAuditSink, record_audit
 from ptt_meta.log_mask import mask_text
-from tests.meta_agent_net_guard import OutboundNetworkBlocked, block_outbound_network
+from tests.meta_agent_net_guard import OutboundNetworkBlocked, block_outbound_network, is_llm_host
 
 GRAPH = "https://graph.facebook.com/v19.0/me"
 ZALO = "https://openapi.zalo.me/v2.0/oa/getoa"
@@ -23,9 +23,13 @@ class TestNetGuard(unittest.TestCase):
                 for url in (GRAPH, ZALO):
                     with self.assertRaises(OutboundNetworkBlocked):
                         urllib.request.urlopen(url)
-                for host in ("graph.facebook.com", "openapi.zalo.me", "1.1.1.1"):
+                for host in ("graph.facebook.com", "openapi.zalo.me", "1.1.1.1", "api.openai.com"):
                     with self.assertRaises(OutboundNetworkBlocked):
                         socket.getaddrinfo(host, 443)
+                self.assertTrue(is_llm_host("api.openai.com"))
+                self.assertTrue(is_llm_host("api.anthropic.com"))
+                with self.assertRaises(OutboundNetworkBlocked):
+                    urllib.request.urlopen("https://api.anthropic.com/v1/messages")
         finally:
             socket.setdefaulttimeout(previous)
 
