@@ -188,7 +188,7 @@ def fetch_budget_recommendations(
             }
         )
 
-    return {
+    payload = {
         "ok": True,
         "date_from": date_from.isoformat(),
         "date_to": date_to.isoformat(),
@@ -196,3 +196,7 @@ def fetch_budget_recommendations(
         "count": len(recommendations),
         "read_only": True,
     }
+    from ptt_meta.recommendations import publish_budget_source
+
+    publish_budget_source(payload)
+    return payload
