@@ -1046,3 +1046,10 @@ def process_capi_dispatch_payload(payload: dict[str, Any]) -> dict[str, Any]:
         external_lead_id=str(payload.get("external_lead_id") or "") or None,
         correlation_id=correlation_id,
     )
+
+
+def check_capi_params(event: dict[str, Any]) -> dict[str, Any]:
+    """Measure CAPI fields. Does not change the event or the send path."""
+    from ptt_meta.signal_quality import check_event_params
+
+    return check_event_params(event)

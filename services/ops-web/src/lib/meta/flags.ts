@@ -80,6 +80,12 @@ export function metaLearningSyncEnabled(): boolean {
   );
 }
 
+export function metaSignalQualityEnabled(): boolean {
+  return ['1', 'true', 'yes', 'on'].includes(
+    (process.env.NEXT_PUBLIC_PTT_META_AGENT_SIGNAL_QUALITY_ENABLED ?? '0').trim().toLowerCase(),
+  );
+}
+
 export function metaSeasonalityEnabled(): boolean {
   return ['1', 'true', 'yes', 'on'].includes(
     (process.env.NEXT_PUBLIC_PTT_META_AGENT_SEASONALITY_ENABLED ?? '0').trim().toLowerCase(),
