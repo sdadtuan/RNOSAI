@@ -35,6 +35,12 @@ def run_meta_account_health_job(job: dict[str, Any], store: MemoryDispatchStore 
         box = store if store is not None else MemoryDispatchStore()
         if outcome.get("snapshot"):
             raise_alerts(outcome["snapshot"], box)
+            from ptt_jobs.db import pg_connection
+            from ptt_meta.pg_rows import save_health_snapshot
+
+            with pg_connection() as live:
+                save_health_snapshot(live, outcome["snapshot"])
+                live.commit()
         mark_job_done(job_id)
         logger.info(
             "meta_account_health done job_id=%s status=%s",

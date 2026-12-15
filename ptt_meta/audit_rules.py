@@ -296,10 +296,17 @@ def priority_list(findings: list[dict[str, Any]], *, top_n: int = SPEC_TOP_N) ->
     return ranked[:top_n]
 
 
-def run_audit(snapshot: dict[str, Any], config: dict[str, Any] | None = None) -> dict[str, Any]:
+def run_audit(snapshot: dict[str, Any], config: dict[str, Any] | None = None, conn: Any | None = None) -> dict[str, Any]:
     if not audit_rules_enabled():
         return {"ok": True, "skipped": True, "reason": "audit_rules_disabled", "findings": [], "writes_meta": False}
     findings = evaluate_rules(snapshot, config)
+    if conn is not None and snapshot.get("tenant_id"):
+        from ptt_meta.pg_rows import save_finding
+
+        for finding in findings:
+            if finding.get("skipped"):
+                continue
+            save_finding(conn, str(snapshot["tenant_id"]), finding)
     return {
         "ok": True,
         "skipped": False,

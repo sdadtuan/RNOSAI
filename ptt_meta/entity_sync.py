@@ -98,6 +98,7 @@ def sync_entities(
     adsets: list[dict[str, Any]],
     *,
     reader: Reader | None = None,
+    conn: Any | None = None,
 ) -> dict[str, Any]:
     """Store learning fields from a read. Flag off does not call the reader."""
     if not learning_sync_enabled():
@@ -136,4 +137,11 @@ def sync_entities(
         }
         entities.append(entity)
         snapshots.append({"tenant_id": entity["tenant_id"], "external_id": entity["external_id"], **parsed})
+    if conn is not None:
+        from ptt_meta.pg_rows import save_entity, save_snapshot
+
+        for entity in entities:
+            save_entity(conn, entity)
+        for snapshot in snapshots:
+            save_snapshot(conn, snapshot)
     return {"ok": True, "skipped": False, "entities": entities, "snapshots": snapshots}
