@@ -11,10 +11,21 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+_ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from ptt_meta.graph_version import graph_api_version
+
 ENV_PATH = Path(os.environ.get("PTT_ENV_PATH", "/var/www/rnosai/.env"))
 PAGE_ID = os.environ.get("PTT_FB_PAGE_ID", "1222371747615610")
 KEY = "CRM_FACEBOOK_PAGE_ACCESS_TOKEN"
-VERSION = os.environ.get("CRM_FACEBOOK_GRAPH_VERSION", "v19.0")
+
+
+def _graph_version() -> str:
+    legacy = (os.environ.get("CRM_FACEBOOK_GRAPH_VERSION") or "").strip()
+    if legacy:
+        return legacy
+    return graph_api_version()
 
 
 def load_env(path: Path) -> list[str]:
@@ -31,7 +42,7 @@ def env_value(lines: list[str], key: str) -> str:
 
 def graph(path: str, token: str, fields: str) -> tuple[int, dict]:
     q = urllib.parse.urlencode({"fields": fields, "access_token": token, "limit": "50"})
-    url = f"https://graph.facebook.com/{VERSION}/{path}?{q}"
+    url = f"https://graph.facebook.com/{_graph_version()}/{path}?{q}"
     req = urllib.request.Request(url)
     try:
         with urllib.request.urlopen(req, timeout=20) as res:

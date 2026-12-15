@@ -6,7 +6,7 @@
 > **Bản UI từng bước:** [huong-dan-meta-setup-tai-khoan-app-form-token.md](../huong-dan-meta-setup-tai-khoan-app-form-token.md)  
 > **Vận hành ads trên RNOSAI:** [05-meta-ads.md](./05-meta-ads.md)
 
-Tài liệu này là **sổ tay câu lệnh**: tạo / gán Fanpage, Ad Account, Pixel, Lead Form, Campaign (và ad set / ad), rồi map ID + token vào RNOSAI. Mọi lệnh dùng **Graph `v21.0`** (Explorer / setup). Module nội bộ RNOSAI (`ptt_meta`) đang gọi **`v19.0`** — hai version song song được; đừng đổi `.env` Graph của server khi chỉ chạy lệnh tay.
+Tài liệu này là **sổ tay câu lệnh**: tạo / gán Fanpage, Ad Account, Pixel, Lead Form, Campaign (và ad set / ad), rồi map ID + token vào RNOSAI. Mọi lệnh dùng **Graph `v21.0`** (Explorer / setup). Module nội bộ RNOSAI (`ptt_meta`) dùng `PTT_META_GRAPH_VERSION`, mặc định nằm ở `ptt_meta/graph_version.py`. Hai đường (lệnh tay và server) đi song song; đừng đổi biến phiên bản trên server khi chỉ chạy lệnh tay.
 
 ---
 
@@ -564,4 +564,4 @@ Token refresh: [`runbooks/meta-token-refresh.md`](../runbooks/meta-token-refresh
 | [huong-dan-meta-enterprise-ops.md](../huong-dan-meta-enterprise-ops.md) | Vận hành enterprise |
 | [`scripts/seed_meta_channel_account.py`](../../scripts/seed_meta_channel_account.py) | Seed channel staging |
 
-*Meta đổi field / objective theo version Graph. Nếu lệnh 400, đối chiếu [Marketing API](https://developers.facebook.com/docs/marketing-api) đúng `v21.0` — đừng hạ `v19.0` trên server RNOSAI chỉ vì lệnh tay.*
+*Meta đổi field / objective theo version Graph. Nếu lệnh 400, đối chiếu [Marketing API](https://developers.facebook.com/docs/marketing-api) đúng `v21.0`. Đừng hạ phiên bản mặc định trên server RNOSAI chỉ vì lệnh tay.*
