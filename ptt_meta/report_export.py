@@ -5,6 +5,8 @@ from datetime import datetime
 from io import BytesIO
 from typing import Any
 
+from ptt_meta.audit_rules import audit_public_lines
+
 
 def build_meta_hub_pdf(
     hub: dict[str, Any],
@@ -65,3 +67,29 @@ def build_meta_hub_pdf(
     buf.seek(0)
     filename = f"meta-hub-{date_from}_{date_to}.pdf"
     return buf, filename
+
+
+def build_audit_pdf(findings: list[dict[str, Any]]) -> tuple[BytesIO, str]:
+    """Appendix-style finding list. Phone, email, and lead names are removed first."""
+    try:
+        from reportlab.lib.pagesizes import A4
+        from reportlab.pdfgen import canvas
+    except ImportError as exc:
+        raise RuntimeError("Cần cài reportlab: pip install reportlab") from exc
+
+    lines = audit_public_lines(findings)
+    buf = BytesIO()
+    pdf = canvas.Canvas(buf, pagesize=A4)
+    pdf.setFont("Helvetica", 10)
+    y = 800
+    pdf.drawString(40, y, "Audit findings")
+    for line in lines:
+        y -= 16
+        if y < 40:
+            pdf.showPage()
+            pdf.setFont("Helvetica", 10)
+            y = 800
+        pdf.drawString(40, y, line[:180])
+    pdf.save()
+    buf.seek(0)
+    return buf, "meta-audit.pdf"
