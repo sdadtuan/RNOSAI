@@ -1,7 +1,7 @@
 """PB-02 pause suggestions. They are recommendations, not Meta writes.
 
-The CPL multiple `m` stays null, so that branch does not run. Pinned objects
-come from an empty set until C7.
+The CPL multiple `m` stays null, so that branch does not run. Pins come
+from the autonomy store for one tenant and one client.
 """
 from __future__ import annotations
 
@@ -10,18 +10,32 @@ from typing import Any
 from ptt_meta.policy_params import policy_param
 
 
-def pinned_object_ids(tenant_id: str) -> set[str]:
-    """C7 will load pins. Until then every object is unpinned."""
-    del tenant_id
-    return set()
+def pinned_object_ids(
+    tenant_id: str,
+    client_id: str | None = None,
+    *,
+    store: Any | None = None,
+    now: Any | None = None,
+) -> set[str]:
+    """Object ids pinned for this tenant and client. Other scopes stay hidden."""
+    from ptt_meta.autonomy import pin_ids
+
+    return pin_ids(tenant_id, client_id, store=store, now=now)
 
 
-def propose_pauses(adsets: list[dict[str, Any]], *, tenant_id: str, pins: set[str] | None = None) -> list[dict[str, Any]]:
+def propose_pauses(
+    adsets: list[dict[str, Any]],
+    *,
+    tenant_id: str,
+    client_id: str | None = None,
+    pins: set[str] | None = None,
+    pin_store: Any | None = None,
+) -> list[dict[str, Any]]:
     multiple = policy_param("PB-02.spend_multiple_of_target_cpl").value
     min_hours = policy_param("PB-02.min_hours_since_start").value
     skip_last = policy_param("PB-02.skip_last_active_adset").value
     cpl_multiple = policy_param("pause.cpl_multiple_m").value
-    held = pins if pins is not None else pinned_object_ids(tenant_id)
+    held = pins if pins is not None else pinned_object_ids(tenant_id, client_id, store=pin_store)
     active = [row for row in adsets if row.get("status") == "active"]
     by_campaign: dict[str, list[dict[str, Any]]] = {}
     for row in active:
