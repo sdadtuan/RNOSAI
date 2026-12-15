@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ptt_meta.policy_params import policy_param
+from ptt_meta.policy_params import PLATFORM_AUTO_CAP_PCT, basis_points, policy_param
 from ptt_meta.rec_pause import pinned_object_ids
 
 _CAP_KEYS = (
@@ -25,12 +25,65 @@ _CAP_KEYS = (
 )
 
 
+def score_budget_changes(
+    changes: list[dict[str, Any]],
+    *,
+    prior_by_id: dict[str, Any] | None = None,
+    tenant_auto_increase_pct: Any = None,
+    tenant_auto_decrease_pct: Any = None,
+) -> tuple[str, bool]:
+    """Return (risk, auto_at_l2) using basis points, not a truncated integer percent.
+
+    An increase stays R2 through r2_max_increase_pct and a decrease through
+    r2_max_decrease_pct. Above that the whole request is R3. More objects than
+    risk.max_objects_per_request is R4. Shadow auto-apply needs every object,
+    including its last 24 hours, to stay within the 10% cap.
+    """
+    max_objects = int(policy_param("risk.max_objects_per_request").value or 0)
+    if len(changes) > max_objects:
+        return "R4", False
+    history = prior_by_id or {}
+    r2_up = basis_points(policy_param("risk.budget.r2_max_increase_pct").value)
+    r2_down = basis_points(policy_param("risk.budget.r2_max_decrease_pct").value)
+    increase_cap = tenant_auto_increase_pct if tenant_auto_increase_pct is not None else PLATFORM_AUTO_CAP_PCT
+    decrease_cap = tenant_auto_decrease_pct if tenant_auto_decrease_pct is not None else PLATFORM_AUTO_CAP_PCT
+    auto_up = min(basis_points(PLATFORM_AUTO_CAP_PCT), basis_points(increase_cap))
+    auto_down = min(basis_points(PLATFORM_AUTO_CAP_PCT), basis_points(decrease_cap))
+    risk = "R2"
+    auto = True
+    for item in changes:
+        direction = _direction(item)
+        pct = basis_points(0 if item.get("pct") is None else item["pct"])
+        prior = basis_points(history.get(str(item.get("id") or ""), 0))
+        cumulative = pct + prior
+        if direction == "increase" and pct > r2_up:
+            risk = "R3"
+        elif direction == "decrease" and pct > r2_down:
+            risk = "R3"
+        cap = auto_up if direction == "increase" else auto_down
+        if pct > cap or cumulative > cap:
+            auto = False
+    if risk != "R2":
+        auto = False
+    return risk, auto
+
+
 def allocation_risk(changes: list[dict[str, Any]]) -> str:
-    """R2 when every object stays within the 10% step. Any breach makes the whole CR R3."""
-    step = int(policy_param("allocation.max_step_pct").value or 0)
-    if any(int(item["pct"]) > step for item in changes):
-        return "R3"
-    return "R2"
+    return score_budget_changes(changes)[0]
+
+
+def allocation_needs_approval(changes: list[dict[str, Any]]) -> bool:
+    return not score_budget_changes(changes)[1]
+
+
+def _direction(item: dict[str, Any]) -> str:
+    named = item.get("direction")
+    if named in {"increase", "decrease"}:
+        return str(named)
+    delta = item.get("delta")
+    if isinstance(delta, int) and not isinstance(delta, bool) and delta < 0:
+        return "decrease"
+    return "increase"
 
 
 def propose_allocation(
@@ -183,7 +236,7 @@ def _propose_group(
     total_after = sum(changed.get(str(item["id"]), int(item["budget"])) for item in ranked)
     if total_after != group_total:
         return None
-    risk = allocation_risk(changes)
+    risk, _auto = score_budget_changes(changes)
     return {
         "type": "allocate_budget",
         "playbook_code": "PB-04",
@@ -200,7 +253,7 @@ def _propose_group(
         "metric_branch": "FR-6.27 (3)",
         "confidence": "thấp",
         "risk_level": risk,
-        "needs_approval": risk == "R3",
+        "needs_approval": not _auto,
         "changes": changes,
         "total_before": group_total,
         "total_after": total_after,

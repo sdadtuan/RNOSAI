@@ -8,11 +8,11 @@ those steps warn that they belong to GĐ3 instead of passing.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 from ptt_meta.agent_flags import flag_enabled
-from ptt_meta.policy_params import PLATFORM_AUTO_CAP_PCT, exceeds_platform_auto_cap, policy_param
+from ptt_meta.policy_params import PLATFORM_AUTO_CAP_PCT, basis_points, exceeds_platform_auto_cap, policy_param
+from ptt_meta.rec_allocation import score_budget_changes
 
 FLAG = "PTT_META_AGENT_POLICY_SIM_ENABLED"
 
@@ -35,12 +35,10 @@ NEVER_AUTO = frozenset(
         "raise_cap",
     }
 )
-# Question 22 is open: a pause is not treated as a 100% cut, and it always needs a person.
-PAUSE_NEEDS_APPROVAL = frozenset({"pause"})
+# Question 22 and 10.2 are open. Every pause code needs a person, including the L2 preview.
+PAUSE_CODES = frozenset({"pause_ad", "pause_adset", "pause_campaign_protective"})
 AUTO_AT_L2 = frozenset(
     {
-        "pause_ad",
-        "pause_adset",
         "budget_decrease",
         "budget_increase",
         "budget_reallocate",
@@ -59,7 +57,9 @@ _RISK = {
     "create_lookalike": "R1",
     "add_exclusion": "R2",
     "url_tags": "R2",
-    "pause": "R2",
+    "pause_ad": "R2",
+    "pause_adset": "R2",
+    "pause_campaign_protective": "R2",
     "activate": "R3",
     "targeting_change": "R3",
     "bid_strategy_change": "R3",
@@ -77,6 +77,15 @@ _RISK = {
 }
 _FRESHNESS = {"protect": "protect", "budget": "budget", "structure": "structure_creative"}
 _PROTECTIVE = frozenset({"PB-01", "PB-07"})
+_EDIT_KIND = {
+    "budget_increase": "budget",
+    "budget_decrease": "budget",
+    "budget_reallocate": "budget",
+    "pause_ad": "status",
+    "pause_adset": "status",
+    "pause_campaign_protective": "status",
+    "targeting_change": "targeting",
+}
 
 
 class PolicyStore:
@@ -126,11 +135,15 @@ def simulate_policy(action: dict[str, Any], context: dict[str, Any] | None = Non
         else:
             decision_code = f"REQUIRE_APPROVAL({risk})"
         explanation = checks[-1]["explanation"]
+    on_hold = any(bool(item.get("on_hold")) for item in checks)
+    if on_hold:
+        decision_code = f"{decision_code};ON_HOLD"
     return {
         "decision": decision,
         "decision_code": decision_code,
         "risk_level": risk,
         "shadow_if_l2": shadow,
+        "on_hold": on_hold,
         "stage": "simulate",
         "recommendation_id": None,
         "checks": checks,
@@ -187,15 +200,25 @@ def _step_permission(ctx: dict[str, Any]) -> dict[str, Any]:
 
 
 def _step_freshness(ctx: dict[str, Any]) -> dict[str, Any]:
-    limits = policy_param("data_freshness.max_age_minutes_by_action").value or {}
-    kind = _FRESHNESS.get(str(ctx.get("freshness_kind") or "budget"), "budget")
-    limit = limits.get(kind) if isinstance(limits, dict) else None
-    age = ctx.get("data_age_minutes")
-    if age is None or limit is None:
-        return _check(4, "E_STALE_DATA", "WARN", "Không có tuổi dữ liệu để kiểm độ tươi.")
-    if int(age) > int(limit):
+    limit = _freshness_limit(ctx)
+    if limit is None:
+        return _check(4, "E_STALE_DATA", "WARN", "Ngưỡng độ tươi chưa cấu hình.")
+    if "data_age_minutes" not in ctx or ctx.get("data_age_minutes") is None:
+        return _check(4, "E_STALE_DATA", "FAIL", "Không có tuổi dữ liệu nên không chứng minh được dữ liệu còn tươi. E_STALE_DATA.")
+    age = int(ctx["data_age_minutes"])
+    if age > int(limit):
         return _check(4, "E_STALE_DATA", "FAIL", f"Dữ liệu cũ hơn {limit} phút. E_STALE_DATA.")
     return _check(4, "E_STALE_DATA", "PASS", "Dữ liệu còn trong hạn độ tươi.")
+
+
+def _freshness_limit(ctx: dict[str, Any]) -> Any:
+    if "freshness_limit" in ctx:
+        return ctx["freshness_limit"]
+    limits = policy_param("data_freshness.max_age_minutes_by_action").value
+    if not isinstance(limits, dict):
+        return None
+    kind = _FRESHNESS.get(str(ctx.get("freshness_kind") or "budget"), "budget")
+    return limits.get(kind)
 
 
 def _step_matrix(action: dict[str, Any]) -> dict[str, Any]:
@@ -216,52 +239,123 @@ def _step_money(action: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     if exceeds_platform_auto_cap(float(increase)) or exceeds_platform_auto_cap(float(decrease)):
         return _check(6, "D2", "FAIL", "Tenant không được đặt trần tự áp dụng trên 10%.")
     caps = ctx.get("hard_caps")
+    parts = _cap_parts(action, ctx)
     if not caps:
-        return _check(6, "HARD_CAP", "WARN", "Chưa kiểm trần, thiếu cấu hình.")
+        return _check(6, "HARD_CAP", "WARN", "Chưa kiểm trần, thiếu cấu hình.", evidence=parts)
     currency = str(action.get("currency") or "")
-    total = int(ctx.get("configured_total") or 0)
     for name, raw in caps.items():
         if not isinstance(raw, dict) or raw.get("value") is None:
             continue
         if raw.get("currency") != currency:
-            return _check(6, "CURRENCY", "FAIL", "Trần khai báo khác tiền tệ ad account. Không quy đổi.")
-        if int(raw["value"]) < total:
-            return _check(6, "HARD_CAP", "FAIL", f"Vi phạm trần cứng {name}. Không chuyển thành chờ duyệt.")
-    return _check(6, "HARD_CAP", "PASS", "Đã kiểm trần cứng, không vượt.")
+            return _check(6, "CURRENCY", "FAIL", "Trần khai báo khác tiền tệ ad account. Không quy đổi.", evidence=parts)
+        if _cap_part_missing(name, parts):
+            return _check(6, "HARD_CAP", "FAIL", f"Thiếu thành phần để kiểm trần {name}.", evidence=parts)
+        compared = parts["month_spend"] if name.startswith("monthly") else parts["configured_sum"]
+        if int(raw["value"]) < int(compared):
+            if action.get("raises_cap") or code == "raise_cap":
+                return _check(
+                    6,
+                    "HARD_CAP",
+                    "WARN",
+                    f"Vượt trần {name} nhưng CR đồng thời nâng trần, mức R4.",
+                    evidence=parts,
+                )
+            return _check(
+                6,
+                "HARD_CAP",
+                "FAIL",
+                f"Vi phạm trần cứng {name}. Không chuyển thành chờ duyệt.",
+                evidence=parts,
+            )
+    return _check(6, "HARD_CAP", "PASS", "Đã kiểm trần cứng, không vượt.", evidence=parts)
+
+
+def _cap_parts(action: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    running = ctx.get("running_budget")
+    pending = ctx.get("pending_budget")
+    delta = action.get("budget_delta")
+    month_spend = ctx.get("month_spend")
+    complete = None if running is None or pending is None or delta is None else int(running) + int(pending) + int(delta)
+    return {
+        "running_budget": running,
+        "pending_budget": pending,
+        "action_delta": delta,
+        "configured_sum": complete,
+        "month_spend": month_spend,
+    }
+
+
+def _cap_part_missing(name: str, parts: dict[str, Any]) -> bool:
+    if name.startswith("monthly"):
+        return parts["month_spend"] is None
+    return parts["configured_sum"] is None
 
 
 def _step_velocity(action: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     playbook = str(action.get("playbook_code") or "")
-    hours_rule = policy_param("velocity.min_hours_between_edits").value or {}
-    minimum = int(hours_rule.get("budget", 0)) if isinstance(hours_rule, dict) else 0
-    if playbook not in _PROTECTIVE and int(ctx.get("hours_since_edit") or 0) < minimum:
-        return _check(7, "MIN_HOURS", "FAIL", f"Chưa đủ {minimum} giờ kể từ lần sửa ngân sách trước.")
+    rollback = bool(action.get("rollback"))
+    notes: list[str] = []
+    if not rollback and playbook not in _PROTECTIVE:
+        hours_rule = policy_param("velocity.min_hours_between_edits").value
+        kind = _EDIT_KIND.get(str(action.get("code") or ""), "budget")
+        minimum = int(hours_rule[kind]) if isinstance(hours_rule, dict) and hours_rule.get(kind) is not None else 0
+        elapsed = 0 if ctx.get("hours_since_edit") is None else int(ctx["hours_since_edit"])
+        if elapsed < minimum:
+            return _check(7, "MIN_HOURS", "FAIL", f"Chưa đủ {minimum} giờ kể từ lần sửa {kind} trước.")
+    gap = policy_param("velocity.meta_min_seconds_between_edits").value
+    seconds = ctx.get("seconds_since_edit")
+    if seconds is None:
+        notes.append("Chưa có mốc lần sửa, chưa kiểm khoảng 30 giây.")
+    elif int(seconds) < int(gap):
+        return _check(7, "EDIT_GAP_30S", "FAIL", f"Chưa đủ {gap} giây kể từ lần sửa cùng đối tượng. Rollback không được miễn.")
     limit = int(policy_param("velocity.max_agent_crs_per_day_per_ad_account").value or 0)
-    if int(ctx.get("cr_count_today") or 0) >= limit:
+    count = 0 if ctx.get("cr_count_today") is None else int(ctx["cr_count_today"])
+    if count >= limit:
         return _check(7, "CR_PER_DAY", "FAIL", f"Đã đủ {limit} đề xuất trong ngày cho ad account này.")
-    shift_cap = int(policy_param("velocity.max_budget_shift_pct_per_day").value or 0)
-    if int(ctx.get("shift_pct_today") or 0) > shift_cap:
-        return _check(7, "SHIFT_PCT", "FAIL", f"Tổng ngân sách dịch chuyển trong ngày vượt {shift_cap}%.")
+    shift_cap = basis_points(policy_param("velocity.max_budget_shift_pct_per_day").value)
+    already = basis_points(0 if ctx.get("shift_pct_today") is None else ctx["shift_pct_today"])
+    projected = already + _action_shift_bp(action)
+    if projected > shift_cap:
+        return _check(7, "SHIFT_PCT", "FAIL", "Tổng ngân sách dịch chuyển trong ngày, gồm hành động này, vượt 30%.")
     if policy_param("risk.budget.max_abs_change_per_day").value is None:
-        return _check(7, "MAX_ABS", "WARN", "Chưa kiểm số tiền tuyệt đối trong ngày vì tham số đang null.")
+        notes.append("Chưa kiểm số tiền tuyệt đối trong ngày vì tham số đang null.")
+    if notes:
+        return _check(7, "VELOCITY", "WARN", " ".join(notes))
     return _check(7, "VELOCITY", "PASS", "Tốc độ thay đổi nằm trong giới hạn.")
+
+
+def _action_shift_bp(action: dict[str, Any]) -> int:
+    """Share of the group budget this action moves. An object's own percent is separate."""
+    if action.get("shift_pct") is None:
+        return 0
+    return basis_points(action["shift_pct"])
 
 
 def _step_blackout(action: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     playbook = str(action.get("playbook_code") or "")
+    if action.get("rollback"):
+        return _check(8, "BLACKOUT", "PASS", "Rollback được miễn giờ cấm.", on_hold=False)
     if playbook in _PROTECTIVE:
-        return _check(8, "BLACKOUT", "PASS", "Hành động bảo vệ được phép trong giờ cấm.")
+        return _check(8, "BLACKOUT", "PASS", "Hành động bảo vệ được phép trong giờ cấm.", on_hold=False)
     window = str(policy_param("blackout.windows_ad_account_tz").value or "")
     if _inside_window(str(ctx.get("local_time") or ""), window):
-        return _check(8, "BLACKOUT", "WARN", f"Đang trong giờ cấm {window} theo múi giờ ad account. CR sẽ ON_HOLD.")
-    return _check(8, "BLACKOUT", "PASS", "Ngoài giờ cấm.")
+        return _check(
+            8,
+            "BLACKOUT",
+            "WARN",
+            f"Đang trong giờ cấm {window} theo múi giờ ad account.",
+            on_hold=True,
+        )
+    return _check(8, "BLACKOUT", "PASS", "Ngoài giờ cấm.", on_hold=False)
 
 
 def _step_conflict(ctx: dict[str, Any]) -> dict[str, Any]:
     if ctx.get("pinned"):
         return _check(9, "PIN", "FAIL", "Đối tượng đang được ghim, không đề xuất.")
     yield_hours = int(policy_param("velocity.manual_edit_yield_hours").value or 0)
-    if int(ctx.get("hours_since_manual_edit") or yield_hours) < yield_hours:
+    manual = ctx.get("hours_since_manual_edit")
+    elapsed = yield_hours if manual is None else int(manual)
+    if elapsed < yield_hours:
         return _check(9, "MANUAL_EDIT", "FAIL", "Vừa có chỉnh tay, đang trong thời gian nhường.")
     if ctx.get("open_cr"):
         return _check(9, "OPEN_CR", "FAIL", "Đang có đề xuất khác mở trên đối tượng này.")
@@ -302,7 +396,7 @@ def _step_guards(action: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
 def _step_risk(action: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     code = str(action.get("code") or "")
     risk, auto = _score(action, ctx)
-    if code in PAUSE_NEEDS_APPROVAL:
+    if code in PAUSE_CODES:
         auto = False
         note = "Câu 22 chưa chốt: tạm dừng luôn cần người duyệt."
     elif code in NEVER_AUTO:
@@ -326,39 +420,35 @@ def _step_risk(action: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
 
 def _score(action: dict[str, Any], ctx: dict[str, Any]) -> tuple[str | None, bool]:
     code = str(action.get("code") or "")
-    if code in {"budget_increase", "budget_decrease"}:
-        return _budget_score(code, action.get("pct", 0), ctx.get("prior_pct_24h", 0), ctx)
-    if code == "budget_reallocate":
-        children = list(action.get("changes") or [])
-        worst = max((int(item.get("pct") or 0) for item in children), default=0)
-        risk = "R3" if worst > int(policy_param("allocation.max_step_pct").value or 0) else "R2"
-        auto = risk == "R2" and code in AUTO_AT_L2
-        return risk, auto
+    if action.get("raises_cap") or code == "raise_cap":
+        return "R4", False
+    if code in {"budget_increase", "budget_decrease", "budget_reallocate"}:
+        return _budget_score(action, ctx)
     if code not in _RISK:
         return None, False
     risk = _RISK[code]
-    auto = code in AUTO_AT_L2 and risk in {"R1", "R2"} and code not in NEVER_AUTO and code not in PAUSE_NEEDS_APPROVAL
+    auto = code in AUTO_AT_L2 and risk in {"R1", "R2"} and code not in NEVER_AUTO and code not in PAUSE_CODES
     return risk, auto
 
 
-def _budget_score(code: str, pct: Any, prior: Any, ctx: dict[str, Any]) -> tuple[str, bool]:
-    current = _bp(pct)
-    cumulative = current + _bp(prior)
-    if code == "budget_increase":
-        r2 = _bp(policy_param("risk.budget.r2_max_increase_pct").value)
-        tenant_cap = _bp(ctx.get("tenant_auto_increase_pct", PLATFORM_AUTO_CAP_PCT))
+def _budget_score(action: dict[str, Any], ctx: dict[str, Any]) -> tuple[str, bool]:
+    code = str(action.get("code") or "")
+    prior = ctx.get("prior_pct_24h")
+    if code == "budget_reallocate":
+        history = prior if isinstance(prior, dict) else {}
+        children = list(action.get("changes") or [])
     else:
-        r2 = _bp(policy_param("risk.budget.r2_max_decrease_pct").value)
-        tenant_cap = _bp(ctx.get("tenant_auto_decrease_pct", PLATFORM_AUTO_CAP_PCT))
-    platform = _bp(PLATFORM_AUTO_CAP_PCT)
-    auto_cap = min(platform, tenant_cap)
-    risk = "R3" if current > r2 else "R2"
-    auto = risk == "R2" and cumulative <= auto_cap and current <= auto_cap
-    return risk, auto
-
-
-def _bp(value: Any) -> int:
-    return int((Decimal(str(value)) * Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        object_id = str(action.get("object_id") or "")
+        history = {object_id: 0 if prior is None or isinstance(prior, dict) else prior}
+        if isinstance(prior, dict):
+            history = prior
+        children = [{"id": object_id, "pct": action.get("pct"), "direction": "decrease" if code == "budget_decrease" else "increase"}]
+    return score_budget_changes(
+        children,
+        prior_by_id=history,
+        tenant_auto_increase_pct=ctx.get("tenant_auto_increase_pct", PLATFORM_AUTO_CAP_PCT),
+        tenant_auto_decrease_pct=ctx.get("tenant_auto_decrease_pct", PLATFORM_AUTO_CAP_PCT),
+    )
 
 
 def _inside_window(local_time: str, window: str) -> bool:

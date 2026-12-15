@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from ptt_meta.pacing_forecast import project_month_pacing
 from ptt_meta.policy_params import policy_param
-from ptt_meta.rec_allocation import allocation_risk, propose_allocation
+from ptt_meta.rec_allocation import allocation_needs_approval, allocation_risk, propose_allocation
 from ptt_meta.recommendations import RecommendationStore, publish_allocation
 
 TENANT = "00000000-0000-4000-8000-00000000000a"
@@ -70,12 +70,17 @@ class TestAllocation(unittest.TestCase):
         self.assertEqual(rows[0]["total_before"], rows[0]["total_after"])
         self.assertEqual(rows[0]["risk_level"], "R2")
 
-    def test_over_step_marks_the_whole_request_r3(self) -> None:
-        self.assertEqual(
-            allocation_risk([{"id": "a", "pct": 10}, {"id": "b", "pct": 11}]),
-            "R3",
-        )
-        self.assertEqual(allocation_risk([{"id": "a", "pct": 10}, {"id": "b", "pct": 10}]), "R2")
+    def test_risk_follows_the_r2_band_not_the_ten_percent_step(self) -> None:
+        self.assertEqual(allocation_risk([{"id": "a", "pct": 15, "direction": "increase"}]), "R2")
+        self.assertTrue(allocation_needs_approval([{"id": "a", "pct": 15, "direction": "increase"}]))
+        self.assertEqual(allocation_risk([{"id": "a", "pct": 10.9, "direction": "increase"}]), "R2")
+        self.assertTrue(allocation_needs_approval([{"id": "a", "pct": 10.9, "direction": "increase"}]))
+        self.assertEqual(allocation_risk([{"id": "a", "pct": 25, "direction": "increase"}]), "R3")
+        self.assertEqual(allocation_risk([{"id": "a", "pct": 60, "direction": "decrease"}]), "R3")
+        self.assertEqual(allocation_risk([{"id": "a", "pct": 10, "direction": "increase"}]), "R2")
+        self.assertFalse(allocation_needs_approval([{"id": "a", "pct": 10, "direction": "increase"}]))
+        wide = [{"id": str(index), "pct": 1, "direction": "increase"} for index in range(11)]
+        self.assertEqual(allocation_risk(wide), "R4")
 
     def test_does_not_silently_drop_the_worst_objects(self) -> None:
         objects = [_row(id=f"ad-{index}", cpl=index, budget=100_000) for index in range(1, 13)]
