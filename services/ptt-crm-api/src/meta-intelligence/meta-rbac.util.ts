@@ -33,3 +33,40 @@ export function canConfigureTrackingRules(caps: StaffSectionCap[]): boolean {
 export function canSubmitCampaignWrite(caps: StaffSectionCap[]): boolean {
   return hasMetaCap(caps, 'meta_campaign_write', 'view') || hasMetaCap(caps, 'crm_board', 'edit');
 }
+
+/** Role templates from spec v2.6 section 1.4. Tenants assign people; nobody is seeded. */
+export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
+  admin_tenant: [
+    'meta_agent:configure',
+    'meta_policy:edit',
+    'meta_killswitch:tenant',
+    'tenant_users:manage',
+  ],
+  approver: [
+    'meta_campaign_write:approve_high',
+    'content:approve_ca3',
+    'content:takedown',
+    'kb_source:approve',
+  ],
+  media_buyer: ['meta_campaign_write:approve', 'meta_object:pin'],
+  account_manager: ['meta_intelligence:view', 'meta_report:send', 'content:approve_ca2_am'],
+  client_viewer: ['client_portal:read'],
+  client_approver: ['client_budget:approve', 'content:approve_ca3', 'kb_source:approve'],
+};
+
+export function decideTenantRole(input: {
+  enabled: boolean;
+  sessionTenant: string | null;
+  resourceTenant: string;
+  caps: readonly string[];
+  cap: string;
+}): { allowed: boolean; error: string | null } {
+  if (!input.enabled) return { allowed: true, error: null };
+  if (!input.sessionTenant || input.sessionTenant !== input.resourceTenant) {
+    return { allowed: false, error: 'tenant_scope_denied' };
+  }
+  if (!input.caps.includes(input.cap)) {
+    return { allowed: false, error: 'role_denied' };
+  }
+  return { allowed: true, error: null };
+}

@@ -92,6 +92,10 @@ def run_worker(*, poll_interval: float = 1.0, once: bool = False) -> int:
                 from ptt_jobs.handlers.meta_alerts_eval import run_meta_alerts_eval_job
 
                 run_meta_alerts_eval_job(job)
+            elif job_type == "meta_audit_chain":
+                from ptt_jobs.handlers.meta_audit_chain import run_meta_audit_chain_job
+
+                run_meta_audit_chain_job(job)
             elif job_type == "meta_ops_webhook":
                 from ptt_jobs.handlers.meta_ops_webhook import run_meta_ops_webhook_job
 

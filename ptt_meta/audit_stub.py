@@ -91,8 +91,17 @@ def mask_audit_event(event: AuditEvent) -> AuditEvent:
 
 
 def record_audit(event: AuditEvent, sink: AuditSink | None = None) -> AuditEvent:
-    """Mask `event` and pass the copy to the sink. Returns the masked copy."""
+    """Mask `event` and pass the copy to the sink. Returns the masked copy.
+
+    The default sink stays the B0 stub until PTT_META_AGENT_AUDIT_LOG_ENABLED is on.
+    A sink passed by the caller, including the test list sink, is left as-is.
+    """
     masked = mask_audit_event(event)
     target = _sink if sink is None else sink
+    if sink is None and isinstance(target, NullAuditSink):
+        from ptt_meta.audit_log import PgAuditSink, audit_log_enabled
+
+        if audit_log_enabled():
+            target = PgAuditSink()
     target.record(masked)
     return masked
