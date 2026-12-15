@@ -414,5 +414,323 @@ def _statements(sql: str) -> list[str]:
     return parts
 
 
+class TestAgentLoopAndShadow(unittest.TestCase):
+    def setUp(self) -> None:
+        self.saved = {
+            name: os.environ.get(name)
+            for name in (
+                "PTT_META_AGENT_AGENT_LOOP_ENABLED",
+                "PTT_META_AGENT_SHADOW_ENABLED",
+                "PTT_META_AGENT_HANDOFF_ENABLED",
+            )
+        }
+        os.environ["PTT_META_AGENT_AGENT_LOOP_ENABLED"] = "1"
+        os.environ["PTT_META_AGENT_SHADOW_ENABLED"] = "1"
+
+    def tearDown(self) -> None:
+        for name, value in self.saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+    def test_two_loops_do_not_overlap_and_an_overdue_loop_is_cancelled(self) -> None:
+        import threading
+        from datetime import timedelta
+
+        from ptt_meta.agent_loop import LoopStore, start_loop
+
+        store = LoopStore()
+        now = datetime(2026, 12, 15, 12, tzinfo=timezone.utc)
+        ready = threading.Event()
+        release = threading.Event()
+        first: list[dict] = []
+
+        def step() -> None:
+            ready.set()
+            self.assertTrue(release.wait(2))
+
+        def runner() -> None:
+            first.append(
+                start_loop(
+                    store,
+                    tenant_id=TENANT_A,
+                    client_id=CLIENT_A,
+                    ad_account_id="act-1",
+                    playbook="pause_ad",
+                    object_ref="ad-1",
+                    now=now,
+                    step=step,
+                )
+            )
+
+        thread = threading.Thread(target=runner)
+        thread.start()
+        self.assertTrue(ready.wait(2))
+        second = start_loop(
+            store,
+            tenant_id=TENANT_A,
+            client_id=CLIENT_A,
+            ad_account_id="act-1",
+            playbook="pause_ad",
+            object_ref="ad-1",
+            now=now,
+        )
+        release.set()
+        thread.join(2)
+        self.assertEqual(second["reason"], "overlap")
+        self.assertEqual(second["cr_ids"], [])
+        self.assertEqual(second["write_requests"], [])
+        self.assertEqual(len(store.runs), 1)
+        self.assertNotEqual(first[0]["decision"], "ALLOW_AUTO")
+        self.assertEqual(store.write_requests, [])
+
+        again = start_loop(
+            store,
+            tenant_id=TENANT_A,
+            client_id=CLIENT_A,
+            ad_account_id="act-1",
+            playbook="pause_ad",
+            object_ref="ad-1",
+            now=now,
+        )
+        self.assertEqual(again["reason"], "duplicate_workflow")
+        other_tenant = start_loop(
+            store,
+            tenant_id=TENANT_B,
+            client_id=CLIENT_B,
+            ad_account_id="act-1",
+            playbook="pause_ad",
+            object_ref="ad-1",
+            now=now,
+        )
+        self.assertFalse(other_tenant["skipped"])
+        self.assertNotEqual(other_tenant["decision"], "ALLOW_AUTO")
+
+        overdue = LoopStore()
+        overdue.runs.append(
+            {
+                "id": "old",
+                "tenant_id": TENANT_A,
+                "client_id": CLIENT_A,
+                "ad_account_id": "act-2",
+                "playbook_code": "pause_ad",
+                "workflow_id": "agent:act-2:pause_ad:2026121512",
+                "status": "running",
+                "started_at": now - timedelta(minutes=6),
+            }
+        )
+        cancelled = start_loop(
+            overdue,
+            tenant_id=TENANT_A,
+            client_id=CLIENT_A,
+            ad_account_id="act-2",
+            playbook="pause_ad",
+            object_ref="ad-2",
+            now=now,
+        )
+        self.assertEqual(overdue.runs[0]["status"], "cancelled")
+        self.assertEqual(overdue.runs[0]["error"], "overdue")
+        self.assertEqual(cancelled["run"]["status"], "completed")
+        self.assertNotEqual(cancelled["decision"], "ALLOW_AUTO")
+        fresh = LoopStore()
+        fresh.runs.append(
+            {
+                "id": "young",
+                "tenant_id": TENANT_A,
+                "client_id": CLIENT_A,
+                "ad_account_id": "act-3",
+                "playbook_code": "pause_ad",
+                "workflow_id": "agent:act-3:pause_ad:old",
+                "status": "running",
+                "started_at": now - timedelta(minutes=4),
+            }
+        )
+        blocked = start_loop(
+            fresh,
+            tenant_id=TENANT_A,
+            client_id=CLIENT_A,
+            ad_account_id="act-3",
+            playbook="pause_ad",
+            object_ref="ad-3",
+            now=now,
+        )
+        self.assertEqual(blocked["reason"], "overlap")
+        self.assertEqual(fresh.runs[0]["status"], "running")
+
+    def test_shadow_is_a_preview_and_matches_only_the_same_scope_and_window(self) -> None:
+        from datetime import timedelta
+
+        import ptt_meta.agent_loop as agent_loop
+        from ptt_meta.agent_loop import LoopStore, compare_shadow, start_loop
+        from ptt_jobs.handlers.meta_agent_loop import run_meta_agent_loop_job
+
+        original = agent_loop.simulate_policy
+        agent_loop.simulate_policy = lambda action, context=None: {
+            "decision": "ALLOW_AUTO",
+            "shadow_if_l2": "ALLOW_AUTO",
+            "decision_code": "ALLOW_AUTO",
+        }
+        try:
+            store = LoopStore()
+            now = datetime(2026, 12, 15, 12, tzinfo=timezone.utc)
+            result = run_meta_agent_loop_job(
+                {
+                    "tenant_id": TENANT_A,
+                    "client_id": CLIENT_A,
+                    "ad_account_id": "act-4",
+                    "playbook": "pause_ad",
+                    "object_ref": "ad-4",
+                    "decision": "ALLOW_AUTO",
+                    "cr_ids": ["cr-payload"],
+                },
+                store=store,
+                now=now,
+            )
+        finally:
+            agent_loop.simulate_policy = original
+        self.assertEqual(result["decision"], "REQUIRE_APPROVAL")
+        self.assertEqual(result["cr_ids"], [])
+        self.assertEqual(result["write_requests"], [])
+        self.assertEqual(result["shadow"]["action"], "ALLOW_AUTO")
+        self.assertFalse(result["shadow"]["writes_meta"])
+        self.assertEqual(result["shadow"]["cr_ids"], [])
+        self.assertEqual(store.write_requests, [])
+
+        proposed = now
+        shadow = {
+            "tenant_id": TENANT_A,
+            "client_id": CLIENT_A,
+            "object_ref": "ad-4",
+            "action": "pause",
+            "proposed_at": proposed,
+        }
+        human = {
+            "id": "decision-1",
+            "tenant_id": TENANT_A,
+            "client_id": CLIENT_A,
+            "object_ref": "ad-4",
+            "action": "pause",
+            "decided_at": proposed + timedelta(hours=2),
+        }
+        outsiders = [
+            {**human, "id": "other-tenant", "tenant_id": TENANT_B},
+            {**human, "id": "other-client", "client_id": CLIENT_B},
+            {**human, "id": "late", "decided_at": proposed + timedelta(hours=25)},
+            {**human, "id": "early", "decided_at": proposed - timedelta(minutes=1)},
+        ]
+        compared = compare_shadow([shadow], [human, *outsiders])
+        self.assertTrue(shadow["agreement"])
+        self.assertEqual(shadow["matched_decision_id"], "decision-1")
+        self.assertEqual(compared["agreed"], 1)
+        self.assertEqual(compared["paired"], 1)
+        self.assertIsNone(compared["threshold"])
+        self.assertEqual(compared["label"], "chưa có ngưỡng")
+        self.assertIsNone(compared["passed"])
+        self.assertIsNone(compared["outcome_72h"])
+        self.assertEqual(compared["cr_ids"], [])
+        self.assertIsNone(policy_param("shadow.min_agreement_rate").value)
+        mismatch = compare_shadow(
+            [{**shadow, "action": "pause", "agreement": None, "matched_decision_id": None}],
+            [{**human, "action": "enable"}],
+        )
+        self.assertEqual(mismatch["agreed"], 0)
+        self.assertEqual(mismatch["paired"], 1)
+        self.assertIsNone(mismatch["passed"])
+
+        os.environ["PTT_META_AGENT_SHADOW_ENABLED"] = "0"
+        quiet = start_loop(
+            LoopStore(),
+            tenant_id=TENANT_A,
+            client_id=CLIENT_A,
+            ad_account_id="act-5",
+            playbook="pause_ad",
+            object_ref="ad-5",
+            now=now,
+        )
+        self.assertIsNone(quiet["shadow"])
+        os.environ["PTT_META_AGENT_AGENT_LOOP_ENABLED"] = "0"
+        stopped = run_meta_agent_loop_job(
+            {"tenant_id": TENANT_A, "client_id": CLIENT_A, "ad_account_id": "act-5", "playbook": "pause_ad", "object_ref": "ad-5"}
+        )
+        self.assertEqual(stopped["reason"], "agent_loop_disabled")
+        self.assertEqual(stopped["write_requests"], [])
+        missing = run_meta_agent_loop_job({"tenant_id": "", "client_id": CLIENT_A})
+        self.assertEqual(missing["reason"], "tenant_required")
+
+    def test_no_meta_write_and_advisory_lock_is_per_account(self) -> None:
+        from ptt_meta.agent_loop import LoopStore, start_loop, try_advisory_lock, unlock_advisory
+
+        loop_source = (ROOT / "ptt_meta" / "agent_loop.py").read_text(encoding="utf-8")
+        job_source = (ROOT / "ptt_jobs" / "handlers" / "meta_agent_loop.py").read_text(encoding="utf-8")
+        worker = (ROOT / "ptt_worker" / "__main__.py").read_text(encoding="utf-8")
+        self.assertNotIn("campaign_write_requests", loop_source)
+        self.assertNotIn("campaign_write_requests", job_source)
+        self.assertNotIn("systemd", job_source)
+        self.assertIn("meta_agent_loop", worker)
+        up = (ROOT / "docs/specs/2026-12-15-meta-agent-gd2-agent-runs.sql").read_text(encoding="utf-8")
+        down = (ROOT / "docs/specs/2026-12-15-meta-agent-gd2-agent-runs.down.sql").read_text(encoding="utf-8")
+        self.assertIn("ALLOW_AUTO", up)
+        self.assertIn("FORCE ROW LEVEL SECURITY", up)
+        self.assertNotIn("INSERT INTO meta_shadow_actions", up)
+        url = os.environ.get("PTT_META_TENANT_TEST_DATABASE_URL")
+        if not url:
+            return
+        try:
+            import psycopg2
+        except ImportError:
+            return
+        conn = psycopg2.connect(url)
+        other = psycopg2.connect(url)
+        conn.autocommit = True
+        other.autocommit = True
+        try:
+            with conn.cursor() as cur:
+                _apply(cur, down)
+                _apply(cur, up)
+                _apply(cur, down)
+                _apply(cur, up)
+                cur.execute("SELECT to_regclass('public.campaign_write_requests')")
+                has_requests = cur.fetchone()[0] is not None
+                before = 0
+                if has_requests:
+                    cur.execute("SELECT COUNT(*) FROM campaign_write_requests")
+                    before = cur.fetchone()[0]
+            self.assertTrue(try_advisory_lock(conn, "act-lock", "pause_ad"))
+            self.assertFalse(try_advisory_lock(other, "act-lock", "pause_ad"))
+            unlock_advisory(conn, "act-lock", "pause_ad")
+            self.assertTrue(try_advisory_lock(other, "act-lock", "pause_ad"))
+            unlock_advisory(other, "act-lock", "pause_ad")
+            result = start_loop(
+                LoopStore(),
+                tenant_id=TENANT_A,
+                client_id=CLIENT_A,
+                ad_account_id="act-db",
+                playbook="pause_ad",
+                object_ref="ad-db",
+                now=datetime(2026, 12, 15, 12, tzinfo=timezone.utc),
+                conn=conn,
+            )
+            self.assertNotEqual(result["decision"], "ALLOW_AUTO")
+            self.assertEqual(result["cr_ids"], [])
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT decision, cr_ids FROM meta_agent_runs WHERE id = %s::uuid",
+                    (result["run"]["id"],),
+                )
+                decision, cr_ids = cur.fetchone()
+                self.assertNotEqual(decision, "ALLOW_AUTO")
+                self.assertEqual(cr_ids, [])
+                cur.execute("SELECT cr_ids FROM meta_shadow_actions WHERE tenant_id = %s::uuid", (TENANT_A,))
+                self.assertEqual(cur.fetchone()[0], [])
+                if has_requests:
+                    cur.execute("SELECT COUNT(*) FROM campaign_write_requests")
+                    self.assertEqual(cur.fetchone()[0], before)
+                _apply(cur, down)
+        finally:
+            conn.close()
+            other.close()
+
+
 if __name__ == "__main__":
     unittest.main()
