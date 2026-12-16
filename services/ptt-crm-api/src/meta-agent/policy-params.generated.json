@@ -1,0 +1,853 @@
+[
+  {
+    "key": "autonomy.max_level",
+    "value": "L1",
+    "source": "Phụ lục A, 9.1",
+    "status": "đã chốt"
+  },
+  {
+    "key": "risk.budget.auto_max_increase_pct",
+    "value": 10,
+    "source": "4.9.2, Phụ lục A, D2",
+    "status": "đã chốt"
+  },
+  {
+    "key": "risk.budget.auto_max_decrease_pct",
+    "value": 10,
+    "source": "4.9.2, Phụ lục A, D2",
+    "status": "đã chốt"
+  },
+  {
+    "key": "risk.budget.r2_max_increase_pct",
+    "value": 20,
+    "source": "4.9.2, Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "risk.budget.r2_max_decrease_pct",
+    "value": 50,
+    "source": "4.9.2, Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "risk.budget.max_abs_change_per_day",
+    "value": null,
+    "source": "Phụ lục A",
+    "status": "null"
+  },
+  {
+    "key": "risk.max_objects_per_request",
+    "value": 10,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "risk.approval_sla_hours",
+    "value": {
+      "R2": 4,
+      "R3": 24,
+      "R4": 24
+    },
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "velocity.min_hours_between_edits",
+    "value": {
+      "budget": 24,
+      "status": 0,
+      "targeting": 72
+    },
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "velocity.max_budget_shift_pct_per_day",
+    "value": 30,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "velocity.meta_min_seconds_between_edits",
+    "value": 30,
+    "source": "Phụ lục A, 4.9.5",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "velocity.max_agent_crs_per_day_per_ad_account",
+    "value": 10,
+    "source": "Phụ lục A, 4.9.5",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "velocity.manual_edit_yield_hours",
+    "value": 24,
+    "source": "Phụ lục A, FR-7.19",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "velocity.human_undo_lock_days",
+    "value": 7,
+    "source": "Phụ lục A, FR-7.23",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "blackout.windows_ad_account_tz",
+    "value": "00:00-06:00",
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "data_freshness.max_age_minutes_by_action",
+    "value": {
+      "protect": 30,
+      "budget": 30,
+      "structure_creative": 1440
+    },
+    "source": "FR-9.28",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "recommendation.expires_hours",
+    "value": 24,
+    "source": "FR-6.9",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "recommendation.min_data",
+    "value": null,
+    "source": "FR-6.4",
+    "status": "null"
+  },
+  {
+    "key": "confidence.sample_thresholds",
+    "value": null,
+    "source": "FR-6.11",
+    "status": "null"
+  },
+  {
+    "key": "causality.min_confidence_for_auto",
+    "value": "medium",
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "PB-02.spend_multiple_of_target_cpl",
+    "value": 2,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "PB-02.min_hours_since_start",
+    "value": 24,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "PB-02.skip_last_active_adset",
+    "value": true,
+    "source": "4.6.4, Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "pause.cpl_multiple_m",
+    "value": null,
+    "source": "4.6.4",
+    "status": "null"
+  },
+  {
+    "key": "PB-03.fatigue_score_threshold",
+    "value": 70,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "PB-03.frequency_7d",
+    "value": 3.0,
+    "source": "4.6.2, Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "PB-03.frequency_7d_warm",
+    "value": null,
+    "source": "4.6.2, Phụ lục A",
+    "status": "null"
+  },
+  {
+    "key": "PB-03.ctr_drop_from_peak_pct",
+    "value": 25,
+    "source": "4.6.2",
+    "status": "nguồn bên thứ ba"
+  },
+  {
+    "key": "PB-03.recent_ctr_window_days",
+    "value": null,
+    "source": "4.6.2 không nêu số ngày cửa sổ CTR gần nhất",
+    "status": "null"
+  },
+  {
+    "key": "PB-03.min_impressions",
+    "value": 5000,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "PB-03.weights",
+    "value": null,
+    "source": "4.6.2",
+    "status": "null"
+  },
+  {
+    "key": "PB-04.min_results_per_adset",
+    "value": 5,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "PB-04.min_gap_pct",
+    "value": null,
+    "source": "4.6.3, PB-04 không nêu số cho chênh lệch hiệu quả đủ lớn",
+    "status": "null"
+  },
+  {
+    "key": "PB-13.auto_pause",
+    "value": false,
+    "source": "Phụ lục A, FR-9.30",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "PB-13.min_results",
+    "value": null,
+    "source": "PB-13 không nêu số kết quả tối thiểu mỗi lần kiểm",
+    "status": "null"
+  },
+  {
+    "key": "PB-13.min_spend",
+    "value": null,
+    "source": "PB-13 không nêu số chi tiêu tối thiểu mỗi lần kiểm",
+    "status": "null"
+  },
+  {
+    "key": "PB-14.enabled",
+    "value": false,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "PB-14.stable_criteria",
+    "value": null,
+    "source": "PB-14 không nêu tiêu chí đối tượng tốt ổn định",
+    "status": "null"
+  },
+  {
+    "key": "allocation.max_step_pct",
+    "value": 10,
+    "source": "Phụ lục A, D2",
+    "status": "đã chốt"
+  },
+  {
+    "key": "allocation.pacing_alert_pct",
+    "value": null,
+    "source": "FR-6.28",
+    "status": "null"
+  },
+  {
+    "key": "allocation.lift_max_age_days",
+    "value": null,
+    "source": "FR-6.27",
+    "status": "null"
+  },
+  {
+    "key": "learning.budget_change_significant_pct",
+    "value": 20,
+    "source": "4.7.7",
+    "status": "nguồn bên thứ ba"
+  },
+  {
+    "key": "learning.cooldown_days_after_significant_edit",
+    "value": 7,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "learning.limited_alert_days",
+    "value": 7,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "learning.meta_exit_events_per_week_reference",
+    "value": 50,
+    "source": "4.7.7, Phụ lục E",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "change_batching.max_batches_per_week",
+    "value": 2,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "change_batching.preferred_days",
+    "value": [
+      "TUE",
+      "FRI"
+    ],
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "change_batching.window_days",
+    "value": 7,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "change_batching.max_creative_batches_per_window",
+    "value": 1,
+    "source": "FR-6.10",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "change_batching.preferred_hour",
+    "value": null,
+    "source": "FR-7.27 không nêu giờ trong ngày",
+    "status": "null"
+  },
+  {
+    "key": "creative_bandit.max_new_ads_per_batch",
+    "value": null,
+    "source": "FR-6.22",
+    "status": "null"
+  },
+  {
+    "key": "creative_bandit.max_explore_share",
+    "value": null,
+    "source": "FR-6.22",
+    "status": "null"
+  },
+  {
+    "key": "scaling.max_step_pct",
+    "value": 10,
+    "source": "Phụ lục A, D2",
+    "status": "đã chốt"
+  },
+  {
+    "key": "scaling.min_days_between_steps",
+    "value": 3,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "consecutive_breach.threshold_pct",
+    "value": 30,
+    "source": "Phụ lục A, PB-13",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "consecutive_breach.checks",
+    "value": 2,
+    "source": "Phụ lục A, PB-13",
+    "status": "nguồn bên thứ ba"
+  },
+  {
+    "key": "structure.min_ads_per_adset",
+    "value": 3,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "structure.max_adsets_per_campaign_same_goal",
+    "value": null,
+    "source": "Phụ lục A",
+    "status": "null"
+  },
+  {
+    "key": "structure.min_weekly_results_per_adset_target",
+    "value": 50,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "spend_increase_guard.max_consecutive_increases",
+    "value": 3,
+    "source": "Phụ lục A, CB-09",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "spend_increase_guard.window_days",
+    "value": 14,
+    "source": "Phụ lục A, CB-09",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "spend_increase_guard.max_cumulative_increase_pct",
+    "value": 30,
+    "source": "Phụ lục A, CB-09",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "spend_increase_guard.require_independent_model_confirmation",
+    "value": true,
+    "source": "Phụ lục A, CB-09",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "independent_model.method",
+    "value": null,
+    "source": "FR-6.12",
+    "status": "null"
+  },
+  {
+    "key": "independent_model.divergence",
+    "value": null,
+    "source": "FR-6.12",
+    "status": "null"
+  },
+  {
+    "key": "preflight.landing_timeout_seconds",
+    "value": 10,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "preflight.landing_keyword_match_min_pct",
+    "value": 30,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "preflight.new_rule_default_verdict",
+    "value": "WARN",
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "preflight.banned_terms",
+    "value": null,
+    "source": "FR-10.10",
+    "status": "null"
+  },
+  {
+    "key": "preflight.probe_max_age_minutes",
+    "value": null,
+    "source": "FR-10.13 không nêu tuổi tối đa của kết quả đo landing",
+    "status": "null"
+  },
+  {
+    "key": "geo.allowed_locations",
+    "value": null,
+    "source": "FR-10.14",
+    "status": "null"
+  },
+  {
+    "key": "audit.extra_thresholds",
+    "value": null,
+    "source": "4.5.2",
+    "status": "null"
+  },
+  {
+    "key": "shadow.match_window_hours",
+    "value": 24,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "shadow.min_days",
+    "value": 14,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "shadow.min_agreement_rate",
+    "value": null,
+    "source": "Phụ lục A, 9.3",
+    "status": "null"
+  },
+  {
+    "key": "agent_loop.max_minutes",
+    "value": 5,
+    "source": "FR-7.16, NFR-P.2",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "trust_score.window_days",
+    "value": 28,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "trust_score.min_decisions",
+    "value": 30,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "trust_score.min_acceptance_rate",
+    "value": null,
+    "source": "FR-7.34",
+    "status": "null"
+  },
+  {
+    "key": "trust_score.min_improvement_72h_rate",
+    "value": null,
+    "source": "FR-7.34",
+    "status": "null"
+  },
+  {
+    "key": "trust_score.worsen_tolerance_pct",
+    "value": null,
+    "source": "FR-7.34",
+    "status": "null"
+  },
+  {
+    "key": "write_lock.consecutive_worsening_changes",
+    "value": 2,
+    "source": "Phụ lục A, FR-7.36",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "write_lock.evaluation_hours",
+    "value": 72,
+    "source": "Phụ lục A, FR-7.36",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "write_lock.worsen_threshold_pct",
+    "value": null,
+    "source": "FR-7.37",
+    "status": "null"
+  },
+  {
+    "key": "write_lock.min_results",
+    "value": null,
+    "source": "FR-7.37",
+    "status": "null"
+  },
+  {
+    "key": "backtest.min_history_days",
+    "value": null,
+    "source": "FR-7.41",
+    "status": "null"
+  },
+  {
+    "key": "backtest.min_agreement_rate",
+    "value": null,
+    "source": "FR-7.41",
+    "status": "null"
+  },
+  {
+    "key": "backtest.max_false_positive_rate",
+    "value": null,
+    "source": "FR-7.42",
+    "status": "null"
+  },
+  {
+    "key": "backtest.allow_cap_violations",
+    "value": 0,
+    "source": "Phụ lục A",
+    "status": "đã chốt"
+  },
+  {
+    "key": "backtest.step_minutes",
+    "value": null,
+    "source": "spec không nêu nhịp replay; null thì dùng bucket giờ của vòng agent",
+    "status": "null"
+  },
+  {
+    "key": "backtest.max_steps",
+    "value": null,
+    "source": "spec không nêu trần số bước replay",
+    "status": "null"
+  },
+  {
+    "key": "memory.retention_days",
+    "value": null,
+    "source": "Phụ lục A",
+    "status": "null"
+  },
+  {
+    "key": "memory.learning_scope",
+    "value": "ranking_only",
+    "source": "Phụ lục A",
+    "status": "đã chốt"
+  },
+  {
+    "key": "memory.may_change_policy",
+    "value": false,
+    "source": "Phụ lục A",
+    "status": "đã chốt"
+  },
+  {
+    "key": "memory.cross_tenant_learning",
+    "value": false,
+    "source": "Phụ lục A",
+    "status": "đã chốt"
+  },
+  {
+    "key": "memory.rank_min_feedback",
+    "value": null,
+    "source": "FR-7.45 không nêu cỡ mẫu tối thiểu để xếp hạng",
+    "status": "null"
+  },
+  {
+    "key": "memory.feedback_window_days",
+    "value": null,
+    "source": "FR-7.45 không nêu cửa sổ thời gian của phản hồi",
+    "status": "null"
+  },
+  {
+    "key": "agents.verifier_tolerance",
+    "value": {
+      "count": 0,
+      "money": 0,
+      "rate": "display_rounding"
+    },
+    "source": "FR-A.6",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "agents.model_routing.provider",
+    "value": "anthropic",
+    "source": "owner 15/12/2026",
+    "status": "đã chốt"
+  },
+  {
+    "key": "agents.model_routing.fallback_provider",
+    "value": null,
+    "source": "owner 15/12/2026 chưa chọn",
+    "status": "null"
+  },
+  {
+    "key": "agents.model_routing.light",
+    "value": "claude-haiku-5-5",
+    "source": "owner 15/12/2026",
+    "status": "đã chốt"
+  },
+  {
+    "key": "agents.model_routing.strong",
+    "value": "claude-sonnet-5-5",
+    "source": "owner 15/12/2026",
+    "status": "đã chốt"
+  },
+  {
+    "key": "agents.model_routing.strong_hard",
+    "value": "claude-opus-5-5",
+    "source": "owner 15/12/2026",
+    "status": "đã chốt"
+  },
+  {
+    "key": "llm.strong_hard_risk_tiers",
+    "value": [
+      "R3",
+      "R4"
+    ],
+    "source": "MĐ đề xuất, chờ owner xác nhận",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "llm.light_max_context_tokens",
+    "value": 100000,
+    "source": "owner 15/12/2026",
+    "status": "đã chốt"
+  },
+  {
+    "key": "llm.prices",
+    "value": {
+      "effective_on": "2026-12-15",
+      "usd_per_million": {
+        "claude-haiku-5-5": {
+          "break_tokens": 100000,
+          "input_le_break": "0.10",
+          "output_le_break": "0.50",
+          "input_gt_break": "0.50",
+          "output_gt_break": "2.50",
+          "cache_read": null,
+          "cache_write": null
+        },
+        "claude-sonnet-5-5": {
+          "input": "2",
+          "output": "10",
+          "cache_read": "0.10",
+          "cache_write": null
+        },
+        "claude-opus-5-5": {
+          "input": "4",
+          "output": "20",
+          "cache_read": null,
+          "cache_write": null
+        }
+      }
+    },
+    "source": "owner 15/12/2026",
+    "status": "đã chốt"
+  },
+  {
+    "key": "llm.daily_cap_usd",
+    "value": "50",
+    "source": "owner 15/12/2026",
+    "status": "đã chốt"
+  },
+  {
+    "key": "llm.monthly_cap_usd",
+    "value": "1000",
+    "source": "owner 15/12/2026",
+    "status": "đã chốt"
+  },
+  {
+    "key": "llm.tenant_daily_cap_usd",
+    "value": "3",
+    "source": "owner 15/12/2026",
+    "status": "đã chốt"
+  },
+  {
+    "key": "llm.tenant_monthly_cap_usd",
+    "value": "60",
+    "source": "owner 15/12/2026",
+    "status": "đã chốt"
+  },
+  {
+    "key": "agents.role_monthly_cap_usd",
+    "value": {
+      "admin_tenant": "15",
+      "media_buyer": "25",
+      "account_manager": "15",
+      "approver": "5",
+      "client_viewer": "5",
+      "client_approver": "5"
+    },
+    "source": "owner 15/12/2026; admin→admin_tenant, client→client_viewer và client_approver",
+    "status": "đã chốt"
+  },
+  {
+    "key": "llm.task_cap_usd",
+    "value": "0.50",
+    "source": "owner 15/12/2026",
+    "status": "đã chốt"
+  },
+  {
+    "key": "llm.cap_warn_ratio",
+    "value": "0.70",
+    "source": "owner 15/12/2026",
+    "status": "đã chốt"
+  },
+  {
+    "key": "llm.cap_light_only_ratio",
+    "value": "0.90",
+    "source": "owner 15/12/2026",
+    "status": "đã chốt"
+  },
+  {
+    "key": "llm.cap_stop_ratio",
+    "value": "1",
+    "source": "owner 15/12/2026",
+    "status": "đã chốt"
+  },
+  {
+    "key": "llm.cap_timezone",
+    "value": "Asia/Ho_Chi_Minh",
+    "source": "MĐ đề xuất, chờ owner xác nhận",
+    "status": "mặc định đề xuất, cần duyệt"
+  },
+  {
+    "key": "llm.image_provider",
+    "value": null,
+    "source": "owner 15/12/2026 chưa chọn",
+    "status": "null"
+  },
+  {
+    "key": "llm.video_provider",
+    "value": null,
+    "source": "owner 15/12/2026 chưa chọn",
+    "status": "null"
+  },
+  {
+    "key": "asset_generation.tenant_daily_cap_usd",
+    "value": null,
+    "source": "FR-17.15",
+    "status": "null"
+  },
+  {
+    "key": "asset_generation.tenant_monthly_cap_usd",
+    "value": null,
+    "source": "FR-17.15",
+    "status": "null"
+  },
+  {
+    "key": "utm.content_holds",
+    "value": "ad_id",
+    "source": "FR-11.3",
+    "status": "đã chốt"
+  },
+  {
+    "key": "utm.term_holds",
+    "value": "adset_id",
+    "source": "FR-11.3",
+    "status": "đã chốt"
+  },
+  {
+    "key": "utm.click_param",
+    "value": null,
+    "source": "FR-11.3 không nêu tên tham số click",
+    "status": "null"
+  },
+  {
+    "key": "utm.client_convention",
+    "value": null,
+    "source": "FR-11.3 chưa có chuẩn UTM riêng theo client",
+    "status": "null"
+  },
+  {
+    "key": "project.source",
+    "value": null,
+    "source": "câu 43, FR-11.13",
+    "status": "null"
+  },
+  {
+    "key": "project.spend_split",
+    "value": null,
+    "source": "câu 43, FR-11.14",
+    "status": "null"
+  },
+  {
+    "key": "chat.retention_days",
+    "value": null,
+    "source": "FR-13.4 không nêu số ngày lưu hội thoại",
+    "status": "null"
+  },
+  {
+    "key": "llm.pii_in_prompt",
+    "value": false,
+    "source": "Phụ lục A",
+    "status": "đã chốt"
+  },
+  {
+    "key": "llm.untrusted_input_tools",
+    "value": "read_only",
+    "source": "Phụ lục A",
+    "status": "đã chốt"
+  },
+  {
+    "key": "llm.fallback",
+    "value": "template",
+    "source": "Phụ lục A",
+    "status": "đã chốt"
+  },
+  {
+    "key": "reporting.narrative_sections",
+    "value": [
+      "what_changed",
+      "why",
+      "result",
+      "next_step"
+    ],
+    "source": "Phụ lục A",
+    "status": "đã chốt"
+  },
+  {
+    "key": "quality.maturity_days",
+    "value": 7,
+    "source": "Phụ lục A",
+    "status": "mặc định đề xuất, cần duyệt"
+  }
+]

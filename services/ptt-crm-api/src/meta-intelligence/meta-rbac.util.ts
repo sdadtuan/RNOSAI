@@ -34,7 +34,11 @@ export function canSubmitCampaignWrite(caps: StaffSectionCap[]): boolean {
   return hasMetaCap(caps, 'meta_campaign_write', 'view') || hasMetaCap(caps, 'crm_board', 'edit');
 }
 
-/** Role templates from spec v2.6 section 1.4. Tenants assign people; nobody is seeded. */
+/**
+ * Role templates from spec v2.6 section 1.4. Tenants assign people; nobody is seeded.
+ * The `*:view` and `meta_agent_audit:export` names for the C20 pages are PROPOSED names (Q-N10, owner
+ * decides). This constant is the one place that says who may open which page.
+ */
 export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
   admin_tenant: [
     'meta_agent:configure',
@@ -48,6 +52,10 @@ export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
     'meta_agent_memory:read',
     'meta_agent_memory:write',
     'meta_agent_memory:forget',
+    'meta_agent_settings:view',
+    'meta_agent_preflight:view',
+    'meta_agent_audit:view',
+    'meta_agent_audit:export',
   ],
   approver: [
     'meta_campaign_write:approve_high',
@@ -60,6 +68,8 @@ export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
     'meta_agent_pin:write',
     'meta_agent_memory:read',
     'meta_agent_memory:forget',
+    'meta_agent_settings:view',
+    'meta_agent_preflight:view',
   ],
   media_buyer: [
     'meta_campaign_write:approve',
@@ -67,12 +77,14 @@ export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
     'meta_agent_autonomy:lower',
     'meta_agent_pin:write',
     'meta_agent_memory:read',
+    'meta_agent_settings:view',
   ],
   account_manager: [
     'meta_intelligence:view',
     'meta_report:send',
     'content:approve_ca2_am',
     'meta_agent_preflight:declare',
+    'meta_agent_preflight:view',
     'meta_agent_memory:read',
     'meta_agent_memory:write',
   ],
