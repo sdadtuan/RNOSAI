@@ -1,44 +1,44 @@
-import { Body, Controller, Get, Headers, Param, Post, Query, UseGuards } from '@nestjs/common';
-import { StaffOrInternalKeyGuard } from '../staff-auth/staff-or-internal-key.guard';
+import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { StaffUser } from '../staff-auth/staff-jwt.guard';
+import type { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import { RecommendationsService } from './recommendations.service';
+import { StaffOnlyGuard } from './staff-only.guard';
 
-function capsOf(header?: string): string[] {
-  return (header ?? '')
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
+/**
+ * Caps, tenant and client scope are resolved on the server from the authenticated staff user.
+ * The body may carry decision, reason_code and comment. Anything else in it is ignored,
+ * including a decided_by value.
+ */
 @Controller('api/v1/meta-agent/recommendations')
-@UseGuards(StaffOrInternalKeyGuard)
+@UseGuards(StaffOnlyGuard)
 export class RecommendationsController {
   constructor(private readonly recommendations: RecommendationsService) {}
 
   @Get()
   list(
-    @Headers('x-staff-caps') caps?: string,
+    @StaffUser() staff: StaffJwtPayload | undefined,
     @Query('status') status?: string,
     @Query('client_id') clientId?: string,
   ) {
-    return this.recommendations.list(capsOf(caps), { status, client_id: clientId });
+    return this.recommendations.list(staff, { status, client_id: clientId });
   }
 
   @Get('kpi')
-  kpi(@Headers('x-staff-caps') caps?: string) {
-    return this.recommendations.kpi(capsOf(caps));
+  kpi(@StaffUser() staff: StaffJwtPayload | undefined) {
+    return this.recommendations.kpi(staff);
   }
 
   @Get(':id')
-  detail(@Param('id') id: string, @Headers('x-staff-caps') caps?: string) {
-    return this.recommendations.detail(id, capsOf(caps));
+  detail(@StaffUser() staff: StaffJwtPayload | undefined, @Param('id') id: string) {
+    return this.recommendations.detail(staff, id);
   }
 
   @Post(':id/feedback')
   feedback(
+    @StaffUser() staff: StaffJwtPayload | undefined,
     @Param('id') id: string,
-    @Body() body: { decision?: string; reason_code?: string; comment?: string; decided_by?: string },
-    @Headers('x-staff-caps') caps?: string,
+    @Body() body: { decision?: string; reason_code?: string; comment?: string },
   ) {
-    return this.recommendations.feedback(id, body, capsOf(caps));
+    return this.recommendations.feedback(staff, id, body ?? {});
   }
 }

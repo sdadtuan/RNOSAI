@@ -12,6 +12,8 @@ export type RecommendationPolicy = { decision: string; explanation: string } | n
 export type RecommendationRow = {
   id: string;
   client_id: string;
+  /** Tên khách do API trả (join clients trong cùng tenant). Null thì hiện mã rút gọn. */
+  client_name?: string | null;
   ad_account_id: string;
   type: string;
   object_id: string;
@@ -26,12 +28,16 @@ export type RecommendationRow = {
   created_at: string | null;
   weak_label: string | null;
   policy: RecommendationPolicy;
+  /** Máy chủ quyết định: còn chờ duyệt, chưa hết hạn, không bị policy DENY và người gọi có quyền quyết định. */
+  can_decide?: boolean;
 };
+
+export type RecommendationAccess = { can_decide: boolean; scope: 'tenant' | 'assigned' | string };
 
 export type KpiRow = { decision: string; n: number };
 export type Decision = 'accept' | 'edit_accept' | 'reject' | 'postpone';
 
-export type LoadFailure = 'flag_off' | 'forbidden' | 'tenant' | 'error';
+export type LoadFailure = 'flag_off' | 'forbidden' | 'tenant' | 'auth' | 'error';
 
 export class RecommendationsApiError extends Error {
   constructor(
@@ -46,15 +52,18 @@ export class RecommendationsApiError extends Error {
 
 const BASE = '/api/v1/meta-agent/recommendations';
 
-type Envelope = { ok?: boolean; error?: string; message?: string; rows?: unknown };
+type Envelope = { ok?: boolean; error?: string; message?: string; rows?: unknown; access?: unknown };
 
-async function call(token: string, caps: string, path: string, init: RequestInit = {}): Promise<Envelope> {
+/**
+ * Quyền, tenant và phạm vi khách do máy chủ quyết định từ phiên đăng nhập.
+ * Trình duyệt chỉ gửi Bearer token, không gửi quyền hay mã tenant.
+ */
+async function call(token: string, path: string, init: RequestInit = {}): Promise<Envelope> {
   const res = await fetch(`${META_API_BASE}${BASE}${path}`, {
     ...init,
     headers: {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
-      'x-staff-caps': caps,
       ...(init.headers ?? {}),
     },
   });
@@ -66,7 +75,15 @@ async function call(token: string, caps: string, path: string, init: RequestInit
   }
   if (!res.ok) {
     const code = String(body.error ?? body.message ?? `http_${res.status}`);
-    throw new RecommendationsApiError(res.status === 403 ? 'forbidden' : 'error', code, res.status);
+    const kind: LoadFailure =
+      res.status === 401
+        ? 'auth'
+        : code === 'tenant_scope_denied' || code === 'tenant_ambiguous'
+          ? 'tenant'
+          : res.status === 403
+            ? 'forbidden'
+            : 'error';
+    throw new RecommendationsApiError(kind, code, res.status);
   }
   if (body.ok === false) {
     const code = String(body.error ?? 'error');
@@ -79,26 +96,27 @@ async function call(token: string, caps: string, path: string, init: RequestInit
 
 export async function fetchRecommendations(
   token: string,
-  caps: string,
-  clientId?: string,
-): Promise<RecommendationRow[]> {
-  const qs = clientId ? `?client_id=${encodeURIComponent(clientId)}` : '';
-  const body = await call(token, caps, qs);
-  return Array.isArray(body.rows) ? (body.rows as RecommendationRow[]) : [];
+): Promise<{ rows: RecommendationRow[]; access: RecommendationAccess }> {
+  const body = await call(token, '');
+  const access = body.access as Partial<RecommendationAccess> | undefined;
+  return {
+    rows: Array.isArray(body.rows) ? (body.rows as RecommendationRow[]) : [],
+    access: { can_decide: access?.can_decide === true, scope: String(access?.scope ?? 'assigned') },
+  };
 }
 
-export async function fetchRecommendationKpi(token: string, caps: string): Promise<KpiRow[]> {
-  const body = await call(token, caps, '/kpi');
+export async function fetchRecommendationKpi(token: string): Promise<KpiRow[]> {
+  const body = await call(token, '/kpi');
   return Array.isArray(body.rows) ? (body.rows as KpiRow[]) : [];
 }
 
+/** Không gửi người quyết định. Máy chủ ghi theo người đã đăng nhập. */
 export async function sendFeedback(
   token: string,
-  caps: string,
   id: string,
-  payload: { decision: Decision; reason_code?: string; comment?: string; decided_by: string },
+  payload: { decision: Decision; reason_code?: string; comment?: string },
 ): Promise<{ status: string }> {
-  const body = (await call(token, caps, `/${encodeURIComponent(id)}/feedback`, {
+  const body = (await call(token, `/${encodeURIComponent(id)}/feedback`, {
     method: 'POST',
     body: JSON.stringify(payload),
   })) as Envelope & { status?: string };
@@ -216,19 +234,29 @@ export function isPending(row: Pick<RecommendationRow, 'status'>): boolean {
   return row.status === 'chờ duyệt';
 }
 
-/** Nút quyết định chỉ hiện khi có quyền, đề xuất còn chờ duyệt và chưa hết hạn. */
+/** Có được ghi quyết định nào không: máy chủ báo được phép (`can_decide`), còn chờ duyệt, chưa hết hạn. */
 export function canDecideRow(
-  row: Pick<RecommendationRow, 'status' | 'expires_at'>,
-  permitted: boolean,
+  row: Pick<RecommendationRow, 'status' | 'expires_at' | 'can_decide'>,
   now: Date = new Date(),
 ): boolean {
-  return permitted && isPending(row) && !isExpired(row, now);
+  return row.can_decide === true && isPending(row) && !isExpired(row, now);
 }
 
-export function restrictToClients(rows: RecommendationRow[], clientIds: readonly string[] | undefined): RecommendationRow[] {
-  if (!clientIds || clientIds.length === 0) return rows;
-  const allowed = new Set(clientIds);
-  return rows.filter((row) => allowed.has(row.client_id));
+/**
+ * Nút Chấp nhận và Hoãn: policy DENY nghĩa là REJECTED_BY_POLICY (spec v2.6 mục 3.8), chỉ còn Từ chối.
+ * API cũng từ chối accept/postpone với DENY; ẩn nút là lớp thứ hai, không thay cho API.
+ */
+export function canAcceptRow(
+  row: Pick<RecommendationRow, 'status' | 'expires_at' | 'policy' | 'can_decide'>,
+  now: Date = new Date(),
+): boolean {
+  return canDecideRow(row, now) && row.policy?.decision !== 'DENY';
+}
+
+/** Cột "Khách": tên khách do API trả. Không có tên thì mã rút gọn, không gọi API khác. */
+export function clientLabel(row: Pick<RecommendationRow, 'client_id' | 'client_name'>): string {
+  const name = String(row.client_name ?? '').trim();
+  return name || `Khách ${shortId(row.client_id)}`;
 }
 
 export type StatusFilter = 'all' | RecommendationStatus;
@@ -263,8 +291,17 @@ export function acceptanceRate(kpi: KpiRow[]): { pct: number | null; decided: nu
 export function failureMessage(error: unknown): { kind: LoadFailure; text: string } {
   if (error instanceof RecommendationsApiError) {
     if (error.kind === 'flag_off') return { kind: 'flag_off', text: 'Tính năng chưa bật.' };
-    if (error.kind === 'forbidden') return { kind: 'forbidden', text: 'Bạn không có quyền xem đề xuất.' };
-    if (error.kind === 'tenant') return { kind: 'tenant', text: 'Phiên làm việc chưa gắn tenant. Đăng nhập lại.' };
+    if (error.kind === 'forbidden') {
+      return {
+        kind: 'forbidden',
+        text:
+          error.code === 'client_scope_denied'
+            ? 'Khách này nằm ngoài phạm vi bạn được phân công.'
+            : 'Bạn không có quyền xem đề xuất.',
+      };
+    }
+    if (error.kind === 'auth') return { kind: 'auth', text: 'Phiên đăng nhập đã hết. Đăng nhập lại.' };
+    if (error.kind === 'tenant') return { kind: 'tenant', text: 'Tài khoản chưa được gắn một tenant duy nhất. Liên hệ quản trị.' };
     return { kind: 'error', text: `Không tải được đề xuất (${error.code}).` };
   }
   return { kind: 'error', text: 'Không tải được đề xuất. Kiểm tra kết nối rồi thử lại.' };
@@ -274,7 +311,14 @@ export function feedbackErrorText(error: unknown): string {
   if (error instanceof RecommendationsApiError) {
     if (error.code === 'reason_required') return 'Cần nhập lý do từ chối.';
     if (error.code === 'missing_cap') return 'Bạn không có quyền quyết định đề xuất.';
-    if (error.code === 'tenant_scope_denied') return 'Đề xuất không còn chờ duyệt hoặc không thuộc tenant của bạn.';
+    if (error.code === 'tenant_scope_denied' || error.code === 'tenant_ambiguous') {
+      return 'Tài khoản chưa được gắn một tenant duy nhất.';
+    }
+    if (error.code === 'client_scope_denied') return 'Khách này nằm ngoài phạm vi bạn được phân công.';
+    if (error.code === 'not_found') return 'Không tìm thấy đề xuất trong phạm vi của bạn.';
+    if (error.code === 'not_pending') return 'Đề xuất không còn chờ duyệt.';
+    if (error.code === 'recommendation_expired') return 'Đề xuất đã hết hạn, không thể quyết định.';
+    if (error.code === 'rejected_by_policy') return 'Đề xuất bị policy chặn (DENY). Chỉ có thể từ chối.';
     if (error.code === 'decision_unknown') return 'Quyết định không hợp lệ.';
     return `Không lưu được quyết định (${error.code}).`;
   }

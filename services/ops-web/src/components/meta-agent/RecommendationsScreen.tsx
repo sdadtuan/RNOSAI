@@ -7,6 +7,7 @@ import { metaAgentRecommendationsEnabled } from '@/lib/meta-agent/flags';
 import {
   acceptanceRate,
   actionSummary,
+  clientLabel,
   confidenceView,
   countByStatus,
   effectiveStatus,
@@ -39,7 +40,7 @@ function Body() {
   const now = new Date();
 
   if (!data.ready) return <p>Đang tải…</p>;
-  if (!data.allowedView) {
+  if (!data.allowedView || data.failure?.kind === 'forbidden') {
     return (
       <p className="error" role="alert">
         Thiếu quyền xem đề xuất của Meta Ads Agent.
@@ -128,7 +129,7 @@ function Body() {
                         <tr key={row.id}>
                           <td className="mono">{shortId(row.id)}</td>
                           <td>
-                            <span className="mono">Khách {shortId(row.client_id)}</span>
+                            <span className="mono">{clientLabel(row)}</span>
                             <div className="maa-sm muted mono">{row.ad_account_id || NOT_SET}</div>
                           </td>
                           <td>

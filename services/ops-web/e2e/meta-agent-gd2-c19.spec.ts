@@ -57,10 +57,14 @@ test.describe('Đề xuất & hành động', () => {
       await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0);
     }
     expect(await bodyText(page)).not.toContain('ALLOW_AUTO');
-    // header gửi đi có cap, không có tenant lấy từ tham số
-    expect(calls.lists[0].auth).toBe(TENANT_A_TOKEN);
-    expect(calls.lists[0].caps).toBe('meta_agent_rec:view,meta_agent_rec:decide');
+    // trình duyệt chỉ gửi Bearer token: không có header quyền, không có tenant hay client_id trong URL
+    expect(calls.lists[0].auth.startsWith(TENANT_A_TOKEN)).toBe(true);
+    expect(calls.lists[0].forgedHeaders).toEqual([]);
     expect(calls.lists[0].url).not.toContain('tenant');
+    expect(calls.lists[0].url).not.toContain('client_id');
+    // cột Khách hiện tên do API trả
+    await expect(table.getByText('Khách mẫu A1').first()).toBeVisible();
+    await expect(table.getByText('Khách mẫu A2').first()).toBeVisible();
     await shotBoth(page, 'recommendations-data');
   });
 
@@ -110,7 +114,7 @@ test.describe('Đề xuất & hành động', () => {
     await login(page, 'admin_tenant');
     await mockRecommendationApi(page, { listStatus: 403, listBody: { error: 'missing_cap' } });
     await page.goto(REC);
-    await expect(alertBox(page)).toContainText('Bạn không có quyền xem đề xuất');
+    await expect(alertBox(page)).toContainText('Thiếu quyền xem');
   });
 
   test('không lộ email, số điện thoại hay token trên màn hình', async ({ page }) => {
@@ -136,14 +140,17 @@ test.describe('Hàng duyệt', () => {
     const table = page.getByRole('table', { name: 'Đề xuất chờ duyệt' });
     await expect(table.locator('tbody tr')).toHaveCount(4);
     await expect(page.getByRole('tab', { name: 'Đề xuất chờ duyệt (4)' })).toBeVisible();
-    await expect(table.getByRole('button', { name: 'Chấp nhận (làm tay)' })).toHaveCount(4);
+    // dòng policy DENY chỉ còn nút Từ chối
+    await expect(table.getByRole('button', { name: 'Chấp nhận (làm tay)' })).toHaveCount(3);
+    await expect(table.getByRole('button', { name: 'Từ chối' })).toHaveCount(4);
     await shotBoth(page, 'approvals-data');
     await table.locator('tbody tr').first().getByRole('button', { name: 'Chấp nhận (làm tay)' }).click();
     await expect(page.getByTestId('maa-done')).toContainText('không thay đổi gì trên Meta');
     expect(calls.feedback).toHaveLength(1);
-    expect(calls.feedback[0].body).toMatchObject({ decision: 'accept', decided_by: 'staff-approver' });
+    expect(calls.feedback[0].body).toEqual({ decision: 'accept' });
+    expect(calls.feedback[0].forgedHeaders).toEqual([]);
     await expect(table.locator('tbody tr')).toHaveCount(3);
-    await expect(table.getByRole('button', { name: 'Chấp nhận (làm tay)' })).toHaveCount(3);
+    await expect(table.getByRole('button', { name: 'Chấp nhận (làm tay)' })).toHaveCount(2);
     const decided = page.getByRole('table', { name: 'Đề xuất đã xử lý' });
     await expect(decided.locator('.meta-badge--ok', { hasText: 'Đã chấp nhận (làm tay)' })).toHaveCount(2);
     await expect(decided.getByRole('button')).toHaveCount(0);
@@ -169,7 +176,7 @@ test.describe('Hàng duyệt', () => {
     await field.fill('Không phù hợp mục tiêu quý');
     await page.getByRole('button', { name: 'Xác nhận từ chối' }).click();
     await expect.poll(() => calls.feedback.length).toBe(1);
-    expect(calls.feedback[0].body).toMatchObject({ decision: 'reject', reason_code: 'Không phù hợp mục tiêu quý' });
+    expect(calls.feedback[0].body).toEqual({ decision: 'reject', reason_code: 'Không phù hợp mục tiêu quý' });
     await expect(table.locator('tbody tr')).toHaveCount(3);
   });
 
@@ -194,7 +201,7 @@ test.describe('Hàng duyệt', () => {
     // gửi lại cùng id sau khi đã duyệt: mock trả 403 tenant_scope_denied
     await page.route('**/api/v1/meta-agent/recommendations**', async (route) => {
       if (route.request().method() === 'POST') {
-        return route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'tenant_scope_denied' }) });
+        return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'not_pending' }) });
       }
       return route.fallback();
     });
@@ -254,28 +261,31 @@ test.describe('quyền theo vai trò', () => {
       if (!rule.sees) {
         await expect(alertBox(page)).toContainText('Thiếu quyền xem');
         await expect(page.getByRole('table')).toHaveCount(0);
-        expect(calls.lists).toHaveLength(0);
+        // Máy chủ là nơi từ chối: vai trò không có cap nhận 403, không nhận dữ liệu.
+        if (rule.persona === 'client_viewer') expect(calls.lists).toHaveLength(0);
         await page.goto(REC);
         await expect(alertBox(page)).toContainText('Thiếu quyền xem');
-        expect(calls.lists).toHaveLength(0);
         return;
       }
       const table = page.getByRole('table', { name: 'Đề xuất chờ duyệt' });
       await expect(table).toBeVisible();
       if (rule.decides) {
-        await expect(table.getByRole('button', { name: 'Chấp nhận (làm tay)' })).toHaveCount(4);
+        await expect(table.getByRole('button', { name: 'Chấp nhận (làm tay)' })).toHaveCount(3);
         await expect(page.getByTestId('maa-view-only')).toHaveCount(0);
       } else {
         await expect(table.getByRole('button')).toHaveCount(0);
         await expect(page.getByTestId('maa-view-only')).toBeVisible();
-        expect(calls.lists[0].caps).toBe('meta_agent_rec:view');
       }
+      expect(calls.lists.every((call) => call.forgedHeaders.length === 0)).toBe(true);
     });
   }
 });
 
-test.describe('cô lập tenant và khách', () => {
-  test('mỗi tenant chỉ thấy đề xuất của mình', async ({ browser }) => {
+// Lưu ý: đây là test GIAO DIỆN. API giả đóng vai máy chủ để xem trình duyệt hiển thị đúng thứ máy chủ trả.
+// Cô lập thật (tenant, khách, quyền, DENY, hết hạn) được chứng minh bằng test máy chủ:
+// services/ptt-crm-api/src/meta-agent/recommendations.{service,http,pg}.spec.ts.
+test.describe('UI: hiển thị đúng phạm vi tenant và khách do máy chủ trả', () => {
+  test('UI: mỗi tenant chỉ thấy đề xuất của mình', async ({ browser }) => {
     const a = await browser.newPage();
     await login(a, 'admin_tenant', TENANT_A_TOKEN);
     await mockRecommendationApi(a);
@@ -296,27 +306,42 @@ test.describe('cô lập tenant và khách', () => {
     await b.close();
   });
 
-  test('nhân viên gắn một khách: yêu cầu có client_id và không thấy khách khác dù API trả thừa', async ({ page }) => {
-    await login(page, 'approver', TENANT_A_TOKEN, { client_ids: [CLIENT_A1] });
-    const calls = await mockRecommendationApi(page, { leakAllClients: true });
+  test('UI: nhân viên gắn một khách nhận đúng phần của khách đó, trình duyệt không tự lọc hay gửi client_id', async ({ page }) => {
+    await login(page, 'approver_a1');
+    const calls = await mockRecommendationApi(page);
     await page.goto(REC);
     const table = page.getByRole('table', { name: 'Đề xuất của agent' });
     await expect(table).toBeVisible();
-    expect(calls.lists[0].url).toContain(`client_id=${CLIENT_A1}`);
+    expect(calls.lists[0].url).not.toContain('client_id');
+    expect(calls.lists[0].forgedHeaders).toEqual([]);
     const text = await bodyText(page);
-    expect(text).toContain(CLIENT_A1.replace(/-/g, '').slice(0, 8));
-    expect(text).not.toContain(CLIENT_A2.replace(/-/g, '').slice(0, 8));
+    expect(text).toContain('Khách mẫu A1');
+    expect(text).not.toContain('Khách mẫu A2');
     await expect(table.locator('tbody tr')).toHaveCount(7);
   });
 
-  test('nhân viên gắn nhiều khách chỉ thấy các khách đó', async ({ page }) => {
-    await login(page, 'approver', TENANT_A_TOKEN, { client_ids: [CLIENT_A1, CLIENT_A2] });
-    await mockRecommendationApi(page, {
-      rowsByToken: { [TENANT_A_TOKEN]: [...tenantARows(), ...tenantBRows()] },
-    });
+  test('UI: nhân viên gắn nhiều khách thấy các khách đó, không thấy tenant khác', async ({ page }) => {
+    await login(page, 'approver');
+    await mockRecommendationApi(page);
     await page.goto(REC);
     await expect(page.getByRole('table', { name: 'Đề xuất của agent' })).toBeVisible();
-    expect(await bodyText(page)).not.toContain('cmp_tenant_b');
+    const text = await bodyText(page);
+    expect(text).toContain('Khách mẫu A1');
+    expect(text).toContain('Khách mẫu A2');
+    expect(text).not.toContain('cmp_tenant_b');
+  });
+
+  test('UI: dòng policy DENY không có nút Chấp nhận và Hoãn, kể cả khi máy chủ nói được quyết định', async ({ page }) => {
+    await login(page, 'approver');
+    await mockRecommendationApi(page, { forceCanDecide: true });
+    await page.goto(APPROVALS);
+    const table = page.getByRole('table', { name: 'Đề xuất chờ duyệt' });
+    await expect(table).toBeVisible();
+    const denied = table.locator('tbody tr', { hasText: 'Bị chặn (DENY)' });
+    await expect(denied).toHaveCount(1);
+    await expect(denied.getByRole('button', { name: 'Chấp nhận (làm tay)' })).toHaveCount(0);
+    await expect(denied.getByRole('button', { name: 'Hoãn' })).toHaveCount(0);
+    await expect(denied.getByRole('button', { name: 'Từ chối' })).toBeVisible();
   });
 });
 

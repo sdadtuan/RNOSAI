@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   acceptanceRate,
   actionSummary,
+  canAcceptRow,
   canDecideRow,
+  clientLabel,
   confidenceView,
   countByStatus,
   effectiveStatus,
@@ -14,7 +16,6 @@ import {
   NOT_SET,
   policyView,
   RecommendationsApiError,
-  restrictToClients,
   riskView,
   statusView,
   type RecommendationRow,
@@ -42,6 +43,7 @@ function row(patch: Partial<RecommendationRow> = {}): RecommendationRow {
     created_at: PAST,
     weak_label: null,
     policy: null,
+    can_decide: true,
     ...patch,
   };
 }
@@ -93,14 +95,22 @@ describe('status and permissions', () => {
   it('a pending row past its expiry is shown as expired and cannot be decided', () => {
     const late = row({ expires_at: PAST });
     expect(effectiveStatus(late, NOW)).toBe('hết hạn');
-    expect(canDecideRow(late, true, NOW)).toBe(false);
-    expect(canDecideRow(row(), true, NOW)).toBe(true);
+    expect(canDecideRow(late, NOW)).toBe(false);
+    expect(canDecideRow(row(), NOW)).toBe(true);
   });
 
   it('decided rows and viewers never get decision buttons', () => {
-    expect(canDecideRow(row({ status: 'accepted_manual' }), true, NOW)).toBe(false);
-    expect(canDecideRow(row({ status: 'từ chối' }), true, NOW)).toBe(false);
-    expect(canDecideRow(row(), false, NOW)).toBe(false);
+    expect(canDecideRow(row({ status: 'accepted_manual' }), NOW)).toBe(false);
+    expect(canDecideRow(row({ status: 'từ chối' }), NOW)).toBe(false);
+    expect(canDecideRow(row({ can_decide: false }), NOW)).toBe(false);
+    expect(canDecideRow(row({ can_decide: undefined }), NOW)).toBe(false);
+  });
+
+  it('a policy DENY row (REJECTED_BY_POLICY) has no accept or postpone buttons even if the server said yes, only reject', () => {
+    const denied = row({ policy: { decision: 'DENY', explanation: 'Ad set đang học' }, can_decide: true });
+    expect(canAcceptRow(denied, NOW)).toBe(false);
+    expect(canDecideRow(denied, NOW)).toBe(true);
+    expect(canAcceptRow(row({ policy: { decision: 'REQUIRE_APPROVAL', explanation: '' } }), NOW)).toBe(true);
   });
 
   it('counts and filters by the effective status', () => {
@@ -123,11 +133,16 @@ describe('policy never shows ALLOW_AUTO', () => {
 });
 
 describe('isolation and privacy', () => {
-  it('a client-restricted staff user only sees those clients', () => {
-    const rows = [row({ id: 'a', client_id: 'client-a' }), row({ id: 'b', client_id: 'client-b' })];
-    expect(restrictToClients(rows, ['client-a']).map((r) => r.id)).toEqual(['a']);
-    expect(restrictToClients(rows, []).map((r) => r.id)).toEqual(['a', 'b']);
-    expect(restrictToClients(rows, undefined)).toHaveLength(2);
+  it('the browser does not filter clients: that is the server job, so the module exposes no such helper', async () => {
+    const mod = (await import('./recommendations')) as Record<string, unknown>;
+    expect(mod.restrictToClients).toBeUndefined();
+    expect(mod.recommendationCapsHeader).toBeUndefined();
+  });
+
+  it('the client column shows the name from the API, or a short code, never another API call', () => {
+    expect(clientLabel({ client_id: 'a1c10000-0000-4000-8000-0000000019c1', client_name: 'Khách mẫu A1' })).toBe('Khách mẫu A1');
+    expect(clientLabel({ client_id: 'a1c10000-0000-4000-8000-0000000019c1', client_name: '  ' })).toBe('Khách a1c10000');
+    expect(clientLabel({ client_id: 'a1c10000-0000-4000-8000-0000000019c1' })).toBe('Khách a1c10000');
   });
 
   it('masks email and phone numbers in free text', () => {
@@ -145,6 +160,11 @@ describe('error text', () => {
     expect(failureMessage(new RecommendationsApiError('forbidden', 'missing_cap', 403)).kind).toBe('forbidden');
     expect(failureMessage(new Error('network')).kind).toBe('error');
     expect(feedbackErrorText(new RecommendationsApiError('error', 'reason_required', 200))).toBe('Cần nhập lý do từ chối.');
-    expect(feedbackErrorText(new RecommendationsApiError('forbidden', 'tenant_scope_denied', 403))).toContain('không còn chờ duyệt');
+    expect(failureMessage(new RecommendationsApiError('auth', 'Unauthorized', 401)).kind).toBe('auth');
+    expect(failureMessage(new RecommendationsApiError('tenant', 'tenant_ambiguous', 403)).kind).toBe('tenant');
+    expect(feedbackErrorText(new RecommendationsApiError('error', 'recommendation_expired', 409))).toContain('hết hạn');
+    expect(feedbackErrorText(new RecommendationsApiError('error', 'rejected_by_policy', 409))).toContain('DENY');
+    expect(feedbackErrorText(new RecommendationsApiError('error', 'not_pending', 409))).toContain('không còn chờ duyệt');
+    expect(feedbackErrorText(new RecommendationsApiError('error', 'not_found', 404))).toContain('Không tìm thấy');
   });
 });

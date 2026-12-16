@@ -1,4 +1,5 @@
-import type { Pool, QueryResult, QueryResultRow } from 'pg';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg';
 
 /**
  * Application-layer tenant filter for Meta queries.
@@ -13,19 +14,41 @@ export interface MetaTenantScope {
 
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
 
-let sessionTenantId: string | null = null;
+/**
+ * The tenant lives in the async context of ONE request, never in a module variable.
+ * Two requests running at the same time each see their own tenant.
+ * No store means no tenant, and every caller treats that as a denial.
+ */
+interface TenantStore {
+  tenantId: string | null;
+}
 
+const tenantStorage = new AsyncLocalStorage<TenantStore>();
+
+function cleanTenant(tenantId: string | null | undefined): string | null {
+  return tenantId && tenantId.trim() ? tenantId.trim() : null;
+}
+
+/** Run `fn` with the tenant of the authenticated session. Production code uses this. */
+export function runWithMetaTenant<T>(tenantId: string | null, fn: () => T): T {
+  return tenantStorage.run({ tenantId: cleanTenant(tenantId) }, fn);
+}
+
+/**
+ * Binds the tenant to the CURRENT async context only (not to the process).
+ * Kept for older callers and specs. Request code should call runWithMetaTenant.
+ */
 export function setMetaTenantSession(tenantId: string | null): void {
-  sessionTenantId = tenantId && tenantId.trim() ? tenantId.trim() : null;
+  tenantStorage.enterWith({ tenantId: cleanTenant(tenantId) });
 }
 
 export function getMetaTenantSession(): string | null {
-  return sessionTenantId;
+  return tenantStorage.getStore()?.tenantId ?? null;
 }
 
 export function readMetaTenantScope(env: NodeJS.ProcessEnv = process.env): MetaTenantScope {
   const enabled = TRUTHY.has((env.PTT_META_AGENT_TENANT_RLS_ENABLED ?? '').trim().toLowerCase());
-  return { enabled, tenantId: enabled ? sessionTenantId : null };
+  return { enabled, tenantId: enabled ? getMetaTenantSession() : null };
 }
 
 /**
@@ -48,6 +71,37 @@ export async function queryWithMetaTenant<T extends QueryResultRow = QueryResult
     await client.query("SELECT set_config('app.meta_tenant_rls', 'on', true)");
     await client.query("SELECT set_config('app.tenant_id', $1, true)", [scope.tenantId ?? '']);
     const result = await client.query(text, values);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      /* the transaction may already be closed */
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Several statements in one transaction for one tenant. The tenant GUCs are set
+ * only when the RLS flag is on; the caller's SQL still carries tenant_id either way.
+ */
+export async function withMetaTenantTransaction<T>(
+  pool: Pool,
+  tenantId: string,
+  fn: (client: PoolClient) => Promise<T>,
+): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    if (readMetaTenantScope().enabled) {
+      await client.query("SELECT set_config('app.meta_tenant_rls', 'on', true)");
+      await client.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
+    }
+    const result = await fn(client);
     await client.query('COMMIT');
     return result;
   } catch (err) {

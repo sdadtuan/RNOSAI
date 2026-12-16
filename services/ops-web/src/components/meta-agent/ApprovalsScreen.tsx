@@ -5,7 +5,9 @@ import { Button, Input, Tabs, Table } from '@rnosai/ui';
 import { metaAgentApprovalsEnabled } from '@/lib/meta-agent/flags';
 import {
   actionSummary,
+  canAcceptRow,
   canDecideRow,
+  clientLabel,
   confidenceView,
   countByStatus,
   effectiveStatus,
@@ -22,7 +24,6 @@ import {
   type RecommendationRow,
 } from '@/lib/meta-agent/recommendations';
 import { getAccessToken } from '@/lib/auth';
-import { recommendationCapsHeader } from '@/lib/meta-agent/caps';
 import { MetaAgentPageShell } from './MetaAgentPageShell';
 import { PendingNotice, ToneBadge, useRecommendationData } from './recommendation-parts';
 
@@ -40,7 +41,7 @@ function Body() {
   const now = new Date();
 
   if (!data.ready) return <p>Đang tải…</p>;
-  if (!data.allowedView) {
+  if (!data.allowedView || data.failure?.kind === 'forbidden') {
     return (
       <p className="error" role="alert">
         Thiếu quyền xem hàng duyệt của Meta Ads Agent.
@@ -61,11 +62,7 @@ function Body() {
     setBusy(row.id);
     setDone('');
     try {
-      await sendFeedback(token, recommendationCapsHeader(data.user), row.id, {
-        decision,
-        reason_code: reasonCode,
-        decided_by: data.user.id,
-      });
+      await sendFeedback(token, row.id, { decision, reason_code: reasonCode });
       setRowError((prev) => ({ ...prev, [row.id]: '' }));
       setRejecting('');
       setReason('');
@@ -176,7 +173,8 @@ function Body() {
                       </thead>
                       <tbody>
                         {pending.map((row) => {
-                          const canAct = canDecideRow(row, data.allowedDecide, now);
+                          const canAct = canDecideRow(row, now);
+                          const canAccept = canAcceptRow(row, now);
                           const open = rejecting === row.id;
                           return (
                             <tr key={row.id}>
@@ -188,7 +186,7 @@ function Body() {
                                 <div className="maa-sm muted">{maskPii(row.reason) || NOT_SET}</div>
                               </td>
                               <td>
-                                <span className="mono">Khách {shortId(row.client_id)}</span>
+                                <span className="mono">{clientLabel(row)}</span>
                                 <div className="maa-sm muted mono">{row.ad_account_id || NOT_SET}</div>
                               </td>
                               <td>
@@ -208,22 +206,26 @@ function Body() {
                                 {canAct ? (
                                   <div className="maa-actions">
                                     <div className="maa-row">
-                                      <Button
-                                        variant="primary"
-                                        size="sm"
-                                        disabled={busy === row.id}
-                                        onClick={() => void decide(row, 'accept')}
-                                      >
-                                        Chấp nhận (làm tay)
-                                      </Button>
-                                      <Button
-                                        variant="secondary"
-                                        size="sm"
-                                        disabled={busy === row.id}
-                                        onClick={() => void decide(row, 'postpone')}
-                                      >
-                                        Hoãn
-                                      </Button>
+                                      {canAccept ? (
+                                        <>
+                                          <Button
+                                            variant="primary"
+                                            size="sm"
+                                            disabled={busy === row.id}
+                                            onClick={() => void decide(row, 'accept')}
+                                          >
+                                            Chấp nhận (làm tay)
+                                          </Button>
+                                          <Button
+                                            variant="secondary"
+                                            size="sm"
+                                            disabled={busy === row.id}
+                                            onClick={() => void decide(row, 'postpone')}
+                                          >
+                                            Hoãn
+                                          </Button>
+                                        </>
+                                      ) : null}
                                       <Button
                                         variant="danger"
                                         size="sm"
@@ -309,7 +311,7 @@ function Body() {
                             <td className="mono">{shortId(row.id)}</td>
                             <td>{actionSummary(row.action)}</td>
                             <td>
-                              <span className="mono">Khách {shortId(row.client_id)}</span>
+                              <span className="mono">{clientLabel(row)}</span>
                               <div className="maa-sm muted mono">{row.ad_account_id || NOT_SET}</div>
                             </td>
                             <td>
