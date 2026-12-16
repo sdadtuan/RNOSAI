@@ -13,10 +13,22 @@ type MetaAgentPageShellProps = {
   subtitle?: string;
   breadcrumb?: BreadcrumbItem[];
   actions?: ReactNode;
+  /** Cờ riêng của trang. Tắt thì hiện "Tính năng chưa bật" và không dựng nội dung (không gọi API). */
+  featureEnabled?: boolean;
+  /** Tên cờ hiển thị cho người vận hành khi trang đang tắt. */
+  featureFlagName?: string;
   children: ReactNode;
 };
 
-export function MetaAgentPageShell({ title, subtitle, breadcrumb, actions, children }: MetaAgentPageShellProps) {
+export function MetaAgentPageShell({
+  title,
+  subtitle,
+  breadcrumb,
+  actions,
+  featureEnabled = true,
+  featureFlagName,
+  children,
+}: MetaAgentPageShellProps) {
   const router = useRouter();
   const [user, setUser] = useState<StoredStaffUser | null>(null);
   const [ready, setReady] = useState(false);
@@ -41,7 +53,7 @@ export function MetaAgentPageShell({ title, subtitle, breadcrumb, actions, child
   if (ready && !canViewMetaAgent(user)) {
     return (
       <StaffPageShell user={user} onLogout={logout}>
-        <p className="error">Thiếu quyền xem Meta Ads Agent.</p>
+        <p className="error" role="alert">Thiếu quyền xem Meta Ads Agent.</p>
       </StaffPageShell>
     );
   }
@@ -54,7 +66,23 @@ export function MetaAgentPageShell({ title, subtitle, breadcrumb, actions, child
       breadcrumb={breadcrumb ?? [{ label: 'Meta Ads Agent', href: '/meta/agent' }, { label: title }]}
     >
       <PageToolbar title={title} subtitle={subtitle} actions={actions} />
-      <div className="maa">{children}</div>
+      <div className="maa">
+        {featureEnabled ? (
+          children
+        ) : (
+          <div className="maa-callout maa-callout--info" role="status" data-testid="maa-feature-off">
+            <b>Tính năng chưa bật</b>
+            <span>
+              Trang này đang tắt.
+              {featureFlagName ? (
+                <>
+                  {' '}Cờ <span className="maa-param">{featureFlagName}</span> chưa được bật.
+                </>
+              ) : null}
+            </span>
+          </div>
+        )}
+      </div>
     </StaffPageShell>
   );
 }

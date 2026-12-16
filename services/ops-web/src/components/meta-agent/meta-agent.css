@@ -138,3 +138,11 @@
 .maa .data-table th { white-space: nowrap; }
 .maa .data-table td { min-width: 5.5rem; }
 .maa .data-table td .rn-btn, .maa .data-table td .btn { white-space: nowrap; margin: 0.1rem 0; }
+
+/* GĐ2 C19: hàng duyệt và bảng đề xuất */
+.maa .maa-rec-table { min-width: 64rem; }
+.maa .maa-approval-table { min-width: 56rem; }
+.maa .maa-actions { display: grid; gap: 0.5rem; min-width: 14rem; }
+.maa .maa-reject-form { display: grid; gap: 0.35rem; padding: 0.5rem; border: 1px solid var(--surface-border, #d4d6d2); border-radius: 8px; background: var(--surface-soft); }
+.maa .maa-reject-form .error { margin: 0; }
+.maa .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.78rem; }

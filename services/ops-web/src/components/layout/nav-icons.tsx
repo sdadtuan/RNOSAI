@@ -564,6 +564,8 @@ export const LINK_ICONS: Record<string, string> = {
   '/meta/agent/baseline': 'layers',
   '/meta/agent/brand': 'settings',
   '/meta/agent/sac': 'consent',
+  '/meta/agent/recommendations': 'insight',
+  '/meta/agent/approvals': 'consent',
   '/google/google-ads': 'google',
   '/meta/ads-combined': 'layers',
   '/zalo/zalo-ads': 'zalo',

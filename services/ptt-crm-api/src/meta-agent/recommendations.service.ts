@@ -8,6 +8,11 @@ const FLAG = 'PTT_META_AGENT_RECOMMENDATIONS_ENABLED';
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
 const VIEW = 'meta_agent_rec:view';
 const DECIDE = 'meta_agent_rec:decide';
+const UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const STATUSES = new Set(['chờ duyệt', 'hết hạn', 'accepted_manual', 'từ chối', 'hoãn']);
+// Read-only columns the ops-web screens show. Nothing here is written back to Meta.
+const READ_COLUMNS = `id, client_id, ad_account_id, type, object_id, action, reason, expected_impact,
+       confidence, risk_level, playbook_code, status, expires_at, created_at, weak_label`;
 
 export function recommendationsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return TRUTHY.has((env[FLAG] ?? '').trim().toLowerCase());
@@ -37,31 +42,80 @@ export class RecommendationsService implements OnModuleDestroy {
     return null;
   }
 
-  async list(caps: readonly string[]): Promise<{ ok: boolean; error?: string; rows?: unknown[] }> {
+  async list(
+    caps: readonly string[],
+    query: { status?: string; client_id?: string } = {},
+  ): Promise<{ ok: boolean; error?: string; rows?: unknown[] }> {
     const error = this.gate(caps, VIEW);
     if (error) return { ok: false, error };
+    const status = (query.status ?? '').trim();
+    const clientId = (query.client_id ?? '').trim();
+    if (status && !STATUSES.has(status)) return { ok: false, error: 'status_unknown' };
+    if (clientId && !UUID.test(clientId)) return { ok: false, error: 'client_id_invalid' };
     const tenantId = getMetaTenantSession();
+    const values: unknown[] = [tenantId];
+    let where = 'tenant_id = $1::uuid';
+    if (status) {
+      values.push(status);
+      where += ` AND status = $${values.length}`;
+    }
+    if (clientId) {
+      values.push(clientId);
+      where += ` AND client_id = $${values.length}::uuid`;
+    }
     const result = await queryWithMetaTenant(
       this.db,
-      `SELECT id, type, object_id, status, confidence, weak_label
+      `SELECT ${READ_COLUMNS}
        FROM meta_recommendations
-       WHERE tenant_id = $1::uuid`,
-      [tenantId],
+       WHERE ${where}
+       ORDER BY created_at DESC, id`,
+      values,
     );
-    return { ok: true, rows: result.rows };
+    const policy = await this.latestPolicy(tenantId);
+    const rows = result.rows.map((row) => ({
+      ...row,
+      policy: policy.get(String((row as { id: string }).id)) ?? null,
+    }));
+    return { ok: true, rows };
+  }
+
+  /** Latest simulate-stage policy result per recommendation. A missing table means "not evaluated". */
+  private async latestPolicy(tenantId: string | null): Promise<Map<string, { decision: string; explanation: string }>> {
+    const out = new Map<string, { decision: string; explanation: string }>();
+    try {
+      const result = await queryWithMetaTenant(
+        this.db,
+        `SELECT DISTINCT ON (recommendation_id) recommendation_id::text AS recommendation_id, decision, explanation
+         FROM meta_policy_evaluations
+         WHERE tenant_id = $1::uuid AND stage = 'simulate' AND recommendation_id IS NOT NULL
+         ORDER BY recommendation_id, evaluated_at DESC`,
+        [tenantId],
+      );
+      for (const row of result.rows as Array<{ recommendation_id: string; decision: string; explanation: string }>) {
+        out.set(row.recommendation_id, { decision: row.decision, explanation: row.explanation });
+      }
+    } catch {
+      /* the policy table is created by a later migration; show "chưa đánh giá" */
+    }
+    return out;
   }
 
   async detail(id: string, caps: readonly string[]): Promise<{ ok: boolean; error?: string; row?: unknown }> {
     const error = this.gate(caps, VIEW);
     if (error) return { ok: false, error };
+    if (!UUID.test(id)) return { ok: false, error: 'id_invalid' };
+    const tenantId = getMetaTenantSession();
     const result = await queryWithMetaTenant(
       this.db,
-      `SELECT id, type, status, confidence, weak_label
+      `SELECT ${READ_COLUMNS}, evidence, measurement_method
        FROM meta_recommendations
        WHERE id = $1::uuid AND tenant_id = $2::uuid`,
-      [id, getMetaTenantSession()],
+      [id, tenantId],
     );
-    return { ok: true, row: result.rows[0] ?? null };
+    const row = result.rows[0] as { id: string } | undefined;
+    if (!row) return { ok: true, row: null };
+    const policy = await this.latestPolicy(tenantId);
+    return { ok: true, row: { ...row, policy: policy.get(row.id) ?? null } };
   }
 
   async kpi(caps: readonly string[]): Promise<{ ok: boolean; error?: string; rows?: unknown[] }> {
