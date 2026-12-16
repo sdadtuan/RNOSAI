@@ -255,6 +255,9 @@ export async function shotBoth(page: Page, name: string) {
   await page.screenshot({ path: shotPath(`${name}-1440.png`), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(400);
+  // Thanh tab dưới (fixed) che hàng bảng khi chụp cả trang: ẩn tạm lúc chụp, trả lại sau đó.
+  const hide = await page.addStyleTag({ content: '.rs-mobile-tabbar{display:none !important}' });
   await page.screenshot({ path: shotPath(`${name}-390.png`), fullPage: true });
+  await hide.evaluate((node) => node.remove());
   await page.setViewportSize({ width: 1440, height: 900 });
 }

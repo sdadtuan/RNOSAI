@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Button, Input, Tabs, Table } from '@rnosai/ui';
+import { Button, Card, Input, Tabs, Table } from '@rnosai/ui';
 import { metaAgentApprovalsEnabled } from '@/lib/meta-agent/flags';
 import {
   actionSummary,
@@ -108,22 +108,22 @@ function Body() {
         ]}
       />
       {tab === 'ca' ? (
-        <div className="card" data-testid="maa-ca-empty">
+        <Card data-testid="maa-ca-empty">
           <h3>Duyệt nội dung CA1/CA2/CA3</h3>
           <p>Chưa có mục nào. Hàng duyệt nội dung có từ GĐC1.</p>
-        </div>
+        </Card>
       ) : null}
       {tab === 'cr' ? (
-        <div className="card" data-testid="maa-cr-empty">
+        <Card data-testid="maa-cr-empty">
           <h3>Duyệt CR ads R3/R4</h3>
           <p>Chưa có CR nào. Hàng duyệt CR ads có từ GĐ3.</p>
-        </div>
+        </Card>
       ) : null}
       {tab === 'rec' ? (
         <>
           {data.failure?.kind === 'flag_off' ? (
             <div className="maa-callout maa-callout--info" role="status" data-testid="maa-feature-off">
-              <b>Tính năng chưa bật</b>
+              <b>Tính năng đang tắt</b>
               <span>Máy chủ chưa bật ghi đề xuất cho tenant này.</span>
             </div>
           ) : null}
@@ -145,7 +145,7 @@ function Body() {
           ) : null}
           {!data.failure ? (
             <>
-              <div className="card">
+              <Card>
                 <h3>Hàng duyệt</h3>
                 {!data.allowedDecide ? (
                   <p className="maa-sm muted" data-testid="maa-view-only">
@@ -291,9 +291,9 @@ function Body() {
                   Người tạo đề xuất là agent, không phải người duyệt. Chấp nhận chỉ tạo việc làm tay; không có yêu cầu
                   thay đổi (CR) nào được tạo ở GĐ2.
                 </p>
-              </div>
+              </Card>
               {recent.length > 0 ? (
-                <div className="card">
+                <Card>
                   <h3>Đã xử lý hoặc hết hạn</h3>
                   <div className="data-table-wrap data-table-wrap--scroll-only">
                     <Table className="data-table maa-decided-table" aria-label="Đề xuất đã xử lý">
@@ -322,7 +322,7 @@ function Body() {
                       </tbody>
                     </Table>
                   </div>
-                </div>
+                </Card>
               ) : null}
             </>
           ) : null}

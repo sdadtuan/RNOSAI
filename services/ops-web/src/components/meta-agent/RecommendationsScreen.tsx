@@ -2,8 +2,8 @@
 
 import Link from 'next/link';
 import { useState } from 'react';
-import { Button, Chip, StatCard, Table } from '@rnosai/ui';
-import { metaAgentRecommendationsEnabled } from '@/lib/meta-agent/flags';
+import { Button, Card, Chip, StatCard, Table } from '@rnosai/ui';
+import { metaAgentApprovalsEnabled, metaAgentRecommendationsEnabled } from '@/lib/meta-agent/flags';
 import {
   acceptanceRate,
   actionSummary,
@@ -59,7 +59,7 @@ function Body() {
       <PendingNotice />
       {data.failure?.kind === 'flag_off' ? (
         <div className="maa-callout maa-callout--info" role="status" data-testid="maa-feature-off">
-          <b>Tính năng chưa bật</b>
+          <b>Tính năng đang tắt</b>
           <span>Máy chủ chưa bật ghi đề xuất cho tenant này.</span>
         </div>
       ) : null}
@@ -86,7 +86,7 @@ function Body() {
               label={rate.pct === null ? 'Tỷ lệ chấp nhận' : `Tỷ lệ chấp nhận (${rate.decided} phản hồi)`}
             />
           </div>
-          <div className="card">
+          <Card>
             <div className="maa-row">
               <h3 style={{ margin: 0 }}>Hàng đề xuất</h3>
               <span className="maa-sp" />
@@ -167,7 +167,7 @@ function Body() {
                             <ToneBadge view={statusView(status)} />
                           </td>
                           <td>
-                            {status === 'chờ duyệt' ? (
+                            {status === 'chờ duyệt' && metaAgentApprovalsEnabled() ? (
                               <Link className="rn-btn rn-btn--secondary rn-btn--sm" href="/meta/agent/approvals">
                                 Mở hàng duyệt
                               </Link>
@@ -184,7 +184,7 @@ function Body() {
               Mức rủi ro hoặc số liệu chưa có nguồn hiển thị là “{NOT_SET}”. Kết quả trước/sau chỉ là chỉ báo yếu.
               Agent chỉ đề xuất: mọi hành động đều chờ người duyệt.
             </p>
-          </div>
+          </Card>
         </>
       ) : null}
     </>

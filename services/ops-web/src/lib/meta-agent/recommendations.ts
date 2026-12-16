@@ -290,7 +290,7 @@ export function acceptanceRate(kpi: KpiRow[]): { pct: number | null; decided: nu
 
 export function failureMessage(error: unknown): { kind: LoadFailure; text: string } {
   if (error instanceof RecommendationsApiError) {
-    if (error.kind === 'flag_off') return { kind: 'flag_off', text: 'Tính năng chưa bật.' };
+    if (error.kind === 'flag_off') return { kind: 'flag_off', text: 'Tính năng đang tắt.' };
     if (error.kind === 'forbidden') {
       return {
         kind: 'forbidden',

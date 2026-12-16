@@ -52,6 +52,7 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.72rem;
   background: var(--surface-soft); border: 1px solid var(--surface-border); border-radius: 5px; padding: 0 0.3rem; color: var(--text);
 }
+.maa-param--flag { display: inline; overflow-wrap: normal; word-break: keep-all; white-space: normal; }
 .maa-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
 .maa .rn-chip { min-height: 26px; font-size: 0.75rem; cursor: default; }
 

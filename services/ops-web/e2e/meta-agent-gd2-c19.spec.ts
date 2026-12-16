@@ -24,6 +24,16 @@ async function bodyText(page: Page): Promise<string> {
   return (await page.locator('body').innerText()) ?? '';
 }
 
+async function expectNoPii(page: Page) {
+  const text = await bodyText(page);
+  expect(text).not.toMatch(/[\w.+-]+@[\w-]+\.[\w.]+/);
+  expect(text).not.toMatch(/(?:\+?84|0)[\s.-]?\d{3}[\s.-]?\d{3}[\s.-]?\d{3}/);
+  expect(text).not.toContain(TENANT_A_TOKEN);
+  expect(text).toContain('[email]');
+  const html = await page.content();
+  expect(html).not.toContain(TENANT_A_TOKEN);
+}
+
 test.describe('Đề xuất & hành động', () => {
   test('luồng chính: cột nghiệp vụ, chip trạng thái, "Chưa chốt" và chữ chưa thực thi', async ({ page }) => {
     await login(page, 'admin_tenant');
@@ -103,11 +113,11 @@ test.describe('Đề xuất & hành động', () => {
     await expect(page.getByRole('table', { name: 'Đề xuất của agent' })).toBeVisible();
   });
 
-  test('máy chủ báo cờ ghi đề xuất tắt thì hiện "Tính năng chưa bật"', async ({ page }) => {
+  test('máy chủ báo cờ ghi đề xuất tắt thì hiện "Tính năng đang tắt"', async ({ page }) => {
     await login(page, 'admin_tenant');
     await mockRecommendationApi(page, { listBody: { ok: false, error: 'recommendations_disabled' } });
     await page.goto(REC);
-    await expect(page.getByTestId('maa-feature-off')).toContainText('Tính năng chưa bật');
+    await expect(page.getByTestId('maa-feature-off')).toContainText('Tính năng đang tắt');
   });
 
   test('API trả 403 thiếu cap', async ({ page }) => {
@@ -122,17 +132,22 @@ test.describe('Đề xuất & hành động', () => {
     await mockRecommendationApi(page);
     await page.goto(REC);
     await expect(page.getByRole('table', { name: 'Đề xuất của agent' })).toBeVisible();
-    const text = await bodyText(page);
-    expect(text).not.toMatch(/[\w.+-]+@[\w-]+\.[\w.]+/);
-    expect(text).not.toMatch(/(?:\+?84|0)[\s.-]?\d{3}[\s.-]?\d{3}[\s.-]?\d{3}/);
-    expect(text).not.toContain(TENANT_A_TOKEN);
-    expect(text).toContain('[email]');
-    const html = await page.content();
-    expect(html).not.toContain(TENANT_A_TOKEN);
+    await expectNoPii(page);
   });
 });
 
 test.describe('Hàng duyệt', () => {
+  test('không lộ email, số điện thoại hay token trên trang hàng duyệt', async ({ page }) => {
+    await login(page, 'admin_tenant');
+    await mockRecommendationApi(page);
+    await page.goto(APPROVALS);
+    await expect(page.getByRole('table', { name: 'Đề xuất chờ duyệt' })).toBeVisible();
+    await expectNoPii(page);
+    // mở form từ chối cũng không làm lộ gì
+    await page.getByRole('button', { name: 'Từ chối' }).first().click();
+    await expectNoPii(page);
+  });
+
   test('luồng chính: chờ duyệt có nút, chấp nhận xong thì hết nút Chấp nhận', async ({ page }) => {
     await login(page, 'approver');
     const calls = await mockRecommendationApi(page);
@@ -239,7 +254,7 @@ test.describe('Hàng duyệt', () => {
     await login(page, 'approver');
     await mockRecommendationApi(page, { listBody: { ok: false, error: 'recommendations_disabled' } });
     await page.goto(APPROVALS);
-    await expect(page.getByTestId('maa-feature-off')).toContainText('Tính năng chưa bật');
+    await expect(page.getByTestId('maa-feature-off')).toContainText('Tính năng đang tắt');
   });
 });
 
@@ -261,10 +276,12 @@ test.describe('quyền theo vai trò', () => {
       if (!rule.sees) {
         await expect(alertBox(page)).toContainText('Thiếu quyền xem');
         await expect(page.getByRole('table')).toHaveCount(0);
+        if (rule.persona === 'media_buyer') await shotBoth(page, 'approvals-no-permission');
         // Máy chủ là nơi từ chối: vai trò không có cap nhận 403, không nhận dữ liệu.
         if (rule.persona === 'client_viewer') expect(calls.lists).toHaveLength(0);
         await page.goto(REC);
         await expect(alertBox(page)).toContainText('Thiếu quyền xem');
+        if (rule.persona === 'media_buyer') await shotBoth(page, 'recommendations-no-permission');
         return;
       }
       const table = page.getByRole('table', { name: 'Đề xuất chờ duyệt' });
@@ -377,7 +394,11 @@ test.describe('menu và giao diện điện thoại', () => {
       // mở menu thì thấy hai mục mới, Escape thì đóng
       await page.getByRole('button', { name: 'Menu' }).click();
       await expect(page.locator('.ops-sidebar--phone-sheet')).toBeVisible();
-      await page.locator('.ops-sidebar--phone-sheet').getByText('Meta Ads Agent', { exact: true }).first().click().catch(() => undefined);
+      const sheet = page.locator('.ops-sidebar--phone-sheet');
+      // nhóm của trang đang mở tự bung; mục menu là nút
+      await expect(sheet.getByRole('button', { name: 'Meta Ads Agent', exact: true })).toHaveAttribute('aria-expanded', 'true');
+      await expect(sheet.getByRole('button', { name: 'Đề xuất & hành động' })).toBeVisible();
+      await expect(sheet.getByRole('button', { name: 'Hàng duyệt' })).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(page.locator('.ops-sidebar--phone-sheet')).toHaveCount(0);
     });

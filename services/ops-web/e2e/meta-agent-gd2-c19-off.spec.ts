@@ -13,19 +13,20 @@ const PAGES = [
 
 for (const page of PAGES) {
   if (page.off) {
-    test(`cờ tắt: ${page.route} báo "Tính năng chưa bật", không gọi API, không có mục menu`, async ({ page: pw }) => {
+    test(`cờ tắt: ${page.route} báo "Tính năng đang tắt", không gọi API, không có mục menu`, async ({ page: pw }) => {
       await login(pw, 'admin_tenant');
       const calls = await mockRecommendationApi(pw);
       await pw.goto(page.route);
       const box = pw.getByTestId('maa-feature-off');
-      await expect(box).toContainText('Tính năng chưa bật');
+      await expect(box).toContainText('Tính năng đang tắt');
       await expect(box).toContainText(page.flag);
       expect(calls.lists).toHaveLength(0);
       await expect(pw.getByRole('table')).toHaveCount(0);
+      // Chụp trước khi mở menu: ảnh cờ tắt không có ngăn kéo.
+      if (!partial) await shotBoth(pw, `${page.name}-flag-off`);
       await pw.getByRole('button', { name: 'Meta Ads Agent', exact: true }).click();
       await expect(pw.locator('.ops-nav-drawer-link', { hasText: 'Trung tâm agent' })).toBeVisible();
       await expect(pw.locator(`.ops-nav-drawer-link:has-text("${page.name === 'approvals' ? 'Hàng duyệt' : 'Đề xuất & hành động'}")`)).toHaveCount(0);
-      if (!partial) await shotBoth(pw, `${page.name}-flag-off`);
     });
   } else {
     test(`cờ riêng: ${page.route} vẫn chạy khi trang kia tắt`, async ({ page: pw }) => {
