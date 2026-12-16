@@ -1,12 +1,14 @@
 import { Module } from '@nestjs/common';
 import { StaffAuthModule } from '../staff-auth/staff-auth.module';
+import { MetaPrincipalService } from './meta-principal.service';
 import { RecommendationsController } from './recommendations.controller';
 import { RecommendationsService, recommendationsEnabled } from './recommendations.service';
+import { StaffOnlyGuard } from './staff-only.guard';
 
 @Module({
   imports: [StaffAuthModule],
   controllers: [RecommendationsController],
-  providers: [RecommendationsService],
+  providers: [RecommendationsService, MetaPrincipalService, StaffOnlyGuard],
 })
 export class RecommendationsModule {}
 

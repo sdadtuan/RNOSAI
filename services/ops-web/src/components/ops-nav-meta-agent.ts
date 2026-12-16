@@ -1,6 +1,11 @@
 import type { StoredStaffUser } from '@/lib/auth';
-import { canViewMetaAgent, canViewRecommendations } from '@/lib/meta-agent/caps';
-import { metaAgentApprovalsEnabled, metaAgentRecommendationsEnabled } from '@/lib/meta-agent/flags';
+import { canOpenRecommendationPages, canViewMetaAgent } from '@/lib/meta-agent/caps';
+import {
+  metaAgentApprovalsEnabled,
+  metaAgentPreflightEnabled,
+  metaAgentRecommendationsEnabled,
+  metaAgentSettingsEnabled,
+} from '@/lib/meta-agent/flags';
 import type { NavChild, NavParent } from './ops-nav-tree.types';
 
 function child(id: string, label: string, href: string): NavChild {
@@ -12,11 +17,18 @@ export function buildMetaAgentNav(user: StoredStaffUser | null): NavParent | nul
   if (!canViewMetaAgent(user)) return null;
   // GĐ2 C19: mỗi trang có cờ riêng và cần quyền xem đề xuất. Cờ tắt thì mục menu ẩn.
   const gd2: NavChild[] = [];
-  if (metaAgentRecommendationsEnabled() && canViewRecommendations(user)) {
+  if (metaAgentRecommendationsEnabled() && canOpenRecommendationPages(user)) {
     gd2.push(child('maa-rec', 'Đề xuất & hành động', '/meta/agent/recommendations'));
   }
-  if (metaAgentApprovalsEnabled() && canViewRecommendations(user)) {
+  if (metaAgentApprovalsEnabled() && canOpenRecommendationPages(user)) {
     gd2.push(child('maa-approvals', 'Hàng duyệt', '/meta/agent/approvals'));
+  }
+  // GĐ2 C20: cài đặt và pre-flight. Quyền chi tiết do máy chủ quyết định; thiếu quyền thì trang báo rõ.
+  if (metaAgentSettingsEnabled() && canOpenRecommendationPages(user)) {
+    gd2.push(child('maa-settings', 'Cài đặt agent', '/meta/agent/settings'));
+  }
+  if (metaAgentPreflightEnabled() && canOpenRecommendationPages(user)) {
+    gd2.push(child('maa-preflight', 'Pre-flight', '/meta/agent/preflight'));
   }
   return {
     kind: 'parent',

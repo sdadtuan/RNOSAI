@@ -1,0 +1,153 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  ConsoleApiError,
+  consoleErrorText,
+  dictionarySummary,
+  fetchAuditPdf,
+  fetchPreflight,
+  levelChangeOptions,
+  levelView,
+  paramStatusView,
+  ruleResults,
+  saveAutonomy,
+  selectableLevels,
+  severityView,
+  showValue,
+  toFailure,
+  validateAdAccount,
+  validateClient,
+  validateObjectId,
+  validatePlaybookCode,
+  validateUntil,
+  verdictView,
+} from './console';
+
+const manager = { can_manage_autonomy: true, can_lower_autonomy: true, max_level: 'L1', audit_log_enabled: true };
+const lowerOnly = { can_manage_autonomy: false, can_lower_autonomy: true, max_level: 'L1', audit_log_enabled: true };
+
+describe('hiển thị giá trị chưa chốt', () => {
+  it('null, rỗng và không có đều là "Chưa chốt", không phải 0', () => {
+    expect(showValue(null)).toBe('Chưa chốt');
+    expect(showValue(undefined)).toBe('Chưa chốt');
+    expect(showValue('  ')).toBe('Chưa chốt');
+    expect(showValue(0)).toBe('0');
+    expect(showValue(NaN)).toBe('Chưa chốt');
+  });
+  it('tham số chưa có số nhận nhãn Chưa chốt', () => {
+    expect(paramStatusView('null').label).toBe('Chưa chốt');
+    expect(paramStatusView('đã chốt').label).toBe('Đã chốt');
+    expect(paramStatusView('mặc định đề xuất, cần duyệt').label).toBe('Đề xuất, chờ duyệt');
+  });
+  it('không có mức tự chủ tự động nào ngoài L0 và L1', () => {
+    expect(levelView('L0').label).toContain('L0');
+    expect(levelView('L2').label).toBe('Chưa chốt');
+    expect(levelView('ALLOW_AUTO').label).toBe('Chưa chốt');
+  });
+  it('verdict và mức độ lạ không bị tô là đạt', () => {
+    expect(verdictView('PASS').tone).toBe('ok');
+    expect(verdictView('???').tone).toBe('muted');
+    expect(severityView('critical').tone).toBe('error');
+    expect(severityView(null).label).toBe('Chưa chốt');
+  });
+  it('kết quả luật chỉ lấy mã luật và verdict', () => {
+    expect(ruleResults([{ rule_id: 'PF-01', verdict: 'warn', secret: 'x' }, { verdict: 'PASS' }, 'bad'])).toEqual([
+      { rule: 'PF-01', verdict: 'WARN' },
+    ]);
+    expect(ruleResults(null)).toEqual([]);
+  });
+  it('từ điển chỉ là số lượng, thiếu thì Chưa chốt', () => {
+    const rows = [{ client_id: 'c1', severity: 'high', terms: 4 }];
+    expect(dictionarySummary('c1', rows)).toBe('high: 4');
+    expect(dictionarySummary('c2', rows)).toBe('Chưa chốt');
+  });
+});
+
+describe('nút chỉ hiện khi hợp lệ và có quyền', () => {
+  it('quản lý thấy L0 và L1, người chỉ hạ chỉ thấy L0, không quyền thì không có gì', () => {
+    expect(selectableLevels(manager)).toEqual(['L0', 'L1']);
+    expect(selectableLevels(lowerOnly)).toEqual(['L0']);
+    expect(selectableLevels({ can_manage_autonomy: false, can_lower_autonomy: false, max_level: 'L1' })).toEqual([]);
+    expect(selectableLevels({ ...manager, max_level: 'L0' })).toEqual(['L0']);
+  });
+  it('nút đổi nhanh bỏ mức hiện tại; nhật ký audit tắt thì không có nút nào', () => {
+    expect(levelChangeOptions('L0', manager)).toEqual(['L1']);
+    expect(levelChangeOptions('L1', lowerOnly)).toEqual(['L0']);
+    expect(levelChangeOptions('L0', lowerOnly)).toEqual([]);
+    expect(levelChangeOptions('L0', { ...manager, audit_log_enabled: false })).toEqual([]);
+  });
+});
+
+describe('kiểm tra form', () => {
+  it('Ad account, playbook, đối tượng và khách', () => {
+    expect(validateAdAccount('')).toBe('Cần nhập Ad account.');
+    expect(validateAdAccount('act 1')).not.toBe('');
+    expect(validateAdAccount('act_000001')).toBe('');
+    expect(validatePlaybookCode('pb-07')).toBe('');
+    expect(validatePlaybookCode('PB7')).not.toBe('');
+    expect(validateObjectId('cmp_1:x')).toBe('');
+    expect(validateObjectId('có dấu')).not.toBe('');
+    expect(validateClient('')).toBe('Cần chọn khách.');
+  });
+  it('ngày hết hạn ghim: để trống được, quá khứ thì lỗi', () => {
+    const now = new Date('2026-12-16T00:00:00Z');
+    expect(validateUntil('', now)).toBe('');
+    expect(validateUntil('2026-12-15T10:00', now)).not.toBe('');
+    expect(validateUntil('2026-12-20T10:00', now)).toBe('');
+    expect(validateUntil('abc', now)).toBe('Ngày giờ không hợp lệ.');
+  });
+});
+
+describe('lỗi', () => {
+  it('mã lỗi của máy chủ thành câu tiếng Việt, không lộ mã lạ như một lời hứa', () => {
+    expect(consoleErrorText(new ConsoleApiError('forbidden', 'lower_only', 403))).toContain('hạ mức');
+    expect(consoleErrorText(new ConsoleApiError('flag_off', 'settings_disabled', 200))).toBe('Tính năng đang tắt.');
+    expect(consoleErrorText(new ConsoleApiError('error', 'weird', 500))).toContain('weird');
+    expect(consoleErrorText(new Error('x'))).toContain('Không tải được');
+    expect(toFailure(new ConsoleApiError('auth', 'x', 401)).kind).toBe('auth');
+  });
+});
+
+describe('gọi API: chỉ Bearer, không header quyền', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function stub(status: number, body: unknown, headers: Record<string, string> = { 'content-type': 'application/json' }) {
+    const fn = vi.fn(async () => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers }));
+    vi.stubGlobal('fetch', fn);
+    return fn;
+  }
+
+  it('ghi mức tự chủ không gửi quyền, tenant hay người thực hiện', async () => {
+    const fn = stub(201, { ok: true });
+    await saveAutonomy('tok', { client_id: 'c', ad_account_id: 'act_1', level: 'L1' });
+    const [url, init] = fn.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain('/api/v1/meta-agent/settings/autonomy');
+    const headers = init.headers as Record<string, string>;
+    expect(headers.Authorization).toBe('Bearer tok');
+    expect(Object.keys(headers).map((k) => k.toLowerCase()).filter((k) => k.startsWith('x-'))).toEqual([]);
+    expect(Object.keys(JSON.parse(String(init.body))).sort()).toEqual(['ad_account_id', 'client_id', 'level']);
+  });
+
+  it('ok:false với cờ tắt thành flag_off; 409 thành conflict', async () => {
+    stub(200, { ok: false, error: 'preflight_disabled' });
+    await expect(fetchPreflight('t')).rejects.toMatchObject({ kind: 'flag_off' });
+    stub(409, { error: 'level_unchanged' });
+    await expect(saveAutonomy('t', { client_id: 'c', ad_account_id: 'a', level: 'L0' })).rejects.toMatchObject({ kind: 'conflict', code: 'level_unchanged' });
+  });
+
+  it('bộ lọc pre-flight đi theo query, thiếu thì không gửi', async () => {
+    const fn = stub(200, { ok: true, checks: [], summary: {}, config: [], dictionary: [], clients: [], access: { scope: 'tenant' } });
+    await fetchPreflight('t', { client_id: 'abc', verdict: 'WARN' });
+    expect(String((fn.mock.calls[0] as unknown[])[0])).toContain('/preflight?client_id=abc&verdict=WARN');
+    await fetchPreflight('t');
+    expect(String((fn.mock.calls[1] as unknown[])[0]).endsWith('/preflight')).toBe(true);
+  });
+
+  it('PDF: JSON lỗi thành ConsoleApiError, PDF thật thành Blob, token không nằm trong URL', async () => {
+    const off = stub(200, { ok: false, error: 'audit_full_disabled' });
+    await expect(fetchAuditPdf('secret-token')).rejects.toMatchObject({ kind: 'flag_off' });
+    expect(String((off.mock.calls[0] as unknown[])[0])).not.toContain('secret-token');
+    stub(200, '%PDF-1.4', { 'content-type': 'application/pdf' });
+    const blob = await fetchAuditPdf('t');
+    expect(blob.size).toBeGreaterThan(0);
+  });
+});

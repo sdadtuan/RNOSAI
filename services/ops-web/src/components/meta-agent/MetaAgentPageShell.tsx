@@ -8,12 +8,27 @@ import { canViewMetaAgent } from '@/lib/meta-agent/caps';
 import { metaAgentEnabled } from '@/lib/meta-agent/flags';
 import './meta-agent.css';
 
+/** Tên cờ dài: chỉ cho phép xuống dòng sau dấu gạch dưới, không cắt giữa từ (điện thoại 390px). */
+export function FlagName({ name }: { name: string }) {
+  const parts = name.split('_');
+  return (
+    <span className="maa-param maa-param--flag">
+      {parts.map((part, index) => (
+        <span key={`${part}-${index}`}>
+          {part}
+          {index < parts.length - 1 ? <>_<wbr /></> : null}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 type MetaAgentPageShellProps = {
   title: string;
   subtitle?: string;
   breadcrumb?: BreadcrumbItem[];
   actions?: ReactNode;
-  /** Cờ riêng của trang. Tắt thì hiện "Tính năng chưa bật" và không dựng nội dung (không gọi API). */
+  /** Cờ riêng của trang. Tắt thì hiện "Tính năng đang tắt" và không dựng nội dung (không gọi API). */
   featureEnabled?: boolean;
   /** Tên cờ hiển thị cho người vận hành khi trang đang tắt. */
   featureFlagName?: string;
@@ -71,12 +86,12 @@ export function MetaAgentPageShell({
           children
         ) : (
           <div className="maa-callout maa-callout--info" role="status" data-testid="maa-feature-off">
-            <b>Tính năng chưa bật</b>
+            <b>Tính năng đang tắt</b>
             <span>
               Trang này đang tắt.
               {featureFlagName ? (
                 <>
-                  {' '}Cờ <span className="maa-param">{featureFlagName}</span> chưa được bật.
+                  {' '}Cờ <FlagName name={featureFlagName} /> chưa được bật.
                 </>
               ) : null}
             </span>

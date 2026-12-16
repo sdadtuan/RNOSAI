@@ -1,11 +1,13 @@
 'use client';
 
 import { useState } from 'react';
-import { Button, Input, Tabs, Table } from '@rnosai/ui';
+import { Button, Card, Input, Tabs, Table } from '@rnosai/ui';
 import { metaAgentApprovalsEnabled } from '@/lib/meta-agent/flags';
 import {
   actionSummary,
+  canAcceptRow,
   canDecideRow,
+  clientLabel,
   confidenceView,
   countByStatus,
   effectiveStatus,
@@ -22,7 +24,6 @@ import {
   type RecommendationRow,
 } from '@/lib/meta-agent/recommendations';
 import { getAccessToken } from '@/lib/auth';
-import { recommendationCapsHeader } from '@/lib/meta-agent/caps';
 import { MetaAgentPageShell } from './MetaAgentPageShell';
 import { PendingNotice, ToneBadge, useRecommendationData } from './recommendation-parts';
 
@@ -40,7 +41,7 @@ function Body() {
   const now = new Date();
 
   if (!data.ready) return <p>Đang tải…</p>;
-  if (!data.allowedView) {
+  if (!data.allowedView || data.failure?.kind === 'forbidden') {
     return (
       <p className="error" role="alert">
         Thiếu quyền xem hàng duyệt của Meta Ads Agent.
@@ -61,11 +62,7 @@ function Body() {
     setBusy(row.id);
     setDone('');
     try {
-      await sendFeedback(token, recommendationCapsHeader(data.user), row.id, {
-        decision,
-        reason_code: reasonCode,
-        decided_by: data.user.id,
-      });
+      await sendFeedback(token, row.id, { decision, reason_code: reasonCode });
       setRowError((prev) => ({ ...prev, [row.id]: '' }));
       setRejecting('');
       setReason('');
@@ -111,22 +108,22 @@ function Body() {
         ]}
       />
       {tab === 'ca' ? (
-        <div className="card" data-testid="maa-ca-empty">
+        <Card data-testid="maa-ca-empty">
           <h3>Duyệt nội dung CA1/CA2/CA3</h3>
           <p>Chưa có mục nào. Hàng duyệt nội dung có từ GĐC1.</p>
-        </div>
+        </Card>
       ) : null}
       {tab === 'cr' ? (
-        <div className="card" data-testid="maa-cr-empty">
+        <Card data-testid="maa-cr-empty">
           <h3>Duyệt CR ads R3/R4</h3>
           <p>Chưa có CR nào. Hàng duyệt CR ads có từ GĐ3.</p>
-        </div>
+        </Card>
       ) : null}
       {tab === 'rec' ? (
         <>
           {data.failure?.kind === 'flag_off' ? (
             <div className="maa-callout maa-callout--info" role="status" data-testid="maa-feature-off">
-              <b>Tính năng chưa bật</b>
+              <b>Tính năng đang tắt</b>
               <span>Máy chủ chưa bật ghi đề xuất cho tenant này.</span>
             </div>
           ) : null}
@@ -148,7 +145,7 @@ function Body() {
           ) : null}
           {!data.failure ? (
             <>
-              <div className="card">
+              <Card>
                 <h3>Hàng duyệt</h3>
                 {!data.allowedDecide ? (
                   <p className="maa-sm muted" data-testid="maa-view-only">
@@ -176,7 +173,8 @@ function Body() {
                       </thead>
                       <tbody>
                         {pending.map((row) => {
-                          const canAct = canDecideRow(row, data.allowedDecide, now);
+                          const canAct = canDecideRow(row, now);
+                          const canAccept = canAcceptRow(row, now);
                           const open = rejecting === row.id;
                           return (
                             <tr key={row.id}>
@@ -188,7 +186,7 @@ function Body() {
                                 <div className="maa-sm muted">{maskPii(row.reason) || NOT_SET}</div>
                               </td>
                               <td>
-                                <span className="mono">Khách {shortId(row.client_id)}</span>
+                                <span className="mono">{clientLabel(row)}</span>
                                 <div className="maa-sm muted mono">{row.ad_account_id || NOT_SET}</div>
                               </td>
                               <td>
@@ -208,22 +206,26 @@ function Body() {
                                 {canAct ? (
                                   <div className="maa-actions">
                                     <div className="maa-row">
-                                      <Button
-                                        variant="primary"
-                                        size="sm"
-                                        disabled={busy === row.id}
-                                        onClick={() => void decide(row, 'accept')}
-                                      >
-                                        Chấp nhận (làm tay)
-                                      </Button>
-                                      <Button
-                                        variant="secondary"
-                                        size="sm"
-                                        disabled={busy === row.id}
-                                        onClick={() => void decide(row, 'postpone')}
-                                      >
-                                        Hoãn
-                                      </Button>
+                                      {canAccept ? (
+                                        <>
+                                          <Button
+                                            variant="primary"
+                                            size="sm"
+                                            disabled={busy === row.id}
+                                            onClick={() => void decide(row, 'accept')}
+                                          >
+                                            Chấp nhận (làm tay)
+                                          </Button>
+                                          <Button
+                                            variant="secondary"
+                                            size="sm"
+                                            disabled={busy === row.id}
+                                            onClick={() => void decide(row, 'postpone')}
+                                          >
+                                            Hoãn
+                                          </Button>
+                                        </>
+                                      ) : null}
                                       <Button
                                         variant="danger"
                                         size="sm"
@@ -289,9 +291,9 @@ function Body() {
                   Người tạo đề xuất là agent, không phải người duyệt. Chấp nhận chỉ tạo việc làm tay; không có yêu cầu
                   thay đổi (CR) nào được tạo ở GĐ2.
                 </p>
-              </div>
+              </Card>
               {recent.length > 0 ? (
-                <div className="card">
+                <Card>
                   <h3>Đã xử lý hoặc hết hạn</h3>
                   <div className="data-table-wrap data-table-wrap--scroll-only">
                     <Table className="data-table maa-decided-table" aria-label="Đề xuất đã xử lý">
@@ -309,7 +311,7 @@ function Body() {
                             <td className="mono">{shortId(row.id)}</td>
                             <td>{actionSummary(row.action)}</td>
                             <td>
-                              <span className="mono">Khách {shortId(row.client_id)}</span>
+                              <span className="mono">{clientLabel(row)}</span>
                               <div className="maa-sm muted mono">{row.ad_account_id || NOT_SET}</div>
                             </td>
                             <td>
@@ -320,7 +322,7 @@ function Body() {
                       </tbody>
                     </Table>
                   </div>
-                </div>
+                </Card>
               ) : null}
             </>
           ) : null}

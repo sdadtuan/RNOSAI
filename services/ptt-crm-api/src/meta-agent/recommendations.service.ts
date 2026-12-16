@@ -1,18 +1,34 @@
-import { ForbiddenException, Injectable, OnModuleDestroy } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  OnModuleDestroy,
+} from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { Pool } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
-import { getMetaTenantSession, queryWithMetaTenant } from '../meta-alerts/meta-tenant-scope';
+import { queryWithMetaTenant, runWithMetaTenant, withMetaTenantTransaction } from '../meta-alerts/meta-tenant-scope';
+import type { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
+import { MetaPrincipal, MetaPrincipalService } from './meta-principal.service';
 
 const FLAG = 'PTT_META_AGENT_RECOMMENDATIONS_ENABLED';
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
-const VIEW = 'meta_agent_rec:view';
-const DECIDE = 'meta_agent_rec:decide';
+export const REC_VIEW_CAP = 'meta_agent_rec:view';
+export const REC_DECIDE_CAP = 'meta_agent_rec:decide';
 const UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const STATUSES = new Set(['chờ duyệt', 'hết hạn', 'accepted_manual', 'từ chối', 'hoãn']);
+const DECISIONS = ['accept', 'edit_accept', 'reject', 'postpone'];
+/** Policy DENY is REJECTED_BY_POLICY (spec v2.6 section 3.8): only a rejection can still be recorded. */
+const POLICY_DENY = 'DENY';
 // Read-only columns the ops-web screens show. Nothing here is written back to Meta.
-const READ_COLUMNS = `id, client_id, ad_account_id, type, object_id, action, reason, expected_impact,
-       confidence, risk_level, playbook_code, status, expires_at, created_at, weak_label`;
+const READ_COLUMNS = `r.id, r.client_id, c.name AS client_name, r.ad_account_id, r.type, r.object_id, r.action,
+       r.reason, r.expected_impact, r.confidence, r.risk_level, r.playbook_code, r.status, r.expires_at,
+       r.created_at, r.weak_label, (r.expires_at <= now()) AS expired`;
+const FROM_ROWS = `FROM meta_recommendations r
+       LEFT JOIN clients c ON c.id = r.client_id AND c.tenant_id = r.tenant_id`;
+
+type PolicyView = { decision: string; explanation: string };
 
 export function recommendationsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return TRUTHY.has((env[FLAG] ?? '').trim().toLowerCase());
@@ -22,7 +38,10 @@ export function recommendationsEnabled(env: NodeJS.ProcessEnv = process.env): bo
 export class RecommendationsService implements OnModuleDestroy {
   private pool: Pool | null = null;
 
-  constructor(private readonly config: AppConfigService) {}
+  constructor(
+    private readonly config: AppConfigService,
+    private readonly principals: MetaPrincipalService,
+  ) {}
 
   private get db(): Pool {
     if (!this.pool) this.pool = new Pool({ connectionString: this.config.databaseUrl });
@@ -34,149 +53,243 @@ export class RecommendationsService implements OnModuleDestroy {
     this.pool = null;
   }
 
-  private gate(caps: readonly string[], needed: string): string | null {
-    if (!recommendationsEnabled()) return 'recommendations_disabled';
-    const tenantId = getMetaTenantSession();
-    if (!tenantId) return 'tenant_scope_denied';
-    if (!caps.includes(needed)) throw new ForbiddenException({ error: 'missing_cap' });
-    return null;
+  /** Flag, then who is calling, then the cap. Caps come from the server, never from a header. */
+  private async authorize(
+    staff: StaffJwtPayload | undefined,
+    needed: string,
+  ): Promise<{ principal: MetaPrincipal } | { error: string }> {
+    if (!recommendationsEnabled()) return { error: 'recommendations_disabled' };
+    const principal = await this.principals.resolve(staff);
+    if (!principal.caps.has(needed)) throw new ForbiddenException({ error: 'missing_cap' });
+    return { principal };
+  }
+
+  /** Extra predicate that limits rows to the clients the caller may see. Empty for tenant-wide roles. */
+  private scopeSql(principal: MetaPrincipal, column: string, values: unknown[]): string {
+    if (principal.tenantWide) return '';
+    values.push([...principal.clientIds]);
+    return ` AND ${column} = ANY($${values.length}::uuid[])`;
   }
 
   async list(
-    caps: readonly string[],
+    staff: StaffJwtPayload | undefined,
     query: { status?: string; client_id?: string } = {},
-  ): Promise<{ ok: boolean; error?: string; rows?: unknown[] }> {
-    const error = this.gate(caps, VIEW);
-    if (error) return { ok: false, error };
+  ): Promise<{ ok: boolean; error?: string; rows?: unknown[]; access?: { can_decide: boolean; scope: string } }> {
+    const gate = await this.authorize(staff, REC_VIEW_CAP);
+    if ('error' in gate) return { ok: false, error: gate.error };
+    const { principal } = gate;
     const status = (query.status ?? '').trim();
     const clientId = (query.client_id ?? '').trim();
     if (status && !STATUSES.has(status)) return { ok: false, error: 'status_unknown' };
     if (clientId && !UUID.test(clientId)) return { ok: false, error: 'client_id_invalid' };
-    const tenantId = getMetaTenantSession();
-    const values: unknown[] = [tenantId];
-    let where = 'tenant_id = $1::uuid';
-    if (status) {
-      values.push(status);
-      where += ` AND status = $${values.length}`;
-    }
-    if (clientId) {
-      values.push(clientId);
-      where += ` AND client_id = $${values.length}::uuid`;
+    const access = {
+      can_decide: principal.caps.has(REC_DECIDE_CAP),
+      scope: principal.tenantWide ? 'tenant' : 'assigned',
+    };
+
+    return runWithMetaTenant(principal.tenantId, async () => {
+      if (clientId) await this.assertClientInScope(principal, clientId);
+      if (!principal.tenantWide && principal.clientIds.length === 0) return { ok: true, rows: [], access };
+      const values: unknown[] = [principal.tenantId];
+      let where = 'r.tenant_id = $1::uuid';
+      if (status) {
+        values.push(status);
+        where += ` AND r.status = $${values.length}`;
+      }
+      if (clientId) {
+        values.push(clientId);
+        where += ` AND r.client_id = $${values.length}::uuid`;
+      }
+      where += this.scopeSql(principal, 'r.client_id', values);
+      const result = await queryWithMetaTenant(
+        this.db,
+        `SELECT ${READ_COLUMNS}
+         ${FROM_ROWS}
+         WHERE ${where}
+         ORDER BY r.created_at DESC, r.id`,
+        values,
+      );
+      const rows = result.rows as Array<Record<string, unknown> & { id: string }>;
+      const policy = await this.latestPolicy(
+        principal.tenantId,
+        rows.map((row) => row.id),
+      );
+      return {
+        ok: true,
+        rows: rows.map((row) => this.present(row, policy.get(row.id) ?? null, principal)),
+        access,
+      };
+    });
+  }
+
+  /** A client outside the caller's scope is a 403, never a silently empty list. */
+  private async assertClientInScope(principal: MetaPrincipal, clientId: string): Promise<void> {
+    if (!principal.tenantWide) {
+      if (!principal.clientIds.includes(clientId.toLowerCase()) && !principal.clientIds.includes(clientId)) {
+        throw new ForbiddenException({ error: 'client_scope_denied' });
+      }
+      return;
     }
     const result = await queryWithMetaTenant(
       this.db,
-      `SELECT ${READ_COLUMNS}
-       FROM meta_recommendations
-       WHERE ${where}
-       ORDER BY created_at DESC, id`,
-      values,
+      `SELECT 1 FROM clients WHERE id = $1::uuid AND tenant_id = $2::uuid`,
+      [clientId, principal.tenantId],
     );
-    const policy = await this.latestPolicy(tenantId);
-    const rows = result.rows.map((row) => ({
-      ...row,
-      policy: policy.get(String((row as { id: string }).id)) ?? null,
-    }));
-    return { ok: true, rows };
+    if ((result.rowCount ?? 0) < 1) throw new ForbiddenException({ error: 'client_scope_denied' });
+  }
+
+  /**
+   * `can_decide` = the caller may decide and the row is pending and unexpired. A policy DENY row stays decidable
+   * only as a reject: the UI hides accept/postpone for DENY and the API refuses them (`rejected_by_policy`).
+   */
+  private present(row: Record<string, unknown>, policy: PolicyView | null, principal: MetaPrincipal) {
+    const expired = Boolean(row.expired);
+    const canDecide = principal.caps.has(REC_DECIDE_CAP) && row.status === 'chờ duyệt' && !expired;
+    const { expired: _expired, ...rest } = row;
+    void _expired;
+    return { ...rest, policy, can_decide: canDecide };
   }
 
   /** Latest simulate-stage policy result per recommendation. A missing table means "not evaluated". */
-  private async latestPolicy(tenantId: string | null): Promise<Map<string, { decision: string; explanation: string }>> {
-    const out = new Map<string, { decision: string; explanation: string }>();
-    try {
-      const result = await queryWithMetaTenant(
-        this.db,
-        `SELECT DISTINCT ON (recommendation_id) recommendation_id::text AS recommendation_id, decision, explanation
-         FROM meta_policy_evaluations
-         WHERE tenant_id = $1::uuid AND stage = 'simulate' AND recommendation_id IS NOT NULL
-         ORDER BY recommendation_id, evaluated_at DESC`,
-        [tenantId],
-      );
-      for (const row of result.rows as Array<{ recommendation_id: string; decision: string; explanation: string }>) {
-        out.set(row.recommendation_id, { decision: row.decision, explanation: row.explanation });
-      }
-    } catch {
-      /* the policy table is created by a later migration; show "chưa đánh giá" */
+  private async latestPolicy(tenantId: string, ids: string[]): Promise<Map<string, PolicyView>> {
+    const out = new Map<string, PolicyView>();
+    if (ids.length === 0) return out;
+    const exists = await queryWithMetaTenant(this.db, `SELECT to_regclass('public.meta_policy_evaluations') AS t`);
+    if (!(exists.rows[0] as { t: string | null } | undefined)?.t) return out;
+    const result = await queryWithMetaTenant(
+      this.db,
+      `SELECT DISTINCT ON (recommendation_id) recommendation_id::text AS recommendation_id, decision, explanation
+       FROM meta_policy_evaluations
+       WHERE tenant_id = $1::uuid AND stage = 'simulate' AND recommendation_id = ANY($2::uuid[])
+       ORDER BY recommendation_id, evaluated_at DESC`,
+      [tenantId, ids],
+    );
+    for (const row of result.rows as Array<{ recommendation_id: string; decision: string; explanation: string }>) {
+      out.set(row.recommendation_id, { decision: row.decision, explanation: row.explanation });
     }
     return out;
   }
 
-  async detail(id: string, caps: readonly string[]): Promise<{ ok: boolean; error?: string; row?: unknown }> {
-    const error = this.gate(caps, VIEW);
-    if (error) return { ok: false, error };
+  async detail(
+    staff: StaffJwtPayload | undefined,
+    id: string,
+  ): Promise<{ ok: boolean; error?: string; row?: unknown }> {
+    const gate = await this.authorize(staff, REC_VIEW_CAP);
+    if ('error' in gate) return { ok: false, error: gate.error };
+    const { principal } = gate;
     if (!UUID.test(id)) return { ok: false, error: 'id_invalid' };
-    const tenantId = getMetaTenantSession();
-    const result = await queryWithMetaTenant(
-      this.db,
-      `SELECT ${READ_COLUMNS}, evidence, measurement_method
-       FROM meta_recommendations
-       WHERE id = $1::uuid AND tenant_id = $2::uuid`,
-      [id, tenantId],
-    );
-    const row = result.rows[0] as { id: string } | undefined;
-    if (!row) return { ok: true, row: null };
-    const policy = await this.latestPolicy(tenantId);
-    return { ok: true, row: { ...row, policy: policy.get(row.id) ?? null } };
+    return runWithMetaTenant(principal.tenantId, async () => {
+      const values: unknown[] = [id, principal.tenantId];
+      const scope = this.scopeSql(principal, 'r.client_id', values);
+      const result = await queryWithMetaTenant(
+        this.db,
+        `SELECT ${READ_COLUMNS}, r.evidence, r.measurement_method
+         ${FROM_ROWS}
+         WHERE r.id = $1::uuid AND r.tenant_id = $2::uuid${scope}`,
+        values,
+      );
+      const row = result.rows[0] as (Record<string, unknown> & { id: string }) | undefined;
+      // Another tenant's row and another client's row look the same as a row that does not exist.
+      if (!row) throw new NotFoundException({ error: 'not_found' });
+      const policy = await this.latestPolicy(principal.tenantId, [row.id]);
+      return { ok: true, row: this.present(row, policy.get(row.id) ?? null, principal) };
+    });
   }
 
-  async kpi(caps: readonly string[]): Promise<{ ok: boolean; error?: string; rows?: unknown[] }> {
-    const error = this.gate(caps, VIEW);
-    if (error) return { ok: false, error };
-    const result = await queryWithMetaTenant(
-      this.db,
-      `SELECT decision, count(*)::int AS n
-       FROM meta_recommendation_feedback
-       WHERE tenant_id = $1::uuid
-       GROUP BY decision`,
-      [getMetaTenantSession()],
-    );
-    return { ok: true, rows: result.rows };
+  async kpi(staff: StaffJwtPayload | undefined): Promise<{ ok: boolean; error?: string; rows?: unknown[] }> {
+    const gate = await this.authorize(staff, REC_VIEW_CAP);
+    if ('error' in gate) return { ok: false, error: gate.error };
+    const { principal } = gate;
+    return runWithMetaTenant(principal.tenantId, async () => {
+      if (!principal.tenantWide && principal.clientIds.length === 0) return { ok: true, rows: [] };
+      const values: unknown[] = [principal.tenantId];
+      const scope = this.scopeSql(principal, 'r.client_id', values);
+      const result = await queryWithMetaTenant(
+        this.db,
+        `SELECT f.decision, count(*)::int AS n
+         FROM meta_recommendation_feedback f
+         JOIN meta_recommendations r ON r.tenant_id = f.tenant_id AND r.id = f.recommendation_id
+         WHERE f.tenant_id = $1::uuid${scope}
+         GROUP BY f.decision`,
+        values,
+      );
+      return { ok: true, rows: result.rows };
+    });
   }
 
   async feedback(
+    staff: StaffJwtPayload | undefined,
     id: string,
-    body: { decision?: string; reason_code?: string; comment?: string; decided_by?: string },
-    caps: readonly string[],
+    body: { decision?: string; reason_code?: string; comment?: string },
   ): Promise<{ ok: boolean; error?: string; status?: string }> {
-    const error = this.gate(caps, DECIDE);
-    if (error) return { ok: false, error };
+    const gate = await this.authorize(staff, REC_DECIDE_CAP);
+    if ('error' in gate) return { ok: false, error: gate.error };
+    const { principal } = gate;
     const decision = (body.decision ?? '').trim();
-    if (!['accept', 'edit_accept', 'reject', 'postpone'].includes(decision)) {
-      return { ok: false, error: 'decision_unknown' };
-    }
-    if (decision === 'reject' && !(body.reason_code ?? '').trim()) {
-      return { ok: false, error: 'reason_required' };
-    }
-    const tenantId = getMetaTenantSession();
+    if (!DECISIONS.includes(decision)) return { ok: false, error: 'decision_unknown' };
+    if (decision === 'reject' && !(body.reason_code ?? '').trim()) return { ok: false, error: 'reason_required' };
+    if (!UUID.test(id)) return { ok: false, error: 'id_invalid' };
+
     const status = decision === 'reject' ? 'từ chối' : decision === 'postpone' ? 'hoãn' : 'accepted_manual';
     const manual =
       status === 'accepted_manual'
         ? { kind: 'manual_ads_manager', waiting_on: 'Q-N2', summary: 'Người phụ trách tự làm trên Ads Manager' }
         : null;
-    const updated = await queryWithMetaTenant(
-      this.db,
-      `UPDATE meta_recommendations SET status = $3
-       WHERE id = $1::uuid AND tenant_id = $2::uuid AND status = 'chờ duyệt'`,
-      [id, tenantId, status],
+
+    return runWithMetaTenant(principal.tenantId, () =>
+      withMetaTenantTransaction(this.db, principal.tenantId, async (client) => {
+        // Lock the row first, so a double click or two staff cannot both decide it.
+        const values: unknown[] = [id, principal.tenantId];
+        const scope = this.scopeSql(principal, 'client_id', values);
+        const found = await client.query(
+          `SELECT status, (expires_at <= now()) AS expired
+           FROM meta_recommendations
+           WHERE id = $1::uuid AND tenant_id = $2::uuid${scope}
+           FOR UPDATE`,
+          values,
+        );
+        const row = found.rows[0] as { status: string; expired: boolean } | undefined;
+        if (!row) throw new NotFoundException({ error: 'not_found' });
+        if (row.status !== 'chờ duyệt') throw new ConflictException({ error: 'not_pending' });
+        if (row.expired) throw new ConflictException({ error: 'recommendation_expired' });
+        if (decision !== 'reject') {
+          const exists = await client.query(`SELECT to_regclass('public.meta_policy_evaluations') AS t`);
+          if ((exists.rows[0] as { t: string | null } | undefined)?.t) {
+            const policy = await client.query(
+              `SELECT decision FROM meta_policy_evaluations
+               WHERE tenant_id = $1::uuid AND recommendation_id = $2::uuid AND stage = 'simulate'
+               ORDER BY evaluated_at DESC LIMIT 1`,
+              [principal.tenantId, id],
+            );
+            if ((policy.rows[0] as { decision?: string } | undefined)?.decision === POLICY_DENY) {
+              throw new ConflictException({ error: 'rejected_by_policy' });
+            }
+          }
+        }
+        const updated = await client.query(
+          `UPDATE meta_recommendations SET status = $3
+           WHERE id = $1::uuid AND tenant_id = $2::uuid AND status = 'chờ duyệt'
+             AND (expires_at IS NULL OR expires_at > now())`,
+          [id, principal.tenantId, status],
+        );
+        if ((updated.rowCount ?? 0) < 1) throw new ConflictException({ error: 'not_pending' });
+        await client.query(
+          `INSERT INTO meta_recommendation_feedback
+             (id, tenant_id, recommendation_id, decision, reason_code, comment, decided_by, manual_task)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8::jsonb)`,
+          [
+            randomUUID(),
+            principal.tenantId,
+            id,
+            decision,
+            body.reason_code ?? null,
+            body.comment ?? '',
+            principal.userId,
+            manual ? JSON.stringify(manual) : null,
+          ],
+        );
+        return { ok: true, status };
+      }),
     );
-    if ((updated.rowCount ?? 0) < 1) {
-      throw new ForbiddenException({ error: 'tenant_scope_denied' });
-    }
-    await queryWithMetaTenant(
-      this.db,
-      `INSERT INTO meta_recommendation_feedback
-         (id, tenant_id, recommendation_id, decision, reason_code, comment, decided_by, manual_task)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8::jsonb)`,
-      [
-        randomUUID(),
-        tenantId,
-        id,
-        decision,
-        body.reason_code ?? null,
-        body.comment ?? '',
-        body.decided_by ?? '',
-        manual ? JSON.stringify(manual) : null,
-      ],
-    );
-    return { ok: true, status };
   }
 }

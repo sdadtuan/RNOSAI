@@ -52,6 +52,7 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.72rem;
   background: var(--surface-soft); border: 1px solid var(--surface-border); border-radius: 5px; padding: 0 0.3rem; color: var(--text);
 }
+.maa-param--flag { display: inline; overflow-wrap: normal; word-break: keep-all; white-space: normal; }
 .maa-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
 .maa .rn-chip { min-height: 26px; font-size: 0.75rem; cursor: default; }
 
@@ -146,3 +147,22 @@
 .maa .maa-reject-form { display: grid; gap: 0.35rem; padding: 0.5rem; border: 1px solid var(--surface-border, #d4d6d2); border-radius: 8px; background: var(--surface-soft); }
 .maa .maa-reject-form .error { margin: 0; }
 .maa .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.78rem; }
+
+/* GĐ2 C20: cài đặt agent, pre-flight, luật AUD đầy đủ */
+.maa .maa-settings-table { min-width: 44rem; }
+.maa .maa-form { display: grid; gap: 0.75rem; max-width: 28rem; }
+.maa .maa-form--inline { display: flex; flex-wrap: wrap; gap: 0.75rem 1rem; max-width: none; align-items: flex-end; margin-bottom: 0.75rem; }
+.maa .maa-form--inline .maa-field { min-width: 14rem; }
+.maa .maa-field { display: grid; gap: 0.25rem; }
+.maa .maa-field .error { margin: 0; }
+.maa .maa-field p.muted { margin: 0; }
+.maa .maa-section-title { margin: 0.5rem 0 0.25rem; font-size: 1.05rem; }
+.maa .maa-audit-full { display: grid; gap: 1rem; margin-top: 1.25rem; }
+.maa .maa-audit-full > * { min-width: 0; }
+@media (max-width: 767px) {
+  .maa .maa-form { max-width: none; }
+  .maa .maa-form--inline .maa-field { min-width: 0; flex: 1 1 100%; }
+  .maa .maa-settings-table { min-width: 34rem; }
+  .maa .rn-tabs { overflow-x: auto; flex-wrap: nowrap; }
+  .maa .rn-tabs__tab { white-space: nowrap; }
+}

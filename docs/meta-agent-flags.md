@@ -63,7 +63,21 @@ Cờ giao diện ops-web (biến `NEXT_PUBLIC_*`, đọc lúc build/khởi độ
 |---|---|---|---|
 | `NEXT_PUBLIC_PTT_META_AGENT_RECOMMENDATIONS_ENABLED` | OFF | C19 | Trang `/meta/agent/recommendations`. Tắt thì trang hiện "Tính năng chưa bật", không gọi API, ẩn mục menu |
 | `NEXT_PUBLIC_PTT_META_AGENT_APPROVALS_ENABLED` | OFF | C19 | Trang `/meta/agent/approvals`. Tắt thì trang hiện "Tính năng chưa bật", không gọi API, ẩn mục menu |
+| `NEXT_PUBLIC_PTT_META_AGENT_SETTINGS_ENABLED` | OFF | C20 | Trang `/meta/agent/settings` (mức tự chủ, playbook, ghim, tham số, vai trò, LLM). Tắt thì trang hiện "Tính năng đang tắt", không gọi API, ẩn mục menu |
+| `NEXT_PUBLIC_PTT_META_AGENT_PREFLIGHT_ENABLED` | OFF | C20 | Trang `/meta/agent/preflight`. Tắt thì trang hiện "Tính năng đang tắt", không gọi API, ẩn mục menu |
+| `NEXT_PUBLIC_PTT_META_AGENT_AUDIT_FULL_ENABLED` | OFF | C20 | Khối "Luật AUD đầy đủ" và nút PDF trên `/meta/agent/audit`. Tắt thì trang Audit GĐ1 giữ nguyên, không dựng khối, không gọi API |
 
 Hai trang vẫn cần `NEXT_PUBLIC_PTT_META_AGENT_ENABLED` (nhóm menu) và cờ API `PTT_META_AGENT_RECOMMENDATIONS_ENABLED`. Cờ API tắt thì API trả `recommendations_disabled` và trang hiện "Tính năng chưa bật".
+
+Ba cờ C20 cũng cần `NEXT_PUBLIC_PTT_META_AGENT_ENABLED` và cờ API tương ứng. Các cờ API này đã có từ C7/C8/C9/C15 (bộ máy Python); C20 dùng đúng tên đó để API Nest (`/api/v1/meta-agent/settings|preflight|audit-full`) tự trả `*_disabled` khi tắt:
+
+| Trang | Cờ API (máy chủ) | Mã lỗi khi tắt |
+|---|---|---|
+| Cài đặt agent | `PTT_META_AGENT_AUTONOMY_CONFIG_ENABLED` | `settings_disabled` |
+| Tab LLM | `PTT_META_AGENT_LLM_ENABLED` (thêm cờ trên) | `llm_disabled` (tab ẩn) |
+| Pre-flight | `PTT_META_AGENT_PREFLIGHT_ENABLED` | `preflight_disabled` |
+| Luật AUD đầy đủ | `PTT_META_AGENT_AUDIT_FULL_ENABLED` | `audit_full_disabled` |
+
+Mọi thao tác ghi ở trang Cài đặt cần thêm `PTT_META_AGENT_AUDIT_LOG_ENABLED` bật; tắt thì máy chủ trả 409 `audit_log_disabled` và nút ghi bị ẩn (không có thay đổi nào mà không có dấu vết).
 
 Ngưỡng số (phần trăm, số phút, số lần) không nằm trong module cờ. Khi một đợt sau cần ngưỡng, ngưỡng là cấu hình, giá trị mặc định lấy theo spec và ghi "mặc định đề xuất, cần duyệt". Trần tự áp dụng 10% (quyết định D2) là trần nền tảng, không đặt ở B0. C0 nạp tham số policy ở `ptt_meta/policy_params.py`; giá trị spec để trống giữ `null`.

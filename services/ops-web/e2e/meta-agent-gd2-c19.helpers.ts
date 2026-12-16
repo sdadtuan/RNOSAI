@@ -14,6 +14,7 @@ const PAST = '2020-01-01T00:00:00Z';
 export type MockRow = {
   id: string;
   client_id: string;
+  client_name: string | null;
   ad_account_id: string;
   type: string;
   object_id: string;
@@ -30,11 +31,18 @@ export type MockRow = {
   policy: { decision: string; explanation: string } | null;
 };
 
+const CLIENT_NAMES: Record<string, string> = {
+  [CLIENT_A1]: 'Khách mẫu A1',
+  [CLIENT_A2]: 'Khách mẫu A2',
+  [CLIENT_B1]: 'Khách mẫu B1',
+};
+
 function rec(n: number, patch: Partial<MockRow>): MockRow {
   const id = `${(0xe1000000 + n).toString(16)}-0000-4000-8000-000000000019`;
   return {
     id,
     client_id: CLIENT_A1,
+    client_name: null,
     ad_account_id: 'act_000001',
     type: 'budget',
     object_id: `cmp_${n}`,
@@ -54,7 +62,7 @@ function rec(n: number, patch: Partial<MockRow>): MockRow {
 }
 
 export function tenantARows(): MockRow[] {
-  return [
+  return withNames([
     rec(1, {}),
     rec(2, {
       client_id: CLIENT_A2,
@@ -71,26 +79,48 @@ export function tenantARows(): MockRow[] {
     rec(6, { status: 'hoãn' }),
     rec(7, { expires_at: PAST }),
     rec(8, { reason: 'Khách liên hệ lead@example.invalid số 0901234567', action: { old: 800000, new: 880000, children: [] } }),
-  ];
+  ]);
+}
+
+function withNames(rows: MockRow[]): MockRow[] {
+  return rows.map((row) => ({ ...row, client_name: CLIENT_NAMES[row.client_id] ?? null }));
 }
 
 export function tenantBRows(): MockRow[] {
-  return [rec(51, { client_id: CLIENT_B1, ad_account_id: 'act_000099', object_id: 'cmp_tenant_b', action: { old: 700000, new: 770000, children: [] } })];
+  return withNames([
+    rec(51, { client_id: CLIENT_B1, ad_account_id: 'act_000099', object_id: 'cmp_tenant_b', action: { old: 700000, new: 770000, children: [] } }),
+  ]);
 }
 
-export type Persona = 'admin_tenant' | 'approver' | 'media_buyer' | 'account_manager' | 'client_viewer' | 'view_only';
+/**
+ * Vai trò của người đăng nhập. Trình duyệt chỉ biết quyền vào nhóm CRM (`crm_facebook_ads:view`).
+ * Quyền đề xuất, tenant và khách được phân công do MÁY CHỦ quyết định: ở đây `mockRecommendationApi`
+ * đóng vai máy chủ, đọc vai trò từ token (không từ header nào do trình duyệt gửi).
+ */
+export type Persona =
+  | 'admin_tenant'
+  | 'approver'
+  | 'approver_a1'
+  | 'media_buyer'
+  | 'account_manager'
+  | 'client_viewer'
+  | 'view_only';
 
-const CAPS: Record<Persona, Array<[string, string]>> = {
-  admin_tenant: [['crm_facebook_ads', 'view'], ['meta_agent_rec', 'view'], ['meta_agent_rec', 'decide']],
-  approver: [['crm_facebook_ads', 'view'], ['meta_agent_rec', 'view'], ['meta_agent_rec', 'decide']],
-  // Mẫu vai trò spec 1.4: media_buyer và account_manager không có meta_agent_rec:view.
-  media_buyer: [['crm_facebook_ads', 'view']],
-  account_manager: [['crm_facebook_ads', 'view']],
-  client_viewer: [],
-  view_only: [['crm_facebook_ads', 'view'], ['meta_agent_rec', 'view']],
+type ServerPrincipal = { view: boolean; decide: boolean; clients: 'all' | string[] };
+
+/** Giống TENANT_ROLE_TEMPLATES ở API: chỉ admin_tenant và approver có meta_agent_rec:view/decide. */
+const SERVER_PRINCIPAL: Record<Persona, ServerPrincipal> = {
+  admin_tenant: { view: true, decide: true, clients: 'all' },
+  approver: { view: true, decide: true, clients: [CLIENT_A1, CLIENT_A2] },
+  approver_a1: { view: true, decide: true, clients: [CLIENT_A1] },
+  view_only: { view: true, decide: false, clients: 'all' },
+  media_buyer: { view: false, decide: false, clients: [CLIENT_A1] },
+  account_manager: { view: false, decide: false, clients: [CLIENT_A1] },
+  client_viewer: { view: false, decide: false, clients: [] },
 };
 
 export function staffUser(persona: Persona, extra: Record<string, unknown> = {}) {
+  const hubAccess = persona !== 'client_viewer';
   return {
     id: `staff-${persona}`,
     email: '',
@@ -98,31 +128,33 @@ export function staffUser(persona: Persona, extra: Record<string, unknown> = {})
     position_id: 1,
     position_code: persona,
     tenant: 'tenant-a',
-    caps: CAPS[persona].map(([section, action]) => ({ section, action })),
+    caps: hubAccess ? [{ section: 'crm_facebook_ads', action: 'view' }] : [],
     ...extra,
   };
 }
 
-export async function login(page: Page, persona: Persona, token = TENANT_A_TOKEN, extra: Record<string, unknown> = {}) {
+export async function login(page: Page, persona: Persona, tenantToken = TENANT_A_TOKEN, extra: Record<string, unknown> = {}) {
   await page.context().addCookies([{ name: 'ptt_ops_auth', value: '1', domain: '127.0.0.1', path: '/' }]);
+  const access = `${tenantToken}:${persona}`;
   await page.addInitScript(
-    ({ user, access }) => {
+    ({ user, token }) => {
       localStorage.setItem('ptt_ops_user', JSON.stringify(user));
-      localStorage.setItem('ptt_ops_access_token', access);
+      localStorage.setItem('ptt_ops_access_token', token);
     },
-    { user: staffUser(persona, extra), access: token },
+    { user: staffUser(persona, extra), token: access },
   );
 }
 
 export type Calls = {
-  lists: Array<{ url: string; auth: string; caps: string }>;
-  feedback: Array<{ id: string; body: Record<string, unknown> }>;
+  /** Mỗi lời gọi GET danh sách. `forgedHeaders` liệt kê header quyền mà trình duyệt không được gửi. */
+  lists: Array<{ url: string; auth: string; forgedHeaders: string[] }>;
+  feedback: Array<{ id: string; body: Record<string, unknown>; forgedHeaders: string[] }>;
 };
 
 export type MockOptions = {
   rowsByToken?: Record<string, MockRow[]>;
-  /** Trả cả dòng của khách khác để chứng minh giao diện tự lọc. */
-  leakAllClients?: boolean;
+  /** Máy chủ giả luôn báo can_decide = true, kể cả với dòng DENY, để chứng minh giao diện cũng ẩn nút. */
+  forceCanDecide?: boolean;
   listStatus?: number;
   listBody?: unknown;
   failFirstList?: boolean;
@@ -132,13 +164,14 @@ function json(route: Route, status: number, body: unknown) {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 }
 
-/** Giả API đề xuất. Ghi nhận mọi lời gọi để test kiểm tra header, query và body. */
+/** Giả MÁY CHỦ API đề xuất: phạm vi tenant, khách, quyền và can_decide đều tính ở đây, giống API thật. */
 export async function mockRecommendationApi(page: Page, options: MockOptions = {}): Promise<Calls> {
   const calls: Calls = { lists: [], feedback: [] };
   const state: Record<string, MockRow[]> = {};
   const base = options.rowsByToken ?? { [TENANT_A_TOKEN]: tenantARows(), [TENANT_B_TOKEN]: tenantBRows() };
   for (const key of Object.keys(base)) state[key] = base[key].map((row) => ({ ...row }));
   let failed = false;
+  const FORGED = ['x-staff-caps', 'x-tenant-id', 'x-meta-tenant'];
 
   // Mọi API khác trả rỗng để khung CRM dựng xong mà không gọi mạng thật.
   await page.route('**/api/**', (route) => json(route, 200, {}));
@@ -146,40 +179,61 @@ export async function mockRecommendationApi(page: Page, options: MockOptions = {
   await page.route('**/api/v1/meta-agent/recommendations**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    const token = (request.headers().authorization ?? '').replace('Bearer ', '');
-    const caps = request.headers()['x-staff-caps'] ?? '';
-    const rows = state[token] ?? [];
+    const bearer = (request.headers().authorization ?? '').replace('Bearer ', '');
+    const [tenantToken, personaName = 'admin_tenant'] = bearer.split(':');
+    const who = SERVER_PRINCIPAL[personaName as Persona] ?? SERVER_PRINCIPAL.client_viewer;
+    const forgedHeaders = FORGED.filter((name) => request.headers()[name] !== undefined);
+    const rows = state[tenantToken] ?? [];
+    const inScope = (row: MockRow) => who.clients === 'all' || who.clients.includes(row.client_id);
     const rest = url.pathname.replace('/api/v1/meta-agent/recommendations', '');
+    const canDecideRow = (row: MockRow) =>
+      options.forceCanDecide
+        ? who.decide
+        : who.decide && row.status === 'chờ duyệt' && new Date(row.expires_at ?? 0).getTime() > Date.now();
+
     if (request.method() === 'GET' && rest === '/kpi') {
+      if (!who.view) return json(route, 403, { error: 'missing_cap' });
       const counts: Record<string, number> = {};
       const decisions: Record<string, string> = { accepted_manual: 'accept', 'từ chối': 'reject', hoãn: 'postpone' };
-      for (const row of rows) {
+      for (const row of rows.filter(inScope)) {
         const decision = decisions[row.status];
         if (decision) counts[decision] = (counts[decision] ?? 0) + 1;
       }
       return json(route, 200, { ok: true, rows: Object.entries(counts).map(([decision, n]) => ({ decision, n })) });
     }
     if (request.method() === 'GET' && rest === '') {
-      calls.lists.push({ url: request.url(), auth: token, caps });
+      calls.lists.push({ url: request.url(), auth: bearer, forgedHeaders });
       if (options.failFirstList && !failed) {
         failed = true;
         return json(route, 500, { message: 'Internal Server Error' });
       }
       if (options.listStatus) return json(route, options.listStatus, options.listBody ?? {});
       if (options.listBody) return json(route, 200, options.listBody);
-      const clientId = url.searchParams.get('client_id');
-      const visible = clientId && !options.leakAllClients ? rows.filter((row) => row.client_id === clientId) : rows;
-      return json(route, 200, { ok: true, rows: visible });
+      if (!who.view) return json(route, 403, { error: 'missing_cap' });
+      const wanted = url.searchParams.get('client_id');
+      if (wanted && !(who.clients === 'all' || who.clients.includes(wanted))) {
+        return json(route, 403, { error: 'client_scope_denied' });
+      }
+      const visible = rows.filter(inScope).map((row) => ({ ...row, can_decide: canDecideRow(row) }));
+      return json(route, 200, {
+        ok: true,
+        rows: visible,
+        access: { can_decide: who.decide, scope: who.clients === 'all' ? 'tenant' : 'assigned' },
+      });
     }
     const match = rest.match(/^\/([^/]+)\/feedback$/);
     if (request.method() === 'POST' && match) {
       const body = request.postDataJSON() as Record<string, unknown>;
-      calls.feedback.push({ id: match[1], body });
+      calls.feedback.push({ id: match[1], body, forgedHeaders });
+      if (!who.decide) return json(route, 403, { error: 'missing_cap' });
       if (body.decision === 'reject' && !String(body.reason_code ?? '').trim()) {
         return json(route, 200, { ok: false, error: 'reason_required' });
       }
-      const row = rows.find((item) => item.id === match[1] && item.status === 'chờ duyệt');
-      if (!row) return json(route, 403, { error: 'tenant_scope_denied' });
+      const row = rows.find((item) => item.id === match[1]);
+      if (!row || !inScope(row)) return json(route, 404, { error: 'not_found' });
+      if (row.status !== 'chờ duyệt') return json(route, 409, { error: 'not_pending' });
+      if (new Date(row.expires_at ?? 0).getTime() <= Date.now()) return json(route, 409, { error: 'recommendation_expired' });
+      if (row.policy?.decision === 'DENY' && body.decision !== 'reject') return json(route, 409, { error: 'rejected_by_policy' });
       row.status = body.decision === 'reject' ? 'từ chối' : body.decision === 'postpone' ? 'hoãn' : 'accepted_manual';
       return json(route, 201, { ok: true, status: row.status });
     }
@@ -201,6 +255,9 @@ export async function shotBoth(page: Page, name: string) {
   await page.screenshot({ path: shotPath(`${name}-1440.png`), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(400);
+  // Thanh tab dưới (fixed) che hàng bảng khi chụp cả trang: ẩn tạm lúc chụp, trả lại sau đó.
+  const hide = await page.addStyleTag({ content: '.rs-mobile-tabbar{display:none !important}' });
   await page.screenshot({ path: shotPath(`${name}-390.png`), fullPage: true });
+  await hide.evaluate((node) => node.remove());
   await page.setViewportSize({ width: 1440, height: 900 });
 }

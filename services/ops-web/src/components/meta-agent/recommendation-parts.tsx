@@ -1,16 +1,16 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { getAccessToken, getStoredUser, type StoredStaffUser } from '@/lib/auth';
-import { canDecideRecommendations, canViewRecommendations, recommendationCapsHeader } from '@/lib/meta-agent/caps';
+import { canOpenRecommendationPages } from '@/lib/meta-agent/caps';
 import {
   failureMessage,
   fetchRecommendationKpi,
   fetchRecommendations,
-  restrictToClients,
   type KpiRow,
   type Labelled,
   type LoadFailure,
+  type RecommendationAccess,
   type RecommendationRow,
   type Tone,
 } from '@/lib/meta-agent/recommendations';
@@ -50,7 +50,9 @@ export type DataState = {
   user: StoredStaffUser | null;
   ready: boolean;
   allowedView: boolean;
+  /** Máy chủ báo người này có quyền quyết định hay không. */
   allowedDecide: boolean;
+  access: RecommendationAccess | null;
   loading: boolean;
   failure: { kind: LoadFailure; text: string } | null;
   rows: RecommendationRow[];
@@ -66,46 +68,43 @@ export function useRecommendationData(): DataState {
   const [failure, setFailure] = useState<DataState['failure']>(null);
   const [rows, setRows] = useState<RecommendationRow[]>([]);
   const [kpi, setKpi] = useState<KpiRow[]>([]);
+  const [access, setAccess] = useState<RecommendationAccess | null>(null);
 
   useEffect(() => {
     setUser(getStoredUser());
     setReady(true);
   }, []);
 
-  const allowedView = canViewRecommendations(user);
-  const allowedDecide = canDecideRecommendations(user);
-  const caps = useMemo(() => recommendationCapsHeader(user), [user]);
-  const clientIds = user?.client_ids;
+  const allowedView = canOpenRecommendationPages(user);
 
   const reload = useCallback(async () => {
     const token = getAccessToken();
     if (!allowedView) return;
     if (!token) {
-      setFailure({ kind: 'error', text: 'Chưa đăng nhập. Đăng nhập lại để xem đề xuất.' });
+      setFailure({ kind: 'auth', text: 'Chưa đăng nhập. Đăng nhập lại để xem đề xuất.' });
       return;
     }
     setLoading(true);
     try {
-      const single = clientIds && clientIds.length === 1 ? clientIds[0] : undefined;
-      const [list, feedback] = await Promise.all([
-        fetchRecommendations(token, caps, single),
-        fetchRecommendationKpi(token, caps),
-      ]);
-      setRows(restrictToClients(list, clientIds));
+      // Phạm vi khách do máy chủ lọc theo phiên đăng nhập. Trình duyệt không lọc hộ.
+      const [list, feedback] = await Promise.all([fetchRecommendations(token), fetchRecommendationKpi(token)]);
+      setRows(list.rows);
+      setAccess(list.access);
       setKpi(feedback);
       setFailure(null);
     } catch (error) {
       setRows([]);
       setKpi([]);
+      setAccess(null);
       setFailure(failureMessage(error));
     } finally {
       setLoading(false);
     }
-  }, [allowedView, caps, clientIds]);
+  }, [allowedView]);
 
   useEffect(() => {
     if (ready) void reload();
   }, [ready, reload]);
 
-  return { user, ready, allowedView, allowedDecide, loading, failure, rows, kpi, reload };
+  return { user, ready, allowedView, allowedDecide: access?.can_decide === true, access, loading, failure, rows, kpi, reload };
 }
