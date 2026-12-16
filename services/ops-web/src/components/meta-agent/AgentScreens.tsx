@@ -4,6 +4,7 @@ import { FormEvent, useEffect, useState, type ReactNode } from 'react';
 import { Button, Card, Chip, Input, Table } from '@rnosai/ui';
 import { getStoredUser, type StoredStaffUser } from '@/lib/auth';
 import { canApproveMetaAgent } from '@/lib/meta-agent/caps';
+import { AuditFullPanel } from './AuditFullPanel';
 import { MetaAgentPageShell } from './MetaAgentPageShell';
 
 type Row = Record<string, unknown> & { id: string; status: string; created_by: string };
@@ -231,6 +232,7 @@ export function AuditScreen() {
           </tbody>
         </Table>
       </div>
+      <AuditFullPanel />
     </Shell>
   );
 }
