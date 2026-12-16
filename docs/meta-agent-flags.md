@@ -57,4 +57,13 @@ C0 chỉ thêm dòng. Không sửa dòng GĐ1 ở trên. Chưa có code nào đ�
 | `PTT_META_AGENT_UTM_CAPTURE_ENABLED` | OFF | C18 | Đã gắn. Bật thì mapper giữ utm_source, medium, content, term nếu không phải PII, và kiểm URL chỉ để đề xuất. Tắt thì mapper y hệt. Không ghi UTM lên Meta |
 | `PTT_META_AGENT_PROJECT_DIM_ENABLED` | OFF | C18 | Đã gắn. Bật thì chỉ kiểm schema `re_project_id` và `hub_campaign_map`. Tắt thì không kiểm. Chưa tạo `meta_project_daily` vì câu 43 còn null |
 
+Cờ giao diện ops-web (biến `NEXT_PUBLIC_*`, đọc lúc build/khởi động server, mặc định OFF, mẫu OFF ở `services/ops-web/.env.example`). Đây là cờ trang, độc lập với cờ API ở trên:
+
+| Tên cờ | Mặc định | Đợt | Tác dụng |
+|---|---|---|---|
+| `NEXT_PUBLIC_PTT_META_AGENT_RECOMMENDATIONS_ENABLED` | OFF | C19 | Trang `/meta/agent/recommendations`. Tắt thì trang hiện "Tính năng chưa bật", không gọi API, ẩn mục menu |
+| `NEXT_PUBLIC_PTT_META_AGENT_APPROVALS_ENABLED` | OFF | C19 | Trang `/meta/agent/approvals`. Tắt thì trang hiện "Tính năng chưa bật", không gọi API, ẩn mục menu |
+
+Hai trang vẫn cần `NEXT_PUBLIC_PTT_META_AGENT_ENABLED` (nhóm menu) và cờ API `PTT_META_AGENT_RECOMMENDATIONS_ENABLED`. Cờ API tắt thì API trả `recommendations_disabled` và trang hiện "Tính năng chưa bật".
+
 Ngưỡng số (phần trăm, số phút, số lần) không nằm trong module cờ. Khi một đợt sau cần ngưỡng, ngưỡng là cấu hình, giá trị mặc định lấy theo spec và ghi "mặc định đề xuất, cần duyệt". Trần tự áp dụng 10% (quyết định D2) là trần nền tảng, không đặt ở B0. C0 nạp tham số policy ở `ptt_meta/policy_params.py`; giá trị spec để trống giữ `null`.

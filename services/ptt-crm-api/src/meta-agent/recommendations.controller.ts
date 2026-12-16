@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Param, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { StaffOrInternalKeyGuard } from '../staff-auth/staff-or-internal-key.guard';
 import { RecommendationsService } from './recommendations.service';
 
@@ -15,8 +15,12 @@ export class RecommendationsController {
   constructor(private readonly recommendations: RecommendationsService) {}
 
   @Get()
-  list(@Headers('x-staff-caps') caps?: string) {
-    return this.recommendations.list(capsOf(caps));
+  list(
+    @Headers('x-staff-caps') caps?: string,
+    @Query('status') status?: string,
+    @Query('client_id') clientId?: string,
+  ) {
+    return this.recommendations.list(capsOf(caps), { status, client_id: clientId });
   }
 
   @Get('kpi')

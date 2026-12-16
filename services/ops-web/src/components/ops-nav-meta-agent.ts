@@ -1,5 +1,6 @@
 import type { StoredStaffUser } from '@/lib/auth';
-import { canViewMetaAgent } from '@/lib/meta-agent/caps';
+import { canViewMetaAgent, canViewRecommendations } from '@/lib/meta-agent/caps';
+import { metaAgentApprovalsEnabled, metaAgentRecommendationsEnabled } from '@/lib/meta-agent/flags';
 import type { NavChild, NavParent } from './ops-nav-tree.types';
 
 function child(id: string, label: string, href: string): NavChild {
@@ -9,6 +10,14 @@ function child(id: string, label: string, href: string): NavChild {
 /** Nhóm sidebar "Meta Ads Agent", chỉ hiện khi cờ và quyền xem đều có. */
 export function buildMetaAgentNav(user: StoredStaffUser | null): NavParent | null {
   if (!canViewMetaAgent(user)) return null;
+  // GĐ2 C19: mỗi trang có cờ riêng và cần quyền xem đề xuất. Cờ tắt thì mục menu ẩn.
+  const gd2: NavChild[] = [];
+  if (metaAgentRecommendationsEnabled() && canViewRecommendations(user)) {
+    gd2.push(child('maa-rec', 'Đề xuất & hành động', '/meta/agent/recommendations'));
+  }
+  if (metaAgentApprovalsEnabled() && canViewRecommendations(user)) {
+    gd2.push(child('maa-approvals', 'Hàng duyệt', '/meta/agent/approvals'));
+  }
   return {
     kind: 'parent',
     id: 'meta-agent',
@@ -16,6 +25,7 @@ export function buildMetaAgentNav(user: StoredStaffUser | null): NavParent | nul
     icon: 'agent',
     children: [
       child('maa-hub', 'Trung tâm agent', '/meta/agent'),
+      ...gd2,
       child('maa-kpi', 'Mục tiêu KPI', '/meta/agent/kpi'),
       child('maa-notify', 'Thông báo Zalo', '/meta/agent/notifications'),
       child('maa-digest', 'Báo cáo', '/meta/agent/digest'),

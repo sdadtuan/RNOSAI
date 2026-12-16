@@ -211,6 +211,8 @@ const PAGE_TITLES: Record<string, string> = {
   '/meta/agent/baseline': 'Độ đầy đủ',
   '/meta/agent/brand': 'Brand Kit',
   '/meta/agent/sac': 'Quyết định SAC',
+  '/meta/agent/recommendations': 'Đề xuất & hành động',
+  '/meta/agent/approvals': 'Hàng duyệt',
   '/crm/hub': 'Hub · Hợp đồng',
   '/seo/hub': 'SEO/AEO Hub',
   '/seo/clients': 'SEO Clients',

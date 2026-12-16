@@ -45,6 +45,7 @@ function apiBase(): string {
 }
 
 const API_BASE = apiBase();
+export const META_API_BASE = API_BASE;
 
 class MetaApiError extends Error {
   constructor(
