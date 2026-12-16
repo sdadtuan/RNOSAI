@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from ptt_meta.agent_flags import flag_enabled
 from ptt_meta.autonomy import ActorSession
+from ptt_meta.client_scope import client_in_tenant, staff_assigned
 from ptt_meta.log_mask import mask_text
 from ptt_meta.policy_params import policy_param
 from ptt_meta.tenant_scope import apply_connection_scope, tenant_context
@@ -79,17 +80,25 @@ def ask(
     catalog: Catalog | None = None,
     transport: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     conn: Any | None = None,
+    scope_conn: Any | None = None,
     _test_ledger: dict[str, Any] | None = None,
     input_tokens: int | None = None,
     output_tokens_estimate: int | None = None,
     now: Any | None = None,
 ) -> dict[str, Any]:
+    """scope_conn only chooses which connection answers the scope queries.
+
+    It defaults to conn. The tenant and assignment check always runs.
+    """
     if not chat_enabled():
         return {"ok": False, "reason": "chat_disabled", "tools": (), "writes_meta": False, "cr_id": None}
-    scoped = _scope(session, tool_args or {}, conn)
+    if tool_name not in READ_TOOLS:
+        return {"ok": False, "reason": "tool_denied", "tools": allowed_tools(), "writes_meta": False, "cr_id": None}
+    checker = scope_conn if scope_conn is not None else conn
+    scoped = _scope(session, tool_args or {}, checker)
     if scoped is not None:
         return scoped
-    read = run_tool(tool_name, session, tool_args or {}, catalog or {}, conn)
+    read = run_tool(tool_name, session, tool_args or {}, catalog or {}, checker)
     if not read["ok"]:
         return read
     from ptt_meta.llm_gateway import complete
@@ -148,8 +157,11 @@ def run_tool(
         return {"ok": False, "reason": "tool_unavailable", "tools": allowed_tools(), "writes_meta": False, "cr_id": None}
     scoped = dict(args)
     scoped["tenant_id"] = session.tenant_id
-    if session.role == "client_viewer":
+    if session.role in OWN_CLIENT_ROLES:
         scoped["client_id"] = session.client_id
+    elif session.role not in TENANT_WIDE_ROLES:
+        # Hand the reader the client that was just verified, never an open read.
+        scoped["client_id"] = str(args.get("client_id") or session.client_id)
     body = reader(scoped)
     untrusted = body.get("untrusted") or {}
     return {
@@ -178,53 +190,34 @@ def _wants_draft(question: str) -> bool:
 
 
 def _scope(session: ActorSession, args: dict[str, Any], conn: Any | None = None) -> dict[str, Any] | None:
+    """Tenant first, then the client, then the assignment. Any doubt denies.
+
+    A client must belong to the session tenant for every role. staff_user_clients
+    has no tenant_id, so an assignment row never proves that on its own.
+    """
     requested_tenant = args.get("tenant_id")
     if requested_tenant and str(requested_tenant) != session.tenant_id:
         return _deny("tenant_scope_denied")
-    requested_client = str(args.get("client_id") or session.client_id)
+    explicit_client = args.get("client_id")
+    requested_client = str(explicit_client or session.client_id)
     if session.role in OWN_CLIENT_ROLES:
         if requested_client != session.client_id:
             return _deny("client_scope_denied")
+        if not client_in_tenant(conn, session.tenant_id, requested_client):
+            return _deny("client_scope_denied")
         return None
     if session.role in TENANT_WIDE_ROLES:
+        # Without a named client the read stays bound to the tenant id alone.
+        if explicit_client and not client_in_tenant(conn, session.tenant_id, requested_client):
+            return _deny("client_scope_denied")
         return None
-    if not _assigned(conn, session.actor_id, requested_client):
+    if not staff_assigned(conn, session.tenant_id, session.actor_id, requested_client):
         return _deny("client_scope_denied")
     return None
 
 
 def _deny(reason: str) -> dict[str, Any]:
     return {"ok": False, "reason": reason, "tools": allowed_tools(), "writes_meta": False, "cr_id": None}
-
-
-def _assigned(conn: Any | None, actor_id: str, client_id: str) -> bool:
-    """Match staff_user_clients from the R3-A DDL.
-
-    File: docs/specs/2026-08-07-postgresql-ddl-staff-user-clients.sql
-    Apply: scripts/apply_pg_ddl_staff_user_clients_r3_a.sh
-    Columns: user_id (staff_users.id), client_id, granted_at, granted_by.
-    Primary key (user_id, client_id). The table has no tenant_id.
-    Writes: StaffUserClientsRepository.replaceUserClients in
-    services/ptt-crm-api/src/staff-client-scope/staff-user-clients.repository.ts.
-    A missing table, a missing row, or a non-UUID actor fails closed.
-    """
-    if conn is None:
-        return False
-    try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT to_regclass('public.staff_user_clients')")
-            if cur.fetchone()[0] is None:
-                return False
-            cur.execute(
-                """
-                SELECT 1 FROM staff_user_clients
-                WHERE user_id = %s::uuid AND client_id = %s::uuid
-                """,
-                (actor_id, client_id),
-            )
-            return cur.fetchone() is not None
-    except Exception:
-        return False
 
 
 def _prompt(question: str, untrusted: dict[str, str]) -> str:

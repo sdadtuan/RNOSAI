@@ -7,12 +7,14 @@ from decimal import Decimal
 from pathlib import Path
 
 from ptt_meta.autonomy import ActorSession
+from tests.test_meta_agent_gd2_c19_scope import ScopeConn
 
 ROOT = Path(__file__).resolve().parents[1]
 TENANT = "00000000-0000-4000-8000-0000000000a1"
 OTHER = "00000000-0000-4000-8000-0000000000b1"
 CLIENT_A = "00000000-0000-4000-8000-0000000000c1"
 CLIENT_B = "00000000-0000-4000-8000-0000000000c2"
+SCOPE = {CLIENT_A: TENANT, CLIENT_B: TENANT}
 VIEWER = ActorSession(TENANT, CLIENT_A, "viewer-1", "client_viewer", ("client_portal:read",))
 BUYER = ActorSession(TENANT, CLIENT_A, "buyer-1", "media_buyer", ("meta_agent_memory:read",))
 ZERO = {
@@ -96,6 +98,7 @@ class TestChatRead(unittest.TestCase):
             tool_name="get_insights",
             catalog={"get_insights": insights},
             transport=mock,
+            scope_conn=ScopeConn(SCOPE),
             _test_ledger=ledger,
             input_tokens=20,
             output_tokens_estimate=8,
@@ -121,6 +124,7 @@ class TestChatRead(unittest.TestCase):
             tool_name="get_insights",
             catalog={"get_insights": insights},
             transport=bad,
+            scope_conn=ScopeConn(SCOPE),
             _test_ledger={"spent": dict(ZERO), "rows": []},
             input_tokens=20,
             output_tokens_estimate=8,
@@ -161,6 +165,7 @@ class TestChatRead(unittest.TestCase):
             tool_args={"client_id": CLIENT_B},
             catalog={"get_insights": insights},
             transport=mock,
+            scope_conn=ScopeConn(SCOPE),
             _test_ledger={"spent": dict(ZERO), "rows": []},
             input_tokens=20,
             output_tokens_estimate=8,
@@ -176,6 +181,7 @@ class TestChatRead(unittest.TestCase):
             tool_name="get_insights",
             catalog={"get_insights": insights},
             transport=why,
+            scope_conn=ScopeConn(SCOPE),
             _test_ledger={"spent": dict(ZERO), "rows": []},
             input_tokens=20,
             output_tokens_estimate=8,
@@ -192,6 +198,7 @@ class TestChatRead(unittest.TestCase):
             tool_name="get_insights",
             catalog={"get_insights": insights},
             transport=tight,
+            scope_conn=ScopeConn(SCOPE),
             _test_ledger={"spent": spent, "rows": []},
             input_tokens=20,
             output_tokens_estimate=8,
@@ -215,6 +222,11 @@ class TestChatRead(unittest.TestCase):
             with conn.cursor() as cur:
                 _apply(cur, sql)
                 _apply(cur, llm)
+                # The scope check proves the client belongs to the tenant (throwaway database only).
+                cur.execute("DROP TABLE IF EXISTS clients CASCADE")
+                cur.execute("CREATE TABLE clients (id UUID PRIMARY KEY, tenant_id UUID NOT NULL)")
+                for client in (CLIENT_A, CLIENT_B):
+                    cur.execute("INSERT INTO clients (id, tenant_id) VALUES (%s::uuid, %s::uuid)", (client, TENANT))
             answer = ask(
                 VIEWER,
                 "Hỏi lead@example.com",
@@ -301,6 +313,7 @@ class TestChatRead(unittest.TestCase):
             self.assertEqual(blocked_client["reason"], "client_scope_denied")
         finally:
             with conn.cursor() as cur:
+                cur.execute("DROP TABLE IF EXISTS clients CASCADE")
                 cur.execute("DELETE FROM meta_chat_turns WHERE tenant_id = %s::uuid", (TENANT,))
                 cur.execute("DELETE FROM meta_llm_spend WHERE tenant_id = %s::uuid", (TENANT,))
                 cur.execute("DELETE FROM meta_llm_platform_spend")
