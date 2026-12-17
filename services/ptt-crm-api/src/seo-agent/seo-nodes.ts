@@ -17,6 +17,7 @@ import { detectBrandMention } from './seo-geo.util';
 import { costFromUsage, DATAFORSEO_USD_PER_TASK, GEMINI_USD_PER_1K, openaiEstimateUsd, OPENAI_WEB_SEARCH_USD_PER_CALL, PERPLEXITY_USD_PER_CALL, SEO_EMBEDDING_DIMS, SEO_MODEL_EMBEDDING, SEO_MODEL_GEMINI, SEO_MODEL_OPENAI, SEO_MODEL_PERPLEXITY } from './seo-pricing';
 import { cannibalizedQueries, clickDropAlert, gscAccessToken, gscDateRange, resetGscTokenCache } from './seo-gsc';
 import { hostOf, redactSecrets, sameSiteHost, SeoHttp } from './seo-http';
+import { roundMs, toDecimalOrNull } from './seo-number.util';
 import { suggestInternalLinks } from './seo-links.util';
 import { nodeTimeoutMs, providerConfigured, requiredProviders, SEO_ENV_KEYS, SEO_ESTIMATE_USD, SeoEnv } from './seo-providers';
 import { buildWeeklyReport, isoWeekBounds, previousSaigonIsoWeek, WeeklyReportInput } from './seo-report.util';
@@ -328,10 +329,11 @@ function readCrux(json: { loadingExperience?: { metrics?: Record<string, { perce
   const lcp = metrics.LARGEST_CONTENTFUL_PAINT_MS?.percentile;
   const inp = metrics.INTERACTION_TO_NEXT_PAINT?.percentile ?? metrics.INTERACTION_TO_NEXT_PAINT_MS?.percentile;
   const clsRaw = metrics.CUMULATIVE_LAYOUT_SHIFT_SCORE?.percentile;
+  // lcp and inp go to INT columns, cls to NUMERIC(8,4).
   return {
-    lcp: lcp == null ? null : lcp,
-    inp: inp == null ? null : inp,
-    cls: clsRaw == null ? null : clsRaw / 100,
+    lcp: roundMs(lcp),
+    inp: roundMs(inp),
+    cls: clsRaw == null ? null : toDecimalOrNull(clsRaw / 100, 4),
     available: true,
   };
 }
@@ -371,9 +373,10 @@ async function runPagespeed(input: ExecuteSeoInput): Promise<SeoNodeResult> {
       url: pageUrl,
       strategy: 'mobile',
       perfScore: perf == null ? null : Math.round(perf * 1000) / 10,
-      lcpMs: audits['largest-contentful-paint']?.numericValue ?? null,
-      inpMs: audits['interaction-to-next-paint']?.numericValue ?? null,
-      cls: audits['cumulative-layout-shift']?.numericValue ?? null,
+      // Lighthouse numericValue is fractional (e.g. 1970.0098 ms). lcp_ms and inp_ms are INT, cls is NUMERIC(8,4).
+      lcpMs: roundMs(audits['largest-contentful-paint']?.numericValue),
+      inpMs: roundMs(audits['interaction-to-next-paint']?.numericValue),
+      cls: toDecimalOrNull(audits['cumulative-layout-shift']?.numericValue, 4),
       cruxLcp: crux.lcp,
       cruxInp: crux.inp,
       cruxCls: crux.cls,

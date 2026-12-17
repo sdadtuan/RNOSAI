@@ -48,6 +48,8 @@ Không cào Google SERP, Shopee, Lazada, TikTok Shop, Tiki. Host trả phí nằ
 
 Crawl chỉ tải host của `base_url`. `owner_authorized = false` và robots `Disallow: /` thì không tải trang.
 
+Cột `cron` của template (WF01 `0 1 * * 1`, WF02 `0 6 * * *`, WF04 `30 7 * * *`, …) là **giờ Việt Nam (ICT, UTC+7)**, không phải UTC. WF02 chạy 06:00 ICT = 23:00 UTC ngày hôm trước, WF04 chạy 07:30 ICT = 00:30 UTC. Chi tiết cơ chế lịch ở `docs/automation-engine.md`.
+
 ## Biến môi trường
 
 Chỉ tên. Không có giá trị mặc định. Thêm trong `services/ptt-crm-api/.env.example`.

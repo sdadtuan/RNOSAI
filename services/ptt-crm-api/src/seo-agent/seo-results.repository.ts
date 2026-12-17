@@ -4,6 +4,7 @@ import { Pool, PoolClient } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { PersistIssue, PersistPage, SeoPersist } from './seo-persist';
 import { summariseGeo } from './seo-geo.util';
+import { roundMs, toDecimalOrNull, toIntOrNull, toIntOrZero } from './seo-number.util';
 
 type Sql = Pool | PoolClient;
 
@@ -328,7 +329,7 @@ export class SeoResultsRepository implements OnModuleDestroy {
            ON CONFLICT (site_id, day) DO UPDATE
              SET clicks = EXCLUDED.clicks, impressions = EXCLUDED.impressions, ctr = EXCLUDED.ctr,
                  position = EXCLUDED.position, fetched_at = NOW()`,
-          [input.siteId, row.day, row.clicks, row.impressions, row.ctr, row.position],
+          [input.siteId, row.day, toIntOrZero(row.clicks), toIntOrZero(row.impressions), row.ctr, row.position],
         );
       }
       for (const row of payload.queries) {
@@ -339,7 +340,7 @@ export class SeoResultsRepository implements OnModuleDestroy {
            ON CONFLICT (site_id, window_end, query, page) DO UPDATE
              SET window_start = EXCLUDED.window_start, clicks = EXCLUDED.clicks, impressions = EXCLUDED.impressions,
                  ctr = EXCLUDED.ctr, position = EXCLUDED.position`,
-          [input.siteId, row.windowStart, row.windowEnd, row.query, row.page, row.clicks, row.impressions, row.ctr, row.position],
+          [input.siteId, row.windowStart, row.windowEnd, row.query, row.page, toIntOrZero(row.clicks), toIntOrZero(row.impressions), row.ctr, row.position],
         );
       }
       return;
@@ -363,7 +364,7 @@ export class SeoResultsRepository implements OnModuleDestroy {
                  est_cost_usd = EXCLUDED.est_cost_usd, sentiment = EXCLUDED.sentiment,
                  web_search_used = EXCLUDED.web_search_used, error = EXCLUDED.error, ran_at = NOW()`,
           [
-            input.siteId, row.promptId, input.runId, row.engine, row.brandMentioned, row.brandPosition, row.ownDomainCited,
+            input.siteId, row.promptId, input.runId, row.engine, row.brandMentioned, toIntOrNull(row.brandPosition), row.ownDomainCited,
             row.citationUrls, row.citationDomains, row.citationTitles, row.competitorsMentioned, row.answerExcerpt,
             row.estCostUsd, sentiment, row.webSearchUsed, row.error,
           ],
@@ -381,7 +382,7 @@ export class SeoResultsRepository implements OnModuleDestroy {
              SET search_volume = COALESCE(EXCLUDED.search_volume, seo_agent_keyword_metrics.search_volume),
                  keyword_difficulty = COALESCE(EXCLUDED.keyword_difficulty, seo_agent_keyword_metrics.keyword_difficulty),
                  fetched_at = CASE WHEN EXCLUDED.search_volume IS NOT NULL THEN NOW() ELSE seo_agent_keyword_metrics.fetched_at END`,
-          [row.keyword, row.locationCode, row.languageCode, row.searchVolume, row.keywordDifficulty],
+          [row.keyword, row.locationCode, row.languageCode, toIntOrNull(row.searchVolume), toIntOrNull(row.keywordDifficulty)],
         );
       }
       for (const row of payload.embeddings) {
@@ -406,8 +407,8 @@ export class SeoResultsRepository implements OnModuleDestroy {
                  target_url = EXCLUDED.target_url, action = EXCLUDED.action, priority_score = EXCLUDED.priority_score,
                  method = EXCLUDED.method`,
           [
-            input.siteId, input.runId, row.clusterKey, row.label, row.intent, row.mainKeyword, row.keywordCount,
-            JSON.stringify(row.keywords ?? []), row.totalVolume, row.targetUrl, row.action, row.priorityScore, row.method,
+            input.siteId, input.runId, row.clusterKey, row.label, row.intent, row.mainKeyword, toIntOrNull(row.keywordCount),
+            JSON.stringify(row.keywords ?? []), toIntOrNull(row.totalVolume), row.targetUrl, row.action, row.priorityScore, row.method,
           ],
         );
       }
@@ -433,7 +434,7 @@ export class SeoResultsRepository implements OnModuleDestroy {
                  device = EXCLUDED.device, target_match = EXCLUDED.target_match, top10 = EXCLUDED.top10,
                  serp_features = EXCLUDED.serp_features`,
           [
-            input.siteId, trackedId, row.keyword, row.checkDate, row.rankAbsolute, row.foundUrl, row.costUsd,
+            input.siteId, trackedId, row.keyword, row.checkDate, toIntOrNull(row.rankAbsolute), row.foundUrl, row.costUsd,
             row.device, row.targetMatch, JSON.stringify(row.top10 ?? []), row.serpFeatures ?? [],
           ],
         );
@@ -563,6 +564,11 @@ async function upsertPage(client: Sql, siteId: string, page: PersistPage): Promi
 }
 
 async function upsertMetric(client: Sql, siteId: string, row: Extract<SeoPersist, { kind: 'page_metrics' }>['rows'][number]): Promise<void> {
+  // Column types: perf_score NUMERIC(5,1), lcp_ms/inp_ms/crux_*_ms INT, cls/crux_cls_p75 NUMERIC(8,4).
+  const values = [
+    toDecimalOrNull(row.perfScore, 1), roundMs(row.lcpMs), roundMs(row.inpMs), toDecimalOrNull(row.cls, 4),
+    roundMs(row.cruxLcp), roundMs(row.cruxInp), toDecimalOrNull(row.cruxCls, 4), row.cruxAvailable,
+  ];
   const updated = await client.query(
     `UPDATE seo_agent_page_metrics
         SET perf_score = $4, lcp_ms = $5, inp_ms = $6, cls = $7,
@@ -575,14 +581,14 @@ async function upsertMetric(client: Sql, siteId: string, row: Extract<SeoPersist
          LIMIT 1
       )
       RETURNING id`,
-    [siteId, row.url, row.strategy || 'mobile', row.perfScore, row.lcpMs, row.inpMs, row.cls, row.cruxLcp, row.cruxInp, row.cruxCls, row.cruxAvailable],
+    [siteId, row.url, row.strategy || 'mobile', ...values],
   );
   if (updated.rows[0]) return;
   await client.query(
     `INSERT INTO seo_agent_page_metrics (
        site_id, url, strategy, perf_score, lcp_ms, inp_ms, cls, crux_lcp_p75_ms, crux_inp_p75_ms, crux_cls_p75, crux_available
      ) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-    [siteId, row.url, row.strategy || 'mobile', row.perfScore, row.lcpMs, row.inpMs, row.cls, row.cruxLcp, row.cruxInp, row.cruxCls, row.cruxAvailable],
+    [siteId, row.url, row.strategy || 'mobile', ...values],
   );
 }
 
