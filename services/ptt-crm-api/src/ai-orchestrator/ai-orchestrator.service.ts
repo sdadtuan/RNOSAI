@@ -13,6 +13,7 @@ import {
   AI_PROVIDERS as AI_PROVIDERS_FO,
 } from './ai-provider.util';
 import { collectServiceRefs, monthsFromText } from './ai-quote-lines.util';
+import { cleanListsDeep } from './ai-clean-lists.util';
 import {
   PROVIDER_COOLDOWN_MS,
   classifyLlmError,
@@ -877,7 +878,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
   ): Promise<{ ok: true; parsed: Record<string, unknown>; meta: Record<string, unknown> } | { ok: false; result: StepResult }> {
     try {
       const out = await this.llmJson(step, task, payload, schema, stub);
-      return { ok: true, parsed: out.parsed, meta: { model: out.model, stub: out.stub, provider: out.provider, provider_label: out.provider_label, ...(out.failovers && out.failovers.length ? { failovers: out.failovers } : {}), ...(out.fallback ? { fallback: out.fallback } : {}) } };
+      return { ok: true, parsed: cleanListsDeep(out.parsed), meta: { model: out.model, stub: out.stub, provider: out.provider, provider_label: out.provider_label, ...(out.failovers && out.failovers.length ? { failovers: out.failovers } : {}), ...(out.fallback ? { fallback: out.fallback } : {}) } };
     } catch (err) {
       const c = (err as { code?: string }).code;
       if (c === 'gemini_key_missing') {
@@ -937,7 +938,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
   private async stepBrief(run: AiRunRow): Promise<StepResult> {
     const sales = await this.loadUsableSalesBrief(run.lead_id, run.context_json?.brief_source === 'sales_brief');
     if (sales) {
-      const brief = salesBriefToOrchBrief(sales.brief as SalesBriefLike, sales.service_slug);
+      const brief = cleanListsDeep(salesBriefToOrchBrief(sales.brief as SalesBriefLike, sales.service_slug));
       return {
         kind: 'done',
         skipDraftReview: true,
@@ -973,10 +974,17 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
   private async stepQuote(run: AiRunRow, ctx: Ctx): Promise<StepResult> {
     const settingsThreshold = Number(ctx.value_threshold_vnd ?? (await this.repo.getSettings()).value_threshold_vnd);
     const prev = rec(ctx.quote);
+    const catalog = await this.quoteCatalogForDeal(run, ctx);
     const llm = await this.runLlm('quote',
-      'Chọn gói dịch vụ phù hợp (basic | standard | premium) trong BẢNG GIÁ CRM cho giải pháp. KHÔNG được đưa ra con số giá. Nếu khách cần hạng mục ngoài bảng giá / giá đặc biệt / chiết khấu riêng → non_standard=true.',
-      { brief: ctx.brief, solution: ctx.solution, available_tiers: ['basic', 'standard', 'premium'] },
-      '{"package_tier":"basic|standard|premium","rationale":string,"proposal_narrative":string,"non_standard":boolean,"non_standard_reasons":string[]}',
+      'Chọn gói dịch vụ phù hợp (basic | standard | premium) trong BẢNG GIÁ CRM cho giải pháp. KHÔNG được đưa ra con số giá. Chọn các hạng mục cụ thể từ price_list_items phù hợp với nhu cầu và giải pháp, trả về selected_items = [{code, qty}] (code phải đúng như trong price_list_items, qty là số lượng hoặc số tháng). Không chọn toàn bộ danh sách nếu không cần. Các hạng mục sales_selected_items đã được Sales chọn sẽ được giữ nguyên. Nếu khách cần hạng mục ngoài bảng giá / giá đặc biệt / chiết khấu riêng → non_standard=true.',
+      {
+        brief: ctx.brief,
+        solution: ctx.solution,
+        available_tiers: ['basic', 'standard', 'premium'],
+        price_list_items: catalog.promptItems,
+        sales_selected_items: catalog.salesItems.map((i) => ({ code: i.code, name: i.task })),
+      },
+      '{"package_tier":"basic|standard|premium","rationale":string,"proposal_narrative":string,"non_standard":boolean,"non_standard_reasons":string[],"selected_items":[{"code":string,"qty":number}]}',
       () => ({ package_tier: 'standard', rationale: '(stub)', proposal_narrative: '(stub)', non_standard: false, non_standard_reasons: [] }));
     if (!llm.ok) return llm.result;
     const tierRaw = str(llm.parsed.package_tier, 20).toLowerCase();
@@ -1002,9 +1010,10 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     let detail = (await this.proposals.detail(proposalId)) as unknown as Record<string, unknown>;
     let lines = arr(detail.lines).map((l) => rec(l));
     let priceFill: PriceFillResult | null = null;
-    if (!lines.length && proposalId > 0) {
-      // Draft created by the quote OS has no lines: fill them from the CRM price list (library catalog).
-      priceFill = await this.fillQuoteLinesFromPriceList(run, ctx, proposalId, tier);
+    const draftStatus = String(detail.status ?? 'draft');
+    if (proposalId > 0 && (!lines.length || draftStatus === 'draft')) {
+      // (Re)fill from the CRM price list while the quote is still a draft; putLines replaces the AI lines (idempotent).
+      priceFill = await this.fillQuoteLinesFromPriceList(run, ctx, proposalId, tier, llm.parsed);
       detail = (await this.proposals.detail(proposalId)) as unknown as Record<string, unknown>;
       lines = arr(detail.lines).map((l) => rec(l));
     }
@@ -1045,9 +1054,9 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
   }
 
 
-  /** Add CRM price-list lines to an empty AI draft quote. Prices are computed by the quote builder from the catalog. */
-  private async fillQuoteLinesFromPriceList(run: AiRunRow, ctx: Ctx, proposalId: number, tier: string): Promise<PriceFillResult> {
-    const result: PriceFillResult = { requested: [], missing: [], errors: [], added: 0 };
+  /** Price-list candidates for the deal: exact Sales item picks + items of the deal's service group(s). */
+  private async quoteCatalogForDeal(run: AiRunRow, ctx: Ctx) {
+    type Item = { id: number; code: string; task: string; unit: string; default_qty: number; phase_code: string; sell_price: number; group_code: string };
     const { presales } = await this.repo.loadLeadContext(run.lead_id);
     const brief = rec(ctx.brief);
     const groups = await this.repo.listLibraryGroups();
@@ -1056,51 +1065,100 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       { presalesSlug: presales?.service_slug, briefSlug: brief.service_slug, interested: brief.services_interested },
       new Set(groupNames.keys()),
     );
-    type Item = { id: number; code: string; task: string; unit: string; default_qty: number; group_code: string };
-    const items: Item[] = [];
-    const ids = refs.filter((r) => r.kind === 'item').map((r) => (r as { id: number }).id);
-    const byId = new Map((await this.repo.findLibraryItemsByIds(ids)).map((x) => [x.id, x]));
-    const codes = refs.filter((r) => r.kind === 'item_code').map((r) => (r as { code: string }).code);
-    const byCode = new Map((await this.repo.findLibraryItemsByCodes(codes)).map((x) => [x.code, x]));
+    const salesItems: Item[] = [];
+    const missing: string[] = [];
+    const requested: string[] = [];
+    const groupCodes: string[] = [];
+    const explicit = refs.filter((r) => r.kind === 'item' || r.kind === 'item_code');
+    const ids = explicit.filter((r) => r.kind === 'item').map((r) => (r as { id: number }).id);
+    const byId = new Map((await this.repo.findLibraryItemsByIds(ids)).map((x) => [x.id, x as Item]));
+    const codes = explicit.filter((r) => r.kind === 'item_code').map((r) => (r as { code: string }).code);
+    const byCode = new Map((await this.repo.findLibraryItemsByCodes(codes)).map((x) => [x.code, x as Item]));
     for (const r of refs) {
-      result.requested.push(r.raw);
+      requested.push(r.raw);
       if (r.kind === 'item') {
         const it = byId.get(r.id);
-        if (it) items.push(it);
-        else result.missing.push(r.raw + ' (hạng mục không tồn tại hoặc đã ngừng)');
+        if (it) salesItems.push(it);
+        else missing.push(r.raw + ' (hạng mục không tồn tại hoặc đã ngừng)');
       } else if (r.kind === 'item_code') {
         const it = byCode.get(r.code);
-        if (it) items.push(it);
-        else result.missing.push(r.raw + ' (mã hạng mục không có trong bảng giá)');
+        if (it) salesItems.push(it);
+        else missing.push(r.raw + ' (mã hạng mục không có trong bảng giá)');
       } else if (r.kind === 'group') {
-        const list = await this.repo.listLibraryItemsByGroup(r.code);
-        if (list.length) items.push(...list);
-        else result.missing.push(r.raw + ' (dịch vụ ' + (groupNames.get(r.code) ?? r.code) + ' chưa có hạng mục trong bảng giá)');
+        groupCodes.push(r.code);
       } else {
-        result.missing.push(r.raw + ' (không khớp dịch vụ nào trong bảng giá CRM)');
+        missing.push(r.raw + ' (không khớp dịch vụ nào trong bảng giá CRM)');
       }
     }
-    if (!refs.length) result.missing.push('(deal chưa chọn dịch vụ)');
-    const uniq = new Map<string, Item>();
-    for (const it of items) if (!uniq.has(it.code)) uniq.set(it.code, it);
+    if (!refs.length) missing.push('(deal chưa chọn dịch vụ trong CRM)');
+    // For explicit Sales picks, also offer the groups of those items? No: keep exact ids.
+    const groupItems: Item[] = [];
+    if (!explicit.length) {
+      for (const g of groupCodes) {
+        const list = (await this.repo.listLibraryItemsByGroup(g)) as Item[];
+        if (list.length) groupItems.push(...list);
+        else missing.push(g + ' (dịch vụ ' + (groupNames.get(g) ?? g) + ' chưa có hạng mục trong bảng giá)');
+      }
+    }
+    const promptItems = groupItems.map((i) => ({ code: i.code, name: i.task, unit: i.unit, unit_price_vnd: i.sell_price, service: groupNames.get(i.group_code) ?? i.group_code }));
+    return { salesItems, groupItems, promptItems, missing, requested, explicit: explicit.length > 0 };
+  }
+
+  /** Add CRM price-list lines to the AI draft quote. Prices are computed by the quote builder from the catalog. */
+  private async fillQuoteLinesFromPriceList(run: AiRunRow, ctx: Ctx, proposalId: number, tier: string, aiOut: Record<string, unknown>): Promise<PriceFillResult> {
+    type Item = { id: number; code: string; task: string; unit: string; default_qty: number; phase_code: string; sell_price: number; group_code: string };
+    const catalog = await this.quoteCatalogForDeal(run, ctx);
+    const result: PriceFillResult = { requested: catalog.requested, missing: [...catalog.missing], errors: [], added: 0 };
+    if (!catalog.requested.length) {
+      const d0 = (await this.proposals.detail(proposalId)) as unknown as Record<string, unknown>;
+      if (arr(d0.lines).length) return { ...result, missing: [] };
+    }
+    const brief = rec(ctx.brief);
     const months = monthsFromText(brief.timeline, rec(ctx.solution).timeline);
-    const lines = [...uniq.values()].map((it) => {
-      const monthly = /month|tháng|thang/i.test(it.unit);
-      const qty = monthly && months ? months : it.default_qty > 0 ? it.default_qty : 1;
-      return { dv_code: it.code, package_tier: tier, item_type: 'fee', qty, client_visible: true };
-    });
-    // Add one by one so a single unpriced item does not block the others; never set a price ourselves.
+    const chosen: Array<{ item: Item; qty: number }> = [];
+    const add = (item: Item, qty?: number) => {
+      if (chosen.some((c) => c.item.code === item.code)) return;
+      const monthly = /month|tháng|thang/i.test(item.unit);
+      const q = qty && qty > 0 ? qty : monthly && months ? months : item.default_qty > 0 ? item.default_qty : 1;
+      chosen.push({ item, qty: q });
+    };
+    if (catalog.explicit) {
+      for (const it of catalog.salesItems) add(it as Item);
+    } else {
+      const offered = new Map((catalog.groupItems as Item[]).map((i) => [i.code, i]));
+      const sel = Array.isArray(aiOut.selected_items) ? (aiOut.selected_items as unknown[]) : [];
+      for (const raw of sel) {
+        const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : { code: raw };
+        const code = String(o.code ?? '').trim().toUpperCase();
+        if (!code) continue;
+        const it = offered.get(code);
+        if (it) add(it, Number(o.qty ?? 0) || undefined);
+        else result.missing.push(code + ' (AI chọn mã không có trong bảng giá của dịch vụ)');
+      }
+      if (!chosen.length && offered.size) {
+        // Fallback: base items = kickoff phase (K) items of the group, else the first item.
+        const base = [...offered.values()].filter((i) => i.phase_code === 'K');
+        for (const it of base.length ? base : [...offered.values()].slice(0, 1)) add(it);
+        result.fallback_base = true;
+      }
+    }
+    const lines = chosen.map((c) => ({ dv_code: c.item.code, package_tier: tier, item_type: 'fee', qty: c.qty, client_visible: true }));
     const ok: typeof lines = [];
     for (const l of lines) {
       try {
         await this.proposals.putLines(proposalId, { lines: [...ok, l] } as never, { staffId: 0, staffAuthVia: 'internal', hasFinance: false });
         ok.push(l);
       } catch (err) {
-        const it = uniq.get(l.dv_code);
+        const it = chosen.find((c) => c.item.code === l.dv_code)?.item;
         result.errors.push(l.dv_code + (it?.task ? ' ' + it.task : '') + ' (' + errMessage(err).slice(0, 120) + ')');
       }
     }
     result.added = ok.length;
+    try {
+      result.header = await this.repo.recalcQuoteHeaderTotal(proposalId);
+    } catch (err) {
+      result.errors.push('Không cập nhật được tổng báo giá: ' + errMessage(err).slice(0, 120));
+    }
     return result;
   }
 
@@ -1177,7 +1235,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
   private async stepQa(run: AiRunRow, ctx: Ctx): Promise<StepResult> {
     const llm = await this.runLlm('qa_check',
       'Kiểm tra chéo gói trước khi trình CEO: giải pháp khớp brief? báo giá khớp phạm vi (giá lấy từ bảng giá CRM, không được sửa)? HĐ khớp báo giá? Kế hoạch Marketing khả thi? Chỉ đưa vào blocking_issues những lỗi nghiêm trọng.',
-      { brief: ctx.brief, solution: ctx.solution, quote: ctx.quote, contract: ctx.contract, marketing_plan: ctx.mp_draft },
+      cleanListsDeep({ brief: ctx.brief, solution: ctx.solution, quote: ctx.quote, contract: ctx.contract, marketing_plan: ctx.mp_draft }),
       '{"pass":boolean,"blocking_issues":string[],"warnings":string[],"score":number}',
       () => ({ pass: true, blocking_issues: [], warnings: ['(stub)'], score: 80 }));
     if (!llm.ok) return llm.result;
@@ -1564,4 +1622,6 @@ interface PriceFillResult {
   missing: string[];
   errors: string[];
   added: number;
+  fallback_base?: boolean;
+  header?: Record<string, unknown> | null;
 }

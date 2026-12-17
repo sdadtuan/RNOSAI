@@ -10,6 +10,7 @@ import {
   normalizeProvider,
   normalizeStageProviders,
 } from './ai-provider.util';
+import { calcPayable } from '../proposals/quote-money.util';
 import { normalizeFailover, normalizeHealth, type FailoverEntry, type ProviderHealthMap } from './ai-failover.util';
 import { decryptAccessToken, encryptAccessToken, vaultConfigured } from '../agency/token-vault.util';
 import {
@@ -661,32 +662,32 @@ export class AiOrchestratorRepository implements OnModuleDestroy {
   async findLibraryItemsByIds(ids: number[]): Promise<Array<{ id: number; code: string; task: string; unit: string; default_qty: number; group_code: string }>> {
     if (!ids.length) return [];
     const r = await this.db.query(
-      `SELECT i.id, upper(trim(i.code)) AS code, i.task, i.unit, i.default_qty, upper(trim(g.code)) AS group_code
+      `SELECT i.id, upper(trim(i.code)) AS code, i.task, i.unit, i.default_qty, i.phase_code, COALESCE(i.override_sell_price, i.default_sell_price) AS sell_price, upper(trim(g.code)) AS group_code
          FROM crm_service_items i
          JOIN crm_services s ON s.id = i.service_id AND s.is_active
          JOIN crm_service_groups g ON g.id = s.group_id AND g.is_active
         WHERE i.is_active AND i.id = ANY($1::bigint[])`,
       [ids],
     );
-    return r.rows.map((x: Record<string, unknown>) => ({ id: Number(x.id), code: String(x.code), task: String(x.task ?? ''), unit: String(x.unit ?? ''), default_qty: Number(x.default_qty ?? 1) || 1, group_code: String(x.group_code) }));
+    return r.rows.map((x: Record<string, unknown>) => ({ id: Number(x.id), code: String(x.code), task: String(x.task ?? ''), unit: String(x.unit ?? ''), default_qty: Number(x.default_qty ?? 1) || 1, phase_code: String(x.phase_code ?? ''), sell_price: Number(x.sell_price ?? 0) || 0, group_code: String(x.group_code) }));
   }
 
   async findLibraryItemsByCodes(codes: string[]): Promise<Array<{ id: number; code: string; task: string; unit: string; default_qty: number; group_code: string }>> {
     if (!codes.length) return [];
     const r = await this.db.query(
-      `SELECT i.id, upper(trim(i.code)) AS code, i.task, i.unit, i.default_qty, upper(trim(g.code)) AS group_code
+      `SELECT i.id, upper(trim(i.code)) AS code, i.task, i.unit, i.default_qty, i.phase_code, COALESCE(i.override_sell_price, i.default_sell_price) AS sell_price, upper(trim(g.code)) AS group_code
          FROM crm_service_items i
          JOIN crm_services s ON s.id = i.service_id AND s.is_active
          JOIN crm_service_groups g ON g.id = s.group_id AND g.is_active
         WHERE i.is_active AND upper(trim(i.code)) = ANY($1::text[])`,
       [codes],
     );
-    return r.rows.map((x: Record<string, unknown>) => ({ id: Number(x.id), code: String(x.code), task: String(x.task ?? ''), unit: String(x.unit ?? ''), default_qty: Number(x.default_qty ?? 1) || 1, group_code: String(x.group_code) }));
+    return r.rows.map((x: Record<string, unknown>) => ({ id: Number(x.id), code: String(x.code), task: String(x.task ?? ''), unit: String(x.unit ?? ''), default_qty: Number(x.default_qty ?? 1) || 1, phase_code: String(x.phase_code ?? ''), sell_price: Number(x.sell_price ?? 0) || 0, group_code: String(x.group_code) }));
   }
 
   async listLibraryItemsByGroup(group: string): Promise<Array<{ id: number; code: string; task: string; unit: string; default_qty: number; group_code: string }>> {
     const r = await this.db.query(
-      `SELECT i.id, upper(trim(i.code)) AS code, i.task, i.unit, i.default_qty, upper(trim(g.code)) AS group_code
+      `SELECT i.id, upper(trim(i.code)) AS code, i.task, i.unit, i.default_qty, i.phase_code, COALESCE(i.override_sell_price, i.default_sell_price) AS sell_price, upper(trim(g.code)) AS group_code
          FROM crm_service_items i
          JOIN crm_services s ON s.id = i.service_id AND s.is_active
          JOIN crm_service_groups g ON g.id = s.group_id AND g.is_active
@@ -694,6 +695,61 @@ export class AiOrchestratorRepository implements OnModuleDestroy {
         ORDER BY i.sort_order, i.code`,
       [group.toUpperCase()],
     );
-    return r.rows.map((x: Record<string, unknown>) => ({ id: Number(x.id), code: String(x.code), task: String(x.task ?? ''), unit: String(x.unit ?? ''), default_qty: Number(x.default_qty ?? 1) || 1, group_code: String(x.group_code) }));
+    return r.rows.map((x: Record<string, unknown>) => ({ id: Number(x.id), code: String(x.code), task: String(x.task ?? ''), unit: String(x.unit ?? ''), default_qty: Number(x.default_qty ?? 1) || 1, phase_code: String(x.phase_code ?? ''), sell_price: Number(x.sell_price ?? 0) || 0, group_code: String(x.group_code) }));
+  }
+
+  /**
+   * Recompute quote totals from its lines with the CRM quote-money formula (calcPayable) and store them on the
+   * working version + proposal header. Used because putLines does not refresh totals and the builder's
+   * recalculate() refuses drafts whose header is incomplete.
+   */
+  async recalcQuoteHeaderTotal(proposalId: number): Promise<Record<string, unknown> | null> {
+    const p = await this.db.query('SELECT current_version_id FROM crm_proposals WHERE id = $1', [proposalId]);
+    if (!p.rows[0]) return null;
+    const vid = p.rows[0].current_version_id ? String(p.rows[0].current_version_id) : null;
+    const lines = await this.db.query(
+      `SELECT item_type, final_price_vnd, media_amount_vnd, client_visible FROM crm_quote_line_item WHERE proposal_id = $1`,
+      [proposalId],
+    );
+    let vatBps = 800;
+    try {
+      const st = await this.db.query('SELECT vat_bps FROM crm_quote_settings LIMIT 1');
+      if (st.rows[0] && st.rows[0].vat_bps != null) vatBps = Number(st.rows[0].vat_bps);
+    } catch {
+      vatBps = 800;
+    }
+    let fee = 0n;
+    let media = 0n;
+    let pass = 0n;
+    const big = (v: unknown) => {
+      const n = Math.round(Number(v ?? 0));
+      return BigInt(Number.isFinite(n) ? n : 0);
+    };
+    for (const l of lines.rows as Array<Record<string, unknown>>) {
+      if (l.client_visible === false) continue;
+      const t = String(l.item_type ?? 'fee');
+      if (t === 'media') media += big(l.media_amount_vnd || l.final_price_vnd);
+      else if (t === 'pass_through') pass += big(l.final_price_vnd);
+      else fee += big(l.final_price_vnd);
+    }
+    const money = calcPayable({ feeVnd: fee + pass, mediaVnd: media, discountVnd: 0n, vatBps });
+    if (vid) {
+      await this.db.query(
+        'UPDATE crm_quote_versions SET fee_vnd = $1, media_vnd = $2, discount_vnd = 0, tax_vnd = $3, payable_vnd = $4 WHERE id::text = $5',
+        [(fee + pass).toString(), media.toString(), money.taxVnd.toString(), money.payableVnd.toString(), vid],
+      );
+    }
+    await this.db.query(
+      `UPDATE crm_proposals SET total_vnd = $1, fee_subtotal = $2, fee_after_discount = $2, fee_vat = $3, fee_total = $1,
+              fee_vnd = $2, grand_total = $1, updated_at = NOW() WHERE id = $4`,
+      [money.payableVnd.toString(), (fee + pass + media).toString(), money.taxVnd.toString(), proposalId],
+    );
+    return {
+      proposal_id: proposalId,
+      lines_total_vnd: Number(fee + pass + media),
+      vat_vnd: Number(money.taxVnd),
+      header_total_vnd: Number(money.payableVnd),
+      vat_bps: vatBps,
+    };
   }
 }
