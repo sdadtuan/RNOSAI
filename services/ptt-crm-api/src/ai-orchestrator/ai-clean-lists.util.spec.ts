@@ -17,3 +17,8 @@ describe('cleanListsDeep', () => {
     expect(cleanListsDeep(mp)).toEqual({ kpi: { kpis: ['ROAS ≥ 4'] } });
   });
 });
+
+it('parses JSON-encoded objects inside lists', () => {
+  const sol = { kpis: [{ name: 'A' }, '{"name":"B","target":"x"}', ','] };
+  expect(cleanListsDeep(sol).kpis).toEqual([{ name: 'A' }, { name: 'B', target: 'x' }]);
+});

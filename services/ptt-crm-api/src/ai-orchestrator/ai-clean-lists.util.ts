@@ -32,6 +32,15 @@ export function cleanList(list: unknown[]): unknown[] {
     if (typeof v === 'string') {
       v = v.trim();
       if (isJunkString(v as string)) continue;
+      // LLMs sometimes return objects as JSON strings inside lists.
+      if ((v as string).startsWith('{') && (v as string).endsWith('}')) {
+        try {
+          const parsed = JSON.parse(v as string);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) v = cleanListsDeep(parsed);
+        } catch {
+          /* keep the string */
+        }
+      }
     } else if (v === null || v === undefined) {
       continue;
     } else if (typeof v === 'object') {

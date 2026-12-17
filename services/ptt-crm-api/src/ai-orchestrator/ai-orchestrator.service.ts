@@ -1033,9 +1033,16 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       lines.map((l) => ({ final_price_vnd: Number(l.final_price_vnd ?? 0), is_custom: String(l.item_type ?? '') === 'custom' })),
     );
     const missingItems = priceFill ? [...priceFill.missing, ...priceFill.errors] : [];
-    if (llm.parsed.non_standard === true || lineIssues.length || missingItems.length) {
+    // Sales already picked exact catalog items: the AI not seeing price_list_items is not a pricing problem.
+    let aiNonStandard = llm.parsed.non_standard === true;
+    let aiReasons = strList(llm.parsed.non_standard_reasons);
+    if (aiNonStandard && catalog.explicit && lines.length && !missingItems.length) {
+      aiReasons = aiReasons.filter((r) => !/price_list_items/i.test(r));
+      if (!aiReasons.length) aiNonStandard = false;
+    }
+    if (aiNonStandard || lineIssues.length || missingItems.length) {
       const reasons = [
-        ...strList(llm.parsed.non_standard_reasons),
+        ...aiReasons,
         ...lineIssues,
         ...(missingItems.length ? ['Không tìm thấy trong bảng giá CRM: ' + missingItems.join('; ')] : []),
       ];
