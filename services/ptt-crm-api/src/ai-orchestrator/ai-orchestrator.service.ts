@@ -12,7 +12,7 @@ import {
 import {
   AI_PROVIDERS as AI_PROVIDERS_FO,
 } from './ai-provider.util';
-import { collectServiceRefs, monthsFromText } from './ai-quote-lines.util';
+import { collectServiceRefs, monthsFromText, relatedItemKeywords } from './ai-quote-lines.util';
 import { cleanListsDeep } from './ai-clean-lists.util';
 import {
   PROVIDER_COOLDOWN_MS,
@@ -1110,8 +1110,25 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
         else missing.push(g + ' (dịch vụ ' + (groupNames.get(g) ?? g) + ' chưa có hạng mục trong bảng giá)');
       }
     }
-    const promptItems = groupItems.map((i) => ({ code: i.code, name: i.task, unit: i.unit, unit_price_vnd: i.sell_price, service: groupNames.get(i.group_code) ?? i.group_code }));
-    return { salesItems, groupItems, promptItems, missing, requested, explicit: explicit.length > 0 };
+    // Related items from other active groups (e.g. image / short-video production in Content Strategy)
+    // when the brief or solution asks for them, so the AI can pick them by exact code.
+    const relatedItems: Item[] = [];
+    if (!explicit.length) {
+      const groups = relatedItemKeywords(brief.needs, brief.services_interested, brief.goals, rec(ctx.solution).scope_items, rec(ctx.solution).channels);
+      const have = new Set(groupItems.map((i) => i.code));
+      for (const kws of groups) {
+        const rel = (await this.repo.listRelatedLibraryItems(kws, groupCodes, 6)) as Item[];
+        for (const it of rel) {
+          if (!have.has(it.code)) {
+            have.add(it.code);
+            relatedItems.push(it);
+          }
+        }
+      }
+    }
+    const short = (t: string) => (t.length > 70 ? t.slice(0, 70) + '…' : t);
+    const promptItems = [...groupItems, ...relatedItems].map((i) => ({ code: i.code, name: short(i.task), unit: i.unit, unit_price_vnd: i.sell_price, service: groupNames.get(i.group_code) ?? i.group_code }));
+    return { salesItems, groupItems: [...groupItems, ...relatedItems], promptItems, missing, requested, explicit: explicit.length > 0 };
   }
 
   /** Add CRM price-list lines to the AI draft quote. Prices are computed by the quote builder from the catalog. */

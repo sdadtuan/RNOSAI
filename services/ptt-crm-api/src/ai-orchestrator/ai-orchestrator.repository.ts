@@ -685,6 +685,17 @@ export class AiOrchestratorRepository implements OnModuleDestroy {
     return r.rows.map((x: Record<string, unknown>) => ({ id: Number(x.id), code: String(x.code), task: String(x.task ?? ''), unit: String(x.unit ?? ''), default_qty: Number(x.default_qty ?? 1) || 1, phase_code: String(x.phase_code ?? ''), sell_price: Number(x.sell_price ?? 0) || 0, group_code: String(x.group_code) }));
   }
 
+  /** Active, priced items from OTHER groups whose task/subtask/deliverable matches any keyword (short related list for the quote AI). */
+  async listRelatedLibraryItems(keywords: string[], excludeGroups: string[], limit = 6): Promise<Array<{ id: number; code: string; task: string; unit: string; default_qty: number; phase_code: string; sell_price: number; group_code: string }>> {
+    if (!keywords.length) return [];
+    const pats = keywords.map((k) => '%' + k.toLowerCase() + '%');
+    const res = await this.db.query(
+      "SELECT i.id, upper(trim(i.code)) AS code, i.task, i.unit, i.default_qty, i.phase_code, COALESCE(i.override_sell_price, i.default_sell_price) AS sell_price, upper(trim(g.code)) AS group_code FROM crm_service_items i JOIN crm_services s ON s.id = i.service_id AND s.is_active JOIN crm_service_groups g ON g.id = s.group_id AND g.is_active WHERE i.is_active AND COALESCE(i.override_sell_price, i.default_sell_price) > 0 AND NOT (upper(trim(g.code)) = ANY($2::text[])) AND lower(concat_ws(' ', i.task, i.subtask, i.deliverable)) LIKE ANY($1::text[]) ORDER BY CASE WHEN upper(trim(g.code)) = 'CS' THEN 0 ELSE 1 END, g.code, i.sort_order, i.code LIMIT $3",
+      [pats, excludeGroups.map((g) => g.toUpperCase()), limit],
+    );
+    return res.rows.map((x: Record<string, unknown>) => ({ id: Number(x.id), code: String(x.code), task: String(x.task ?? ''), unit: String(x.unit ?? ''), default_qty: Number(x.default_qty ?? 1) || 1, phase_code: String(x.phase_code ?? ''), sell_price: Number(x.sell_price ?? 0) || 0, group_code: String(x.group_code) }));
+  }
+
   async listLibraryItemsByGroup(group: string): Promise<Array<{ id: number; code: string; task: string; unit: string; default_qty: number; group_code: string }>> {
     const r = await this.db.query(
       `SELECT i.id, upper(trim(i.code)) AS code, i.task, i.unit, i.default_qty, i.phase_code, COALESCE(i.override_sell_price, i.default_sell_price) AS sell_price, upper(trim(g.code)) AS group_code

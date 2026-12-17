@@ -83,3 +83,17 @@ export function monthsFromText(...texts: unknown[]): number | null {
   }
   return null;
 }
+
+/**
+ * Extra price-list needs mentioned by the brief / solution that may live in another service group
+ * (e.g. a facebook-ads deal that also needs image / short-video production from Content Strategy).
+ * Returns keyword groups (lowercase fragments matched against item task/subtask/deliverable), one group per need.
+ */
+export function relatedItemKeywords(...texts: unknown[]): string[][] {
+  const t = texts.map((x) => (typeof x === 'string' ? x : JSON.stringify(x ?? ''))).join(' ').toLowerCase();
+  const out: string[][] = [];
+  if (/video|reels|tvc|quay phim|dựng video/.test(t)) out.push(['video', 'quay phim', 'dựng video', 'biên tập video']);
+  if (/hình ảnh|ảnh|banner|carousel|thiết kế|design/.test(t)) out.push(['hình ảnh', 'banner', 'carousel', 'template', 'thiết kế hình', 'creative']);
+  if (/fanpage|nội dung|content|bài viết/.test(t)) out.push(['nội dung', 'fanpage', 'đăng bài', 'content']);
+  return out;
+}
