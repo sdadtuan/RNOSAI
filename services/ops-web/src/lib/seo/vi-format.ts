@@ -41,6 +41,7 @@ const TYPE_LABEL: Record<string, string> = {
   onpage: 'On-page',
   keyword_cluster: 'Cụm từ khoá',
   report: 'Báo cáo tuần',
+  report_narrative: 'Nhận xét báo cáo tháng',
   alert: 'Cảnh báo',
 };
 

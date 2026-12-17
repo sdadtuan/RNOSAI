@@ -12,6 +12,7 @@ export type ProposalType =
   | 'onpage'
   | 'keyword_cluster'
   | 'report'
+  | 'report_narrative'
   | 'alert';
 export type ItemStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'open';
 export type ItemTab = 'pending' | 'alerts' | 'reports' | 'done';

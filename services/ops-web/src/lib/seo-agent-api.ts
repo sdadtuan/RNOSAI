@@ -218,3 +218,48 @@ export function generateWeeklyReport(token: string, body: { customer_id: string;
     body: JSON.stringify(body),
   });
 }
+
+export interface MonthlyReportStatus {
+  month: string;
+  customer: { id: string; name: string | null; domains?: string[] };
+  has_data: boolean;
+  narrative: {
+    state: 'none' | 'pending' | 'rejected' | 'expired' | 'approved';
+    item_id: string | null;
+    version: number | null;
+    valid_for_current_data: boolean;
+    stale_reason: 'not_approved' | 'snapshot_changed' | null;
+    unverified_numbers: string[];
+  };
+  pdf_ready: boolean;
+  gsc_windows: Array<{ start: string; end: string }>;
+}
+
+export type MonthlyNarrativeResult =
+  | { status: 'created'; itemId: string; version: number; unverifiedNumbers: string[]; costUsd: number }
+  | { status: 'pending_exists'; itemId: string; version: number }
+  | { status: 'waiting_budget'; reason: string }
+  | { status: 'provider_not_configured' }
+  | { status: 'no_data' }
+  | { status: 'failed'; error: string };
+
+const monthlyBase = (customerId: string, month: string) => `/api/v1/seo-agent/reports/monthly/${encodeURIComponent(customerId)}/${encodeURIComponent(month)}`;
+
+export function fetchMonthlyReportStatus(token: string, customerId: string, month: string) {
+  return seoFetch<{ data: MonthlyReportStatus }>(token, monthlyBase(customerId, month));
+}
+
+export function generateMonthlyNarrative(token: string, customerId: string, month: string) {
+  return seoFetch<{ data: MonthlyNarrativeResult }>(token, `${monthlyBase(customerId, month)}/narrative`, { method: 'POST', body: '{}' });
+}
+
+export function downloadMonthlyReport(token: string, customerId: string, month: string, kind: 'xlsx' | 'pdf') {
+  return downloadSeoFile(token, `${monthlyBase(customerId, month)}/export.${kind}`, `bao-cao-seo_${month}.${kind}`);
+}
+
+export function editMonthlyNarrative(token: string, itemId: string, sections: Record<string, unknown>) {
+  return seoFetch<{ data: { id: string; unverified_numbers: string[] } }>(token, `/api/v1/seo-agent/items/${encodeURIComponent(itemId)}/narrative`, {
+    method: 'PATCH',
+    body: JSON.stringify({ sections }),
+  });
+}

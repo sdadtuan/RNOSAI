@@ -1,0 +1,917 @@
+{
+  "template": "seo-report-template.xlsx",
+  "empty_text": "Chưa có dữ liệu",
+  "not_approved_text": "Chưa duyệt",
+  "notes": [
+    "Defined names are workbook-scoped. Write values only into the listed columns; never overwrite formula_columns.",
+    "requires_approval=true: fill only with AI draft content approved by CEO/MKL; otherwise leave empty (optionally write \"Chưa duyệt\").",
+    "Dates: write real date values (not strings). Missing data: leave the cell empty."
+  ],
+  "fields": [
+    {
+      "name": "f_customer_name",
+      "sheet": "Bìa & Tổng quan",
+      "ref": "C6",
+      "type": "cell",
+      "columns": [],
+      "source": "crm_customer",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": null,
+      "formula_columns": [],
+      "description": "Tên khách hàng"
+    },
+    {
+      "name": "f_domain",
+      "sheet": "Bìa & Tổng quan",
+      "ref": "C7",
+      "type": "cell",
+      "columns": [],
+      "source": "crm_customer",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": null,
+      "formula_columns": [],
+      "description": "Website / domain"
+    },
+    {
+      "name": "f_period_year",
+      "sheet": "Bìa & Tổng quan",
+      "ref": "C8",
+      "type": "cell",
+      "columns": [],
+      "source": "crm_customer",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": null,
+      "formula_columns": [],
+      "description": "Năm báo cáo (số)"
+    },
+    {
+      "name": "f_period_month",
+      "sheet": "Bìa & Tổng quan",
+      "ref": "C9",
+      "type": "cell",
+      "columns": [],
+      "source": "crm_customer",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": null,
+      "formula_columns": [],
+      "description": "Tháng báo cáo (1–12)"
+    },
+    {
+      "name": "f_account_manager",
+      "sheet": "Bìa & Tổng quan",
+      "ref": "C10",
+      "type": "cell",
+      "columns": [],
+      "source": "crm_customer",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": null,
+      "formula_columns": [],
+      "description": "Người phụ trách (AM)"
+    },
+    {
+      "name": "f_prepared_by",
+      "sheet": "Bìa & Tổng quan",
+      "ref": "C11",
+      "type": "cell",
+      "columns": [],
+      "source": "crm_customer",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": null,
+      "formula_columns": [],
+      "description": "Người lập báo cáo"
+    },
+    {
+      "name": "f_sent_date",
+      "sheet": "Bìa & Tổng quan",
+      "ref": "C12",
+      "type": "cell",
+      "columns": [],
+      "source": "crm_customer",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": null,
+      "formula_columns": [],
+      "description": "Ngày gửi (ngày)"
+    },
+    {
+      "name": "f_report_version",
+      "sheet": "Bìa & Tổng quan",
+      "ref": "C13",
+      "type": "cell",
+      "columns": [],
+      "source": "crm_customer",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": null,
+      "formula_columns": [],
+      "description": "Phiên bản báo cáo"
+    },
+    {
+      "name": "f_generated_at",
+      "sheet": "Bìa & Tổng quan",
+      "ref": "G10",
+      "type": "cell",
+      "columns": [],
+      "source": "computed",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": null,
+      "formula_columns": [],
+      "description": "Thời điểm CRM tạo file"
+    },
+    {
+      "name": "f_comment_summary",
+      "sheet": "Bìa & Tổng quan",
+      "ref": "B35:B39",
+      "type": "table",
+      "columns": [
+        {
+          "col": "B",
+          "key": "summary_line",
+          "header": "Tóm tắt tháng (mỗi dòng một ý)"
+        }
+      ],
+      "source": "ai_narrative_approved",
+      "requires_approval": true,
+      "empty_text": "Chưa duyệt",
+      "max_rows": 5,
+      "formula_columns": [],
+      "description": "Tóm tắt tháng, 5 dòng"
+    },
+    {
+      "name": "t_kpi",
+      "sheet": "KPI & Mục tiêu",
+      "ref": "F6:F25",
+      "type": "table",
+      "columns": [
+        {
+          "col": "F",
+          "key": "target",
+          "header": "Mục tiêu"
+        }
+      ],
+      "source": "ai_narrative_approved",
+      "requires_approval": true,
+      "empty_text": "Chưa duyệt",
+      "max_rows": 20,
+      "formula_columns": [
+        "F6:F10 (mục tiêu CWV = ngưỡng Google, công thức – không ghi)",
+        "F23 (—)"
+      ],
+      "description": "Mục tiêu KPI do AI gợi ý; chỉ ghi F11:F22 và F24:F25"
+    },
+    {
+      "name": "f_kpi_targets",
+      "sheet": "KPI & Mục tiêu",
+      "ref": "F6:F25",
+      "type": "table",
+      "columns": [
+        {
+          "col": "F",
+          "key": "target",
+          "header": "Mục tiêu"
+        }
+      ],
+      "source": "ai_narrative_approved",
+      "requires_approval": true,
+      "empty_text": "Chưa duyệt",
+      "max_rows": 20,
+      "formula_columns": [
+        "F6:F10",
+        "F23"
+      ],
+      "description": "Bí danh của t_kpi"
+    },
+    {
+      "name": "t_kpi_prev",
+      "sheet": "KPI & Mục tiêu",
+      "ref": "H6:H25",
+      "type": "table",
+      "columns": [
+        {
+          "col": "H",
+          "key": "previous_month",
+          "header": "Tháng trước"
+        }
+      ],
+      "source": "computed",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": 20,
+      "formula_columns": [],
+      "description": "Giá trị kỳ trước (CRM lấy từ kỳ trước nếu có)"
+    },
+    {
+      "name": "f_kpi_sitemap_pages",
+      "sheet": "KPI & Mục tiêu",
+      "ref": "G16",
+      "type": "cell",
+      "columns": [],
+      "source": "gsc_pages",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": null,
+      "formula_columns": [],
+      "description": "Trang đã gửi trong sitemap"
+    },
+    {
+      "name": "f_kpi_indexed_pages",
+      "sheet": "KPI & Mục tiêu",
+      "ref": "G17",
+      "type": "cell",
+      "columns": [],
+      "source": "gsc_pages",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": null,
+      "formula_columns": [],
+      "description": "Trang được index"
+    },
+    {
+      "name": "t_kpi_notes",
+      "sheet": "KPI & Mục tiêu",
+      "ref": "L6:L25",
+      "type": "table",
+      "columns": [
+        {
+          "col": "L",
+          "key": "note",
+          "header": "Ghi chú"
+        }
+      ],
+      "source": "computed",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": 20,
+      "formula_columns": [],
+      "description": "Ghi chú KPI (tuỳ chọn)"
+    },
+    {
+      "name": "t_cwv",
+      "sheet": "Core Web Vitals",
+      "ref": "B15:I44",
+      "type": "table",
+      "columns": [
+        {
+          "col": "B",
+          "key": "url",
+          "header": "URL"
+        },
+        {
+          "col": "C",
+          "key": "device",
+          "header": "Thiết bị"
+        },
+        {
+          "col": "D",
+          "key": "measured_at",
+          "header": "Ngày đo"
+        },
+        {
+          "col": "E",
+          "key": "performance",
+          "header": "Performance"
+        },
+        {
+          "col": "F",
+          "key": "lcp_ms",
+          "header": "LCP (ms)"
+        },
+        {
+          "col": "G",
+          "key": "cls",
+          "header": "CLS"
+        },
+        {
+          "col": "H",
+          "key": "inp_ms",
+          "header": "INP (ms)"
+        },
+        {
+          "col": "I",
+          "key": "ttfb_ms",
+          "header": "TTFB (ms)"
+        }
+      ],
+      "source": "seo_cwv_snapshots",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": 30,
+      "formula_columns": [],
+      "description": ""
+    },
+    {
+      "name": "t_cwv_notes",
+      "sheet": "Core Web Vitals",
+      "ref": "O15:O44",
+      "type": "table",
+      "columns": [
+        {
+          "col": "O",
+          "key": "note",
+          "header": "Ghi chú"
+        }
+      ],
+      "source": "seo_cwv_snapshots",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": 30,
+      "formula_columns": [],
+      "description": ""
+    },
+    {
+      "name": "f_comment_cwv",
+      "sheet": "Core Web Vitals",
+      "ref": "A67:A69",
+      "type": "table",
+      "columns": [
+        {
+          "col": "A",
+          "key": "comment_line",
+          "header": "Nhận xét Core Web Vitals"
+        }
+      ],
+      "source": "ai_narrative_approved",
+      "requires_approval": true,
+      "empty_text": "Chưa duyệt",
+      "max_rows": 3,
+      "formula_columns": [],
+      "description": "Nhận xét CWV, 3 dòng"
+    },
+    {
+      "name": "t_gsc_daily",
+      "sheet": "Search Console theo ngày",
+      "ref": "C7:D37",
+      "type": "table",
+      "columns": [
+        {
+          "col": "C",
+          "key": "clicks",
+          "header": "Lượt nhấp"
+        },
+        {
+          "col": "D",
+          "key": "impressions",
+          "header": "Lượt hiển thị"
+        }
+      ],
+      "source": "seo_gsc_daily_stats",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": 31,
+      "formula_columns": [
+        "B (ngày, công thức)",
+        "E (CTR, công thức)"
+      ],
+      "description": "Ghi theo thứ tự ngày trong kỳ: dòng 7 = ngày 1"
+    },
+    {
+      "name": "t_gsc_daily_position",
+      "sheet": "Search Console theo ngày",
+      "ref": "F7:G37",
+      "type": "table",
+      "columns": [
+        {
+          "col": "F",
+          "key": "avg_position",
+          "header": "Vị trí TB"
+        },
+        {
+          "col": "G",
+          "key": "note",
+          "header": "Ghi chú (sự kiện, thay đổi)"
+        }
+      ],
+      "source": "seo_gsc_daily_stats",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": 31,
+      "formula_columns": [],
+      "description": ""
+    },
+    {
+      "name": "t_top_queries",
+      "sheet": "Top truy vấn & Top trang",
+      "ref": "B7:K16",
+      "type": "table",
+      "columns": [
+        {
+          "col": "B",
+          "key": "query_or_page",
+          "header": "Truy vấn"
+        },
+        {
+          "col": "C",
+          "key": "clicks",
+          "header": "Lượt nhấp"
+        },
+        {
+          "col": "D",
+          "key": "impressions",
+          "header": "Lượt hiển thị"
+        },
+        {
+          "col": "F",
+          "key": "avg_position",
+          "header": "Vị trí TB"
+        },
+        {
+          "col": "G",
+          "key": "clicks_prev",
+          "header": "Nhấp tháng trước"
+        },
+        {
+          "col": "I",
+          "key": "position_prev",
+          "header": "Vị trí tháng trước"
+        },
+        {
+          "col": "K",
+          "key": "note",
+          "header": "Ghi chú"
+        }
+      ],
+      "source": "gsc_queries",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": 10,
+      "formula_columns": [
+        "E (CTR)",
+        "H (Δ nhấp)",
+        "J (Δ vị trí)"
+      ],
+      "description": ""
+    },
+    {
+      "name": "t_top_pages",
+      "sheet": "Top truy vấn & Top trang",
+      "ref": "B21:K30",
+      "type": "table",
+      "columns": [
+        {
+          "col": "B",
+          "key": "query_or_page",
+          "header": "Trang (URL)"
+        },
+        {
+          "col": "C",
+          "key": "clicks",
+          "header": "Lượt nhấp"
+        },
+        {
+          "col": "D",
+          "key": "impressions",
+          "header": "Lượt hiển thị"
+        },
+        {
+          "col": "F",
+          "key": "avg_position",
+          "header": "Vị trí TB"
+        },
+        {
+          "col": "G",
+          "key": "clicks_prev",
+          "header": "Nhấp tháng trước"
+        },
+        {
+          "col": "I",
+          "key": "position_prev",
+          "header": "Vị trí tháng trước"
+        },
+        {
+          "col": "K",
+          "key": "note",
+          "header": "Ghi chú"
+        }
+      ],
+      "source": "gsc_pages",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": 10,
+      "formula_columns": [
+        "E (CTR)",
+        "H (Δ nhấp)",
+        "J (Δ vị trí)"
+      ],
+      "description": ""
+    },
+    {
+      "name": "f_issues_technical_count",
+      "sheet": "Lỗi kỹ thuật",
+      "ref": "C7",
+      "type": "cell",
+      "columns": [],
+      "source": "seo_technical_issues",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": null,
+      "formula_columns": [],
+      "description": "Số vấn đề kỹ thuật"
+    },
+    {
+      "name": "f_issues_technical_date",
+      "sheet": "Lỗi kỹ thuật",
+      "ref": "E7",
+      "type": "cell",
+      "columns": [],
+      "source": "seo_technical_issues",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": null,
+      "formula_columns": [],
+      "description": "Ngày tổng hợp"
+    },
+    {
+      "name": "f_issues_geo_count",
+      "sheet": "Lỗi kỹ thuật",
+      "ref": "C8",
+      "type": "cell",
+      "columns": [],
+      "source": "seo_technical_issues",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": null,
+      "formula_columns": [],
+      "description": "Số vấn đề GEO on-site"
+    },
+    {
+      "name": "f_issues_geo_date",
+      "sheet": "Lỗi kỹ thuật",
+      "ref": "E8",
+      "type": "cell",
+      "columns": [],
+      "source": "seo_technical_issues",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": null,
+      "formula_columns": [],
+      "description": "Ngày tổng hợp"
+    },
+    {
+      "name": "f_technical_score",
+      "sheet": "Lỗi kỹ thuật",
+      "ref": "C9",
+      "type": "cell",
+      "columns": [],
+      "source": "seo_technical_issues",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": null,
+      "formula_columns": [],
+      "description": "Điểm kỹ thuật WF01"
+    },
+    {
+      "name": "f_technical_score_date",
+      "sheet": "Lỗi kỹ thuật",
+      "ref": "E9",
+      "type": "cell",
+      "columns": [],
+      "source": "seo_technical_issues",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": null,
+      "formula_columns": [],
+      "description": "Ngày đo điểm kỹ thuật"
+    },
+    {
+      "name": "f_technical_score_note",
+      "sheet": "Lỗi kỹ thuật",
+      "ref": "F9",
+      "type": "cell",
+      "columns": [],
+      "source": "seo_technical_issues",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": null,
+      "formula_columns": [],
+      "description": "Ghi chú điểm kỹ thuật"
+    },
+    {
+      "name": "t_issues",
+      "sheet": "Lỗi kỹ thuật",
+      "ref": "B24:L83",
+      "type": "table",
+      "columns": [
+        {
+          "col": "B",
+          "key": "issue_code",
+          "header": "Mã lỗi"
+        },
+        {
+          "col": "C",
+          "key": "url",
+          "header": "URL / mẫu URL"
+        },
+        {
+          "col": "D",
+          "key": "severity",
+          "header": "Mức độ"
+        },
+        {
+          "col": "E",
+          "key": "status",
+          "header": "Trạng thái"
+        },
+        {
+          "col": "F",
+          "key": "category",
+          "header": "Nhóm"
+        },
+        {
+          "col": "G",
+          "key": "detected_at",
+          "header": "Ngày phát hiện"
+        },
+        {
+          "col": "H",
+          "key": "fixed_at",
+          "header": "Ngày sửa"
+        },
+        {
+          "col": "J",
+          "key": "owner",
+          "header": "Phụ trách"
+        },
+        {
+          "col": "K",
+          "key": "workflow",
+          "header": "Workflow"
+        },
+        {
+          "col": "L",
+          "key": "note",
+          "header": "Ghi chú"
+        }
+      ],
+      "source": "seo_technical_issues",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": 60,
+      "formula_columns": [
+        "I (số ngày xử lý)"
+      ],
+      "description": "severity: critical/high/medium/low (info→low); status: Phát hiện/Đang xử lý/Đã sửa/Đã xác minh/Bỏ qua (open→Phát hiện); category: Kỹ thuật/GEO"
+    },
+    {
+      "name": "t_geo",
+      "sheet": "GEO & AI visibility",
+      "ref": "A17:H76",
+      "type": "table",
+      "columns": [
+        {
+          "col": "A",
+          "key": "prompt",
+          "header": "Prompt"
+        },
+        {
+          "col": "B",
+          "key": "engine",
+          "header": "Công cụ AI"
+        },
+        {
+          "col": "C",
+          "key": "brand_mentioned",
+          "header": "Thương hiệu được nhắc?"
+        },
+        {
+          "col": "D",
+          "key": "mention_position",
+          "header": "Vị trí nhắc (1 = đầu tiên)"
+        },
+        {
+          "col": "E",
+          "key": "competitors_mentioned",
+          "header": "Đối thủ được nhắc"
+        },
+        {
+          "col": "F",
+          "key": "checked_at",
+          "header": "Ngày kiểm tra"
+        },
+        {
+          "col": "G",
+          "key": "cited_sources",
+          "header": "Nguồn được trích dẫn"
+        },
+        {
+          "col": "H",
+          "key": "note",
+          "header": "Ghi chú"
+        }
+      ],
+      "source": "geo",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": 60,
+      "formula_columns": [],
+      "description": "brand_mentioned: Có/Không; engine: ChatGPT/Gemini/Perplexity/Google AI Overview"
+    },
+    {
+      "name": "t_proposals",
+      "sheet": "Đề xuất & Hành động",
+      "ref": "B17:N66",
+      "type": "table",
+      "columns": [
+        {
+          "col": "B",
+          "key": "ref_code",
+          "header": "Mã tham chiếu"
+        },
+        {
+          "col": "C",
+          "key": "title",
+          "header": "Tiêu đề đề xuất"
+        },
+        {
+          "col": "D",
+          "key": "type",
+          "header": "Loại"
+        },
+        {
+          "col": "E",
+          "key": "site",
+          "header": "Site"
+        },
+        {
+          "col": "F",
+          "key": "workflow",
+          "header": "Workflow"
+        },
+        {
+          "col": "G",
+          "key": "severity",
+          "header": "Mức độ"
+        },
+        {
+          "col": "H",
+          "key": "priority",
+          "header": "Ưu tiên"
+        },
+        {
+          "col": "I",
+          "key": "expected_impact",
+          "header": "Tác động dự kiến"
+        },
+        {
+          "col": "J",
+          "key": "status",
+          "header": "Trạng thái"
+        },
+        {
+          "col": "K",
+          "key": "approved_by",
+          "header": "Người duyệt"
+        },
+        {
+          "col": "L",
+          "key": "created_at",
+          "header": "Ngày tạo"
+        },
+        {
+          "col": "M",
+          "key": "decided_at",
+          "header": "Ngày quyết định"
+        },
+        {
+          "col": "N",
+          "key": "action_result",
+          "header": "Hành động / kết quả"
+        }
+      ],
+      "source": "proposals",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": 50,
+      "formula_columns": [],
+      "description": ""
+    },
+    {
+      "name": "t_plan",
+      "sheet": "Kế hoạch tháng tới",
+      "ref": "B6:I25",
+      "type": "table",
+      "columns": [
+        {
+          "col": "B",
+          "key": "task",
+          "header": "Việc"
+        },
+        {
+          "col": "C",
+          "key": "kpi_affected",
+          "header": "KPI ảnh hưởng"
+        },
+        {
+          "col": "D",
+          "key": "target",
+          "header": "Mục tiêu"
+        },
+        {
+          "col": "E",
+          "key": "owner",
+          "header": "Phụ trách"
+        },
+        {
+          "col": "F",
+          "key": "due_date",
+          "header": "Hạn"
+        },
+        {
+          "col": "G",
+          "key": "priority",
+          "header": "Ưu tiên"
+        },
+        {
+          "col": "H",
+          "key": "status",
+          "header": "Trạng thái"
+        },
+        {
+          "col": "I",
+          "key": "note",
+          "header": "Ghi chú"
+        }
+      ],
+      "source": "ai_narrative_approved",
+      "requires_approval": true,
+      "empty_text": "Chưa duyệt",
+      "max_rows": 20,
+      "formula_columns": [],
+      "description": ""
+    },
+    {
+      "name": "t_plan_client_support",
+      "sheet": "Kế hoạch tháng tới",
+      "ref": "B29:B31",
+      "type": "table",
+      "columns": [
+        {
+          "col": "B",
+          "key": "client_support_item",
+          "header": "Cần khách hàng hỗ trợ"
+        }
+      ],
+      "source": "ai_narrative_approved",
+      "requires_approval": true,
+      "empty_text": "Chưa duyệt",
+      "max_rows": 3,
+      "formula_columns": [],
+      "description": ""
+    },
+    {
+      "name": "t_changelog",
+      "sheet": "Nhật ký thay đổi",
+      "ref": "B6:H45",
+      "type": "table",
+      "columns": [
+        {
+          "col": "B",
+          "key": "date",
+          "header": "Ngày"
+        },
+        {
+          "col": "C",
+          "key": "change",
+          "header": "Thay đổi"
+        },
+        {
+          "col": "D",
+          "key": "url",
+          "header": "URL"
+        },
+        {
+          "col": "E",
+          "key": "performed_by",
+          "header": "Người thực hiện"
+        },
+        {
+          "col": "F",
+          "key": "approved_by",
+          "header": "Duyệt bởi"
+        },
+        {
+          "col": "G",
+          "key": "result",
+          "header": "Kết quả"
+        },
+        {
+          "col": "H",
+          "key": "related_proposal",
+          "header": "Liên quan đề xuất"
+        }
+      ],
+      "source": "approval_log",
+      "requires_approval": false,
+      "empty_text": "Chưa có dữ liệu",
+      "max_rows": 40,
+      "formula_columns": [],
+      "description": ""
+    }
+  ]
+}

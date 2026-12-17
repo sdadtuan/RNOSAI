@@ -135,6 +135,7 @@ function ListInner() {
             <Link className="btn sm" href="/seo/agent/onboarding">＋ Khởi tạo triển khai</Link>
             <button type="button" className="btn btn-secondary sm" data-sa="export" onClick={() => setExportOpen(true)}>⇩ Xuất Excel</button>
             <Link className="btn btn-secondary sm" href="/seo/agent/reports">Báo cáo tuần</Link>
+            <Link className="btn btn-secondary sm" href="/seo/agent/reports/monthly">Báo cáo tháng</Link>
           </div>
         </div>
         {loading || pending ? <SkeletonRows /> : null}

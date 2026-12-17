@@ -10,6 +10,9 @@ import { SeoAgentRepository } from './seo-agent.repository';
 import { SeoLinkRepository } from './seo-link.repository';
 import { SeoResultsRepository } from './seo-results.repository';
 import { SeoAgentService } from './seo-agent.service';
+import { SeoMonthlyReportRepository } from './seo-monthly-report.repository';
+import { SeoMonthlyReportService } from './seo-monthly-report.service';
+import { SeoReportNarrativeService } from './seo-report-narrative.service';
 
 @Module({
   imports: [StaffAuthModule, StaffClientScopeModule, StaffNotificationsModule],
@@ -20,6 +23,9 @@ import { SeoAgentService } from './seo-agent.service';
     SeoLinkRepository,
     AutomationEngineRepository,
     SeoAgentService,
+    SeoMonthlyReportRepository,
+    SeoReportNarrativeService,
+    SeoMonthlyReportService,
     StaffSeoViewGuard,
     StaffSeoSettingsGuard,
     StaffAutomationApproverGuard,

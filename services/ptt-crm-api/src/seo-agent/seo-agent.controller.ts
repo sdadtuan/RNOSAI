@@ -25,6 +25,7 @@ import { resolveStaffClientScope, StaffScopedRequest } from '../staff-client-sco
 import { canOnboardSeo, StaffSeoSettingsGuard, StaffSeoViewGuard } from '../seo-admin/guards/staff-seo-view.guard';
 import { SeoImportBundle } from './seo-excel';
 import { SeoAgentService } from './seo-agent.service';
+import { SeoMonthlyReportService } from './seo-monthly-report.service';
 
 @Controller('api/v1/seo-agent')
 @UseGuards(StaffOrInternalKeyGuard, StaffSeoViewGuard)
@@ -33,6 +34,7 @@ export class SeoAgentController {
     private readonly seo: SeoAgentService,
     private readonly clientScope: StaffClientScopeService,
     private readonly staffAuth: StaffAuthService,
+    private readonly monthly: SeoMonthlyReportService,
   ) {}
 
   private async scope(req: StaffScopedRequest) {
@@ -397,6 +399,43 @@ export class SeoAgentController {
       offset: offset ? Number(offset) : 0,
     });
     return { data: page.rows, meta: { total: page.total, limit: page.limit, offset: page.offset }, errors: [] };
+  }
+
+  @Get('reports/monthly/:customerId/:month')
+  async monthlyStatus(@Req() req: StaffScopedRequest, @Param('customerId') customerId: string, @Param('month') month: string) {
+    return { data: await this.monthly.status(customerId, month, await this.scope(req)), errors: [] };
+  }
+
+  /** Writes a draft nhận xét for approval. Uses the openai budget cap. Without a cap it answers waiting_budget and calls nothing. */
+  @Post('reports/monthly/:customerId/:month/narrative')
+  @UseGuards(StaffSeoSettingsGuard)
+  async monthlyNarrative(@Req() req: StaffScopedRequest, @Param('customerId') customerId: string, @Param('month') month: string) {
+    const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
+    return { data: await this.monthly.generateNarrative(customerId, month, await this.scope(req), me.email), errors: [] };
+  }
+
+  @Get('reports/monthly/:customerId/:month/export.xlsx')
+  async monthlyXlsx(@Req() req: StaffScopedRequest, @Res() res: Response, @Param('customerId') customerId: string, @Param('month') month: string) {
+    const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
+    const file = await this.monthly.exportExcel(customerId, month, await this.scope(req), me.display_name || me.email);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${file.filename}"; filename*=UTF-8''${encodeURIComponent(file.filename)}`);
+    res.send(file.buffer);
+  }
+
+  @Get('reports/monthly/:customerId/:month/export.pdf')
+  async monthlyPdf(@Req() req: StaffScopedRequest, @Res() res: Response, @Param('customerId') customerId: string, @Param('month') month: string) {
+    const file = await this.monthly.exportPdf(customerId, month, await this.scope(req));
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${file.filename}"; filename*=UTF-8''${encodeURIComponent(file.filename)}`);
+    res.send(file.buffer);
+  }
+
+  @Patch('items/:id/narrative')
+  @UseGuards(StaffSeoSettingsGuard)
+  async editNarrative(@Req() req: StaffScopedRequest, @Param('id') id: string, @Body() body: { sections?: unknown }) {
+    const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
+    return { data: await this.monthly.editDraft(id, body, await this.scope(req), me.email, me.id), errors: [] };
   }
 
   @Get('reports/:id')
