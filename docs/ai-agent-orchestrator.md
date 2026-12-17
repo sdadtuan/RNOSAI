@@ -42,8 +42,11 @@ Per-deal override: “AI Agent quản lý” card on the lead page (anyone may s
 1. Migration: `node services/ptt-crm-api/scripts/apply-ai-agent-orchestrator-sql-local.js`
    (or `psql "$DATABASE_URL" -f services/ptt-crm-api/migrations/20261217140000_ai_agent_orchestrator.sql`).
    The API also creates the tables lazily on first use.
-2. LLM (existing `ai-llm.client`): `PTT_AI_LLM_API_KEY` (any non-empty value for LM Studio), `PTT_AI_LLM_BASE_URL`
-   (e.g. `http://127.0.0.1:1234/v1` for LM Studio), `PTT_AI_LLM_MODEL`.
+2. LLM: the orchestrator calls the same AiLlmClient.completeJson that the marketing AI planner, content-marketing and
+   leads-funnel (solution) use, so it reuses the CRM's existing AI config - no new key. Config: AI_LLM_API_KEY
+   (fallback PTT_AI_LLM_API_KEY), PTT_AI_LLM_MODEL (default gpt-4o-mini), optional PTT_MKT_AI_MODEL (same override
+   the marketing planner honours), optional PTT_AI_LLM_BASE_URL (default OpenAI). On this machine the key is already
+   set in services/ptt-crm-api/.env, which _start_with_env.js loads. PTT_AI_ORCH_ALLOW_STUB is NOT needed when the key exists.
 3. Optional env:
    - `PTT_AI_ORCH_ENABLED=0` disables the status trigger (manual start still works)
    - `PTT_AI_ORCH_WORKER=0` disables the background poller; `PTT_AI_ORCH_TICK_MS` (default 15000)

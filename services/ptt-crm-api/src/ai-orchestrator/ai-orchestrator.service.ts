@@ -526,11 +526,13 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       userContent,
       stubJson: stub,
       timeoutMs,
+      // Same model choice as the marketing AI planner: PTT_MKT_AI_MODEL, else the shared PTT_AI_LLM_MODEL.
+      model: (process.env.PTT_MKT_AI_MODEL ?? '').trim() || undefined,
       maxTokens: Number(process.env.PTT_AI_ORCH_MAX_TOKENS ?? 3000) || 3000,
       temperature: 0.3,
     });
     if (res.stubMode && !allowStub) {
-      const e = new Error('LLM chưa cấu hình (đặt PTT_AI_LLM_API_KEY / PTT_AI_LLM_BASE_URL / PTT_AI_LLM_MODEL, hoặc PTT_AI_ORCH_ALLOW_STUB=1 để test).');
+      const e = new Error('AI của CRM chưa có key: cần AI_LLM_API_KEY (hoặc PTT_AI_LLM_API_KEY) trong services/ptt-crm-api/.env — cùng key mà các tính năng AI hiện có đang dùng. (PTT_AI_ORCH_ALLOW_STUB=1 chỉ để test bằng dữ liệu giả.)');
       (e as Error & { code?: string }).code = 'llm_not_configured';
       throw e;
     }
