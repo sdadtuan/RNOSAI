@@ -14,6 +14,7 @@ import {
 } from './ai-provider.util';
 import { collectServiceRefs, monthsFromText, relatedItemKeywords } from './ai-quote-lines.util';
 import { cleanListsDeep } from './ai-clean-lists.util';
+import { compactForQa, compactQuoteForQa } from './ai-qa-compact.util';
 import {
   PROVIDER_COOLDOWN_MS,
   classifyLlmError,
@@ -58,6 +59,13 @@ import {
 import { AiOrchestratorRepository } from './ai-orchestrator.repository';
 import { onLeadStatusChanged, type LeadStatusChangedEvent } from './ai-orchestrator.events';
 import { buildStepSystemPrompt } from './ai-orchestrator.prompts';
+
+/** Short QA system prompt so the QA request fits Groq's 8k tokens/minute limit. */
+const QA_SYSTEM_PROMPT = [
+  'Bạn là AI kiểm tra chéo gói đề xuất của CRM PTT (agency marketing tại Việt Nam) trước khi trình CEO.',
+  'Trả lời bằng TIẾNG VIỆT. Chỉ trả về MỘT object JSON hợp lệ đúng schema, không markdown.',
+  'Không tự bịa giá. Chỉ đưa vào blocking_issues những lỗi nghiêm trọng; còn lại ghi vào warnings.',
+].join('\n');
 import {
   AI_BADGE_LABEL_VI,
   AI_GATE_STEPS,
@@ -798,11 +806,11 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
           model,
           geminiKey: cfg.geminiKey,
           custom: cfg.custom,
-          systemPrompt: buildStepSystemPrompt(step),
+          systemPrompt: step === 'qa_check' ? QA_SYSTEM_PROMPT : buildStepSystemPrompt(step),
           userContent,
           stubJson: stub,
           timeoutMs,
-          maxTokens: Number(process.env.PTT_AI_ORCH_MAX_TOKENS ?? 6000) || 6000,
+          maxTokens: step === 'qa_check' ? 1500 : Number(process.env.PTT_AI_ORCH_MAX_TOKENS ?? 6000) || 6000,
           temperature: 0.3,
         });
         if (res.stubMode && !allowStub) {
@@ -1262,7 +1270,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
   private async stepQa(run: AiRunRow, ctx: Ctx): Promise<StepResult> {
     const llm = await this.runLlm('qa_check',
       'Kiểm tra chéo gói trước khi trình CEO: giải pháp khớp brief? báo giá khớp phạm vi (giá lấy từ bảng giá CRM, không được sửa)? HĐ khớp báo giá? Kế hoạch Marketing khả thi? Lưu ý: quote.total_vnd là tổng đã gồm VAT, bằng lines_subtotal_vnd + vat_vnd; tổng các dòng báo giá bằng lines_subtotal_vnd là bình thường, không phải lỗi. Chỉ đưa vào blocking_issues những lỗi nghiêm trọng.',
-      cleanListsDeep({ brief: ctx.brief, solution: ctx.solution, quote: ctx.quote, contract: ctx.contract, marketing_plan: ctx.mp_draft }),
+      compactForQa(cleanListsDeep({ brief: ctx.brief, solution: ctx.solution, quote: compactQuoteForQa(ctx.quote), contract: ctx.contract, marketing_plan: ctx.mp_draft }) as Record<string, unknown>),
       '{"pass":boolean,"blocking_issues":string[],"warnings":string[],"score":number}',
       () => ({ pass: true, blocking_issues: [], warnings: ['(stub)'], score: 80 }));
     if (!llm.ok) return llm.result;
