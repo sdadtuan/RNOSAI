@@ -58,6 +58,12 @@ function makeService(repo: ReturnType<typeof makeFakeRepo>, opts: { total?: numb
   const svc = new AiOrchestratorService(
     repo as never, llm as never, proposals as never, contracts as never, contractsPg as never,
     {} as never, {} as never, {} as never, {} as never, {} as never, notifications as never,
+    {
+      openAiKeyPresent: true,
+      completeJson: async (input: { stubJson: () => Record<string, unknown>; provider: string; model: string }) => ({
+        parsed: input.stubJson(), tokenUsage: {}, modelName: input.model, stubMode: true, provider: input.provider,
+      }),
+    } as never,
   );
   return { svc, notifications };
 }

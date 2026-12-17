@@ -8,6 +8,7 @@ import { MarketingPlansModule } from '../marketing-plans/marketing-plans.module'
 import { ProposalsModule } from '../proposals/proposals.module';
 import { StaffAuthModule } from '../staff-auth/staff-auth.module';
 import { StaffNotificationsModule } from '../staff-notifications/staff-notifications.module';
+import { AiOrchestratorLlmClient } from './ai-orchestrator-llm.client';
 import { AiOrchestratorController } from './ai-orchestrator.controller';
 import { AiOrchestratorRepository } from './ai-orchestrator.repository';
 import { AiOrchestratorService } from './ai-orchestrator.service';
@@ -30,6 +31,7 @@ import { AiOrchestratorWorker } from './ai-orchestrator.worker';
   providers: [
     AiIntelligenceConfigService,
     AiLlmClient,
+    AiOrchestratorLlmClient,
     AiOrchestratorRepository,
     AiOrchestratorService,
     AiOrchestratorWorker,

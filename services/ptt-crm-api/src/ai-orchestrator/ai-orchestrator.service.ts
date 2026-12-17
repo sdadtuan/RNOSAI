@@ -1,5 +1,20 @@
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { AiLlmClient } from '../ai-intelligence/ai-llm.client';
+import { AiOrchestratorLlmClient, OrchLlmError } from './ai-orchestrator-llm.client';
+import {
+  AI_PROVIDER_LABEL_VI,
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_OPENAI_ORCH_MODEL,
+  keyLast4,
+  maskKeyLast4,
+  normalizeBaseUrl,
+  normalizeModelName,
+  normalizeProvider,
+  normalizeStageProviders,
+  resolveStepProvider,
+  type AiProvider,
+} from './ai-provider.util';
+import type { AiOrchSettingsView } from './ai-orchestrator.types';
 import { ContentGenerateService } from '../content-marketing/content-generate.service';
 import { ContentItemService } from '../content-marketing/content-item.service';
 import { ContentMediaGenerateService } from '../content-marketing/content-media-generate.service';
@@ -106,6 +121,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     private readonly contentMedia: ContentMediaGenerateService,
     private readonly contentWorkflow: ContentWorkflowService,
     private readonly notifications: StaffNotificationsRepository,
+    private readonly orchLlm: AiOrchestratorLlmClient,
   ) {}
 
   onModuleInit(): void {
@@ -125,8 +141,109 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     return this.repo.getSettings();
   }
 
+  /** Settings + masked Gemini key status. Never includes the key. */
+  async getSettingsView(): Promise<AiOrchSettingsView> {
+    const [settings, meta, gk, cmeta] = await Promise.all([
+      this.repo.getSettings(),
+      this.repo.geminiKeyMeta(),
+      this.repo.getGeminiKey(),
+      this.repo.customKeyMeta(),
+    ]);
+    let masked = '';
+    if (gk.source === 'db') masked = maskKeyLast4(meta.last4 || keyLast4(gk.key ?? ''));
+    else if (gk.source === 'env') masked = maskKeyLast4(keyLast4(gk.key ?? ''));
+    return {
+      ...settings,
+      gemini_key: {
+        present: Boolean(gk.key),
+        masked,
+        source: gk.key ? gk.source : null,
+        encrypted: gk.source === 'db',
+        updated_by: meta.updated_by,
+        updated_at: meta.updated_at,
+      },
+      openai_key_present: this.orchLlm.openAiKeyPresent,
+      vault_available: this.repo.vaultAvailable(),
+      custom_key: {
+        present: cmeta.db_present,
+        masked: cmeta.db_present ? maskKeyLast4(cmeta.last4) : '',
+        updated_by: cmeta.updated_by,
+        updated_at: cmeta.updated_at,
+      },
+    };
+  }
+
+  async setGeminiKey(body: Record<string, unknown>, actor: string): Promise<AiOrchSettingsView> {
+    const key = String(body.api_key ?? '').trim();
+    if (key.length < 8 || key.length > 400 || /\s/.test(key)) {
+      throw new BadRequestException({ error: 'invalid_key', message: 'Gemini API key không hợp lệ.' });
+    }
+    if (!this.repo.vaultAvailable()) {
+      throw new BadRequestException({
+        error: 'vault_not_configured',
+        message: 'Chưa cấu hình PTT_TOKEN_VAULT_KEY nên không thể lưu key mã hoá. Đặt GEMINI_API_KEY trong .env thay thế.',
+      });
+    }
+    await this.repo.setGeminiKey(key, actor);
+    return this.getSettingsView();
+  }
+
+  async removeGeminiKey(actor: string): Promise<AiOrchSettingsView> {
+    await this.repo.clearGeminiKey(actor);
+    return this.getSettingsView();
+  }
+
+  async setCustomKey(body: Record<string, unknown>, actor: string): Promise<AiOrchSettingsView> {
+    const key = String(body.api_key ?? '').trim();
+    if (key.length < 4 || key.length > 400 || /\s/.test(key)) {
+      throw new BadRequestException({ error: 'invalid_key', message: 'API key của "AI khác" không hợp lệ.' });
+    }
+    if (!this.repo.vaultAvailable()) {
+      throw new BadRequestException({
+        error: 'vault_not_configured',
+        message: 'Chưa cấu hình PTT_TOKEN_VAULT_KEY nên không thể lưu key mã hoá.',
+      });
+    }
+    await this.repo.setCustomKey(key, actor);
+    return this.getSettingsView();
+  }
+
+  async removeCustomKey(actor: string): Promise<AiOrchSettingsView> {
+    await this.repo.clearCustomKey(actor);
+    return this.getSettingsView();
+  }
+
+  async testProviderKey(providerRaw: unknown) {
+    const settings = await this.repo.getSettings();
+    const provider: AiProvider = normalizeProvider(providerRaw) ?? settings.llm_provider;
+    if (provider === 'custom') {
+      const ck = await this.repo.getCustomKey();
+      const model = settings.custom_model;
+      if (!settings.custom_base_url || !ck || !model) {
+        return { ok: false, provider, model, message: 'Chưa cấu hình đủ Base URL / API key / tên model cho "AI khác".' };
+      }
+      const res = await this.orchLlm.testKey('custom', model, null, { baseUrl: settings.custom_base_url, apiKey: ck });
+      return { ...res, provider, model, key_source: 'db' };
+    }
+    const model = provider === 'gemini' ? settings.gemini_model : settings.openai_model;
+    const gk = provider === 'gemini' ? await this.repo.getGeminiKey() : { key: null, source: null };
+    if (provider === 'gemini' && !gk.key) {
+      return { ok: false, provider, model, message: 'Chưa có Gemini API key (nhập ở ô bên dưới hoặc đặt GEMINI_API_KEY).' };
+    }
+    const res = await this.orchLlm.testKey(provider, model, gk.key);
+    return { ...res, provider, model, key_source: provider === 'gemini' ? gk.source : 'crm_env' };
+  }
+
   async saveSettings(body: Record<string, unknown>, actor: string): Promise<AiOrchSettings> {
     const current = await this.repo.getSettings();
+    const provider = body.llm_provider !== undefined ? normalizeProvider(body.llm_provider) : current.llm_provider;
+    if (!provider) throw new BadRequestException({ error: 'invalid_provider', allowed: ['openai', 'gemini', 'custom'] });
+    let customBase = current.custom_base_url;
+    if (body.custom_base_url !== undefined) {
+      const nb = normalizeBaseUrl(body.custom_base_url);
+      if (nb === null) throw new BadRequestException({ error: 'invalid_base_url', message: 'Base URL của "AI khác" không hợp lệ (phải bắt đầu bằng https:// hoặc http://).' });
+      customBase = nb;
+    }
     const global = body.global_mode !== undefined ? normalizeAiMode(body.global_mode) : current.global_mode;
     if (!global) throw new BadRequestException({ error: 'invalid_mode', allowed: AI_MODES });
     const threshold = body.value_threshold_vnd !== undefined ? Number(body.value_threshold_vnd) : current.value_threshold_vnd;
@@ -143,6 +260,16 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       value_threshold_vnd: threshold,
       trigger_statuses: triggers.length ? triggers : ['chot'],
       final_reviewer_positions: reviewers.length ? reviewers : ['ceo'],
+      llm_provider: provider,
+      stage_providers: body.stage_providers !== undefined ? normalizeStageProviders(body.stage_providers) : current.stage_providers,
+      openai_model: body.openai_model !== undefined ? normalizeModelName(body.openai_model, DEFAULT_OPENAI_ORCH_MODEL) : current.openai_model,
+      gemini_model: body.gemini_model !== undefined ? normalizeModelName(body.gemini_model, DEFAULT_GEMINI_MODEL) : current.gemini_model,
+      gemini_fallback_openai:
+        body.gemini_fallback_openai !== undefined ? body.gemini_fallback_openai === true || body.gemini_fallback_openai === 'true' : current.gemini_fallback_openai,
+      custom_base_url: customBase,
+      custom_model: body.custom_model !== undefined ? String(body.custom_model ?? '').trim().slice(0, 120) : current.custom_model,
+      custom_fallback_openai:
+        body.custom_fallback_openai !== undefined ? body.custom_fallback_openai === true || body.custom_fallback_openai === 'true' : current.custom_fallback_openai,
       updated_by: actor,
     });
   }
@@ -521,22 +648,61 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       'SCHEMA JSON BẮT BUỘC: ' + schema,
       'DỮ LIỆU CRM (JSON): ' + trimJson(payload),
     ].join('\n\n');
-    const res = await this.llm.completeJson({
+    const settings = await this.repo.getSettings();
+    let provider = resolveStepProvider(step, settings);
+    let geminiKey: string | null = null;
+    let fallbackNote = '';
+    let custom: { baseUrl: string; apiKey: string | null } | null = null;
+    if (provider === 'custom') {
+      custom = { baseUrl: settings.custom_base_url, apiKey: await this.repo.getCustomKey() };
+      if (!custom.baseUrl || !custom.apiKey || !settings.custom_model) {
+        if (settings.custom_fallback_openai) {
+          provider = 'openai';
+          fallbackNote = 'custom_not_configured_fallback_openai';
+          custom = null;
+        } else {
+          throw new OrchLlmError(
+            'Khâu "' + AI_STEP_LABEL_VI[step] + '" được đặt dùng "AI khác" nhưng chưa cấu hình đủ Base URL / API key / tên model. CEO/Admin cấu hình tại Cài đặt AI Agent quản lý, hoặc đổi "AI dùng" sang ChatGPT.',
+            'custom_not_configured',
+          );
+        }
+      }
+    }
+    if (provider === 'gemini' || settings.gemini_fallback_openai) {
+      geminiKey = (await this.repo.getGeminiKey()).key;
+    }
+    if (provider === 'gemini' && !geminiKey) {
+      if (settings.gemini_fallback_openai) {
+        provider = 'openai';
+        fallbackNote = 'gemini_missing_key_fallback_openai';
+      } else {
+        throw new OrchLlmError(
+          'Khâu "' + AI_STEP_LABEL_VI[step] + '" được đặt dùng Gemini (' + AI_PROVIDER_LABEL_VI.gemini + ') nhưng chưa có Gemini API key. CEO/Admin nhập key tại Cài đặt AI Agent quản lý, hoặc đổi "AI dùng" sang ChatGPT.',
+          'gemini_key_missing',
+        );
+      }
+    }
+    // Orchestrator model: settings (defaults gpt-6.3-astra / gemini-3.8-flash). Other CRM AI features keep PTT_AI_LLM_MODEL.
+    const model = provider === 'gemini' ? settings.gemini_model : provider === 'custom' ? settings.custom_model : settings.openai_model;
+    const res = await this.orchLlm.completeJson({
+      provider,
+      model,
+      geminiKey,
+      custom,
       systemPrompt: buildStepSystemPrompt(step),
       userContent,
       stubJson: stub,
       timeoutMs,
-      // Same model choice as the marketing AI planner: PTT_MKT_AI_MODEL, else the shared PTT_AI_LLM_MODEL.
-      model: (process.env.PTT_MKT_AI_MODEL ?? '').trim() || undefined,
-      maxTokens: Number(process.env.PTT_AI_ORCH_MAX_TOKENS ?? 3000) || 3000,
+      maxTokens: Number(process.env.PTT_AI_ORCH_MAX_TOKENS ?? 6000) || 6000,
       temperature: 0.3,
     });
     if (res.stubMode && !allowStub) {
-      const e = new Error('AI của CRM chưa có key: cần AI_LLM_API_KEY (hoặc PTT_AI_LLM_API_KEY) trong services/ptt-crm-api/.env — cùng key mà các tính năng AI hiện có đang dùng. (PTT_AI_ORCH_ALLOW_STUB=1 chỉ để test bằng dữ liệu giả.)');
-      (e as Error & { code?: string }).code = 'llm_not_configured';
-      throw e;
+      throw new OrchLlmError(
+        'AI của CRM chưa có key: cần AI_LLM_API_KEY (hoặc PTT_AI_LLM_API_KEY) trong services/ptt-crm-api/.env — cùng key mà các tính năng AI hiện có đang dùng. (PTT_AI_ORCH_ALLOW_STUB=1 chỉ để test bằng dữ liệu giả.)',
+        'llm_not_configured',
+      );
     }
-    return { parsed: res.parsed, model: res.modelName, stub: res.stubMode };
+    return { parsed: res.parsed, model: res.modelName, stub: res.stubMode, provider: res.provider, fallback: fallbackNote };
   }
 
   private async runLlm(
@@ -548,9 +714,16 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
   ): Promise<{ ok: true; parsed: Record<string, unknown>; meta: Record<string, unknown> } | { ok: false; result: StepResult }> {
     try {
       const out = await this.llmJson(step, task, payload, schema, stub);
-      return { ok: true, parsed: out.parsed, meta: { model: out.model, stub: out.stub } };
+      return { ok: true, parsed: out.parsed, meta: { model: out.model, stub: out.stub, provider: out.provider, ...(out.fallback ? { fallback: out.fallback } : {}) } };
     } catch (err) {
-      const code = (err as { code?: string }).code === 'llm_not_configured' ? 'llm_not_configured' : 'llm_error';
+      const c = (err as { code?: string }).code;
+      if (c === 'gemini_key_missing') {
+        return { ok: false, result: { kind: 'handoff', code: 'gemini_key_missing', reason: errMessage(err) } };
+      }
+      if (c === 'custom_not_configured') {
+        return { ok: false, result: { kind: 'handoff', code: 'custom_not_configured', reason: errMessage(err) } };
+      }
+      const code = c === 'llm_not_configured' ? 'llm_not_configured' : 'llm_error';
       return { ok: false, result: { kind: 'handoff', code, reason: 'AI lỗi: ' + errMessage(err) } };
     }
   }

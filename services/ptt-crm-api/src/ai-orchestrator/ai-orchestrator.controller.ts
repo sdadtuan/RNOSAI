@@ -1,5 +1,6 @@
 import {
   Body,
+  Delete,
   Controller,
   ForbiddenException,
   Get,
@@ -28,6 +29,12 @@ import {
   AI_STEP_KEYS,
   AI_STEP_LABEL_VI,
 } from './ai-orchestrator.types';
+import {
+  AI_PROVIDER_LABEL_VI,
+  AI_PROVIDERS,
+  GEMINI_MODEL_CHOICES,
+  OPENAI_MODEL_CHOICES,
+} from './ai-provider.util';
 
 type StaffReq = Request & { staffUser?: StaffJwtPayload; staffAuthVia?: 'internal' | 'jwt' };
 
@@ -63,18 +70,51 @@ export class AiOrchestratorController {
       stages: AI_STAGES.map((s) => ({ key: s, label: AI_STAGE_LABEL_VI[s] })),
       steps: AI_STEP_KEYS.map((s) => ({ key: s, label: AI_STEP_LABEL_VI[s] })),
       badges: AI_BADGE_LABEL_VI,
+      providers: AI_PROVIDERS.map((p) => ({ key: p, label: AI_PROVIDER_LABEL_VI[p] })),
+      model_choices: { openai: OPENAI_MODEL_CHOICES, gemini: GEMINI_MODEL_CHOICES },
     };
   }
 
   @Get('settings')
   getSettings() {
-    return this.service.getSettings();
+    return this.service.getSettingsView();
+  }
+
+  @Put('settings/gemini-key')
+  @UseGuards(StaffContractCeoApproveGuard)
+  setGeminiKey(@Req() req: StaffReq, @Body() body: Record<string, unknown>) {
+    return this.service.setGeminiKey(body ?? {}, this.actor(req));
+  }
+
+  @Delete('settings/gemini-key')
+  @UseGuards(StaffContractCeoApproveGuard)
+  removeGeminiKey(@Req() req: StaffReq) {
+    return this.service.removeGeminiKey(this.actor(req));
+  }
+
+  @Put('settings/custom-key')
+  @UseGuards(StaffContractCeoApproveGuard)
+  setCustomKey(@Req() req: StaffReq, @Body() body: Record<string, unknown>) {
+    return this.service.setCustomKey(body ?? {}, this.actor(req));
+  }
+
+  @Delete('settings/custom-key')
+  @UseGuards(StaffContractCeoApproveGuard)
+  removeCustomKey(@Req() req: StaffReq) {
+    return this.service.removeCustomKey(this.actor(req));
+  }
+
+  @Post('settings/test-key')
+  @UseGuards(StaffContractCeoApproveGuard)
+  testKey(@Body() body: { provider?: string }) {
+    return this.service.testProviderKey(body?.provider);
   }
 
   @Put('settings')
   @UseGuards(StaffContractCeoApproveGuard)
-  saveSettings(@Req() req: StaffReq, @Body() body: Record<string, unknown>) {
-    return this.service.saveSettings(body ?? {}, this.actor(req));
+  async saveSettings(@Req() req: StaffReq, @Body() body: Record<string, unknown>) {
+    await this.service.saveSettings(body ?? {}, this.actor(req));
+    return this.service.getSettingsView();
   }
 
   @Get('leads/:leadId')

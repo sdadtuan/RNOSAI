@@ -65,3 +65,37 @@ https://github.com/msitarzewski/agency-agents (MIT). Regenerate the bundled TS a
 GET `settings`, PUT `settings` (CEO) · GET `leads/:id` · PUT `leads/:id/override` · POST `leads/:id/start` ·
 GET `runs?status=` · GET `runs/:id` · POST `runs/:id/resume|retry|cancel` · POST `runs/:id/ceo-decision` (CEO) ·
 POST `runs/:id/final-decision` (CEO or positions in `final_reviewer_positions`).
+
+
+## AI provider ("AI dùng")
+
+Settings page /crm/ceo/ai-agent/settings has an **AI dùng** selector next to the mode switches:
+
+| Provider | Default model | Key |
+|---|---|---|
+| openai — ChatGPT (OpenAI) | gpt-6.3-astra (orchestrator only; other CRM AI features keep PTT_AI_LLM_MODEL) | existing CRM key AI_LLM_API_KEY / PTT_AI_LLM_API_KEY |
+| gemini — Gemini (Google) | gemini-3.8-flash | stored encrypted in DB (AES-256-GCM via PTT_TOKEN_VAULT_KEY), fallback GEMINI_API_KEY |
+| custom — AI khác (OpenAI-compatible) | CEO enters base URL + model (presets: Meta Llama API, Groq, Together, xAI, DeepSeek, Mistral) | stored encrypted in DB |
+
+- Global provider plus optional per-stage provider override (stage ?? global).
+- gpt-6.x / gpt-5.x reasoning models are called with max_completion_tokens and without temperature
+  (verified 2026-12-17: gpt-6.3-astra rejects max_tokens and non-default temperature).
+- Gemini uses Google's OpenAI-compatible endpoint https://generativelanguage.googleapis.com/v1beta/openai/
+  (override PTT_AI_ORCH_GEMINI_BASE_URL). Gemini free tier may use submitted data to improve Google products.
+- Missing Gemini key / unconfigured "AI khác": the deal is handed to a human ("Chờ người xử lý", code
+  gemini_key_missing / custom_not_configured) unless the matching fallback-to-ChatGPT toggle is on (default off).
+  Runtime LLM errors hand off with llm_error.
+- Keys are never returned by the API: only "Đã có key (••••last4)" / "Chưa có key". "Kiểm tra key" makes a tiny server-side call.
+
+API (CEO/Admin guard for writes): GET settings (masked view), PUT settings,
+PUT|DELETE settings/gemini-key, PUT|DELETE settings/custom-key, POST settings/test-key {provider}.
+
+Migrations: 20261217140000_ai_agent_orchestrator.sql, 20261217153000_ai_orch_provider_gemini.sql,
+20261217160000_ai_orch_custom_provider.sql (all idempotent; scripts/apply-ai-agent-orchestrator-sql-local.js
+applies them and refuses a non-local DATABASE_URL host).
+
+## Demo of the 11 agency-agents prompts
+
+node scripts/demo-ai-agents-local.js [--model gpt-6.3-astra] [--max-tokens 5000] runs each of the 11 prompt
+agents in order on a dummy TEST deal (no DB access), feeding outputs forward. Results go to
+data/ai-agent-demo/<timestamp>/ (gitignored) with SUMMARY.md.

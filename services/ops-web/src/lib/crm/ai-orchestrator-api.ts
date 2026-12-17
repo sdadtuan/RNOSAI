@@ -28,6 +28,60 @@ export interface AiOrchSettings {
   final_reviewer_positions: string[];
   updated_by: string;
   updated_at: string | null;
+  llm_provider: AiProvider;
+  stage_providers: Partial<Record<AiStage, AiProvider | null>>;
+  openai_model: string;
+  gemini_model: string;
+  gemini_fallback_openai: boolean;
+  custom_base_url: string;
+  custom_model: string;
+  custom_fallback_openai: boolean;
+}
+
+export type AiProvider = 'openai' | 'gemini' | 'custom';
+
+export const AI_PROVIDER_OPTIONS: Array<{ key: AiProvider; label: string }> = [
+  { key: 'openai', label: 'ChatGPT (OpenAI)' },
+  { key: 'gemini', label: 'Gemini (Google)' },
+  { key: 'custom', label: 'AI khác (OpenAI-compatible)' },
+];
+
+/** Example OpenAI-compatible endpoints (hints only; no keys). */
+export const CUSTOM_PROVIDER_PRESETS: Array<{ name: string; base_url: string; model_hint: string }> = [
+  { name: 'Meta Llama API', base_url: 'https://api.llama.com/compat/v1', model_hint: 'Llama-…' },
+  { name: 'Groq', base_url: 'https://api.groq.com/openai/v1', model_hint: 'llama-…' },
+  { name: 'Together', base_url: 'https://api.together.xyz/v1', model_hint: 'meta-llama/…' },
+  { name: 'xAI', base_url: 'https://api.x.ai/v1', model_hint: 'grok-…' },
+  { name: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', model_hint: 'deepseek-chat' },
+  { name: 'Mistral', base_url: 'https://api.mistral.ai/v1', model_hint: 'mistral-…' },
+];
+
+export const AI_MODEL_CHOICES: Record<'openai' | 'gemini', string[]> = {
+  openai: ['gpt-6.3-astra', 'gpt-4o-mini', 'gpt-4o'],
+  gemini: ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'],
+};
+
+export interface AiOrchSettingsView extends AiOrchSettings {
+  gemini_key: {
+    present: boolean;
+    masked: string;
+    source: 'db' | 'env' | null;
+    encrypted: boolean;
+    updated_by: string;
+    updated_at: string | null;
+  };
+  openai_key_present: boolean;
+  vault_available: boolean;
+  custom_key: { present: boolean; masked: string; updated_by: string; updated_at: string | null };
+}
+
+export interface AiKeyTestResult {
+  ok: boolean;
+  provider: AiProvider;
+  model: string;
+  message?: string;
+  key_source?: string | null;
+  [k: string]: unknown;
 }
 
 export interface AiStep {
@@ -120,8 +174,13 @@ async function call<T>(token: string, path: string, init?: { method?: string; bo
 }
 
 export const aiOrchApi = {
-  getSettings: (t: string) => call<AiOrchSettings>(t, '/settings'),
-  saveSettings: (t: string, body: Partial<AiOrchSettings>) => call<AiOrchSettings>(t, '/settings', { method: 'PUT', body }),
+  getSettings: (t: string) => call<AiOrchSettingsView>(t, '/settings'),
+  saveSettings: (t: string, body: Partial<AiOrchSettings>) => call<AiOrchSettingsView>(t, '/settings', { method: 'PUT', body }),
+  setGeminiKey: (t: string, api_key: string) => call<AiOrchSettingsView>(t, '/settings/gemini-key', { method: 'PUT', body: { api_key } }),
+  removeGeminiKey: (t: string) => call<AiOrchSettingsView>(t, '/settings/gemini-key', { method: 'DELETE' }),
+  setCustomKey: (t: string, api_key: string) => call<AiOrchSettingsView>(t, '/settings/custom-key', { method: 'PUT', body: { api_key } }),
+  removeCustomKey: (t: string) => call<AiOrchSettingsView>(t, '/settings/custom-key', { method: 'DELETE' }),
+  testKey: (t: string, provider: AiProvider) => call<AiKeyTestResult>(t, '/settings/test-key', { method: 'POST', body: { provider } }),
   dealState: (t: string, leadId: number) => call<AiDealState>(t, `/leads/${leadId}`),
   saveOverride: (t: string, leadId: number, body: { mode: AiMode | null; stage_modes?: Partial<Record<AiStage, AiMode | null>> }) =>
     call<unknown>(t, `/leads/${leadId}/override`, { method: 'PUT', body }),

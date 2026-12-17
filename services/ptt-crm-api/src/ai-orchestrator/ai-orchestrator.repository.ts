@@ -4,6 +4,14 @@ import { AppConfigService } from '../config/app-config.service';
 import { AI_ORCH_DDL } from './ai-orchestrator.ddl';
 import { DEFAULT_AI_ORCH_SETTINGS, normalizeAiMode, normalizeStageModes } from './ai-mode.util';
 import {
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_OPENAI_ORCH_MODEL,
+  normalizeModelName,
+  normalizeProvider,
+  normalizeStageProviders,
+} from './ai-provider.util';
+import { decryptAccessToken, encryptAccessToken, vaultConfigured } from '../agency/token-vault.util';
+import {
   AI_STEP_KEYS,
   AI_STEP_STAGE,
   type AiDealOverride,
@@ -127,6 +135,14 @@ export class AiOrchestratorRepository implements OnModuleDestroy {
       value_threshold_vnd: Number(row.value_threshold_vnd ?? DEFAULT_AI_ORCH_SETTINGS.value_threshold_vnd),
       trigger_statuses: strArr(row.trigger_statuses_json, DEFAULT_AI_ORCH_SETTINGS.trigger_statuses),
       final_reviewer_positions: strArr(row.final_reviewer_positions_json, DEFAULT_AI_ORCH_SETTINGS.final_reviewer_positions),
+      llm_provider: normalizeProvider(row.llm_provider) ?? 'openai',
+      stage_providers: normalizeStageProviders(row.stage_providers_json),
+      openai_model: normalizeModelName(row.openai_model, DEFAULT_OPENAI_ORCH_MODEL),
+      gemini_model: normalizeModelName(row.gemini_model, DEFAULT_GEMINI_MODEL),
+      gemini_fallback_openai: row.gemini_fallback_openai === true,
+      custom_base_url: String(row.custom_base_url ?? ''),
+      custom_model: String(row.custom_model ?? ''),
+      custom_fallback_openai: row.custom_fallback_openai === true,
       updated_by: String(row.updated_by ?? ''),
       updated_at: iso(row.updated_at),
     };
@@ -135,11 +151,17 @@ export class AiOrchestratorRepository implements OnModuleDestroy {
   async saveSettings(s: Omit<AiOrchSettings, 'updated_at'>): Promise<AiOrchSettings> {
     await this.ensureSchema();
     await this.db.query(
-      `INSERT INTO crm_ai_orch_settings (id, global_mode, stage_modes_json, value_threshold_vnd, trigger_statuses_json, final_reviewer_positions_json, updated_by, updated_at)
-       VALUES (1, $1, $2, $3, $4, $5, $6, NOW())
+      `INSERT INTO crm_ai_orch_settings (id, global_mode, stage_modes_json, value_threshold_vnd, trigger_statuses_json, final_reviewer_positions_json, updated_by, updated_at,
+         llm_provider, stage_providers_json, openai_model, gemini_model, gemini_fallback_openai,
+         custom_base_url, custom_model, custom_fallback_openai)
+       VALUES (1, $1, $2, $3, $4, $5, $6, NOW(), $7, $8, $9, $10, $11, $12, $13, $14)
        ON CONFLICT (id) DO UPDATE SET global_mode = EXCLUDED.global_mode, stage_modes_json = EXCLUDED.stage_modes_json,
          value_threshold_vnd = EXCLUDED.value_threshold_vnd, trigger_statuses_json = EXCLUDED.trigger_statuses_json,
-         final_reviewer_positions_json = EXCLUDED.final_reviewer_positions_json, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+         final_reviewer_positions_json = EXCLUDED.final_reviewer_positions_json, updated_by = EXCLUDED.updated_by, updated_at = NOW(),
+         llm_provider = EXCLUDED.llm_provider, stage_providers_json = EXCLUDED.stage_providers_json, openai_model = EXCLUDED.openai_model,
+         gemini_model = EXCLUDED.gemini_model, gemini_fallback_openai = EXCLUDED.gemini_fallback_openai,
+         custom_base_url = EXCLUDED.custom_base_url, custom_model = EXCLUDED.custom_model,
+         custom_fallback_openai = EXCLUDED.custom_fallback_openai`,
       [
         s.global_mode,
         JSON.stringify(s.stage_modes ?? {}),
@@ -147,9 +169,115 @@ export class AiOrchestratorRepository implements OnModuleDestroy {
         JSON.stringify(s.trigger_statuses),
         JSON.stringify(s.final_reviewer_positions),
         s.updated_by,
+        s.llm_provider ?? 'openai',
+        JSON.stringify(s.stage_providers ?? {}),
+        normalizeModelName(s.openai_model, DEFAULT_OPENAI_ORCH_MODEL),
+        normalizeModelName(s.gemini_model, DEFAULT_GEMINI_MODEL),
+        s.gemini_fallback_openai === true,
+        String(s.custom_base_url ?? '').slice(0, 300),
+        String(s.custom_model ?? '').slice(0, 120),
+        s.custom_fallback_openai === true,
       ],
     );
     return this.getSettings();
+  }
+
+  // ---------- Gemini key (encrypted with the repo token vault, AES-256-GCM, PTT_TOKEN_VAULT_KEY) ----------
+  vaultAvailable(): boolean {
+    return vaultConfigured();
+  }
+
+  async geminiKeyMeta(): Promise<{ db_present: boolean; last4: string; updated_by: string; updated_at: string | null }> {
+    await this.ensureSchema();
+    const r = await this.db.query(
+      'SELECT (gemini_api_key_enc IS NOT NULL) AS present, gemini_key_last4, gemini_key_updated_by, gemini_key_updated_at FROM crm_ai_orch_settings WHERE id = 1',
+    );
+    const row = r.rows[0] as Record<string, unknown> | undefined;
+    return {
+      db_present: row?.present === true,
+      last4: String(row?.gemini_key_last4 ?? ''),
+      updated_by: String(row?.gemini_key_updated_by ?? ''),
+      updated_at: iso(row?.gemini_key_updated_at),
+    };
+  }
+
+  /** Decrypted Gemini key: DB first, then GEMINI_API_KEY env. Never expose via API. */
+  async getGeminiKey(): Promise<{ key: string | null; source: 'db' | 'env' | null }> {
+    await this.ensureSchema();
+    const r = await this.db.query('SELECT gemini_api_key_enc FROM crm_ai_orch_settings WHERE id = 1');
+    const blob = r.rows[0]?.gemini_api_key_enc as Buffer | null | undefined;
+    if (blob && blob.length) {
+      const key = decryptAccessToken(Buffer.isBuffer(blob) ? blob : Buffer.from(blob as unknown as Uint8Array));
+      if (key) return { key, source: 'db' };
+    }
+    const env = (process.env.GEMINI_API_KEY ?? '').trim();
+    return env ? { key: env, source: 'env' } : { key: null, source: null };
+  }
+
+  async setGeminiKey(plain: string, actor: string): Promise<void> {
+    await this.ensureSchema();
+    const enc = encryptAccessToken(plain);
+    await this.db.query(
+      `INSERT INTO crm_ai_orch_settings (id, gemini_api_key_enc, gemini_key_last4, gemini_key_updated_by, gemini_key_updated_at)
+       VALUES (1, $1, $2, $3, NOW())
+       ON CONFLICT (id) DO UPDATE SET gemini_api_key_enc = EXCLUDED.gemini_api_key_enc, gemini_key_last4 = EXCLUDED.gemini_key_last4,
+         gemini_key_updated_by = EXCLUDED.gemini_key_updated_by, gemini_key_updated_at = NOW()`,
+      [enc, plain.trim().slice(-4), actor],
+    );
+  }
+
+  async clearGeminiKey(actor: string): Promise<void> {
+    await this.ensureSchema();
+    await this.db.query(
+      `UPDATE crm_ai_orch_settings SET gemini_api_key_enc = NULL, gemini_key_last4 = '', gemini_key_updated_by = $1, gemini_key_updated_at = NOW() WHERE id = 1`,
+      [actor],
+    );
+  }
+
+  // ---------- "AI khác" key (encrypted with the repo token vault) ----------
+  async customKeyMeta(): Promise<{ db_present: boolean; last4: string; updated_by: string; updated_at: string | null }> {
+    await this.ensureSchema();
+    const r = await this.db.query(
+      'SELECT (custom_api_key_enc IS NOT NULL) AS present, custom_key_last4, custom_key_updated_by, custom_key_updated_at FROM crm_ai_orch_settings WHERE id = 1',
+    );
+    const row = r.rows[0] as Record<string, unknown> | undefined;
+    return {
+      db_present: row?.present === true,
+      last4: String(row?.custom_key_last4 ?? ''),
+      updated_by: String(row?.custom_key_updated_by ?? ''),
+      updated_at: iso(row?.custom_key_updated_at),
+    };
+  }
+
+  /** Decrypted "AI khác" key. Never expose via API. */
+  async getCustomKey(): Promise<string | null> {
+    await this.ensureSchema();
+    const r = await this.db.query('SELECT custom_api_key_enc FROM crm_ai_orch_settings WHERE id = 1');
+    const blob = r.rows[0]?.custom_api_key_enc as Buffer | null | undefined;
+    if (blob && blob.length) {
+      return decryptAccessToken(Buffer.isBuffer(blob) ? blob : Buffer.from(blob as unknown as Uint8Array)) || null;
+    }
+    return null;
+  }
+
+  async setCustomKey(plain: string, actor: string): Promise<void> {
+    await this.ensureSchema();
+    const enc = encryptAccessToken(plain);
+    await this.db.query(
+      `INSERT INTO crm_ai_orch_settings (id, custom_api_key_enc, custom_key_last4, custom_key_updated_by, custom_key_updated_at)
+       VALUES (1, $1, $2, $3, NOW())
+       ON CONFLICT (id) DO UPDATE SET custom_api_key_enc = EXCLUDED.custom_api_key_enc, custom_key_last4 = EXCLUDED.custom_key_last4,
+         custom_key_updated_by = EXCLUDED.custom_key_updated_by, custom_key_updated_at = NOW()`,
+      [enc, plain.trim().slice(-4), actor],
+    );
+  }
+
+  async clearCustomKey(actor: string): Promise<void> {
+    await this.ensureSchema();
+    await this.db.query(
+      "UPDATE crm_ai_orch_settings SET custom_api_key_enc = NULL, custom_key_last4 = '', custom_key_updated_by = $1, custom_key_updated_at = NOW() WHERE id = 1",
+      [actor],
+    );
   }
 
   // ---------- deal override ----------

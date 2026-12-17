@@ -115,6 +115,8 @@ export type AiHandoffCode =
   | 'draft_review'
   | 'llm_error'
   | 'llm_not_configured'
+  | 'gemini_key_missing'
+  | 'custom_not_configured'
   | 'missing_data'
   | 'value_over_threshold'
   | 'non_standard_pricing'
@@ -130,8 +132,39 @@ export interface AiOrchSettings {
   value_threshold_vnd: number;
   trigger_statuses: string[];
   final_reviewer_positions: string[];
+  /** Global AI provider for the orchestrator only. */
+  llm_provider: import('./ai-provider.util').AiProvider;
+  stage_providers: Partial<Record<AiStage, import('./ai-provider.util').AiProvider | null>>;
+  openai_model: string;
+  gemini_model: string;
+  /** If Gemini is selected but has no key, fall back to OpenAI (default off -> hand off to human). */
+  gemini_fallback_openai: boolean;
+  /** "AI khác": generic OpenAI-compatible endpoint. */
+  custom_base_url: string;
+  custom_model: string;
+  custom_fallback_openai: boolean;
   updated_by: string;
   updated_at: string | null;
+}
+
+/** What GET /settings returns: settings + masked key status, never the key itself. */
+export interface AiOrchSettingsView extends AiOrchSettings {
+  gemini_key: {
+    present: boolean;
+    masked: string;
+    source: 'db' | 'env' | null;
+    encrypted: boolean;
+    updated_by: string;
+    updated_at: string | null;
+  };
+  openai_key_present: boolean;
+  vault_available: boolean;
+  custom_key: {
+    present: boolean;
+    masked: string;
+    updated_by: string;
+    updated_at: string | null;
+  };
 }
 
 export interface AiDealOverride {
