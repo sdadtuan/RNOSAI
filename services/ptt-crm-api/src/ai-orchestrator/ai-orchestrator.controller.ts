@@ -36,6 +36,9 @@ import {
   OPENAI_MODEL_CHOICES,
 } from './ai-provider.util';
 
+/** Position codes allowed to hand a lead already with AM over to the AI ("Giao AI làm tiếp"). */
+const AM_CONTINUE_POSITIONS = new Set(['am', 'acm', 'am-lead', 'am_lead', 'amlead', 'account-manager', 'ceo', 'admin', 'super-admin', 'superadmin']);
+
 type StaffReq = Request & { staffUser?: StaffJwtPayload; staffAuthVia?: 'internal' | 'jwt' };
 
 @Controller('api/v1/ai-orchestrator')
@@ -132,6 +135,26 @@ export class AiOrchestratorController {
   async start(@Req() req: StaffReq, @Param('leadId', ParseIntPipe) leadId: number) {
     const run = await this.service.startRun(leadId, this.actor(req), { trigger: 'manual_start' });
     return this.service.getRunDetail(run.id);
+  }
+
+  /** Sales brief submit buttons ("Giao AI" / "Giao AM") and AM "Giao AI làm tiếp". */
+  @Post('leads/:leadId/from-sales-brief')
+  async fromSalesBrief(
+    @Req() req: StaffReq,
+    @Param('leadId', ParseIntPipe) leadId: number,
+    @Body() body: { via?: string; continue_ai?: boolean | null },
+  ) {
+    const via = String(body?.via ?? 'ai');
+    if (via === 'am_continue') {
+      const p = await this.position(req);
+      const allowed = p.superAdmin || AM_CONTINUE_POSITIONS.has(p.code);
+      if (!allowed) {
+        throw new ForbiddenException({ error: 'forbidden', message: 'Chỉ AM, AM Lead, CEO/Admin được bấm "Giao AI làm tiếp".' });
+      }
+    }
+    const result = await this.service.fromSalesBrief(leadId, body ?? {}, this.actor(req));
+    const state = await this.service.getDealState(leadId);
+    return { ...result, state };
   }
 
   @Get('runs')

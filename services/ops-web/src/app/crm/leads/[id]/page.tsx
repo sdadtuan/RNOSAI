@@ -32,6 +32,7 @@ import { LeadQuoteSheet } from '@/components/crm/LeadQuoteSheet';
 import { SalesDiscoveryReadOnlyPanel } from '@/components/crm/discovery/SalesDiscoveryReadOnly';
 import { LeadLockedBadge } from '@/components/crm/LeadLockedBadge';
 import { AiOrchestratorDealCard } from '@/components/crm/ai-orchestrator/AiOrchestratorDealCard';
+import { AiContinueButton } from '@/components/crm/ai-orchestrator/AiContinueButton';
 import { LeadContractSubmitCard, LeadDealFilesCard } from '@/components/crm/LeadDealFilesCard';
 import { LeadDeliveryKpi } from '@/components/crm/LeadDeliveryKpi';
 import { LeadExecutionStep7 } from '@/components/crm/execution/LeadExecutionStep7';
@@ -2598,6 +2599,7 @@ export default function CrmLeadDetailPage() {
                     subtitle="AM đang làm Solution theo brief Sales đã nộp."
                   />
                   <SalesDiscoveryReadOnlyPanel token={accessToken} leadId={leadId} />
+                  <AiContinueButton token={accessToken} leadId={leadId} user={user} />
                 </section>
               </div>
             ) : null}

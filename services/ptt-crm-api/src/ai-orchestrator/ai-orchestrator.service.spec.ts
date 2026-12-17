@@ -36,6 +36,17 @@ function makeFakeRepo(modes: Record<string, AiMode>, settingsOver: Record<string
     ensureOfficialMarketingPlan: async () => 7,
     marketingPlanWorkflowStatus: async () => 'draft',
     listEvents: async () => [],
+    getProviderHealth: async () => ({}),
+    saveProviderHealth: async () => undefined,
+    saveFailover: async () => undefined,
+    loadSalesDiscoveryBrief: async () => null,
+    setStepOutput: async (_id: number, key: AiStepKey, output: Record<string, unknown>) => {
+      const s = steps.find((x) => x.step_key === key)!;
+      s.output_json = { ...output };
+    },
+    setRunModes: async () => undefined,
+    getDealOverride: async () => null,
+    getLatestRunForLead: async () => run,
   };
   return repo;
 }

@@ -15,6 +15,7 @@ const MIGRATIONS = [
   '20261217140000_ai_agent_orchestrator.sql',
   '20261217153000_ai_orch_provider_gemini.sql',
   '20261217160000_ai_orch_custom_provider.sql',
+  '20261217170000_ai_orch_provider_failover.sql',
 ];
 
 async function main() {

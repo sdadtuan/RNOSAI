@@ -1,3 +1,4 @@
+import type { FailoverEntry, ProviderHealthMap } from './ai-failover.util';
 /** AI Agent quản lý (orchestrator) — shared types. */
 
 export const AI_MODES = ['manual', 'ai_draft', 'ai_auto'] as const;
@@ -143,6 +144,8 @@ export interface AiOrchSettings {
   custom_base_url: string;
   custom_model: string;
   custom_fallback_openai: boolean;
+  /** "Thứ tự dự phòng": ordered providers tried after the primary when it fails. */
+  provider_failover: FailoverEntry[];
   updated_by: string;
   updated_at: string | null;
 }
@@ -159,6 +162,7 @@ export interface AiOrchSettingsView extends AiOrchSettings {
   };
   openai_key_present: boolean;
   vault_available: boolean;
+  provider_health?: ProviderHealthMap;
   custom_key: {
     present: boolean;
     masked: string;
@@ -225,3 +229,6 @@ export interface AiRunEventRow {
   data_json: Record<string, unknown>;
   created_at: string;
 }
+
+// provider health is exposed on the settings view (red badge 'lỗi key/hết tiền').
+export type AiProviderHealthView = ProviderHealthMap;

@@ -10,6 +10,7 @@ import {
   normalizeProvider,
   normalizeStageProviders,
 } from './ai-provider.util';
+import { normalizeFailover, normalizeHealth, type FailoverEntry, type ProviderHealthMap } from './ai-failover.util';
 import { decryptAccessToken, encryptAccessToken, vaultConfigured } from '../agency/token-vault.util';
 import {
   AI_STEP_KEYS,
@@ -143,6 +144,7 @@ export class AiOrchestratorRepository implements OnModuleDestroy {
       custom_base_url: String(row.custom_base_url ?? ''),
       custom_model: String(row.custom_model ?? ''),
       custom_fallback_openai: row.custom_fallback_openai === true,
+      provider_failover: normalizeFailover(row.provider_failover_json),
       updated_by: String(row.updated_by ?? ''),
       updated_at: iso(row.updated_at),
     };
@@ -591,5 +593,62 @@ export class AiOrchestratorRepository implements OnModuleDestroy {
     } finally {
       c.release();
     }
+  }
+
+  // ---------- Sales Discovery brief (submitted by Sales) ----------
+  /** Latest Sales Discovery brief saved for the lead (answers_json.discovery_brief), plus session status. */
+  async loadSalesDiscoveryBrief(leadId: number): Promise<{ brief: Record<string, unknown>; status: string; completed: boolean } | null> {
+    try {
+      const r = await this.db.query(
+        "SELECT answers_json, status FROM crm_lead_intake_sessions WHERE lead_id = $1 AND answers_json ? 'discovery_brief' ORDER BY updated_at DESC NULLS LAST, id DESC LIMIT 1",
+        [leadId],
+      );
+      const row = r.rows[0] as { answers_json?: unknown; status?: string } | undefined;
+      if (!row) return null;
+      const answers = typeof row.answers_json === 'string' ? JSON.parse(row.answers_json) : row.answers_json;
+      const brief = answers && typeof answers === 'object' ? (answers as Record<string, unknown>).discovery_brief : null;
+      if (!brief || typeof brief !== 'object') return null;
+      const status = String(row.status ?? '');
+      return { brief: brief as Record<string, unknown>, status, completed: status === 'completed' };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Replace a step output entirely (used to clear retry markers). */
+  async setStepOutput(runId: number, key: AiStepKey, output: Record<string, unknown>): Promise<void> {
+    await this.db.query('UPDATE crm_ai_orch_steps SET output_json = $3::jsonb, updated_at = NOW() WHERE run_id = $1 AND step_key = $2', [
+      runId,
+      key,
+      JSON.stringify(output ?? {}),
+    ]);
+  }
+
+  /** Refresh the per-step mode snapshot of a run. */
+  async setRunModes(runId: number, modes: Record<string, AiMode>): Promise<void> {
+    await this.db.query('UPDATE crm_ai_orch_runs SET modes_json = $2::jsonb, updated_at = NOW() WHERE id = $1', [runId, JSON.stringify(modes)]);
+  }
+
+  // ---------- provider failover + health ----------
+  async saveFailover(list: FailoverEntry[]): Promise<void> {
+    await this.ensureSchema();
+    await this.db.query(
+      'INSERT INTO crm_ai_orch_settings (id, provider_failover_json) VALUES (1, $1::jsonb) ON CONFLICT (id) DO UPDATE SET provider_failover_json = EXCLUDED.provider_failover_json, updated_at = NOW()',
+      [JSON.stringify(list)],
+    );
+  }
+
+  async getProviderHealth(): Promise<ProviderHealthMap> {
+    await this.ensureSchema();
+    const r = await this.db.query('SELECT provider_health_json FROM crm_ai_orch_settings WHERE id = 1');
+    return normalizeHealth(r.rows[0]?.provider_health_json);
+  }
+
+  async saveProviderHealth(h: ProviderHealthMap): Promise<void> {
+    await this.ensureSchema();
+    await this.db.query(
+      'INSERT INTO crm_ai_orch_settings (id, provider_health_json) VALUES (1, $1::jsonb) ON CONFLICT (id) DO UPDATE SET provider_health_json = EXCLUDED.provider_health_json',
+      [JSON.stringify(h ?? {})],
+    );
   }
 }

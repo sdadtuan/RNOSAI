@@ -2,6 +2,23 @@ import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundEx
 import { AiLlmClient } from '../ai-intelligence/ai-llm.client';
 import { AiOrchestratorLlmClient, OrchLlmError } from './ai-orchestrator-llm.client';
 import {
+  LLM_MAX_ATTEMPTS,
+  isTransientLlmError,
+  isUsableSalesBrief,
+  retryDelayMs,
+  salesBriefToOrchBrief,
+  type SalesBriefLike,
+} from './ai-sales-brief.util';
+import {
+  AI_PROVIDERS as AI_PROVIDERS_FO,
+} from './ai-provider.util';
+import {
+  PROVIDER_COOLDOWN_MS,
+  classifyLlmError,
+  normalizeFailover,
+  planProviderOrder,
+} from './ai-failover.util';
+import {
   AI_PROVIDER_LABEL_VI,
   DEFAULT_GEMINI_MODEL,
   DEFAULT_OPENAI_ORCH_MODEL,
@@ -61,7 +78,8 @@ type StepResult =
   | { kind: 'done'; output?: Record<string, unknown>; context?: Record<string, unknown>; skipDraftReview?: boolean }
   | { kind: 'poll'; output?: Record<string, unknown>; context?: Record<string, unknown>; delayMs?: number }
   | { kind: 'handoff'; code: AiHandoffCode; reason: string; output?: Record<string, unknown>; context?: Record<string, unknown> }
-  | { kind: 'skip'; reason: string; output?: Record<string, unknown>; context?: Record<string, unknown> };
+  | { kind: 'skip'; reason: string; output?: Record<string, unknown>; context?: Record<string, unknown> }
+  | { kind: 'retry'; reason: string };
 
 type Ctx = Record<string, unknown>;
 
@@ -164,6 +182,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       },
       openai_key_present: this.orchLlm.openAiKeyPresent,
       vault_available: this.repo.vaultAvailable(),
+      provider_health: await this.repo.getProviderHealth(),
       custom_key: {
         present: cmeta.db_present,
         masked: cmeta.db_present ? maskKeyLast4(cmeta.last4) : '',
@@ -214,6 +233,20 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
   }
 
   async testProviderKey(providerRaw: unknown) {
+    const r = await this.testProviderKeyInner(providerRaw);
+    if (r && (r as { ok?: boolean }).ok && (r as { provider?: AiProvider }).provider) {
+      const p = (r as { provider: AiProvider }).provider;
+      const h = await this.repo.getProviderHealth();
+      if (h[p] && Object.keys(h[p] ?? {}).length) {
+        h[p] = {};
+        await this.repo.saveProviderHealth(h);
+      }
+      this.memCooldown.delete(p);
+    }
+    return r;
+  }
+
+  private async testProviderKeyInner(providerRaw: unknown) {
     const settings = await this.repo.getSettings();
     const provider: AiProvider = normalizeProvider(providerRaw) ?? settings.llm_provider;
     if (provider === 'custom') {
@@ -270,8 +303,14 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       custom_model: body.custom_model !== undefined ? String(body.custom_model ?? '').trim().slice(0, 120) : current.custom_model,
       custom_fallback_openai:
         body.custom_fallback_openai !== undefined ? body.custom_fallback_openai === true || body.custom_fallback_openai === 'true' : current.custom_fallback_openai,
+      provider_failover: current.provider_failover,
       updated_by: actor,
     });
+    if (body.provider_failover !== undefined) {
+      await this.repo.saveFailover(normalizeFailover(body.provider_failover));
+      return this.repo.getSettings();
+    }
+    return this.repo.getSettings();
   }
 
   async getDealState(leadId: number) {
@@ -288,6 +327,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       deal_mode: resolveDealMode(settings, override),
       step_modes: stepModes,
       run: run ? await this.describeRun(run) : null,
+      ...(await this.salesBriefState(leadId)),
     };
   }
 
@@ -341,7 +381,12 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       policy: resolveApprovalPolicy(dealMode),
       modes,
       createdBy: actor,
-      context: { started_meta: meta, deal_mode: dealMode, value_threshold_vnd: settings.value_threshold_vnd },
+      context: {
+        started_meta: meta,
+        deal_mode: dealMode,
+        value_threshold_vnd: settings.value_threshold_vnd,
+        ...(meta.brief_source ? { brief_source: meta.brief_source } : {}),
+      },
     });
     if (!run) {
       const again = await this.repo.getActiveRunForLead(leadId);
@@ -575,7 +620,13 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       }
 
       const ctx = run.context_json;
+      const retryInfo = rec(rec(step.output_json).retry);
+      if (step.status === 'ai_running' && retryInfo.next_at && new Date(String(retryInfo.next_at)).getTime() > Date.now() + 1000) {
+        await this.repo.patchRun(runId, { next_tick_at: new Date(String(retryInfo.next_at)) });
+        return;
+      }
       let result: StepResult;
+      this.llmTrace = { runId, step: step.step_key, failovers: [] };
       try {
         if (step.status === 'pending') {
           await this.repo.patchStep(runId, step.step_key, { status: 'ai_running', started: true, incAttempt: true });
@@ -586,12 +637,58 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       } catch (err) {
         result = { kind: 'handoff', code: 'module_error', reason: 'Lỗi khi xử lý: ' + errMessage(err) };
       }
+      const usedLlm = this.llmTrace?.used;
+      this.llmTrace = null;
+      const rout = (result as { output?: Record<string, unknown> }).output;
+      if (usedLlm && rout && !('llm_used' in rout)) {
+        (result as { output?: Record<string, unknown> }).output = { ...rout, llm_used: { provider: usedLlm.provider, model: usedLlm.model, label: AI_PROVIDER_LABEL_VI[usedLlm.provider] ?? usedLlm.provider } };
+      }
 
-      if (result.context && Object.keys(result.context).length) await this.repo.patchRun(runId, {}, result.context);
+      if ('context' in result && result.context && Object.keys(result.context).length) await this.repo.patchRun(runId, {}, result.context);
       if (result.kind === 'poll') {
         await this.repo.patchStep(runId, step.step_key, { output: result.output ?? {} });
         await this.repo.patchRun(runId, { next_tick_at: new Date(Date.now() + (result.delayMs ?? 20_000)) });
         return;
+      }
+      if (result.kind === 'retry') {
+        const prev = Number(retryInfo.count ?? 0) || 0;
+        const count = prev + 1;
+        if (count >= LLM_MAX_ATTEMPTS) {
+          const cleaned = { ...rec(step.output_json) };
+          delete cleaned.retry;
+          await this.repo.setStepOutput(runId, step.step_key, cleaned);
+          await this.handoff(run, step.step_key, 'llm_error', result.reason + ' (đã tự thử lại ' + prev + ' lần)');
+          return;
+        }
+        const delay = retryDelayMs(count);
+        const nextAt = new Date(Date.now() + delay);
+        await this.repo.patchStep(runId, step.step_key, {
+          status: 'ai_running',
+          error_text: result.reason.slice(0, 1000),
+          output: {
+            retry: {
+              count,
+              next_attempt: count + 1,
+              max_attempts: LLM_MAX_ATTEMPTS,
+              next_at: nextAt.toISOString(),
+              last_error: result.reason.slice(0, 500),
+              label: 'Đang thử lại (lần ' + (count + 1) + '/' + LLM_MAX_ATTEMPTS + ') do AI quá tải',
+            },
+          },
+        });
+        await this.repo.patchRun(runId, { status: 'running', current_step: step.step_key, next_tick_at: nextAt });
+        await this.repo.addEvent(
+          runId,
+          'llm_retry_scheduled',
+          AI_ORCH_ACTOR,
+          AI_STEP_LABEL_VI[step.step_key] + ': Đang thử lại (lần ' + (count + 1) + '/' + LLM_MAX_ATTEMPTS + ') do AI quá tải, sau ' + Math.round(delay / 60000) + ' phút. ' + result.reason.slice(0, 300),
+        );
+        return;
+      }
+      if (retryInfo.count) {
+        const cleaned = { ...rec(step.output_json) };
+        delete cleaned.retry;
+        await this.repo.setStepOutput(runId, step.step_key, cleaned);
       }
       if (result.kind === 'handoff') {
         if (result.output) await this.repo.patchStep(runId, step.step_key, { output: result.output });
@@ -611,7 +708,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
         return;
       }
       await this.repo.patchStep(runId, step.step_key, { status: 'done', finished: true, output: result.output ?? {}, error_text: null });
-      await this.repo.addEvent(runId, 'step_done', AI_ORCH_ACTOR, 'AI xong bước ' + AI_STEP_LABEL_VI[step.step_key]);
+      await this.repo.addEvent(runId, 'step_done', AI_ORCH_ACTOR, 'AI xong bước ' + AI_STEP_LABEL_VI[step.step_key] + (usedLlm ? ' (' + (AI_PROVIDER_LABEL_VI[usedLlm.provider] ?? usedLlm.provider) + ' · ' + usedLlm.model + ')' : ''), usedLlm ? { provider: usedLlm.provider, model: usedLlm.model } : {});
     }
   }
 
@@ -640,6 +737,23 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
   }
 
   // ======================= LLM helper =======================
+  // provider failover bookkeeping for the step currently running
+  private llmTrace: { runId: number; step: AiStepKey; used?: { provider: AiProvider; model: string }; failovers: Array<Record<string, unknown>> } | null = null;
+  private readonly memCooldown = new Map<AiProvider, number>();
+
+  private async providerConfigured(p: AiProvider, settings: AiOrchSettings): Promise<{ ok: boolean; geminiKey: string | null; custom: { baseUrl: string; apiKey: string | null } | null; why: string }> {
+    if (p === 'gemini') {
+      const k = (await this.repo.getGeminiKey()).key;
+      return { ok: Boolean(k), geminiKey: k, custom: null, why: 'chưa có Gemini API key' };
+    }
+    if (p === 'custom') {
+      const k = await this.repo.getCustomKey();
+      const ok = Boolean(settings.custom_base_url && k && settings.custom_model);
+      return { ok, geminiKey: null, custom: { baseUrl: settings.custom_base_url, apiKey: k }, why: 'chưa cấu hình đủ Base URL / API key / tên model' };
+    }
+    return { ok: true, geminiKey: null, custom: null, why: '' };
+  }
+
   private async llmJson(step: AiStepKey, task: string, payload: unknown, schema: string, stub: () => Record<string, unknown>) {
     const allowStub = envFlag('PTT_AI_ORCH_ALLOW_STUB', false);
     const timeoutMs = Number(process.env.PTT_AI_ORCH_LLM_TIMEOUT_MS ?? 120000) || 120000;
@@ -649,60 +763,108 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       'DỮ LIỆU CRM (JSON): ' + trimJson(payload),
     ].join('\n\n');
     const settings = await this.repo.getSettings();
-    let provider = resolveStepProvider(step, settings);
-    let geminiKey: string | null = null;
-    let fallbackNote = '';
-    let custom: { baseUrl: string; apiKey: string | null } | null = null;
-    if (provider === 'custom') {
-      custom = { baseUrl: settings.custom_base_url, apiKey: await this.repo.getCustomKey() };
-      if (!custom.baseUrl || !custom.apiKey || !settings.custom_model) {
-        if (settings.custom_fallback_openai) {
-          provider = 'openai';
-          fallbackNote = 'custom_not_configured_fallback_openai';
-          custom = null;
-        } else {
-          throw new OrchLlmError(
-            'Khâu "' + AI_STEP_LABEL_VI[step] + '" được đặt dùng "AI khác" nhưng chưa cấu hình đủ Base URL / API key / tên model. CEO/Admin cấu hình tại Cài đặt AI Agent quản lý, hoặc đổi "AI dùng" sang ChatGPT.',
-            'custom_not_configured',
+    const primary = resolveStepProvider(step, settings);
+    const health = await this.repo.getProviderHealth();
+    const now = Date.now();
+    for (const p of AI_PROVIDERS_FO) {
+      const mc = this.memCooldown.get(p);
+      if (mc && mc > now && !health[p]?.cooldown_until) health[p] = { ...(health[p] ?? {}), cooldown_until: new Date(mc).toISOString() };
+    }
+    const plan = planProviderOrder(primary, settings.provider_failover ?? [], health, now);
+    const trace = this.llmTrace;
+    const failures: string[] = [];
+    let lastErr: unknown = null;
+    let sawTransient = false;
+    let notConfiguredPrimary: OrchLlmError | null = null;
+
+    for (const provider of plan.order) {
+      const cfg = await this.providerConfigured(provider, settings);
+      if (!cfg.ok) {
+        failures.push(AI_PROVIDER_LABEL_VI[provider] + ': ' + cfg.why);
+        if (provider === primary) {
+          notConfiguredPrimary = new OrchLlmError(
+            'Khâu "' + AI_STEP_LABEL_VI[step] + '" được đặt dùng ' + AI_PROVIDER_LABEL_VI[provider] + ' nhưng ' + cfg.why + '. CEO/Admin cấu hình tại Cài đặt AI Agent quản lý.',
+            provider === 'gemini' ? 'gemini_key_missing' : 'custom_not_configured',
           );
+        }
+        continue;
+      }
+      const model = provider === 'gemini' ? settings.gemini_model : provider === 'custom' ? settings.custom_model : settings.openai_model;
+      try {
+        const res = await this.orchLlm.completeJson({
+          provider,
+          model,
+          geminiKey: cfg.geminiKey,
+          custom: cfg.custom,
+          systemPrompt: buildStepSystemPrompt(step),
+          userContent,
+          stubJson: stub,
+          timeoutMs,
+          maxTokens: Number(process.env.PTT_AI_ORCH_MAX_TOKENS ?? 6000) || 6000,
+          temperature: 0.3,
+        });
+        if (res.stubMode && !allowStub) {
+          throw new OrchLlmError(
+            'AI của CRM chưa có key: cần AI_LLM_API_KEY (hoặc PTT_AI_LLM_API_KEY) trong services/ptt-crm-api/.env — cùng key mà các tính năng AI hiện có đang dùng. (PTT_AI_ORCH_ALLOW_STUB=1 chỉ để test bằng dữ liệu giả.)',
+            'llm_not_configured',
+          );
+        }
+        if (trace) trace.used = { provider: res.provider, model: res.modelName };
+        // success: clear cooldown / error badge for this provider
+        if (health[provider]?.cooldown_until || health[provider]?.error_kind) {
+          const h = { ...health };
+          h[provider] = {};
+          await this.repo.saveProviderHealth(h).catch(() => undefined);
+        }
+        this.memCooldown.delete(provider);
+        return {
+          parsed: res.parsed,
+          model: res.modelName,
+          stub: res.stubMode,
+          provider: res.provider,
+          provider_label: AI_PROVIDER_LABEL_VI[res.provider as AiProvider] ?? res.provider,
+          failovers: trace ? trace.failovers.filter((f) => f.step === step) : [],
+          fallback: provider !== primary ? 'failover_from_' + primary : '',
+        };
+      } catch (err) {
+        if (err instanceof OrchLlmError && err.code !== 'llm_error') throw err;
+        lastErr = err;
+        const msg = errMessage(err);
+        const cls = classifyLlmError(msg);
+        failures.push(AI_PROVIDER_LABEL_VI[provider] + ' (' + model + '): ' + msg.slice(0, 200));
+        const entry = { step, from: provider, model, class: cls, error: msg.slice(0, 300), at: new Date().toISOString() };
+        if (trace) trace.failovers.push(entry);
+        if (cls === 'transient') sawTransient = true;
+        if (cls === 'other') break;
+        const h = await this.repo.getProviderHealth();
+        if (cls === 'billing_auth') {
+          h[provider] = { ...(h[provider] ?? {}), error_kind: 'key_or_billing', error_at: new Date().toISOString(), error_message: msg.slice(0, 300) };
+        } else {
+          const until = Date.now() + PROVIDER_COOLDOWN_MS;
+          this.memCooldown.set(provider, until);
+          h[provider] = { ...(h[provider] ?? {}), cooldown_until: new Date(until).toISOString() };
+        }
+        await this.repo.saveProviderHealth(h).catch(() => undefined);
+        if (trace && trace.runId) {
+          await this.repo.addEvent(
+            trace.runId,
+            'provider_failover',
+            AI_ORCH_ACTOR,
+            AI_STEP_LABEL_VI[step] + ': ' + AI_PROVIDER_LABEL_VI[provider] + ' lỗi ' + (cls === 'billing_auth' ? 'key/hết tiền' : 'tạm thời') + ' — chuyển sang AI dự phòng tiếp theo.',
+            entry,
+          ).catch(() => undefined);
         }
       }
     }
-    if (provider === 'gemini' || settings.gemini_fallback_openai) {
-      geminiKey = (await this.repo.getGeminiKey()).key;
+    if (!lastErr && notConfiguredPrimary && failures.length && plan.order.length === 1) throw notConfiguredPrimary;
+    if (!lastErr && notConfiguredPrimary && !failures.some((f) => f.includes('LLM'))) {
+      // primary not configured and no backup produced a call
+      if (failures.length <= 1 || plan.order.every((p) => p === primary)) throw notConfiguredPrimary;
     }
-    if (provider === 'gemini' && !geminiKey) {
-      if (settings.gemini_fallback_openai) {
-        provider = 'openai';
-        fallbackNote = 'gemini_missing_key_fallback_openai';
-      } else {
-        throw new OrchLlmError(
-          'Khâu "' + AI_STEP_LABEL_VI[step] + '" được đặt dùng Gemini (' + AI_PROVIDER_LABEL_VI.gemini + ') nhưng chưa có Gemini API key. CEO/Admin nhập key tại Cài đặt AI Agent quản lý, hoặc đổi "AI dùng" sang ChatGPT.',
-          'gemini_key_missing',
-        );
-      }
-    }
-    // Orchestrator model: settings (defaults gpt-6.3-astra / gemini-3.8-flash). Other CRM AI features keep PTT_AI_LLM_MODEL.
-    const model = provider === 'gemini' ? settings.gemini_model : provider === 'custom' ? settings.custom_model : settings.openai_model;
-    const res = await this.orchLlm.completeJson({
-      provider,
-      model,
-      geminiKey,
-      custom,
-      systemPrompt: buildStepSystemPrompt(step),
-      userContent,
-      stubJson: stub,
-      timeoutMs,
-      maxTokens: Number(process.env.PTT_AI_ORCH_MAX_TOKENS ?? 6000) || 6000,
-      temperature: 0.3,
-    });
-    if (res.stubMode && !allowStub) {
-      throw new OrchLlmError(
-        'AI của CRM chưa có key: cần AI_LLM_API_KEY (hoặc PTT_AI_LLM_API_KEY) trong services/ptt-crm-api/.env — cùng key mà các tính năng AI hiện có đang dùng. (PTT_AI_ORCH_ALLOW_STUB=1 chỉ để test bằng dữ liệu giả.)',
-        'llm_not_configured',
-      );
-    }
-    return { parsed: res.parsed, model: res.modelName, stub: res.stubMode, provider: res.provider, fallback: fallbackNote };
+    const summary = 'Tất cả AI dự phòng đều lỗi: ' + failures.join(' | ');
+    if (sawTransient && lastErr) throw new Error(summary + ' [transient-all]');
+    if (!lastErr && notConfiguredPrimary) throw notConfiguredPrimary;
+    throw lastErr instanceof Error ? new Error(summary) : new Error(summary);
   }
 
   private async runLlm(
@@ -714,7 +876,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
   ): Promise<{ ok: true; parsed: Record<string, unknown>; meta: Record<string, unknown> } | { ok: false; result: StepResult }> {
     try {
       const out = await this.llmJson(step, task, payload, schema, stub);
-      return { ok: true, parsed: out.parsed, meta: { model: out.model, stub: out.stub, provider: out.provider, ...(out.fallback ? { fallback: out.fallback } : {}) } };
+      return { ok: true, parsed: out.parsed, meta: { model: out.model, stub: out.stub, provider: out.provider, provider_label: out.provider_label, ...(out.failovers && out.failovers.length ? { failovers: out.failovers } : {}), ...(out.fallback ? { fallback: out.fallback } : {}) } };
     } catch (err) {
       const c = (err as { code?: string }).code;
       if (c === 'gemini_key_missing') {
@@ -724,7 +886,11 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
         return { ok: false, result: { kind: 'handoff', code: 'custom_not_configured', reason: errMessage(err) } };
       }
       const code = c === 'llm_not_configured' ? 'llm_not_configured' : 'llm_error';
-      return { ok: false, result: { kind: 'handoff', code, reason: 'AI lỗi: ' + errMessage(err) } };
+      const msg = errMessage(err);
+      if (code === 'llm_error' && isTransientLlmError(msg)) {
+        return { ok: false, result: { kind: 'retry', reason: 'AI lỗi: ' + msg } };
+      }
+      return { ok: false, result: { kind: 'handoff', code, reason: 'AI lỗi: ' + msg } };
     }
   }
 
@@ -768,6 +934,16 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async stepBrief(run: AiRunRow): Promise<StepResult> {
+    const sales = await this.loadUsableSalesBrief(run.lead_id, run.context_json?.brief_source === 'sales_brief');
+    if (sales) {
+      const brief = salesBriefToOrchBrief(sales.brief as SalesBriefLike, sales.service_slug);
+      return {
+        kind: 'done',
+        skipDraftReview: true,
+        output: { brief, source: 'sales_brief', note: 'Dùng brief Sales đã nộp — bỏ qua bước AI tóm tắt brief.' },
+        context: { brief, brief_source: 'sales_brief' },
+      };
+    }
     const { lead, presales } = await this.repo.loadLeadContext(run.lead_id);
     if (!lead) return { kind: 'handoff', code: 'missing_data', reason: 'Không tìm thấy lead #' + run.lead_id };
     const payload = { lead: this.publicLead(lead), presales: presales ? this.publicPresales(presales) : null };
@@ -815,10 +991,11 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
           source: 'lead',
           title: str(rec(ctx.solution).title, 200) || 'Báo giá AI — Lead #' + run.lead_id,
           notes: ('[AI Agent quản lý] ' + str(llm.parsed.proposal_narrative, 3500)).slice(0, 4000),
-        });
-        proposalId = Number((created as { id?: number }).id ?? 0);
+        }, { staffAuthVia: 'internal', idempotencyKey: 'ai-orch-run-' + run.id + '-quote' });
+        const cr = created as { id?: number; proposal?: { id?: number } };
+        proposalId = Number(cr.id ?? cr.proposal?.id ?? 0);
       } catch (err) {
-        return { kind: 'handoff', code: 'missing_data', reason: 'Không tạo được báo giá từ bảng giá: ' + errMessage(err) };
+        return { kind: 'handoff', code: 'missing_data', reason: 'Không lưu được báo giá: ' + plainQuoteError(errMessage(err)), output: { quote_draft: llm.parsed, ...llm.meta, save_error: errMessage(err).slice(0, 500) } };
       }
     }
     const detail = (await this.proposals.detail(proposalId)) as unknown as Record<string, unknown>;
@@ -885,7 +1062,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
           contractId = Number(created.id);
         }
       } catch (err) {
-        return { kind: 'handoff', code: 'missing_data', reason: 'Không tạo được HĐ nháp từ mẫu: ' + errMessage(err) };
+        return { kind: 'handoff', code: 'missing_data', reason: 'Không tạo được HĐ nháp từ mẫu: ' + errMessage(err), output: { contract_draft: llm.parsed, ...llm.meta, save_error: errMessage(err).slice(0, 500) } };
       }
     }
     const contract = { contract_id: contractId, ...llm.parsed };
@@ -1202,7 +1379,108 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       /* ignore */
     }
   }
+
+  // ======================= Sales brief hand-off =======================
+  /** Sales brief for the lead when it was submitted (or explicitly requested via "Giao AI"). */
+  private async loadUsableSalesBrief(
+    leadId: number,
+    requested: boolean,
+  ): Promise<{ brief: Record<string, unknown>; service_slug: string | null } | null> {
+    const row = await this.repo.loadSalesDiscoveryBrief(leadId);
+    if (!row) return null;
+    if (!row.completed && !requested) return null;
+    if (!isUsableSalesBrief(row.brief as never)) return null;
+    const { presales } = await this.repo.loadLeadContext(leadId);
+    return { brief: row.brief, service_slug: presales?.service_slug ? String(presales.service_slug) : null };
+  }
+
+  private async currentModes(leadId: number): Promise<{ dealMode: AiMode; modes: Record<string, AiMode> }> {
+    const [settings, override] = await Promise.all([this.repo.getSettings(), this.repo.getDealOverride(leadId)]);
+    return { dealMode: resolveDealMode(settings, override), modes: resolveStepModes(settings, override) };
+  }
+
+  /**
+   * Sales submitted the brief ("Giao AI" / "Giao AM") or AM clicked "Giao AI làm tiếp".
+   * via = 'ai' | 'am' | 'am_continue'. Starts a run, or resumes a run waiting at brief.
+   */
+  async fromSalesBrief(
+    leadId: number,
+    body: { via?: string; continue_ai?: boolean | null },
+    actor: string,
+  ): Promise<Record<string, unknown>> {
+    const via = String(body?.via ?? 'ai');
+    const sales = await this.repo.loadSalesDiscoveryBrief(leadId);
+    if (!sales || !isUsableSalesBrief(sales.brief as never)) {
+      return { ai: 'no_sales_brief', message: 'Chưa có brief Sales cho lead này.' };
+    }
+    const { dealMode, modes } = await this.currentModes(leadId);
+    const latest = await this.repo.getLatestRunForLead(leadId);
+    const active = latest && latest.status !== 'completed' && latest.status !== 'cancelled' ? latest : null;
+
+    if (!active) {
+      if (via === 'am') return { ai: 'not_requested' };
+      if (dealMode === 'manual') {
+        return { ai: 'manual', message: 'Deal đang ở chế độ Thủ công — AI không chạy. Bật chế độ AI trong Cài đặt hoặc cho riêng deal.' };
+      }
+      const run = await this.startRun(leadId, actor, { trigger: 'sales_brief', brief_source: 'sales_brief', via });
+      await this.repo.patchRun(run.id, {}, { brief_source: 'sales_brief' });
+      await this.repo.addEvent(run.id, 'sales_brief', actor, via === 'am_continue' ? 'AM bấm "Giao AI làm tiếp" — dùng brief Sales đã nộp.' : 'Sales bấm "Giao AI" — dùng brief Sales đã nộp.');
+      return { ai: 'started', run_id: run.id };
+    }
+
+    const steps = await this.repo.listSteps(active.id);
+    const briefStep = steps.find((x) => x.step_key === 'brief');
+    const waitingAtBrief =
+      active.status === 'waiting_human' && briefStep && briefStep.status === 'waiting_human';
+    if (!waitingAtBrief) {
+      return { ai: 'unchanged', run_id: active.id, status: active.status, message: 'AI run đang ở trạng thái ' + active.status + ' — không thay đổi.' };
+    }
+
+    if (via === 'am' && body?.continue_ai !== true) {
+      if (dealMode === 'manual') return { ai: 'manual', run_id: active.id };
+      if (body?.continue_ai === false) {
+        await this.repo.addEvent(active.id, 'sales_brief', actor, 'Sales giao AM và chọn KHÔNG cho AI chạy tiếp.');
+        return { ai: 'declined', run_id: active.id };
+      }
+      return {
+        ai: 'confirm_required',
+        run_id: active.id,
+        message: 'Brief đã nộp cho AM. AI Agent đang chờ ở bước Brief. Có cho AI làm tiếp từ brief này không?',
+      };
+    }
+    if (dealMode === 'manual' && via !== 'am') {
+      return { ai: 'manual', run_id: active.id, message: 'Deal đang ở chế độ Thủ công — AI không chạy.' };
+    }
+
+    // Refresh mode snapshot to the current hierarchy, store the Sales brief, complete brief without LLM, continue.
+    await this.repo.setRunModes(active.id, modes);
+    const { presales } = await this.repo.loadLeadContext(leadId);
+    const brief = salesBriefToOrchBrief(sales.brief as SalesBriefLike, presales?.service_slug ? String(presales.service_slug) : null);
+    await this.repo.patchRun(active.id, {}, { brief, brief_source: 'sales_brief' });
+    await this.repo.setStepOutput(active.id, 'brief', { brief, source: 'sales_brief', note: 'Dùng brief Sales đã nộp (nộp lại).' });
+    await this.repo.patchStep(active.id, 'brief', { status: 'done', finished: true, handoff_code: null, handoff_reason: null, error_text: null });
+    await this.repo.patchRun(active.id, { status: 'running', handoff_code: null, handoff_reason: null, next_tick_at: new Date() });
+    const label = via === 'am_continue' ? 'AM bấm "Giao AI làm tiếp"' : via === 'am' ? 'Sales giao AM và chọn cho AI chạy tiếp' : 'Sales bấm "Giao AI"';
+    await this.repo.addEvent(active.id, 'sales_brief_resume', actor, label + ' — dùng brief Sales, bỏ qua bước AI tóm tắt brief, chạy tiếp từ Giải pháp.');
+    setImmediate(() => void this.processRun(active.id).catch(() => undefined));
+    return { ai: 'resumed', run_id: active.id };
+  }
+
+  /** UI helper: is there a usable submitted Sales brief, and may this user press "Giao AI làm tiếp"? */
+  async salesBriefState(leadId: number) {
+    const sales = await this.repo.loadSalesDiscoveryBrief(leadId);
+    return {
+      sales_brief_present: Boolean(sales && isUsableSalesBrief(sales.brief as never)),
+      sales_brief_submitted: Boolean(sales?.completed),
+    };
+  }
 }
 
 export type { AiStage };
 export { AI_STEP_KEYS };
+
+function plainQuoteError(msg: string): string {
+  if (/qt_unresolved_staff/.test(msg)) return 'chưa xác định được nhân viên tạo báo giá (lỗi phân quyền hệ thống).';
+  if (/idempotency_key_required/.test(msg)) return 'thiếu mã chống tạo trùng khi lưu báo giá (lỗi hệ thống).';
+  return msg;
+}

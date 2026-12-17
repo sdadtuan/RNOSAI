@@ -11,6 +11,113 @@ import {
 } from '@/lib/crm/ai-orchestrator-api';
 import { AiAgentBadge } from './AiAgentBadge';
 
+
+/** Turn raw error codes / English fragments into plain Vietnamese for the deal card. */
+export function plainReasonVi(reason: string | null | undefined): string {
+  let r = String(reason ?? '');
+  const map: Array<[RegExp, string]> = [
+    [/Không tạo được báo giá từ bảng giá:\s*qt_unresolved_staff/g, 'Không lưu được báo giá: chưa xác định được nhân viên tạo báo giá (lỗi phân quyền hệ thống)'],
+    [/idempotency_key_required/g, 'thiếu mã chống tạo trùng khi lưu báo giá (lỗi hệ thống)'],
+    [/qt_unresolved_staff/g, 'chưa xác định được nhân viên tạo (lỗi phân quyền hệ thống)'],
+    [/LLM HTTP 429:[^\n]*exceeded your current quota[^\n]*/g, 'AI đã hết hạn mức/quota'],
+    [/LLM HTTP 429/g, 'AI bị giới hạn tần suất (429)'],
+    [/LLM HTTP 503[^\n]*/g, 'AI đang quá tải (503), vui lòng thử lại sau'],
+    [/LLM HTTP 50[024][^\n]*/g, 'Máy chủ AI gặp lỗi tạm thời'],
+    [/LLM HTTP 40[13][^\n]*/g, 'API key của AI không hợp lệ hoặc không có quyền'],
+    [/LLM HTTP 402[^\n]*/g, 'Tài khoản AI chưa có thanh toán/hết tiền'],
+    [/no credits remaining[^\n]*/g, 'tài khoản AI hết tiền'],
+  ];
+  for (const [re, to] of map) r = r.replace(re, to);
+  return r.replace(/\s+/g, ' ').trim();
+}
+
+const DRAFT_LABELS: Record<string, string> = {
+  brief: 'Brief', solution: 'Giải pháp', quote: 'Báo giá', quote_draft: 'Bản nháp báo giá AI (chưa lưu vào CRM)',
+  contract: 'Hợp đồng', contract_draft: 'Bản nháp hợp đồng AI (chưa lưu vào CRM)', marketing_plan: 'Marketing Plan',
+  qa: 'Kiểm tra QA', summary: 'Tóm tắt',
+};
+const META_KEYS = new Set(['model', 'stub', 'provider', 'provider_label', 'fallback', 'failovers', 'llm_used', 'retry', 'save_error']);
+
+type StepLike = { step_key: string; status: string; output_json: Record<string, unknown>; handoff_reason: string | null; error_text: string | null };
+
+function StepDetails({ step, runContext }: { step: StepLike; runContext: Record<string, unknown> }) {
+  const o = (step.output_json ?? {}) as Record<string, unknown>;
+  const draft: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(o)) if (!META_KEYS.has(k)) draft[k] = v;
+  const ctxKey: Record<string, string> = { brief: 'brief', solution: 'solution', quote: 'quote', contract: 'contract', marketing_plan_draft: 'mp_draft', qa_check: 'qa', exec_summary: 'summary' };
+  const ck = ctxKey[step.step_key];
+  if (!Object.keys(draft).length && ck && runContext?.[ck] && step.status !== 'pending') draft[ck] = runContext[ck];
+  const hasDraft = Object.keys(draft).length > 0;
+  const q = (o.quote ?? runContext?.quote) as Record<string, unknown> | undefined;
+  const c = (o.contract ?? runContext?.contract) as Record<string, unknown> | undefined;
+  const proposalId = Number(q?.proposal_id ?? 0);
+  const contractId = Number(c?.contract_id ?? 0);
+  const planId = Number(o.plan_id ?? (step.step_key === 'marketing_plan' ? runContext?.mp_plan_id : 0) ?? 0);
+  const links: Array<{ href: string; label: string }> = [];
+  if (step.step_key === 'quote' && proposalId > 0) links.push({ href: '/crm/proposals/' + proposalId, label: 'Mở báo giá #' + proposalId });
+  if (step.step_key === 'contract' && contractId > 0) links.push({ href: '/crm/account-management/contracts/' + contractId, label: 'Mở hợp đồng #' + contractId });
+  if ((step.step_key === 'marketing_plan' || step.step_key === 'marketing_plan_draft') && planId > 0) links.push({ href: '/crm/marketing-plan/' + planId, label: 'Mở Marketing Plan #' + planId });
+  const reason = step.status !== 'done' ? step.handoff_reason || step.error_text : null;
+  const failovers = Array.isArray(o.failovers) ? (o.failovers as Array<Record<string, unknown>>) : [];
+  if (!reason && !hasDraft && !links.length && !failovers.length) return null;
+  return (
+    <div style={{ margin: '2px 0 4px 0', display: 'grid', gap: 2 }}>
+      {reason ? <div style={{ fontSize: '0.8rem', color: '#b42318' }}>Lý do: {plainReasonVi(reason)}</div> : null}
+      {failovers.length ? (
+        <div className="muted" style={{ fontSize: '0.76rem' }}>
+          Đã chuyển AI dự phòng: {failovers.map((f) => String(f.from ?? '') + (f.class === 'billing_auth' ? ' (lỗi key/hết tiền)' : ' (lỗi tạm thời)')).join(', ')}
+        </div>
+      ) : null}
+      {links.length ? (
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          {links.map((l) => (
+            <Link key={l.href} href={l.href} style={{ fontSize: '0.8rem' }}>{l.label} →</Link>
+          ))}
+        </div>
+      ) : null}
+      {hasDraft ? (
+        <details>
+          <summary style={{ cursor: 'pointer', fontSize: '0.8rem' }}>Xem bản nháp AI</summary>
+          <div style={{ background: '#f8fafc', border: '1px solid #e5e7eb', borderRadius: 6, padding: 8, marginTop: 4, maxHeight: 360, overflow: 'auto' }}>
+            {Object.entries(draft).map(([k, v]) => (
+              <div key={k} style={{ marginBottom: 6 }}>
+                <div style={{ fontWeight: 600, fontSize: '0.78rem' }}>{DRAFT_LABELS[k] ?? k}</div>
+                <ReadableJson value={v} />
+              </div>
+            ))}
+            {typeof o.save_error === 'string' ? <div style={{ fontSize: '0.76rem', color: '#b42318' }}>Lỗi khi lưu vào CRM: {plainReasonVi(o.save_error)}</div> : null}
+          </div>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
+function ReadableJson({ value, depth = 0 }: { value: unknown; depth?: number }) {
+  if (value === null || value === undefined || value === '') return <span className="muted" style={{ fontSize: '0.78rem' }}>—</span>;
+  if (typeof value !== 'object') return <span style={{ fontSize: '0.8rem', whiteSpace: 'pre-wrap' }}>{typeof value === 'boolean' ? (value ? 'Có' : 'Không') : String(value)}</span>;
+  if (Array.isArray(value)) {
+    if (!value.length) return <span className="muted" style={{ fontSize: '0.78rem' }}>(trống)</span>;
+    return (
+      <ul style={{ margin: '2px 0', paddingLeft: 18 }}>
+        {value.map((v, i) => (
+          <li key={i}><ReadableJson value={v} depth={depth + 1} /></li>
+        ))}
+      </ul>
+    );
+  }
+  return (
+    <div style={{ paddingLeft: depth ? 8 : 0 }}>
+      {Object.entries(value as Record<string, unknown>).map(([k, v]) => (
+        <div key={k} style={{ fontSize: '0.8rem' }}>
+          <span style={{ fontWeight: 500 }}>{k}: </span>
+          <ReadableJson value={v} depth={depth + 1} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** "AI Agent quản lý" panel on the deal (lead) page: per-deal mode override, run progress, handoff actions. */
 export function AiOrchestratorDealCard({ token, leadId }: { token: string; leadId: number }) {
   const [state, setState] = useState<AiDealState | null>(null);
@@ -85,9 +192,15 @@ export function AiOrchestratorDealCard({ token, leadId }: { token: string; leadI
         </div>
       ) : null}
 
+      {run?.status === 'running' && currentStep?.status === 'ai_running' && (currentStep.output_json as { retry?: { label?: string } })?.retry?.label ? (
+        <div className="banner banner-warning" style={{ marginTop: 8 }}>
+          {(currentStep.output_json as { retry?: { label?: string } }).retry?.label}
+        </div>
+      ) : null}
+
       {run?.status === 'waiting_human' && run.handoff_reason ? (
         <div className="banner banner-warning" style={{ marginTop: 8 }}>
-          <b>Chờ người xử lý{currentStep ? ` — ${currentStep.label}` : ''}:</b> {run.handoff_reason}
+          <b>Chờ người xử lý{currentStep ? ` — ${currentStep.label}` : ''}:</b> {plainReasonVi(run.handoff_reason)}
         </div>
       ) : null}
 
@@ -143,10 +256,32 @@ export function AiOrchestratorDealCard({ token, leadId }: { token: string; leadI
                           {AI_MODE_OPTIONS.find((m) => m.key === s.mode)?.label}
                         </span>
                       ) : null}
+                      {(() => {
+                        const o = (s.output_json ?? {}) as { llm_used?: { provider?: string; model?: string; label?: string }; provider?: string; provider_label?: string; model?: string; failovers?: unknown[] };
+                        const prov = o.llm_used?.provider ?? o.provider;
+                        const model = o.llm_used?.model ?? o.model;
+                        if (!prov && !model) return null;
+                        const label = o.llm_used?.label ?? o.provider_label ?? (prov === 'openai' ? 'ChatGPT' : prov === 'gemini' ? 'Gemini' : prov === 'custom' ? 'AI khác' : prov ?? '');
+                        const fo = Array.isArray(o.failovers) ? o.failovers.length : 0;
+                        return (
+                          <span className="muted" style={{ fontSize: '0.75rem' }} title={fo ? 'Đã chuyển dự phòng ' + fo + ' lần' : undefined}>
+                            {label}{model ? ' · ' + model : ''}{fo ? ' (dự phòng)' : ''}
+                          </span>
+                        );
+                      })()}
+                      {s.status === 'ai_running' && typeof (s.output_json as Record<string, unknown>)?.retry === 'object' && (s.output_json as { retry?: { label?: string; next_at?: string } }).retry ? (
+                        <span style={{ fontSize: '0.78rem', color: '#b54708' }}>
+                          — {(s.output_json as { retry?: { label?: string } }).retry?.label ?? 'Đang thử lại do AI quá tải'}
+                          {(s.output_json as { retry?: { next_at?: string } }).retry?.next_at
+                            ? ' (lúc ' + new Date(String((s.output_json as { retry?: { next_at?: string } }).retry?.next_at)).toLocaleTimeString('vi-VN') + ')'
+                            : ''}
+                        </span>
+                      ) : null}
                       {s.handoff_reason && s.status !== 'done' ? (
                         <span className="muted" style={{ fontSize: '0.78rem' }}>— {s.handoff_reason}</span>
                       ) : null}
                     </span>
+                    <StepDetails step={s} runContext={(run.context_json ?? {}) as Record<string, unknown>} />
                   </li>
                 ))}
               </ol>

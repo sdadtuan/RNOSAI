@@ -26,6 +26,11 @@ export const DEFAULT_AI_ORCH_SETTINGS: AiOrchSettings = {
   custom_base_url: '',
   custom_model: '',
   custom_fallback_openai: false,
+  provider_failover: [
+    { provider: 'gemini', enabled: true },
+    { provider: 'custom', enabled: true },
+    { provider: 'openai', enabled: true },
+  ],
   updated_by: '',
   updated_at: null,
 };

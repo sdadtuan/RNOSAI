@@ -17,6 +17,13 @@ import {
   type AiStage,
 } from '@/lib/crm/ai-orchestrator-api';
 
+const DEFAULT_FAILOVER: Array<{ provider: AiProvider; enabled: boolean }> = [
+  { provider: 'gemini', enabled: true },
+  { provider: 'custom', enabled: true },
+  { provider: 'openai', enabled: true },
+];
+const PROVIDER_LABEL: Record<string, string> = Object.fromEntries(AI_PROVIDER_OPTIONS.map((o) => [o.key, o.label]));
+
 export default function AiAgentSettingsPage() {
   const { user, token, logout } = useStaffAuth('/crm/ceo/ai-agent/settings');
   const [s, setS] = useState<AiOrchSettingsView | null>(null);
@@ -146,6 +153,7 @@ export default function AiAgentSettingsPage() {
         custom_base_url: s.custom_base_url ?? '',
         custom_model: s.custom_model ?? '',
         custom_fallback_openai: Boolean(s.custom_fallback_openai),
+        provider_failover: s.provider_failover,
       });
       setS(saved);
       setMsg('Đã lưu cài đặt.');
@@ -259,14 +267,6 @@ export default function AiAgentSettingsPage() {
             <p className="muted" style={{ fontSize: '0.8rem' }}>
               Key chỉ lưu phía máy chủ và không bao giờ được gửi lại trình duyệt. Lưu ý: gói miễn phí (free tier) của Gemini có thể dùng dữ liệu gửi lên để cải thiện sản phẩm Google.
             </p>
-            <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-              <input
-                type="checkbox"
-                checked={Boolean(s.gemini_fallback_openai)}
-                onChange={(e) => setS({ ...s, gemini_fallback_openai: e.target.checked })}
-              />
-              <span>Nếu chọn Gemini mà chưa có key thì tự chuyển sang ChatGPT (mặc định tắt — khi tắt, deal sẽ chuyển cho người xử lý kèm lý do)</span>
-            </label>
 
             <h4 style={{ marginBottom: 4, marginTop: 16, borderTop: '1px dashed #e5e7eb', paddingTop: 12 }}>AI khác (OpenAI-compatible)</h4>
             <p className="muted" style={{ fontSize: '0.8rem', marginTop: 0 }}>
@@ -331,14 +331,37 @@ export default function AiAgentSettingsPage() {
             <p className="muted" style={{ fontSize: '0.8rem' }}>
               Key chỉ lưu phía máy chủ (mã hoá) và không bao giờ được gửi lại trình duyệt. Hãy xem chính sách dữ liệu của nhà cung cấp bạn chọn.
             </p>
-            <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-              <input
-                type="checkbox"
-                checked={Boolean(s.custom_fallback_openai)}
-                onChange={(e) => setS({ ...s, custom_fallback_openai: e.target.checked })}
-              />
-              <span>Nếu chọn "AI khác" mà chưa cấu hình đủ thì tự chuyển sang ChatGPT (mặc định tắt — khi tắt, deal sẽ chuyển cho người xử lý kèm lý do)</span>
-            </label>
+          </section>
+
+
+          <section>
+            <h3>Thứ tự dự phòng</h3>
+            <p className="muted" style={{ fontSize: '0.8rem', marginTop: 0 }}>
+              AI chính là "AI dùng" của khâu. Nếu AI chính lỗi tạm thời (quá tải, timeout) hoặc lỗi key/hết tiền, hệ thống chuyển ngay sang AI dự phòng đang bật tiếp theo trong danh sách này. AI lỗi tạm thời sẽ được bỏ qua 5 phút; chỉ khi tất cả đều lỗi mới tự thử lại sau 1/3/10 phút.
+            </p>
+            {(s.provider_failover ?? DEFAULT_FAILOVER).map((f, i, arr) => (
+              <div key={f.provider} style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 6 }}>
+                <span style={{ width: 22 }}>{i + 1}.</span>
+                <label style={{ display: 'flex', gap: 6, alignItems: 'center', minWidth: 220 }}>
+                  <input
+                    type="checkbox"
+                    checked={f.enabled}
+                    onChange={(e) => setS({ ...s, provider_failover: arr.map((x, j) => (j === i ? { ...x, enabled: e.target.checked } : x)) })}
+                  />
+                  <span>{PROVIDER_LABEL[f.provider] ?? f.provider}</span>
+                </label>
+                <button type="button" className="btn btn-sm" disabled={i === 0} onClick={() => { const n = [...arr]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; setS({ ...s, provider_failover: n }); }}>↑</button>
+                <button type="button" className="btn btn-sm" disabled={i === arr.length - 1} onClick={() => { const n = [...arr]; [n[i + 1], n[i]] = [n[i], n[i + 1]]; setS({ ...s, provider_failover: n }); }}>↓</button>
+                {s.provider_health?.[f.provider]?.error_kind === 'key_or_billing' ? (
+                  <span style={{ background: '#dc2626', color: '#fff', borderRadius: 6, padding: '2px 8px', fontSize: '0.75rem' }}>
+                    lỗi key/hết tiền{s.provider_health[f.provider]?.error_at ? ' · ' + new Date(String(s.provider_health[f.provider]?.error_at)).toLocaleString('vi-VN') : ''}
+                  </span>
+                ) : null}
+                {s.provider_health?.[f.provider]?.cooldown_until && new Date(String(s.provider_health[f.provider]?.cooldown_until)).getTime() > Date.now() ? (
+                  <span style={{ background: '#f59e0b', color: '#fff', borderRadius: 6, padding: '2px 8px', fontSize: '0.75rem' }}>tạm nghỉ 5 phút</span>
+                ) : null}
+              </div>
+            ))}
           </section>
 
           <section>

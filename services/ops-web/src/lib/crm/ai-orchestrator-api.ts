@@ -36,6 +36,7 @@ export interface AiOrchSettings {
   custom_base_url: string;
   custom_model: string;
   custom_fallback_openai: boolean;
+  provider_failover?: Array<{ provider: AiProvider; enabled: boolean }>;
 }
 
 export type AiProvider = 'openai' | 'gemini' | 'custom';
@@ -73,6 +74,7 @@ export interface AiOrchSettingsView extends AiOrchSettings {
   openai_key_present: boolean;
   vault_available: boolean;
   custom_key: { present: boolean; masked: string; updated_by: string; updated_at: string | null };
+  provider_health?: Partial<Record<AiProvider, { cooldown_until?: string | null; error_kind?: string | null; error_at?: string | null; error_message?: string | null }>>;
 }
 
 export interface AiKeyTestResult {
@@ -132,6 +134,13 @@ export interface AiRunEvent {
   created_at: string;
 }
 
+export interface AiSalesBriefResult {
+  ai: 'started' | 'resumed' | 'confirm_required' | 'declined' | 'manual' | 'unchanged' | 'not_requested' | 'no_sales_brief';
+  run_id?: number;
+  message?: string;
+  state?: AiDealState;
+}
+
 export interface AiDealState {
   lead_id: number;
   settings: AiOrchSettings;
@@ -139,6 +148,8 @@ export interface AiDealState {
   deal_mode: AiMode;
   step_modes: Record<string, AiMode>;
   run: AiRun | null;
+  sales_brief_present?: boolean;
+  sales_brief_submitted?: boolean;
 }
 
 export interface AiRunListItem {
@@ -182,6 +193,8 @@ export const aiOrchApi = {
   removeCustomKey: (t: string) => call<AiOrchSettingsView>(t, '/settings/custom-key', { method: 'DELETE' }),
   testKey: (t: string, provider: AiProvider) => call<AiKeyTestResult>(t, '/settings/test-key', { method: 'POST', body: { provider } }),
   dealState: (t: string, leadId: number) => call<AiDealState>(t, `/leads/${leadId}`),
+  fromSalesBrief: (t: string, leadId: number, body: { via: 'ai' | 'am' | 'am_continue'; continue_ai?: boolean | null }) =>
+    call<AiSalesBriefResult>(t, `/leads/${leadId}/from-sales-brief`, { method: 'POST', body }),
   saveOverride: (t: string, leadId: number, body: { mode: AiMode | null; stage_modes?: Partial<Record<AiStage, AiMode | null>> }) =>
     call<unknown>(t, `/leads/${leadId}/override`, { method: 'PUT', body }),
   start: (t: string, leadId: number) => call<{ run: AiRun; events: AiRunEvent[] }>(t, `/leads/${leadId}/start`, { method: 'POST', body: {} }),
