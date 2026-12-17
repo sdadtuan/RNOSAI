@@ -651,4 +651,49 @@ export class AiOrchestratorRepository implements OnModuleDestroy {
       [JSON.stringify(h ?? {})],
     );
   }
+
+  // ---------- price-list lookup for AI draft quotes (read-only) ----------
+  async listLibraryGroups(): Promise<Array<{ code: string; name: string }>> {
+    const r = await this.db.query('SELECT upper(trim(code)) AS code, name FROM crm_service_groups WHERE is_active');
+    return r.rows.map((x: Record<string, unknown>) => ({ code: String(x.code), name: String(x.name ?? x.code) }));
+  }
+
+  async findLibraryItemsByIds(ids: number[]): Promise<Array<{ id: number; code: string; task: string; unit: string; default_qty: number; group_code: string }>> {
+    if (!ids.length) return [];
+    const r = await this.db.query(
+      `SELECT i.id, upper(trim(i.code)) AS code, i.task, i.unit, i.default_qty, upper(trim(g.code)) AS group_code
+         FROM crm_service_items i
+         JOIN crm_services s ON s.id = i.service_id AND s.is_active
+         JOIN crm_service_groups g ON g.id = s.group_id AND g.is_active
+        WHERE i.is_active AND i.id = ANY($1::bigint[])`,
+      [ids],
+    );
+    return r.rows.map((x: Record<string, unknown>) => ({ id: Number(x.id), code: String(x.code), task: String(x.task ?? ''), unit: String(x.unit ?? ''), default_qty: Number(x.default_qty ?? 1) || 1, group_code: String(x.group_code) }));
+  }
+
+  async findLibraryItemsByCodes(codes: string[]): Promise<Array<{ id: number; code: string; task: string; unit: string; default_qty: number; group_code: string }>> {
+    if (!codes.length) return [];
+    const r = await this.db.query(
+      `SELECT i.id, upper(trim(i.code)) AS code, i.task, i.unit, i.default_qty, upper(trim(g.code)) AS group_code
+         FROM crm_service_items i
+         JOIN crm_services s ON s.id = i.service_id AND s.is_active
+         JOIN crm_service_groups g ON g.id = s.group_id AND g.is_active
+        WHERE i.is_active AND upper(trim(i.code)) = ANY($1::text[])`,
+      [codes],
+    );
+    return r.rows.map((x: Record<string, unknown>) => ({ id: Number(x.id), code: String(x.code), task: String(x.task ?? ''), unit: String(x.unit ?? ''), default_qty: Number(x.default_qty ?? 1) || 1, group_code: String(x.group_code) }));
+  }
+
+  async listLibraryItemsByGroup(group: string): Promise<Array<{ id: number; code: string; task: string; unit: string; default_qty: number; group_code: string }>> {
+    const r = await this.db.query(
+      `SELECT i.id, upper(trim(i.code)) AS code, i.task, i.unit, i.default_qty, upper(trim(g.code)) AS group_code
+         FROM crm_service_items i
+         JOIN crm_services s ON s.id = i.service_id AND s.is_active
+         JOIN crm_service_groups g ON g.id = s.group_id AND g.is_active
+        WHERE i.is_active AND upper(trim(g.code)) = $1
+        ORDER BY i.sort_order, i.code`,
+      [group.toUpperCase()],
+    );
+    return r.rows.map((x: Record<string, unknown>) => ({ id: Number(x.id), code: String(x.code), task: String(x.task ?? ''), unit: String(x.unit ?? ''), default_qty: Number(x.default_qty ?? 1) || 1, group_code: String(x.group_code) }));
+  }
 }

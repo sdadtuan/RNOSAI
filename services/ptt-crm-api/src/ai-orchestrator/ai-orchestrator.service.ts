@@ -12,6 +12,7 @@ import {
 import {
   AI_PROVIDERS as AI_PROVIDERS_FO,
 } from './ai-provider.util';
+import { collectServiceRefs, monthsFromText } from './ai-quote-lines.util';
 import {
   PROVIDER_COOLDOWN_MS,
   classifyLlmError,
@@ -998,15 +999,23 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
         return { kind: 'handoff', code: 'missing_data', reason: 'Không lưu được báo giá: ' + plainQuoteError(errMessage(err)), output: { quote_draft: llm.parsed, ...llm.meta, save_error: errMessage(err).slice(0, 500) } };
       }
     }
-    const detail = (await this.proposals.detail(proposalId)) as unknown as Record<string, unknown>;
-    const lines = arr(detail.lines).map((l) => rec(l));
+    let detail = (await this.proposals.detail(proposalId)) as unknown as Record<string, unknown>;
+    let lines = arr(detail.lines).map((l) => rec(l));
+    let priceFill: PriceFillResult | null = null;
+    if (!lines.length && proposalId > 0) {
+      // Draft created by the quote OS has no lines: fill them from the CRM price list (library catalog).
+      priceFill = await this.fillQuoteLinesFromPriceList(run, ctx, proposalId, tier);
+      detail = (await this.proposals.detail(proposalId)) as unknown as Record<string, unknown>;
+      lines = arr(detail.lines).map((l) => rec(l));
+    }
     const total = Number(detail.total_vnd ?? 0) || lines.reduce((s, l) => s + (Number(l.final_price_vnd ?? 0) || 0), 0);
     const quote = {
       proposal_id: proposalId,
       package_tier: tier,
       total_vnd: total,
       lines_count: lines.length,
-      lines: lines.slice(0, 30).map((l) => ({ dv_code: l.dv_code, service_slug: l.service_slug, package_tier: l.package_tier, final_price_vnd: l.final_price_vnd, item_type: l.item_type ?? null })),
+      lines: lines.slice(0, 60).map((l) => ({ dv_code: l.dv_code, name: l.name ?? l.task ?? rec(l.catalog_snapshot_json).name ?? null, qty: l.qty ?? null, service_slug: l.service_slug, package_tier: l.package_tier, final_price_vnd: l.final_price_vnd, item_type: l.item_type ?? null })),
+      ...(priceFill ? { price_fill: { requested: priceFill.requested, missing: priceFill.missing, errors: priceFill.errors } } : {}),
       rationale: str(llm.parsed.rationale, 3000),
       narrative: str(llm.parsed.proposal_narrative, 6000),
       price_source: 'crm_price_list',
@@ -1014,8 +1023,13 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     const lineIssues = detectNonStandardQuoteLines(
       lines.map((l) => ({ final_price_vnd: Number(l.final_price_vnd ?? 0), is_custom: String(l.item_type ?? '') === 'custom' })),
     );
-    if (llm.parsed.non_standard === true || lineIssues.length) {
-      const reasons = [...strList(llm.parsed.non_standard_reasons), ...lineIssues];
+    const missingItems = priceFill ? [...priceFill.missing, ...priceFill.errors] : [];
+    if (llm.parsed.non_standard === true || lineIssues.length || missingItems.length) {
+      const reasons = [
+        ...strList(llm.parsed.non_standard_reasons),
+        ...lineIssues,
+        ...(missingItems.length ? ['Không tìm thấy trong bảng giá CRM: ' + missingItems.join('; ')] : []),
+      ];
       return { kind: 'handoff', code: 'non_standard_pricing', reason: 'Báo giá cần giá/hạng mục ngoài bảng giá: ' + reasons.join('; '), output: { quote }, context: { quote } };
     }
     if (isOverValueThreshold(total, settingsThreshold)) {
@@ -1028,6 +1042,66 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       };
     }
     return { kind: 'done', output: { quote, ...llm.meta }, context: { quote } };
+  }
+
+
+  /** Add CRM price-list lines to an empty AI draft quote. Prices are computed by the quote builder from the catalog. */
+  private async fillQuoteLinesFromPriceList(run: AiRunRow, ctx: Ctx, proposalId: number, tier: string): Promise<PriceFillResult> {
+    const result: PriceFillResult = { requested: [], missing: [], errors: [], added: 0 };
+    const { presales } = await this.repo.loadLeadContext(run.lead_id);
+    const brief = rec(ctx.brief);
+    const groups = await this.repo.listLibraryGroups();
+    const groupNames = new Map(groups.map((g) => [g.code, g.name]));
+    const refs = collectServiceRefs(
+      { presalesSlug: presales?.service_slug, briefSlug: brief.service_slug, interested: brief.services_interested },
+      new Set(groupNames.keys()),
+    );
+    type Item = { id: number; code: string; task: string; unit: string; default_qty: number; group_code: string };
+    const items: Item[] = [];
+    const ids = refs.filter((r) => r.kind === 'item').map((r) => (r as { id: number }).id);
+    const byId = new Map((await this.repo.findLibraryItemsByIds(ids)).map((x) => [x.id, x]));
+    const codes = refs.filter((r) => r.kind === 'item_code').map((r) => (r as { code: string }).code);
+    const byCode = new Map((await this.repo.findLibraryItemsByCodes(codes)).map((x) => [x.code, x]));
+    for (const r of refs) {
+      result.requested.push(r.raw);
+      if (r.kind === 'item') {
+        const it = byId.get(r.id);
+        if (it) items.push(it);
+        else result.missing.push(r.raw + ' (hạng mục không tồn tại hoặc đã ngừng)');
+      } else if (r.kind === 'item_code') {
+        const it = byCode.get(r.code);
+        if (it) items.push(it);
+        else result.missing.push(r.raw + ' (mã hạng mục không có trong bảng giá)');
+      } else if (r.kind === 'group') {
+        const list = await this.repo.listLibraryItemsByGroup(r.code);
+        if (list.length) items.push(...list);
+        else result.missing.push(r.raw + ' (dịch vụ ' + (groupNames.get(r.code) ?? r.code) + ' chưa có hạng mục trong bảng giá)');
+      } else {
+        result.missing.push(r.raw + ' (không khớp dịch vụ nào trong bảng giá CRM)');
+      }
+    }
+    if (!refs.length) result.missing.push('(deal chưa chọn dịch vụ)');
+    const uniq = new Map<string, Item>();
+    for (const it of items) if (!uniq.has(it.code)) uniq.set(it.code, it);
+    const months = monthsFromText(brief.timeline, rec(ctx.solution).timeline);
+    const lines = [...uniq.values()].map((it) => {
+      const monthly = /month|tháng|thang/i.test(it.unit);
+      const qty = monthly && months ? months : it.default_qty > 0 ? it.default_qty : 1;
+      return { dv_code: it.code, package_tier: tier, item_type: 'fee', qty, client_visible: true };
+    });
+    // Add one by one so a single unpriced item does not block the others; never set a price ourselves.
+    const ok: typeof lines = [];
+    for (const l of lines) {
+      try {
+        await this.proposals.putLines(proposalId, { lines: [...ok, l] } as never, { staffId: 0, staffAuthVia: 'internal', hasFinance: false });
+        ok.push(l);
+      } catch (err) {
+        const it = uniq.get(l.dv_code);
+        result.errors.push(l.dv_code + (it?.task ? ' ' + it.task : '') + ' (' + errMessage(err).slice(0, 120) + ')');
+      }
+    }
+    result.added = ok.length;
+    return result;
   }
 
   private async stepContract(run: AiRunRow, ctx: Ctx): Promise<StepResult> {
@@ -1483,4 +1557,11 @@ function plainQuoteError(msg: string): string {
   if (/qt_unresolved_staff/.test(msg)) return 'chưa xác định được nhân viên tạo báo giá (lỗi phân quyền hệ thống).';
   if (/idempotency_key_required/.test(msg)) return 'thiếu mã chống tạo trùng khi lưu báo giá (lỗi hệ thống).';
   return msg;
+}
+
+interface PriceFillResult {
+  requested: string[];
+  missing: string[];
+  errors: string[];
+  added: number;
 }
