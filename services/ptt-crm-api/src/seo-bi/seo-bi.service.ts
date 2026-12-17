@@ -4,11 +4,14 @@ import {
   clickhouseConfigured,
   seoBiExportEnabled,
 } from './seo-bi.constants';
+import { settleSeoSections } from '../seo-common/seo-settle.util';
 import { SeoBiRepository } from './seo-bi.repository';
 import {
   SeoBiDashboardResponse,
   SeoBiParityResponse,
   SeoBiStatusResponse,
+  SeoAttributionLandingPage,
+  SeoAttributionSummary,
   SeoClickhouseExportResult,
 } from './seo-bi.types';
 
@@ -72,11 +75,28 @@ export class SeoBiService {
     return { ok: false, mode: 'none', error: 'job_queue_unavailable' };
   }
 
-  attribution(customerId: number, days?: number) {
-    return this.repo.attributionSummary(customerId, days ?? 28).then(async (summary) => ({
-      ok: true,
-      summary,
-      top_landing_pages: await this.repo.topOrganicLandingPages(customerId, days ?? 28, 10),
-    }));
+  async attribution(customerId: number, days?: number) {
+    const window = days ?? 28;
+    const { data, degraded } = await settleSeoSections(
+      {
+        summary: this.repo.attributionSummary(customerId, window),
+        top_landing_pages: this.repo.topOrganicLandingPages(customerId, window, 10),
+      },
+      {
+        summary: {
+          customer_id: customerId,
+          days: window,
+          sessions: 0,
+          users: 0,
+          conversions: 0,
+          revenue: 0,
+          landing_pages: 0,
+          revenue_per_session: 0,
+          conversion_rate: 0,
+        } as SeoAttributionSummary,
+        top_landing_pages: [] as SeoAttributionLandingPage[],
+      },
+    );
+    return { ok: true, ...data, ...(degraded.length ? { degraded } : {}) };
   }
 }

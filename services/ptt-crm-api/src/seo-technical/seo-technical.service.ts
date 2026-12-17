@@ -9,6 +9,7 @@ import {
   SeoSeverityMatrix,
   SeoTechnicalIssueRow,
 } from './seo-technical.types';
+import { settleSeoSections } from '../seo-common/seo-settle.util';
 
 @Injectable()
 export class SeoTechnicalService {
@@ -34,11 +35,17 @@ export class SeoTechnicalService {
     return this.repo.importCrawlCsv(customerId, csv).then((imported) => ({ ok: true, imported }));
   }
 
-  listCwv(customerId: number): Promise<{ summary: SeoCwvSummary; snapshots: SeoCwvSnapshotRow[] }> {
-    return Promise.all([
-      this.repo.cwvSummary(customerId),
-      this.repo.listCwvSnapshots(customerId),
-    ]).then(([summary, snapshots]) => ({ summary, snapshots }));
+  async listCwv(customerId: number): Promise<{ summary: SeoCwvSummary; snapshots: SeoCwvSnapshotRow[] }> {
+    // Both queries read seo_cwv_snapshots. allSettled lets a schema error (42P01/42703) surface once and unchanged
+    // (filter -> 503) while any other failure is rethrown as is. There is no useful partial result here.
+    const { data } = await settleSeoSections(
+      {
+        summary: this.repo.cwvSummary(customerId),
+        snapshots: this.repo.listCwvSnapshots(customerId),
+      },
+      { summary: {} as SeoCwvSummary, snapshots: [] as SeoCwvSnapshotRow[] },
+    );
+    return data;
   }
 
   captureCwv(customerId: number): Promise<SeoCwvCaptureResult> {

@@ -8,6 +8,7 @@ import {
   Query,
   Res,
   UseGuards,
+  UseFilters,
 } from '@nestjs/common';
 import { Response } from 'express';
 import {
@@ -17,9 +18,11 @@ import {
 } from '../seo-admin/guards/staff-seo-view.guard';
 import { StaffOrInternalKeyGuard } from '../staff-auth/staff-or-internal-key.guard';
 import { SeoReportsService } from './seo-reports.service';
+import { SeoSchemaErrorFilter } from '../seo-common/seo-schema-error.filter';
 
 @Controller('api/v1/seo')
 @UseGuards(StaffOrInternalKeyGuard, StaffSeoViewGuard)
+@UseFilters(SeoSchemaErrorFilter)
 export class SeoReportsController {
   constructor(private readonly reports: SeoReportsService) {}
 

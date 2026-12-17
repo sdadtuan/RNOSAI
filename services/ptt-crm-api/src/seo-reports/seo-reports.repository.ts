@@ -4,8 +4,13 @@ import { AppConfigService } from '../config/app-config.service';
 import { notifySeoAlert } from './seo-alert-notify.util';
 import { DASHBOARD_TYPES, SEO_REPORTS_SCHEMA } from './seo-reports.constants';
 import { SeoAlertRow, SeoDashboardResponse, SeoReportScheduleRow } from './seo-reports.types';
+import { settleSeoSections } from '../seo-common/seo-settle.util';
 
 const SCHEMA = SEO_REPORTS_SCHEMA;
+
+type ExecutiveSections = Required<
+  Pick<SeoDashboardResponse, 'gsc' | 'gsc_trend' | 'critical_issues' | 'content_by_status' | 'aeo' | 'sync_runs_recent'>
+>;
 
 function tsUtc(): string {
   return new Date().toISOString().replace('T', ' ').slice(0, 19);
@@ -103,7 +108,7 @@ export class SeoReportsRepository implements OnModuleDestroy {
   private async aeoCoverage(customerId: number): Promise<Record<string, unknown>> {
     const result = await this.db.query(
       `SELECT COUNT(*) AS total,
-              SUM(CASE WHEN COALESCE(m.brand_visible, 0) = 1 THEN 1 ELSE 0 END) AS visible
+              COALESCE(SUM(CASE WHEN COALESCE(m.brand_visible, false) THEN 1 ELSE 0 END), 0) AS visible
        FROM ${SCHEMA}.seo_questions q
        LEFT JOIN LATERAL (
          SELECT brand_visible FROM ${SCHEMA}.seo_ai_mentions
@@ -143,15 +148,31 @@ export class SeoReportsRepository implements OnModuleDestroy {
     const base: SeoDashboardResponse = { type, customer_id: customerId };
 
     if (type === 'executive') {
+      // Sections run in parallel. A section whose table or column is missing (42P01/42703) is reported in
+      // `degraded` and the rest of the dashboard still loads. All sections missing, or any other error, throws.
+      const { data, degraded } = await settleSeoSections<ExecutiveSections>(
+        {
+          gsc: this.gscSummary(customerId),
+          gsc_trend: customerId != null ? this.gscTrend(customerId) : Promise.resolve([]),
+          critical_issues: this.countOpenCritical(customerId),
+          content_by_status: this.contentByStatus(customerId),
+          aeo: customerId != null ? this.aeoCoverage(customerId) : Promise.resolve({ coverage_pct: 0 }),
+          sync_runs_recent: this.listSyncRuns(customerId, 5),
+        },
+        {
+          gsc: {},
+          gsc_trend: [],
+          critical_issues: 0,
+          content_by_status: {},
+          aeo: { coverage_pct: 0 },
+          sync_runs_recent: [],
+        },
+      );
       return {
         ...base,
         days: 28,
-        gsc: await this.gscSummary(customerId),
-        gsc_trend: customerId != null ? await this.gscTrend(customerId) : [],
-        critical_issues: await this.countOpenCritical(customerId),
-        content_by_status: await this.contentByStatus(customerId),
-        aeo: customerId != null ? await this.aeoCoverage(customerId) : { coverage_pct: 0 },
-        sync_runs_recent: await this.listSyncRuns(customerId, 5),
+        ...data,
+        ...(degraded.length ? { degraded } : {}),
       };
     }
     if (type === 'seo') {

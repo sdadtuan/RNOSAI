@@ -9,6 +9,7 @@ import {
   Put,
   Query,
   UseGuards,
+  UseFilters,
 } from '@nestjs/common';
 import {
   StaffSeoTechnicalGuard,
@@ -16,9 +17,11 @@ import {
 } from '../seo-admin/guards/staff-seo-view.guard';
 import { StaffOrInternalKeyGuard } from '../staff-auth/staff-or-internal-key.guard';
 import { SeoTechnicalService } from './seo-technical.service';
+import { SeoSchemaErrorFilter } from '../seo-common/seo-schema-error.filter';
 
 @Controller('api/v1/seo')
 @UseGuards(StaffOrInternalKeyGuard, StaffSeoViewGuard)
+@UseFilters(SeoSchemaErrorFilter)
 export class SeoTechnicalController {
   constructor(private readonly technical: SeoTechnicalService) {}
 

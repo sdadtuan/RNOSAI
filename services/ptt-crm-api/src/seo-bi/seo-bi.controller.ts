@@ -1,13 +1,15 @@
-import { Controller, Get, Param, ParseIntPipe, Post, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Param, ParseIntPipe, Post, Query, UseGuards, UseFilters } from '@nestjs/common';
 import {
   StaffSeoSettingsGuard,
   StaffSeoViewGuard,
 } from '../seo-admin/guards/staff-seo-view.guard';
 import { StaffOrInternalKeyGuard } from '../staff-auth/staff-or-internal-key.guard';
 import { SeoBiService } from './seo-bi.service';
+import { SeoSchemaErrorFilter } from '../seo-common/seo-schema-error.filter';
 
 @Controller('api/v1/seo')
 @UseGuards(StaffOrInternalKeyGuard, StaffSeoViewGuard)
+@UseFilters(SeoSchemaErrorFilter)
 export class SeoBiController {
   constructor(private readonly bi: SeoBiService) {}
 

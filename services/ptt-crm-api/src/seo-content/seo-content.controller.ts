@@ -10,6 +10,7 @@ import {
   Query,
   Req,
   UseGuards,
+  UseFilters,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { StaffOrInternalKeyGuard } from '../staff-auth/staff-or-internal-key.guard';
@@ -21,6 +22,7 @@ import {
   StaffSeoWriteGuard,
 } from '../seo-admin/guards/staff-seo-view.guard';
 import { SeoContentService } from './seo-content.service';
+import { SeoSchemaErrorFilter } from '../seo-common/seo-schema-error.filter';
 
 type StaffReq = Request & { staffUser?: StaffJwtPayload; staffAuthVia?: 'internal' | 'jwt' };
 
@@ -31,6 +33,7 @@ function actorId(req: StaffReq): string {
 
 @Controller('api/v1/seo')
 @UseGuards(StaffOrInternalKeyGuard, StaffSeoViewGuard)
+@UseFilters(SeoSchemaErrorFilter)
 export class SeoContentController {
   constructor(private readonly content: SeoContentService) {}
 

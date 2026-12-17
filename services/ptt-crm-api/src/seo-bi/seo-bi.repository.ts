@@ -141,7 +141,7 @@ export class SeoBiRepository implements OnModuleDestroy {
 
       const aeo = await this.db.query(
         `SELECT COUNT(*) AS t,
-                SUM(CASE WHEN COALESCE(m.brand_visible, 0) = 1 THEN 1 ELSE 0 END) AS v
+                COALESCE(SUM(CASE WHEN COALESCE(m.brand_visible, false) THEN 1 ELSE 0 END), 0) AS v
          FROM ${SCHEMA}.seo_questions q
          LEFT JOIN LATERAL (
            SELECT brand_visible FROM ${SCHEMA}.seo_ai_mentions
