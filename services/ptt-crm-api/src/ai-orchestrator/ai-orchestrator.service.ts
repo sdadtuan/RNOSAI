@@ -1025,6 +1025,9 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       lines_count: lines.length,
       lines: lines.slice(0, 60).map((l) => ({ dv_code: l.dv_code, name: l.name ?? l.task ?? rec(l.catalog_snapshot_json).name ?? null, qty: l.qty ?? null, service_slug: l.service_slug, package_tier: l.package_tier, final_price_vnd: l.final_price_vnd, item_type: l.item_type ?? null })),
       ...(priceFill ? { price_fill: { requested: priceFill.requested, missing: priceFill.missing, errors: priceFill.errors } } : {}),
+      lines_subtotal_vnd: lines.reduce((acc, l) => acc + (Number(l.final_price_vnd ?? 0) || 0), 0),
+      vat_vnd: Number(detail.fee_vat ?? 0) || Math.max(0, total - lines.reduce((acc, l) => acc + (Number(l.final_price_vnd ?? 0) || 0), 0)),
+      total_note: 'total_vnd là tổng thanh toán đã gồm VAT; lines_subtotal_vnd là tổng các dòng trước VAT.',
       rationale: str(llm.parsed.rationale, 3000),
       narrative: str(llm.parsed.proposal_narrative, 6000),
       price_source: 'crm_price_list',
@@ -1241,7 +1244,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
 
   private async stepQa(run: AiRunRow, ctx: Ctx): Promise<StepResult> {
     const llm = await this.runLlm('qa_check',
-      'Kiểm tra chéo gói trước khi trình CEO: giải pháp khớp brief? báo giá khớp phạm vi (giá lấy từ bảng giá CRM, không được sửa)? HĐ khớp báo giá? Kế hoạch Marketing khả thi? Chỉ đưa vào blocking_issues những lỗi nghiêm trọng.',
+      'Kiểm tra chéo gói trước khi trình CEO: giải pháp khớp brief? báo giá khớp phạm vi (giá lấy từ bảng giá CRM, không được sửa)? HĐ khớp báo giá? Kế hoạch Marketing khả thi? Lưu ý: quote.total_vnd là tổng đã gồm VAT, bằng lines_subtotal_vnd + vat_vnd; tổng các dòng báo giá bằng lines_subtotal_vnd là bình thường, không phải lỗi. Chỉ đưa vào blocking_issues những lỗi nghiêm trọng.',
       cleanListsDeep({ brief: ctx.brief, solution: ctx.solution, quote: ctx.quote, contract: ctx.contract, marketing_plan: ctx.mp_draft }),
       '{"pass":boolean,"blocking_issues":string[],"warnings":string[],"score":number}',
       () => ({ pass: true, blocking_issues: [], warnings: ['(stub)'], score: 80 }));

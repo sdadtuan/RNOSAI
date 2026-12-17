@@ -102,6 +102,8 @@ export function classifyLlmError(message: string): LlmErrorClass {
   if (/LLM HTTP 40[123]\b/.test(m)) return 'billing_auth';
   if (/credit_balance_exhausted|insufficient_quota|no credits remaining|billing/i.test(m)) return 'billing_auth';
   if (/invalid[_ ]api[_ ]key|authentication|unauthenticated|permission denied/i.test(m) && /LLM HTTP 4\d\d/.test(m)) return 'billing_auth';
+  // Groq JSON-mode generation failure is intermittent; retry later instead of handing off.
+  if (/json_validate_failed|Failed to generate JSON/i.test(m)) return 'transient';
   if (/LLM HTTP (429|500|502|503|504)\b/.test(m)) return 'transient';
   if (/UNAVAILABLE|overloaded|high demand|rate.?limit/i.test(m)) return 'transient';
   if (/timeout|timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|fetch failed|socket hang up/i.test(m)) return 'transient';

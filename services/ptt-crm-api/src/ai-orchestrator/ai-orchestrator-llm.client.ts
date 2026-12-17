@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { AiIntelligenceConfigService } from '../ai-intelligence/ai-intelligence.config';
 import { AiLlmClient } from '../ai-intelligence/ai-llm.client';
+import { parseJsonObjectLenient } from './ai-json-parse.util';
 import { GEMINI_OPENAI_BASE_URL, isOpenAiReasoningModel, type AiProvider } from './ai-provider.util';
 
 export type OrchLlmResult = {
@@ -30,6 +31,7 @@ type ChatArgs = {
   maxTokens?: number;
   temperature?: number;
   reasoning: boolean;
+  noJsonMode?: boolean;
 };
 
 /**
@@ -170,12 +172,12 @@ export class AiOrchestratorLlmClient {
     const root = a.baseUrl.replace(/\/+$/, '');
     const body: Record<string, unknown> = {
       model: a.model,
-      response_format: { type: 'json_object' },
       messages: [
-        { role: 'system', content: a.systemPrompt },
+        { role: 'system', content: a.noJsonMode ? a.systemPrompt + '\nTrả lời CHỈ bằng một JSON object hợp lệ, ngắn gọn, không markdown, không giải thích.' : a.systemPrompt },
         { role: 'user', content: a.userContent },
       ],
     };
+    if (!a.noJsonMode) body.response_format = { type: 'json_object' };
     if (a.reasoning) {
       if (a.maxTokens) body.max_completion_tokens = a.maxTokens;
     } else {
@@ -191,6 +193,12 @@ export class AiOrchestratorLlmClient {
       });
       if (!response.ok) {
         const detail = await response.text();
+        // Groq JSON mode sometimes fails to validate generated JSON (HTTP 400 json_validate_failed).
+        // Retry once without response_format, asking for compact JSON, then parse leniently.
+        if (!a.noJsonMode && response.status === 400 && /json_validate_failed|Failed to generate JSON/i.test(detail)) {
+          clearTimeout(timer);
+          return this.chat({ ...a, noJsonMode: true });
+        }
         throw new OrchLlmError('LLM HTTP ' + response.status + ': ' + detail.slice(0, 300), 'llm_error');
       }
       const payload = (await response.json()) as {
@@ -201,12 +209,11 @@ export class AiOrchestratorLlmClient {
       if (!content.trim()) {
         throw new OrchLlmError('LLM trả về rỗng (finish_reason=' + String(choice?.finish_reason ?? '') + ')', 'llm_error');
       }
-      const cleaned = content.trim().replace(/^\`\`\`(?:json)?\s*/i, '').replace(/\`\`\`\s*$/, '');
-      const parsed = JSON.parse(cleaned) as unknown;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new OrchLlmError('LLM không trả về JSON object', 'llm_error');
+      const parsed = parseJsonObjectLenient(content);
+      if (!parsed) {
+        throw new OrchLlmError('LLM không trả về JSON object (json_validate_failed parse)', 'llm_error');
       }
-      return parsed as Record<string, unknown>;
+      return parsed;
     } catch (err) {
       if (err instanceof OrchLlmError) throw err;
       if (err instanceof Error && err.name === 'AbortError') throw new OrchLlmError('LLM timeout sau ' + a.timeoutMs + 'ms', 'llm_error');
