@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { AiScoreFeedbackService } from '../ai-intelligence/ai-score-feedback.service';
 import { CrmLeadsLegacyService } from '../crm-leads-legacy/crm-leads-legacy.service';
 import { LeadMeetingPrepEnqueueService } from '../lead-meeting-prep/lead-meeting-prep-enqueue.service';
+import { emitLeadStatusChanged } from '../ai-orchestrator/ai-orchestrator.events';
 import { ChotClosedLoopService } from './chot-closed-loop.service';
 import { LeadV1 } from './leads.types';
 
@@ -38,6 +39,12 @@ export class LeadPatchFinalizeService {
     });
     await this.scoreFeedback.onLeadTerminalStatus(input.leadId, String(input.next.status ?? ''));
     await this.enqueueTerminalLearn(input.leadId, input.prev.status, input.next.status, input.next);
+    emitLeadStatusChanged({
+      leadId: input.leadId,
+      prevStatus: input.prev.status ?? null,
+      nextStatus: input.next.status ?? null,
+      actor: input.actor,
+    });
   }
 
   private async enqueueTerminalLearn(

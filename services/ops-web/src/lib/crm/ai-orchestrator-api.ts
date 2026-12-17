@@ -1,0 +1,143 @@
+import { API_BASE, ApiError, parseJson } from '@/lib/api';
+
+export type AiMode = 'manual' | 'ai_draft' | 'ai_auto';
+export type AiStage = 'solution' | 'quote' | 'contract' | 'marketing_plan' | 'content' | 'image' | 'video';
+export type AiBadge = 'ai_processing' | 'waiting_human' | 'waiting_approval' | 'done' | 'rejected' | 'skipped' | 'pending';
+
+export const AI_MODE_OPTIONS: Array<{ key: AiMode; label: string; hint: string }> = [
+  { key: 'manual', label: 'Thủ công', hint: 'Người làm như hiện tại, AI không động vào.' },
+  { key: 'ai_draft', label: 'AI soạn, người duyệt', hint: 'AI làm xong thì dừng chờ người xem/sửa rồi mới đi tiếp.' },
+  { key: 'ai_auto', label: 'AI tự động', hint: 'AI làm và tự chuyển bước, chỉ dừng ở cổng duyệt CEO / Leader.' },
+];
+
+export const AI_STAGE_OPTIONS: Array<{ key: AiStage; label: string }> = [
+  { key: 'solution', label: 'Giải pháp' },
+  { key: 'quote', label: 'Báo giá' },
+  { key: 'contract', label: 'Hợp đồng' },
+  { key: 'marketing_plan', label: 'Kế hoạch Marketing' },
+  { key: 'content', label: 'Content' },
+  { key: 'image', label: 'Hình ảnh / Design' },
+  { key: 'video', label: 'Video' },
+];
+
+export interface AiOrchSettings {
+  global_mode: AiMode;
+  stage_modes: Partial<Record<AiStage, AiMode | null>>;
+  value_threshold_vnd: number;
+  trigger_statuses: string[];
+  final_reviewer_positions: string[];
+  updated_by: string;
+  updated_at: string | null;
+}
+
+export interface AiStep {
+  id: number;
+  step_key: string;
+  label: string;
+  stage: AiStage | null;
+  mode: AiMode | null;
+  status: string;
+  badge: AiBadge;
+  badge_label: string;
+  output_json: Record<string, unknown>;
+  handoff_code: string | null;
+  handoff_reason: string | null;
+  error_text: string | null;
+  attempts: number;
+  updated_at: string;
+}
+
+export interface AiRun {
+  id: number;
+  lead_id: number;
+  status: string;
+  current_step: string | null;
+  approval_policy: string;
+  badge: AiBadge;
+  badge_label: string;
+  context_json: Record<string, unknown>;
+  handoff_code: string | null;
+  handoff_reason: string | null;
+  ceo_decision: string | null;
+  ceo_decision_by: string | null;
+  ceo_decision_notes: string | null;
+  final_decision: string | null;
+  final_decision_by: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+  steps: AiStep[];
+}
+
+export interface AiRunEvent {
+  id: number;
+  kind: string;
+  actor: string;
+  message: string;
+  created_at: string;
+}
+
+export interface AiDealState {
+  lead_id: number;
+  settings: AiOrchSettings;
+  override: { mode: AiMode | null; stage_modes: Partial<Record<AiStage, AiMode | null>>; updated_by: string } | null;
+  deal_mode: AiMode;
+  step_modes: Record<string, AiMode>;
+  run: AiRun | null;
+}
+
+export interface AiRunListItem {
+  id: number;
+  lead_id: number;
+  lead_name: string;
+  status: string;
+  current_step: string | null;
+  current_step_label: string | null;
+  handoff_reason: string | null;
+  badge: AiBadge;
+  badge_label: string;
+  updated_at: string;
+  summary_headline: string;
+  quote_total_vnd: number | null;
+}
+
+const BASE = `${API_BASE}/api/v1/ai-orchestrator`;
+
+async function call<T>(token: string, path: string, init?: { method?: string; body?: unknown }): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, {
+    method: init?.method ?? 'GET',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
+    cache: 'no-store',
+  });
+  const data = await parseJson<Record<string, unknown>>(res);
+  if (!res.ok) {
+    const msg = String(data.message ?? data.error ?? `HTTP ${res.status}`);
+    throw new ApiError(msg, res.status, typeof data.error === 'string' ? data.error : undefined);
+  }
+  return data as T;
+}
+
+export const aiOrchApi = {
+  getSettings: (t: string) => call<AiOrchSettings>(t, '/settings'),
+  saveSettings: (t: string, body: Partial<AiOrchSettings>) => call<AiOrchSettings>(t, '/settings', { method: 'PUT', body }),
+  dealState: (t: string, leadId: number) => call<AiDealState>(t, `/leads/${leadId}`),
+  saveOverride: (t: string, leadId: number, body: { mode: AiMode | null; stage_modes?: Partial<Record<AiStage, AiMode | null>> }) =>
+    call<unknown>(t, `/leads/${leadId}/override`, { method: 'PUT', body }),
+  start: (t: string, leadId: number) => call<{ run: AiRun; events: AiRunEvent[] }>(t, `/leads/${leadId}/start`, { method: 'POST', body: {} }),
+  listRuns: (t: string, status?: string) => call<AiRunListItem[]>(t, `/runs${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+  runDetail: (t: string, id: number) => call<{ run: AiRun; events: AiRunEvent[] }>(t, `/runs/${id}`),
+  resume: (t: string, id: number, note?: string) => call<{ run: AiRun }>(t, `/runs/${id}/resume`, { method: 'POST', body: { note } }),
+  retry: (t: string, id: number, fromStep?: string) => call<{ run: AiRun }>(t, `/runs/${id}/retry`, { method: 'POST', body: { from_step: fromStep } }),
+  cancel: (t: string, id: number, reason?: string) => call<{ run: AiRun }>(t, `/runs/${id}/cancel`, { method: 'POST', body: { reason } }),
+  ceoDecision: (t: string, id: number, decision: 'approve' | 'reject', notes?: string) =>
+    call<{ run: AiRun }>(t, `/runs/${id}/ceo-decision`, { method: 'POST', body: { decision, notes } }),
+  finalDecision: (t: string, id: number, decision: 'approve' | 'reject', notes?: string) =>
+    call<{ run: AiRun }>(t, `/runs/${id}/final-decision`, { method: 'POST', body: { decision, notes } }),
+};
+
+export function formatVnd(n: unknown): string {
+  const v = Number(n ?? 0);
+  return Number.isFinite(v) && v > 0 ? v.toLocaleString('vi-VN') + ' đ' : '—';
+}

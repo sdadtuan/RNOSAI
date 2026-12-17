@@ -620,6 +620,7 @@ export function buildNavTree(user: StoredStaffUser | null, opts: BuildNavTreeOpt
   // 15. CEO leaf
   if (ceoCommandEnabled() && canSeeCeoNav(user)) {
     items.push({ kind: 'leaf', id: 'ceo', label: 'CEO', href: '/crm/ceo', icon: 'dashboard' });
+    items.push({ kind: 'leaf', id: 'ceo-ai-agent', label: 'AI Agent quản lý', href: '/crm/ceo/ai-agent', icon: 'dashboard' });
   }
 
   // 16. Báo cáo nội bộ

@@ -1,0 +1,467 @@
+import { Injectable, OnModuleDestroy } from '@nestjs/common';
+import { Pool, PoolClient } from 'pg';
+import { AppConfigService } from '../config/app-config.service';
+import { AI_ORCH_DDL } from './ai-orchestrator.ddl';
+import { DEFAULT_AI_ORCH_SETTINGS, normalizeAiMode, normalizeStageModes } from './ai-mode.util';
+import {
+  AI_STEP_KEYS,
+  AI_STEP_STAGE,
+  type AiDealOverride,
+  type AiMode,
+  type AiOrchSettings,
+  type AiRunEventRow,
+  type AiRunRow,
+  type AiRunStatus,
+  type AiStepKey,
+  type AiStepRow,
+  type AiStepStatus,
+} from './ai-orchestrator.types';
+
+function iso(v: unknown): string | null {
+  if (!v) return null;
+  const d = v instanceof Date ? v : new Date(String(v));
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+function obj(v: unknown): Record<string, unknown> {
+  if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>;
+  if (typeof v === 'string') {
+    try {
+      const p = JSON.parse(v);
+      return p && typeof p === 'object' && !Array.isArray(p) ? p : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function strArr(v: unknown, fallback: string[]): string[] {
+  const arr = Array.isArray(v) ? v : typeof v === 'string' ? (() => { try { return JSON.parse(v); } catch { return null; } })() : null;
+  if (!Array.isArray(arr)) return fallback;
+  const out = arr.map((x) => String(x ?? '').trim()).filter(Boolean);
+  return out.length ? out : fallback;
+}
+
+function mapRun(r: Record<string, unknown>): AiRunRow {
+  return {
+    id: Number(r.id),
+    lead_id: Number(r.lead_id),
+    status: String(r.status) as AiRunStatus,
+    current_step: (r.current_step ? String(r.current_step) : null) as AiStepKey | null,
+    approval_policy: String(r.approval_policy ?? 'ceo_only'),
+    modes_json: obj(r.modes_json) as Record<string, AiMode>,
+    context_json: obj(r.context_json),
+    handoff_code: (r.handoff_code as string) ?? null,
+    handoff_reason: (r.handoff_reason as string) ?? null,
+    ceo_decision: (r.ceo_decision as string) ?? null,
+    ceo_decision_by: (r.ceo_decision_by as string) ?? null,
+    ceo_decision_at: iso(r.ceo_decision_at),
+    ceo_decision_notes: (r.ceo_decision_notes as string) ?? null,
+    final_decision: (r.final_decision as string) ?? null,
+    final_decision_by: (r.final_decision_by as string) ?? null,
+    final_decision_at: iso(r.final_decision_at),
+    final_decision_notes: (r.final_decision_notes as string) ?? null,
+    created_by: String(r.created_by ?? ''),
+    created_at: iso(r.created_at) ?? '',
+    updated_at: iso(r.updated_at) ?? '',
+    completed_at: iso(r.completed_at),
+  };
+}
+
+function mapStep(r: Record<string, unknown>): AiStepRow {
+  return {
+    id: Number(r.id),
+    run_id: Number(r.run_id),
+    step_key: String(r.step_key) as AiStepKey,
+    stage: (r.stage ? String(r.stage) : null) as AiStepRow['stage'],
+    mode: normalizeAiMode(r.mode),
+    status: String(r.status) as AiStepStatus,
+    output_json: obj(r.output_json),
+    handoff_code: (r.handoff_code as string) ?? null,
+    handoff_reason: (r.handoff_reason as string) ?? null,
+    error_text: (r.error_text as string) ?? null,
+    attempts: Number(r.attempts ?? 0),
+    started_at: iso(r.started_at),
+    finished_at: iso(r.finished_at),
+    updated_at: iso(r.updated_at) ?? '',
+  };
+}
+
+@Injectable()
+export class AiOrchestratorRepository implements OnModuleDestroy {
+  private pool: Pool | null = null;
+  private schemaReady: Promise<void> | null = null;
+
+  constructor(private readonly config: AppConfigService) {}
+
+  private get db(): Pool {
+    if (!this.pool) this.pool = new Pool({ connectionString: this.config.databaseUrl, max: 4 });
+    return this.pool;
+  }
+
+  onModuleDestroy(): void {
+    void this.pool?.end();
+    this.pool = null;
+  }
+
+  async ensureSchema(): Promise<void> {
+    if (!this.schemaReady) {
+      this.schemaReady = this.db.query(AI_ORCH_DDL).then(() => undefined);
+      this.schemaReady.catch(() => {
+        this.schemaReady = null;
+      });
+    }
+    await this.schemaReady;
+  }
+
+  // ---------- settings ----------
+  async getSettings(): Promise<AiOrchSettings> {
+    await this.ensureSchema();
+    const r = await this.db.query('SELECT * FROM crm_ai_orch_settings WHERE id = 1');
+    const row = r.rows[0] as Record<string, unknown> | undefined;
+    if (!row) return { ...DEFAULT_AI_ORCH_SETTINGS };
+    return {
+      global_mode: normalizeAiMode(row.global_mode) ?? 'manual',
+      stage_modes: normalizeStageModes(row.stage_modes_json),
+      value_threshold_vnd: Number(row.value_threshold_vnd ?? DEFAULT_AI_ORCH_SETTINGS.value_threshold_vnd),
+      trigger_statuses: strArr(row.trigger_statuses_json, DEFAULT_AI_ORCH_SETTINGS.trigger_statuses),
+      final_reviewer_positions: strArr(row.final_reviewer_positions_json, DEFAULT_AI_ORCH_SETTINGS.final_reviewer_positions),
+      updated_by: String(row.updated_by ?? ''),
+      updated_at: iso(row.updated_at),
+    };
+  }
+
+  async saveSettings(s: Omit<AiOrchSettings, 'updated_at'>): Promise<AiOrchSettings> {
+    await this.ensureSchema();
+    await this.db.query(
+      `INSERT INTO crm_ai_orch_settings (id, global_mode, stage_modes_json, value_threshold_vnd, trigger_statuses_json, final_reviewer_positions_json, updated_by, updated_at)
+       VALUES (1, $1, $2, $3, $4, $5, $6, NOW())
+       ON CONFLICT (id) DO UPDATE SET global_mode = EXCLUDED.global_mode, stage_modes_json = EXCLUDED.stage_modes_json,
+         value_threshold_vnd = EXCLUDED.value_threshold_vnd, trigger_statuses_json = EXCLUDED.trigger_statuses_json,
+         final_reviewer_positions_json = EXCLUDED.final_reviewer_positions_json, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+      [
+        s.global_mode,
+        JSON.stringify(s.stage_modes ?? {}),
+        Math.max(0, Math.round(Number(s.value_threshold_vnd) || 0)),
+        JSON.stringify(s.trigger_statuses),
+        JSON.stringify(s.final_reviewer_positions),
+        s.updated_by,
+      ],
+    );
+    return this.getSettings();
+  }
+
+  // ---------- deal override ----------
+  async getDealOverride(leadId: number): Promise<AiDealOverride | null> {
+    await this.ensureSchema();
+    const r = await this.db.query('SELECT * FROM crm_ai_orch_deal_overrides WHERE lead_id = $1', [leadId]);
+    const row = r.rows[0] as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      lead_id: Number(row.lead_id),
+      mode: normalizeAiMode(row.mode),
+      stage_modes: normalizeStageModes(row.stage_modes_json),
+      updated_by: String(row.updated_by ?? ''),
+      updated_at: iso(row.updated_at),
+    };
+  }
+
+  async saveDealOverride(o: Omit<AiDealOverride, 'updated_at'>): Promise<AiDealOverride | null> {
+    await this.ensureSchema();
+    const empty = !o.mode && !Object.keys(o.stage_modes ?? {}).length;
+    if (empty) {
+      await this.db.query('DELETE FROM crm_ai_orch_deal_overrides WHERE lead_id = $1', [o.lead_id]);
+      return null;
+    }
+    await this.db.query(
+      `INSERT INTO crm_ai_orch_deal_overrides (lead_id, mode, stage_modes_json, updated_by, updated_at)
+       VALUES ($1, $2, $3, $4, NOW())
+       ON CONFLICT (lead_id) DO UPDATE SET mode = EXCLUDED.mode, stage_modes_json = EXCLUDED.stage_modes_json,
+         updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+      [o.lead_id, o.mode, JSON.stringify(o.stage_modes ?? {}), o.updated_by],
+    );
+    return this.getDealOverride(o.lead_id);
+  }
+
+  // ---------- runs ----------
+  async createRun(input: {
+    leadId: number;
+    policy: string;
+    modes: Record<string, AiMode>;
+    createdBy: string;
+    context?: Record<string, unknown>;
+  }): Promise<AiRunRow | null> {
+    await this.ensureSchema();
+    const client = await this.db.connect();
+    try {
+      await client.query('BEGIN');
+      const ins = await client.query(
+        `INSERT INTO crm_ai_orch_runs (lead_id, status, current_step, approval_policy, modes_json, context_json, created_by)
+         VALUES ($1, 'running', 'brief', $2, $3, $4, $5)
+         ON CONFLICT DO NOTHING
+         RETURNING *`,
+        [input.leadId, input.policy, JSON.stringify(input.modes), JSON.stringify(input.context ?? {}), input.createdBy],
+      );
+      const row = ins.rows[0] as Record<string, unknown> | undefined;
+      if (!row) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+      const runId = Number(row.id);
+      let seq = 0;
+      for (const key of AI_STEP_KEYS) {
+        seq += 1;
+        await client.query(
+          `INSERT INTO crm_ai_orch_steps (run_id, step_key, seq, stage, mode, status) VALUES ($1, $2, $3, $4, $5, 'pending')`,
+          [runId, key, seq, AI_STEP_STAGE[key], input.modes[key] ?? null],
+        );
+      }
+      await client.query('COMMIT');
+      return mapRun(row);
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async getRun(runId: number): Promise<AiRunRow | null> {
+    await this.ensureSchema();
+    const r = await this.db.query('SELECT * FROM crm_ai_orch_runs WHERE id = $1', [runId]);
+    return r.rows[0] ? mapRun(r.rows[0]) : null;
+  }
+
+  async getLatestRunForLead(leadId: number): Promise<AiRunRow | null> {
+    await this.ensureSchema();
+    const r = await this.db.query('SELECT * FROM crm_ai_orch_runs WHERE lead_id = $1 ORDER BY id DESC LIMIT 1', [leadId]);
+    return r.rows[0] ? mapRun(r.rows[0]) : null;
+  }
+
+  async getActiveRunForLead(leadId: number): Promise<AiRunRow | null> {
+    await this.ensureSchema();
+    const r = await this.db.query(
+      `SELECT * FROM crm_ai_orch_runs WHERE lead_id = $1 AND status NOT IN ('completed','cancelled') ORDER BY id DESC LIMIT 1`,
+      [leadId],
+    );
+    return r.rows[0] ? mapRun(r.rows[0]) : null;
+  }
+
+  async listRuns(opts: { statuses?: string[]; limit?: number }): Promise<Array<AiRunRow & { lead_name: string }>> {
+    await this.ensureSchema();
+    const params: unknown[] = [];
+    let where = '';
+    if (opts.statuses?.length) {
+      params.push(opts.statuses);
+      where = 'WHERE r.status = ANY($1)';
+    }
+    params.push(Math.min(200, Math.max(1, opts.limit ?? 50)));
+    const r = await this.db.query(
+      `SELECT r.*, COALESCE(l.full_name, '') AS lead_name
+         FROM crm_ai_orch_runs r
+         LEFT JOIN crm_leads l ON l.sqlite_lead_id = r.lead_id
+         ${where}
+        ORDER BY r.updated_at DESC
+        LIMIT $${params.length}`,
+      params,
+    );
+    return r.rows.map((row: Record<string, unknown>) => ({ ...mapRun(row), lead_name: String(row.lead_name ?? '') }));
+  }
+
+  async patchRun(
+    runId: number,
+    patch: Partial<{
+      status: AiRunStatus;
+      current_step: AiStepKey | null;
+      handoff_code: string | null;
+      handoff_reason: string | null;
+      ceo_decision: string | null;
+      ceo_decision_by: string | null;
+      ceo_decision_notes: string | null;
+      final_decision: string | null;
+      final_decision_by: string | null;
+      final_decision_notes: string | null;
+      next_tick_at: Date;
+      completed: boolean;
+    }>,
+    contextMerge?: Record<string, unknown>,
+  ): Promise<AiRunRow | null> {
+    const sets: string[] = ['updated_at = NOW()'];
+    const params: unknown[] = [];
+    const add = (col: string, v: unknown) => {
+      params.push(v);
+      sets.push(`${col} = $${params.length}`);
+    };
+    for (const k of ['status', 'current_step', 'handoff_code', 'handoff_reason', 'ceo_decision', 'ceo_decision_by', 'ceo_decision_notes', 'final_decision', 'final_decision_by', 'final_decision_notes', 'next_tick_at'] as const) {
+      if (k in patch) add(k, (patch as Record<string, unknown>)[k]);
+    }
+    if ('ceo_decision' in patch) sets.push('ceo_decision_at = NOW()');
+    if ('final_decision' in patch) sets.push('final_decision_at = NOW()');
+    if (patch.completed) sets.push('completed_at = NOW()');
+    if (contextMerge && Object.keys(contextMerge).length) {
+      params.push(JSON.stringify(contextMerge));
+      sets.push(`context_json = context_json || $${params.length}::jsonb`);
+    }
+    params.push(runId);
+    const r = await this.db.query(
+      `UPDATE crm_ai_orch_runs SET ${sets.join(', ')} WHERE id = $${params.length} RETURNING *`,
+      params,
+    );
+    return r.rows[0] ? mapRun(r.rows[0]) : null;
+  }
+
+  /** Claim runnable runs (status=running, due) with a short lease so parallel workers never double-process. */
+  async claimDueRuns(limit: number, leaseSeconds: number): Promise<number[]> {
+    await this.ensureSchema();
+    const r = await this.db.query(
+      `UPDATE crm_ai_orch_runs SET lease_until = NOW() + ($2 || ' seconds')::interval
+        WHERE id IN (
+          SELECT id FROM crm_ai_orch_runs
+           WHERE status = 'running' AND next_tick_at <= NOW()
+             AND (lease_until IS NULL OR lease_until < NOW())
+           ORDER BY next_tick_at
+           LIMIT $1
+           FOR UPDATE SKIP LOCKED)
+        RETURNING id`,
+      [limit, String(leaseSeconds)],
+    );
+    return r.rows.map((x: { id: string | number }) => Number(x.id));
+  }
+
+  async releaseLease(runId: number): Promise<void> {
+    await this.db.query('UPDATE crm_ai_orch_runs SET lease_until = NULL WHERE id = $1', [runId]);
+  }
+
+  // ---------- steps ----------
+  async listSteps(runId: number): Promise<AiStepRow[]> {
+    const r = await this.db.query('SELECT * FROM crm_ai_orch_steps WHERE run_id = $1 ORDER BY seq', [runId]);
+    return r.rows.map(mapStep);
+  }
+
+  async getStep(runId: number, key: AiStepKey): Promise<AiStepRow | null> {
+    const r = await this.db.query('SELECT * FROM crm_ai_orch_steps WHERE run_id = $1 AND step_key = $2', [runId, key]);
+    return r.rows[0] ? mapStep(r.rows[0]) : null;
+  }
+
+  async patchStep(
+    runId: number,
+    key: AiStepKey,
+    patch: Partial<{
+      status: AiStepStatus;
+      output: Record<string, unknown>;
+      handoff_code: string | null;
+      handoff_reason: string | null;
+      error_text: string | null;
+      incAttempt: boolean;
+      started: boolean;
+      finished: boolean;
+    }>,
+  ): Promise<void> {
+    const sets: string[] = ['updated_at = NOW()'];
+    const params: unknown[] = [];
+    const add = (col: string, v: unknown) => {
+      params.push(v);
+      sets.push(`${col} = $${params.length}`);
+    };
+    if (patch.status) add('status', patch.status);
+    if ('handoff_code' in patch) add('handoff_code', patch.handoff_code);
+    if ('handoff_reason' in patch) add('handoff_reason', patch.handoff_reason);
+    if ('error_text' in patch) add('error_text', patch.error_text);
+    if (patch.output) {
+      params.push(JSON.stringify(patch.output));
+      sets.push(`output_json = output_json || $${params.length}::jsonb`);
+    }
+    if (patch.incAttempt) sets.push('attempts = attempts + 1');
+    if (patch.started) sets.push('started_at = COALESCE(started_at, NOW())');
+    if (patch.finished) sets.push('finished_at = NOW()');
+    params.push(runId, key);
+    await this.db.query(
+      `UPDATE crm_ai_orch_steps SET ${sets.join(', ')} WHERE run_id = $${params.length - 1} AND step_key = $${params.length}`,
+      params,
+    );
+  }
+
+  // ---------- events ----------
+  async addEvent(runId: number, kind: string, actor: string, message: string, data: Record<string, unknown> = {}): Promise<void> {
+    await this.db
+      .query('INSERT INTO crm_ai_orch_events (run_id, kind, actor, message, data_json) VALUES ($1, $2, $3, $4, $5)', [
+        runId,
+        kind,
+        actor,
+        message.slice(0, 4000),
+        JSON.stringify(data),
+      ])
+      .catch(() => undefined);
+  }
+
+  async listEvents(runId: number, limit = 100): Promise<AiRunEventRow[]> {
+    const r = await this.db.query('SELECT * FROM crm_ai_orch_events WHERE run_id = $1 ORDER BY id DESC LIMIT $2', [runId, limit]);
+    return r.rows.map((row: Record<string, unknown>) => ({
+      id: Number(row.id),
+      run_id: Number(row.run_id),
+      kind: String(row.kind),
+      actor: String(row.actor ?? ''),
+      message: String(row.message ?? ''),
+      data_json: obj(row.data_json),
+      created_at: iso(row.created_at) ?? '',
+    }));
+  }
+
+  // ---------- CRM context reads (read-only) ----------
+  async loadLeadContext(leadId: number): Promise<{ lead: Record<string, unknown> | null; presales: Record<string, unknown> | null }> {
+    const l = await this.db.query('SELECT * FROM crm_leads WHERE sqlite_lead_id = $1 LIMIT 1', [leadId]);
+    let presales: Record<string, unknown> | null = null;
+    try {
+      const p = await this.db.query('SELECT * FROM crm_lead_presales WHERE lead_id = $1 ORDER BY id DESC LIMIT 1', [leadId]);
+      presales = (p.rows[0] as Record<string, unknown>) ?? null;
+    } catch {
+      presales = null;
+    }
+    return { lead: (l.rows[0] as Record<string, unknown>) ?? null, presales };
+  }
+
+  async ensureOfficialMarketingPlan(leadId: number, name: string): Promise<number | null> {
+    const found = await this.db.query(
+      `SELECT id FROM crm_marketing_plans WHERE lead_id = $1 AND plan_kind = 'official' ORDER BY id DESC LIMIT 1`,
+      [leadId],
+    );
+    if (found.rows[0]) return Number(found.rows[0].id);
+    const ins = await this.db.query(
+      `INSERT INTO crm_marketing_plans (name, plan_kind, lead_id) VALUES ($1, 'official', $2)
+       ON CONFLICT DO NOTHING RETURNING id`,
+      [name.slice(0, 400), leadId],
+    );
+    if (ins.rows[0]) return Number(ins.rows[0].id);
+    const again = await this.db.query(
+      `SELECT id FROM crm_marketing_plans WHERE lead_id = $1 AND plan_kind = 'official' ORDER BY id DESC LIMIT 1`,
+      [leadId],
+    );
+    return again.rows[0] ? Number(again.rows[0].id) : null;
+  }
+
+  async marketingPlanWorkflowStatus(planId: number): Promise<string | null> {
+    const r = await this.db.query('SELECT mp_workflow_status FROM crm_marketing_plans WHERE id = $1', [planId]);
+    return r.rows[0] ? String(r.rows[0].mp_workflow_status ?? 'draft') : null;
+  }
+
+  async contentItemStatuses(lifecycleId: number, itemIds: number[]): Promise<Record<number, string>> {
+    if (!itemIds.length) return {};
+    const r = await this.db.query(
+      'SELECT id, status FROM cmkt_content_items WHERE lifecycle_id = $1 AND id = ANY($2)',
+      [lifecycleId, itemIds],
+    );
+    const out: Record<number, string> = {};
+    for (const row of r.rows as Array<{ id: number | string; status: string }>) out[Number(row.id)] = String(row.status);
+    return out;
+  }
+
+  async withClient<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
+    const c = await this.db.connect();
+    try {
+      return await fn(c);
+    } finally {
+      c.release();
+    }
+  }
+}

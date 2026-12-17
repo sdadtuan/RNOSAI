@@ -21,6 +21,7 @@ import { SalesModule } from './sales/sales.module';
 import { CustomersModule } from './customers/customers.module';
 import { IntakeModule } from './intake/intake.module';
 import { CeoCommandModule } from './ceo-command/ceo-command.module';
+import { AiOrchestratorModule } from './ai-orchestrator/ai-orchestrator.module';
 import { CsdModule } from './csd/csd.module';
 import { AmModule } from './am/am.module';
 import { AeTeamModule } from './ae-team/ae-team.module';
@@ -155,6 +156,7 @@ import { P13Module } from './p13/p13.module';
     CustomersModule,
     IntakeModule,
     CeoCommandModule,
+    AiOrchestratorModule,
     CsdModule,
     AmModule,
     AeTeamModule,

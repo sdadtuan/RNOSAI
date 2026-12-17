@@ -31,6 +31,7 @@ import { ImplTrienKhaiWorkspace } from '@/components/crm/ImplTrienKhaiWorkspace'
 import { LeadQuoteSheet } from '@/components/crm/LeadQuoteSheet';
 import { SalesDiscoveryReadOnlyPanel } from '@/components/crm/discovery/SalesDiscoveryReadOnly';
 import { LeadLockedBadge } from '@/components/crm/LeadLockedBadge';
+import { AiOrchestratorDealCard } from '@/components/crm/ai-orchestrator/AiOrchestratorDealCard';
 import { LeadContractSubmitCard, LeadDealFilesCard } from '@/components/crm/LeadDealFilesCard';
 import { LeadDeliveryKpi } from '@/components/crm/LeadDeliveryKpi';
 import { LeadExecutionStep7 } from '@/components/crm/execution/LeadExecutionStep7';
@@ -2271,6 +2272,9 @@ export default function CrmLeadDetailPage() {
           <div className="lead-detail-main">
           <div className={hideMainPane ? 'lead-detail-pane--hidden' : ''}>
             {!hideStepExtras ? <LeadAttributionChips attribution={attribution} /> : null}
+            {accessToken && Number.isFinite(leadId) && leadId > 0 ? (
+              <AiOrchestratorDealCard token={accessToken} leadId={leadId} />
+            ) : null}
 
             {showB2bFlow ? null : (
               <div className="banner banner-info lead-spa-flow-banner" style={{ marginTop: '0.75rem' }}>
