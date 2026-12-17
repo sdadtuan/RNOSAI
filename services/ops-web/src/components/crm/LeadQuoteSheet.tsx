@@ -99,45 +99,30 @@ function linesFromSheet(sheet: LeadQuoteSheet) {
   );
 }
 
-/** Catalog role → HR position used to suggest a default hourly rate when no staff is assigned. */
-const QUOTE_ROLE_POSITION: Record<string, string> = {
-  am: 'AE',
-  strategist: 'GDKD',
-  content: 'MKL',
-  design: 'MKL',
-  ads: 'MKL',
-  dev: 'MKL',
-  data_crm: 'MKL',
-  media_booking: 'MKL',
-  video_production: 'MKL',
-};
-
-function defaultHourlyForRole(roleCode: string, staff: LeadQuoteSheetStaff[]): number {
-  const position = QUOTE_ROLE_POSITION[roleCode];
-  if (!position) return 0;
-  const person = staff
-    .filter((row) => row.position_code === position && row.hourly_vnd > 0)
-    .sort((left, right) => left.id - right.id)[0];
-  return person?.hourly_vnd ?? 0;
+function computeRowAmountVnd(row: LeadQuoteSheetRow): number {
+  if (!row.chargeable || !row.included) return 0;
+  const qty = Number.isFinite(row.qty) && row.qty > 0 ? row.qty : 1;
+  const snap = row.pricing_snapshot;
+  const sellUnit = Number(snap?.sell_unit_vnd ?? snap?.price_snapshot_json?.sell_price ?? 0);
+  if (sellUnit > 0) return Math.round(sellUnit * qty);
+  if (snap?.amount_vnd != null && snap.amount_vnd > 0) return Math.round(snap.amount_vnd);
+  const hourly = Number(row.hourly_vnd ?? 0);
+  const hours = Number(row.hours ?? 0);
+  if (hourly > 0 && hours > 0) return Math.round(hours * qty * hourly);
+  const stored = Number(row.amount_vnd ?? 0);
+  return stored > 0 ? Math.round(stored) : 0;
 }
 
-function amountOf(
-  row: Pick<LeadQuoteSheetRow, 'chargeable' | 'hours' | 'qty' | 'hourly_vnd' | 'role_code'>,
-  staff: LeadQuoteSheetStaff[] = [],
-): number {
-  if (!row.chargeable) return 0;
-  const hourly = row.hourly_vnd > 0 ? row.hourly_vnd : defaultHourlyForRole(row.role_code, staff);
-  return Math.round((row.hours || 0) * (row.qty || 0) * (hourly || 0));
+function rowAmount(row: Pick<LeadQuoteSheetRow, 'chargeable' | 'amount_vnd' | 'included'> & LeadQuoteSheetRow): number {
+  return computeRowAmountVnd(row as LeadQuoteSheetRow);
 }
 
 function withComputedAmounts(sheet: LeadQuoteSheet): LeadQuoteSheet {
-  return {
-    ...sheet,
-    groups: sheet.groups.map((group) => ({
-      ...group,
-      rows: group.rows.map((row) => ({ ...row, amount_vnd: amountOf(row, sheet.staff) })),
-    })),
-  };
+  const groups = sheet.groups.map((group) => ({
+    ...group,
+    rows: group.rows.map((row) => ({ ...row, amount_vnd: computeRowAmountVnd(row) })),
+  }));
+  return { ...sheet, groups };
 }
 
 
@@ -176,7 +161,7 @@ function mergeCatalogGroups(base: LeadQuoteSheet, incoming: LeadQuoteSheet): Lea
       ...group,
       rows: group.rows.map((row) => {
         const next = { ...row, included: false };
-        return { ...next, amount_vnd: amountOf(next, base.staff) };
+        return { ...next, amount_vnd: rowAmount(next) };
       }),
     }));
   return sortSheetGroups({ ...base, groups: [...base.groups, ...added] });
@@ -224,11 +209,11 @@ function applyLoadedSheet(
             qty: edit.qty ?? row.qty,
             included: row.chargeable ? edit.included : false,
           };
-          return { ...next, amount_vnd: amountOf(next, sheet.staff) };
+          return { ...next, amount_vnd: rowAmount(next) };
         }
         const included = Boolean(row.chargeable && includeItemCodes?.has(row.item_code));
         const next = { ...row, included };
-        return { ...next, amount_vnd: amountOf(next, sheet.staff) };
+        return { ...next, amount_vnd: rowAmount(next) };
       }),
     })),
   };
@@ -351,6 +336,7 @@ export function LeadQuoteSheet({
                 group.rows.map((row) => ({
                   item_code: row.item_code,
                   service_code: group.service_code,
+                  phase_code: group.phase_code,
                   task: row.task,
                   subtask: row.subtask,
                 })),
@@ -415,7 +401,7 @@ export function LeadQuoteSheet({
       rows: group.rows.map((row) => {
         if (row.item_code !== itemCode) return row;
         const next = { ...row, ...patch };
-        return { ...next, amount_vnd: amountOf(next, sheet.staff) };
+        return { ...next, amount_vnd: rowAmount(next) };
       }),
     }));
     const nextSheet: LeadQuoteSheet = {
@@ -568,7 +554,7 @@ export function LeadQuoteSheet({
       setLoadingCode('');
     }
   }
-  const subtotal = includedRows.reduce((sum, item) => sum + amountOf(item.row, sheet?.staff ?? []), 0);
+  const subtotal = includedRows.reduce((sum, item) => sum + rowAmount(item.row), 0);
   const promoPercent = percentOf(sheet?.promo_percent ?? 0);
   const vatPercent = percentOf(sheet?.vat_percent ?? 0);
   const promoVnd = Math.round((subtotal * promoPercent) / 100);
@@ -718,7 +704,7 @@ export function LeadQuoteSheet({
                             row.qty
                           )}
                         </td>
-                        <td className="quote-sheet__amount">{vnd(amountOf(row, sheet?.staff ?? []))}</td>
+                        <td className="quote-sheet__amount">{vnd(rowAmount(row))}</td>
                       </tr>
                     ))}
                   </Fragment>

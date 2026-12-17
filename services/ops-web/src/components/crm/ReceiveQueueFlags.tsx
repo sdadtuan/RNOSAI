@@ -4,12 +4,16 @@ export const RECEIVE_LEAD_HELPER =
   'Chỉ NV có tick này mới hiện khi gán pool dự án PTT.';
 export const RECEIVE_SOLUTION_HELPER =
   'NV được tick sẽ nhận case Solution chung với AM.';
+export const RECEIVE_PROJECT_HELPER =
+  'NV trong pool RR Marketing Leader / gán Triển Khai (Flow B).';
 
 type ReceiveQueueFlagsProps = {
   canReceiveLeads: boolean;
   canReceiveSolution: boolean;
+  canReceiveProject?: boolean;
   onLeadsChange: (next: boolean) => void;
   onSolutionChange: (next: boolean) => void;
+  onProjectChange?: (next: boolean) => void;
   disabled?: boolean;
 };
 
@@ -45,8 +49,10 @@ function ReceiveFlag({
 export function ReceiveQueueFlags({
   canReceiveLeads,
   canReceiveSolution,
+  canReceiveProject = false,
   onLeadsChange,
   onSolutionChange,
+  onProjectChange,
   disabled,
 }: ReceiveQueueFlagsProps) {
   return (
@@ -65,6 +71,15 @@ export function ReceiveQueueFlags({
         helper={RECEIVE_SOLUTION_HELPER}
         disabled={disabled}
       />
+      {onProjectChange ? (
+        <ReceiveFlag
+          checked={canReceiveProject}
+          onChange={onProjectChange}
+          label="Nhận Project"
+          helper={RECEIVE_PROJECT_HELPER}
+          disabled={disabled}
+        />
+      ) : null}
     </div>
   );
 }

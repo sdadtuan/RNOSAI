@@ -461,18 +461,19 @@ export class LeadsFunnelService {
 
   private async quoteSheetAccess(
     staffUser?: StaffJwtPayload,
-  ): Promise<{ allowUnapproved: boolean; isSales: boolean; asPrivileged: boolean }> {
+  ): Promise<{ allowUnapproved: boolean; isSales: boolean; asPrivileged: boolean; canViewMoney: boolean }> {
     if (await this.actorIsSuperAdmin(staffUser)) {
-      return { allowUnapproved: true, isSales: false, asPrivileged: true };
+      return { allowUnapproved: true, isSales: false, asPrivileged: true, canViewMoney: true };
     }
     const code = await this.actorPositionCode(staffUser);
+    const money = code === 'CEO' || code === 'SUPER-ADMIN';
     if (isCeoPosition(code) || isSuperAdminPositionCode(code)) {
-      return { allowUnapproved: true, isSales: false, asPrivileged: true };
+      return { allowUnapproved: true, isSales: false, asPrivileged: true, canViewMoney: money };
     }
     if (isAccountManagerPosition(code) || isMarketingLeaderPosition(code)) {
-      return { allowUnapproved: true, isSales: false, asPrivileged: false };
+      return { allowUnapproved: true, isSales: false, asPrivileged: false, canViewMoney: money };
     }
-    return { allowUnapproved: false, isSales: true, asPrivileged: false };
+    return { allowUnapproved: false, isSales: true, asPrivileged: false, canViewMoney: money };
   }
 
   private async notifyCeos(leadId: number): Promise<void> {
@@ -1428,8 +1429,6 @@ export class LeadsFunnelService {
     try {
       const access = await this.quoteSheetAccess(staffUser);
       await this.assertCanDownloadDealFile(leadId, 'quote', access, staffUser);
-      const stored = await this.latestStoredQuoteXlsx(leadId);
-      if (stored) return stored;
       const view = await this.pgRepo.getQuoteSheet(leadId, null, access);
       const estimated = await this.estimateQuoteExportKpis(leadId, view);
       const out = await this.pgRepo.quoteSheetXlsx(leadId, estimated);

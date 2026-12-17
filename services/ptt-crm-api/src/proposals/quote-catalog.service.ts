@@ -22,6 +22,13 @@ import {
   resolveProductTierPricing,
   type QuotePackageTier,
 } from './quote-pricing.util';
+import {
+  buildQtLibraryCatalogTree,
+  mapQtLibraryCatalogRow,
+  QT_LIBRARY_CATALOG_SQL,
+  qtLibraryLineSnapshot,
+  type QtLibraryCatalogRow,
+} from './quote-catalog-library';
 
 export {
   QT_CATALOG_GROUP_DEFS,
@@ -178,6 +185,7 @@ export const QT_RATE_SEED_EXTRA_DV = ['DV19'] as const;
 export type QuoteCatalogGetOpts = {
   hasFinance?: boolean;
   includeRates?: boolean;
+  canViewLibraryPricing?: boolean;
 };
 
 function catalogBad(error: string, extra?: Record<string, unknown>): never {
@@ -382,11 +390,16 @@ export class QuoteCatalogService {
   ) {}
 
   async get(serviceSlugRaw?: string, opts?: QuoteCatalogGetOpts) {
+    const libraryActive = await this.libraryPickerActive();
+    if (libraryActive) {
+      return this.getLibraryCatalog(serviceSlugRaw, opts);
+    }
     const hasFinance = opts?.hasFinance === true;
     const day = quoteDateKey();
     const base = await this.loadBase(serviceSlugRaw);
     const rows = await this.listSor();
     const cards = await this.loadRateCardRows();
+    const dvLibraryHours = await this.loadPortfolioLibraryHours();
     const byDv = new Map(rows.map((row) => [row.dv_code, row]));
     const byFamily = new Map<string, Record<string, unknown>>();
     for (const family of base.families ?? []) {
@@ -401,18 +414,18 @@ export class QuoteCatalogService {
         name_vi: QT_DV_NAME_VI[dv],
         service_slug: dv.toLowerCase(),
       };
-      families.push(this.present(family, byDv.get(dv) ?? null, hasFinance, cards, day));
+      families.push(this.present(family, byDv.get(dv) ?? null, hasFinance, cards, day, dvLibraryHours.get(dv)));
       seen.add(dv);
     }
     for (const row of rows) {
       if (!seen.has(row.dv_code)) {
-        families.push(this.present({}, row, hasFinance, cards, day));
+        families.push(this.present({}, row, hasFinance, cards, day, dvLibraryHours.get(row.dv_code)));
         seen.add(row.dv_code);
       }
     }
     for (const [dv, family] of byFamily) {
       if (!seen.has(dv)) {
-        families.push(this.present(family, byDv.get(dv) ?? null, hasFinance, cards, day));
+        families.push(this.present(family, byDv.get(dv) ?? null, hasFinance, cards, day, dvLibraryHours.get(dv)));
         seen.add(dv);
       }
     }
@@ -466,12 +479,44 @@ export class QuoteCatalogService {
     return result.rows.map(mapSor).filter((row) => row.dv_code);
   }
 
+  private async loadPortfolioLibraryHours(): Promise<Map<string, string>> {
+    try {
+      const result = await this.db.query(
+        `SELECT upper(trim(m.dv_code)) AS dv_code,
+                SUM(COALESCE(i.est_hours, 0) * COALESCE(NULLIF(i.default_qty, 0), 1))::text AS hours
+           FROM crm_catalog_dv_library_group m
+           JOIN crm_service_groups g ON upper(trim(g.code)) = upper(trim(m.library_group_code)) AND g.is_active
+           JOIN crm_services s ON s.group_id = g.id AND s.is_active
+           JOIN crm_service_items i ON i.service_id = s.id AND i.is_active
+              AND i.billable AND NOT i.client_only AND i.quote_role_id IS NOT NULL
+          GROUP BY upper(trim(m.dv_code))`,
+      );
+      const out = new Map<string, string>();
+      for (const row of result.rows) {
+        const dv = String(row.dv_code ?? '').trim().toUpperCase();
+        const hours = String(row.hours ?? '').trim();
+        if (dv && hours && Number(hours) > 0) out.set(dv, hours);
+      }
+      return out;
+    } catch {
+      return new Map();
+    }
+  }
+
+  private formatLibraryHoursLabel(hours: string | undefined): string | null {
+    const n = Number(hours);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    const text = n.toLocaleString('vi-VN', { maximumFractionDigits: 2 });
+    return `${text}h`;
+  }
+
   private present(
     family: Record<string, unknown>,
     sor: SorRow | null,
     hasFinance = false,
     cards: RateCardRow[] = [],
     quoteDate = quoteDateKey(),
+    libraryHours?: string,
   ) {
     const dv = String(sor?.dv_code || family.dv_code || '')
       .trim()
@@ -512,8 +557,8 @@ export class QuoteCatalogService {
         sor?.description,
         playbook?.summary,
       ),
-      duration: firstNonEmpty(family.duration, playbook?.duration),
-      effort: firstNonEmpty(family.effort, playbook?.effort),
+      duration: firstNonEmpty(family.duration, playbook?.duration, this.formatLibraryHoursLabel(libraryHours)),
+      effort: firstNonEmpty(family.effort, playbook?.effort, this.formatLibraryHoursLabel(libraryHours)),
       price_vnd: package_tiers.find((tier) => tier.tier === 'standard')?.suggested_vnd ?? null,
       price_unit: /tháng/i.test(String(playbook?.duration ?? '')) ? '/ tháng' : '/ project',
       channel_lines: playbook?.channel_lines ?? [],
@@ -972,6 +1017,85 @@ export class QuoteCatalogService {
         return item;
       }),
     };
+  }
+
+  async libraryPickerActive(): Promise<boolean> {
+    try {
+      const result = await this.db.query(
+        `SELECT (SELECT COUNT(*)::int FROM crm_service_groups WHERE is_active) AS groups,
+                (SELECT COUNT(*)::int FROM crm_service_items WHERE is_active) AS tasks`,
+      );
+      const row = result.rows[0] as { groups?: number; tasks?: number } | undefined;
+      return Number(row?.groups ?? 0) >= 12 && Number(row?.tasks ?? 0) >= 100;
+    } catch {
+      return false;
+    }
+  }
+
+  async loadLibraryTask(code: string): Promise<QtLibraryCatalogRow | null> {
+    const key = String(code ?? '').trim().toUpperCase();
+    if (!key) return null;
+    const result = await this.db.query(
+      `${QT_LIBRARY_CATALOG_SQL}
+          AND upper(trim(i.code)) = $1
+        LIMIT 1`,
+      [key],
+    );
+    const row = result.rows[0] as Record<string, unknown> | undefined;
+    return row ? mapQtLibraryCatalogRow(row) : null;
+  }
+
+  priceLibraryQuoteLine(row: QtLibraryCatalogRow, qty: number) {
+    return qtLibraryLineSnapshot(row, qty);
+  }
+
+  private async loadLibraryCatalogRows(filter?: { service?: string; group?: string }): Promise<QtLibraryCatalogRow[]> {
+    const params: unknown[] = [];
+    const extra: string[] = [];
+    if (filter?.group) {
+      params.push(String(filter.group).toUpperCase());
+      extra.push(`upper(trim(g.code)) = $${params.length}`);
+    }
+    if (filter?.service) {
+      params.push(String(filter.service).toUpperCase());
+      extra.push(`upper(trim(s.code)) = $${params.length}`);
+    }
+    const tail = extra.length ? ` AND ${extra.join(' AND ')}` : '';
+    const result = await this.db.query(
+      `${QT_LIBRARY_CATALOG_SQL}${tail}
+        ORDER BY g.sort_order, s.sort_order, i.sort_order, i.code`,
+      params,
+    );
+    return result.rows.map((row) => mapQtLibraryCatalogRow(row as Record<string, unknown>));
+  }
+
+  private async getLibraryCatalog(serviceSlugRaw?: string, opts?: QuoteCatalogGetOpts) {
+    const canView = opts?.canViewLibraryPricing === true;
+    const slug = String(serviceSlugRaw ?? '').trim();
+    const filter = slug
+      ? /^[A-Z]{2,6}-\d{2}-\d{2}$/.test(slug.toUpperCase())
+        ? undefined
+        : { service: slug }
+      : undefined;
+    const rows = await this.loadLibraryCatalogRows(filter);
+    const tree = buildQtLibraryCatalogTree(rows, canView);
+    const out: Record<string, unknown> = {
+      ...tree,
+      can_view_library_pricing: canView,
+      package_tiers: [...QUOTE_PACKAGE_TIERS],
+      combo_warnings: [] as unknown[],
+      suggested_bundle: [] as string[],
+    };
+    if (opts?.includeRates) {
+      out.rate_cards = [];
+    }
+    if (slug && /^[A-Z]{2,6}-\d{2}-\d{2}$/i.test(slug)) {
+      const hit = (tree.tasks as Array<Record<string, unknown>>).find(
+        (item) => String(item.dv_code).toUpperCase() === slug.toUpperCase(),
+      );
+      if (hit) out.primary_task = hit;
+    }
+    return out;
   }
 
   private async loadRateCardRows(dvCode?: string, tier?: string): Promise<RateCardRow[]> {

@@ -6,6 +6,15 @@ import { assertPresalesCareGate, parseLeadMeta } from '../leads-funnel/care-pipe
 import { LeadsFunnelPgRepository } from '../leads-funnel/leads-funnel-pg.repository';
 import { buildReadinessChecks } from './contract-readiness.util';
 import { ContractPromotePgUtil, optionalPromoteStep, PresalesPromoteSource } from './contract-promote-pg.util';
+import { mapImplProjectRow, upsertImplProjectOnContractApprove } from './impl-project-pg.util';
+import {
+  acceptImplProjectLeader,
+  ceoAssignImplProjectLeader,
+  loadImplProjectDetail,
+  startLeaderRoundRobin,
+  type ImplProjectDetail,
+  type ImplRrNotifyTarget,
+} from './impl-project-rr.pg.util';
 import type {
   ApprovalStatus,
   ContractApprovalRow,
@@ -295,6 +304,85 @@ export class LeadsContractPgRepository implements OnModuleDestroy {
     return result.rows.map((row) => String(row.user_id ?? '').trim()).filter(Boolean);
   }
 
+  async ceoAuthUserIds(): Promise<string[]> {
+    const result = await this.db.query(
+      `SELECT DISTINCT u.id::text AS user_id
+         FROM crm_staff s
+         JOIN crm_positions p ON p.id = s.position_id
+         JOIN staff_users u ON lower(trim(u.email)) = lower(trim(s.email))
+        WHERE s.active IS TRUE
+          AND u.active IS TRUE
+          AND (
+            upper(replace(p.code, ' ', '')) = 'CEO'
+            OR lower(replace(replace(p.code, ' ', ''), '_', '-')) IN ('super-admin', 'superadmin')
+          )`,
+    );
+    return result.rows.map((row) => String(row.user_id ?? '').trim()).filter(Boolean);
+  }
+
+  async getImplProjectForLead(leadId: number) {
+    const result = await this.db.query(
+      `SELECT * FROM crm_impl_projects WHERE lead_id = $1 LIMIT 1`,
+      [leadId],
+    );
+    const row = result.rows[0] as Record<string, unknown> | undefined;
+    return row ? mapImplProjectRow(row) : null;
+  }
+
+  async withClient<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.db.connect();
+    try {
+      return await fn(client);
+    } finally {
+      client.release();
+    }
+  }
+
+  async getImplProjectDetailForLead(
+    leadId: number,
+    actorStaffId: number | null,
+    actorIsCeo: boolean,
+  ): Promise<ImplProjectDetail | null> {
+    return this.withClient(async (client) =>
+      loadImplProjectDetail(client, leadId, actorStaffId, actorIsCeo, new Date()),
+    );
+  }
+
+  async acceptImplProjectLeaderForLead(
+    leadId: number,
+    staffId: number,
+  ): Promise<{ project: ReturnType<typeof mapImplProjectRow> }> {
+    return this.withClient(async (client) => {
+      await client.query('BEGIN');
+      try {
+        const out = await acceptImplProjectLeader(client, leadId, staffId, new Date());
+        await client.query('COMMIT');
+        return out;
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      }
+    });
+  }
+
+  async ceoAssignImplProjectLeaderForLead(
+    leadId: number,
+    staffId: number,
+    ceoStaffId: number | null,
+  ): Promise<{ project: ReturnType<typeof mapImplProjectRow>; notifies: ImplRrNotifyTarget[] }> {
+    return this.withClient(async (client) => {
+      await client.query('BEGIN');
+      try {
+        const out = await ceoAssignImplProjectLeader(client, leadId, staffId, ceoStaffId, new Date());
+        await client.query('COMMIT');
+        return out;
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      }
+    });
+  }
+
   async authUserIdByEmail(email: string): Promise<string | null> {
     const value = String(email ?? '').trim();
     if (!value) return null;
@@ -574,6 +662,7 @@ export class LeadsContractPgRepository implements OnModuleDestroy {
     case_id: number | null;
     agency_client_id: string;
     agency_client_link_mode: AgencyClientLinkMode;
+    impl_rr_notifies: ImplRrNotifyTarget[];
   }> {
     const client = await this.db.connect();
     // Remember the first real Postgres error so the UI never shows only "current transaction is aborted".
@@ -636,6 +725,27 @@ export class LeadsContractPgRepository implements OnModuleDestroy {
         manageTransaction: false,
       });
 
+      let implRrNotifies: ImplRrNotifyTarget[] = [];
+      const implProject = await optionalPromoteStep(
+        client,
+        'impl_project_cho_trien_khai',
+        () => upsertImplProjectOnContractApprove(client, leadId, contractId, ts),
+        null,
+      );
+      if (implProject) {
+        const rr = await optionalPromoteStep(
+          client,
+          'impl_project_rr_start',
+          () =>
+            startLeaderRoundRobin(client, implProject.id, leadId, new Date(ts)).then((out) => {
+              implRrNotifies = out.notifies;
+              return out.project;
+            }),
+          null,
+        );
+        void rr;
+      }
+
       await client.query(
         `UPDATE crm_contract_approvals SET status = 'approved', decided_by = $2, decided_at = $3::timestamptz WHERE id = $1`,
         [approvalId, actor, ts],
@@ -659,6 +769,7 @@ export class LeadsContractPgRepository implements OnModuleDestroy {
         case_id: promote.case_id,
         agency_client_id: promote.agency_client_id,
         agency_client_link_mode: promote.agency_client_link_mode,
+        impl_rr_notifies: implRrNotifies,
       };
     } catch (err) {
       await client.query('ROLLBACK').catch(() => undefined);

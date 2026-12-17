@@ -1,9 +1,10 @@
 import { Body, Controller, Delete, Get, HttpCode, NotFoundException, Param, Patch, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { StaffAuthService } from '../../staff-auth/staff-auth.service';
-import { StaffOrInternalKeyGuard } from '../../staff-auth/staff-or-internal-key.guard';
+import { StaffJwtOrInternalKeyStrictGuard } from '../../staff-auth/staff-jwt-or-internal-key-strict.guard';
 import { StaffJwtPayload } from '../../staff-auth/staff-jwt.util';
 import { P13EnabledGuard, P13FlagsService } from '../p13-enabled.guard';
+import { canViewCatalogLibraryPricing } from '../catalog/catalog-library-access';
 import type { QuoteActor } from './quote-book';
 import type { QuoteLineInput } from './quote-calc';
 import { QuoteError } from './quote-error';
@@ -12,7 +13,7 @@ import { P13QuoteService, raiseQuote } from './quote.service';
 type StaffRequest = Request & { staffUser?: StaffJwtPayload; staffAuthVia?: 'internal' | 'jwt' };
 
 @Controller('api/crm/p13')
-@UseGuards(P13EnabledGuard, StaffOrInternalKeyGuard)
+@UseGuards(P13EnabledGuard, StaffJwtOrInternalKeyStrictGuard)
 export class P13QuoteController {
   constructor(
     private readonly quotes: P13QuoteService,
@@ -218,19 +219,28 @@ export class P13QuoteController {
 
   private async actor(req: StaffRequest): Promise<QuoteActor> {
     if (req.staffAuthVia === 'internal') {
-      return { staffId: 0, email: 'internal', seeAll: true, seeMargin: true, seeCost: true, canApprove: true, canEditSettings: false };
+      return {
+        staffId: 0,
+        email: 'internal',
+        seeAll: false,
+        seeMargin: false,
+        seeCost: false,
+        canApprove: false,
+        canEditSettings: false,
+      };
     }
     const me = req.staffUser ? await this.staffAuth.me(req.staffUser) : null;
     const caps = me?.caps ?? [];
     const has = (section: string, action: string) => this.staffAuth.hasCap(caps, section, action);
     const position = String(me?.position_code ?? '').toLowerCase();
+    const libraryPricing = canViewCatalogLibraryPricing(me?.position_code);
     const seeAll = position === 'ceo' || position.includes('gdkd') || position.includes('finance') || position.includes('tai-chinh') || position.includes('ke-toan') || has('p13_pricing', 'view');
     return {
       staffId: Number(me?.id ?? req.staffUser?.sub ?? 0) || 0,
       email: req.staffUser?.email || String(req.staffUser?.sub ?? 'staff'),
       seeAll,
-      seeMargin: has('p13_quote', 'margin.view'),
-      seeCost: has('p13_pricing', 'cost.view'),
+      seeMargin: has('p13_quote', 'margin.view') || libraryPricing,
+      seeCost: has('p13_pricing', 'cost.view') || libraryPricing,
       canApprove: has('p13_quote', 'approve_discount'),
       canEditSettings: has('p13_settings', 'quote.edit'),
     };

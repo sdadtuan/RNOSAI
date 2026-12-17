@@ -1,0 +1,6 @@
+const ExcelJS=require('exceljs');const fs=require('fs');const tok=fs.readFileSync('../../tmp/qa124/tok.txt','utf8').trim();const H={Authorization:'Bearer '+tok};
+const T=c=>{const v=c.value;if(v==null)return '';if(typeof v==='object'){if(v.richText)return v.richText.map(t=>t.text).join('');if(v.result!==undefined)return String(v.result);return ''}return String(v)};
+(async()=>{const id='900000154';const q=await (await fetch(`http://127.0.0.1:3000/api/v1/leads/${id}/presales/quote-sheet`,{headers:H})).json();
+console.log(JSON.stringify({promo:q.promo_percent,promo_vnd:q.promo_vnd,vat:q.vat_percent,vat_vnd:q.vat_vnd,total:q.total_vnd,grand:q.grand_total_vnd}));
+const r=await fetch(`http://127.0.0.1:3000/api/v1/leads/${id}/presales/quote-sheet/xlsx`,{headers:H});const wb=new ExcelJS.Workbook();await wb.xlsx.load(Buffer.from(await r.arrayBuffer()));const ws=wb.worksheets[0];
+ws.eachRow((row,ri)=>{const a=[];row.eachCell((c,ci)=>{const t=T(c).trim();if(t)a.push(ci+':'+t.slice(0,28))});if(ri>8)console.log(ri,a.join(' | '))});})();

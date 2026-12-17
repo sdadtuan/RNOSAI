@@ -90,47 +90,6 @@ export const DISCOVERY_JOB_TITLE_FALLBACK: DiscoveryOption[] = [
   { value: 'other', label: 'Khác' },
 ];
 
-/** Main groups (picker headings) and catalog slugs (sub-services with +). Easy to edit. */
-export const DISCOVERY_SERVICE_GROUPS: Array<{ key: string; title: string; slugs: string[] }> = [
-  {
-    key: 'brand',
-    title: 'Truyền thông thương hiệu',
-    slugs: ['nhan-dien-thuong-hieu', 'tiep-thi-noi-dung', 'thiet-ke-landing-page'],
-  },
-  {
-    key: 'acquire',
-    title: 'Thu hút khách hàng tiềm năng',
-    slugs: ['quang-cao-facebook', 'dich-vu-seo-tong-the', 'lead-gen', 'van-hanh-tmdt', 'media-planning-ooh'],
-  },
-  {
-    key: 'nurture',
-    title: 'Nuôi dưỡng & Tạo chuyển đổi',
-    slugs: [
-      'nuoi-duong-khach-hang',
-      'marketing-automation-nurture',
-      'marketing-automation-setup',
-      'thiet-lap-crm',
-      'email-sms-zalo-marketing',
-    ],
-  },
-  {
-    key: 'ai',
-    title: 'AI System & Intelligence',
-    slugs: ['ai-chatbot-ban-hang', 'ai-system-intelligence', 'dashboard-bao-cao-ai', 'phan-tich-thi-truong'],
-  },
-  {
-    key: 'produce',
-    title: 'PR, sản xuất & activation',
-    slugs: [
-      'pr-booking-bao-chi',
-      'san-xuat-video-tvc',
-      'kol-koc-booking',
-      'su-kien-activation-btl',
-      'trade-marketing-posm',
-    ],
-  },
-];
-
 export const DISCOVERY_BRIEF_KEY = 'discovery_brief';
 
 export type DiscoveryRequiredKey = keyof SalesDiscoveryBrief;
@@ -399,7 +358,12 @@ export function sessionHasCompleteDiscovery(answers: unknown): boolean {
 }
 
 export function isDiscoveryScopeSlug(slug: string): boolean {
-  return /^scope:\d+$/i.test(String(slug ?? "").trim());
+  const text = String(slug ?? '').trim();
+  return (
+    /^scope:\d+$/i.test(text) ||
+    /^phase:[^:]+:[^:]+$/i.test(text) ||
+    /^item:\d+$/i.test(text)
+  );
 }
 
 export type DiscoveryServiceLiftGroup = {
@@ -440,7 +404,7 @@ export function liftDiscoveryServiceCodes(
 export type DiscoveryPickerService = {
   slug: string;
   name: string;
-  children?: Array<{ slug: string; name: string }>;
+  children?: Array<{ slug: string; name: string; code?: string }>;
 };
 
 export type DiscoveryServiceChip = {
@@ -606,31 +570,6 @@ export function discoveryIndustryLabel(value: string | null | undefined, options
   return optionLabel(DISCOVERY_INDUSTRY_FALLBACK, raw);
 }
 
-const DISCOVERY_SERVICE_FALLBACK: Record<string, string> = {
-  'nhan-dien-thuong-hieu': 'Nhận diện thương hiệu',
-  'tiep-thi-noi-dung': 'Tiếp thị nội dung',
-  'thiet-ke-landing-page': 'Thiết kế landing page',
-  'quang-cao-facebook': 'Quảng cáo Facebook',
-  'dich-vu-seo-tong-the': 'SEO tổng thể',
-  'lead-gen': 'Lead generation',
-  'van-hanh-tmdt': 'Vận hành TMĐT',
-  'media-planning-ooh': 'Media planning / OOH',
-  'nuoi-duong-khach-hang': 'Nuôi dưỡng khách hàng',
-  'marketing-automation-nurture': 'Marketing automation (nurture)',
-  'marketing-automation-setup': 'Marketing automation (setup)',
-  'thiet-lap-crm': 'Thiết lập CRM',
-  'email-sms-zalo-marketing': 'Email / SMS / Zalo Marketing',
-  'ai-chatbot-ban-hang': 'AI chatbot bán hàng',
-  'ai-system-intelligence': 'AI System & Intelligence',
-  'dashboard-bao-cao-ai': 'Dashboard / Báo cáo AI',
-  'phan-tich-thi-truong': 'Phân tích thị trường',
-  'pr-booking-bao-chi': 'PR / Booking báo chí',
-  'san-xuat-video-tvc': 'Sản xuất video / TVC',
-  'kol-koc-booking': 'KOL / KOC booking',
-  'su-kien-activation-btl': 'Sự kiện / Activation / BTL',
-  'trade-marketing-posm': 'Trade marketing / POSM',
-};
-
 export function discoveryServiceLabel(
   slug: string,
   options?: Array<{ slug?: string; value?: string; name?: string; label?: string }>,
@@ -638,11 +577,15 @@ export function discoveryServiceLabel(
   const raw = asString(slug);
   if (!raw) return '';
   if (options?.length) {
-    const hit = options.find((row) => (row.slug || row.value) === raw);
+    const hit = options.find(
+      (row) =>
+        (row.slug || row.value) === raw ||
+        String(row.slug || row.value || '').toUpperCase() === raw.toUpperCase(),
+    );
     const label = hit?.name || hit?.label;
     if (label) return label;
   }
-  return DISCOVERY_SERVICE_FALLBACK[raw] || raw;
+  return raw;
 }
 
 export function optionLabel(options: DiscoveryOption[], value: string): string {
@@ -867,22 +810,32 @@ export function discoveryClientBriefPatch(brief: SalesDiscoveryBrief): {
   };
 }
 
-export function groupCatalogServices<T extends { slug: string; name: string }>(
+export function groupCatalogServices<T extends {
+  slug: string;
+  name: string;
+  brief_category_key?: string | null;
+  brief_category_title?: string | null;
+  brief_category_sort?: number | null;
+}>(
   services: T[],
 ): Array<{ key: string; title: string; services: T[] }> {
-  const bySlug = new Map(services.map((row) => [row.slug, row]));
-  const used = new Set<string>();
-  const groups: Array<{ key: string; title: string; services: T[] }> = [];
-  for (const group of DISCOVERY_SERVICE_GROUPS) {
-    const items = group.slugs.map((slug) => bySlug.get(slug)).filter((row): row is T => Boolean(row));
-    for (const item of items) used.add(item.slug);
-    if (items.length) groups.push({ key: group.key, title: group.title, services: items });
+  if (!services.length) return [];
+  const buckets = new Map<string, { key: string; title: string; sort: number; services: T[] }>();
+  for (const svc of services) {
+    const key = String(svc.brief_category_key ?? 'other').trim() || 'other';
+    const title = String(svc.brief_category_title ?? 'Danh mục dịch vụ').trim() || 'Danh mục dịch vụ';
+    const sort = Number(svc.brief_category_sort);
+    const sortKey = Number.isFinite(sort) ? sort : 9999;
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = { key, title, sort: sortKey, services: [] };
+      buckets.set(key, bucket);
+    }
+    bucket.services.push(svc);
   }
-  const leftover = services.filter((row) => !used.has(row.slug));
-  if (leftover.length) {
-    groups.push({ key: 'other', title: 'Dịch vụ khác', services: leftover });
-  }
-  return groups;
+  return [...buckets.values()]
+    .sort((left, right) => left.sort - right.sort || left.key.localeCompare(right.key))
+    .map(({ key, title, services: groupServices }) => ({ key, title, services: groupServices }));
 }
 
 /** Footer autosave label: 'Đang lưu…' while saving, otherwise 'Đã lưu HH:mm' in Asia/Saigon. */

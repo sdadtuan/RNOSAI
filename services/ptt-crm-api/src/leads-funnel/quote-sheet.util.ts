@@ -1,3 +1,15 @@
+import {
+  priceLibraryTaskLine,
+  stripP13PriceSnapshot,
+  stripQuoteSheetRow,
+  stripQuoteSheetStaff,
+  type LibraryQuoteContext,
+  type LibraryQuoteLineSnapshot,
+  type LibraryQuoteTaskRow,
+} from '../p13/catalog/catalog-library-quote';
+
+export { stripQuoteSheetRow, stripQuoteSheetStaff };
+
 /** Catalog role → HR position used to suggest who does the work. */
 export const QUOTE_SHEET_ROLE_POSITION: Record<string, string> = {
   am: 'AE',
@@ -45,6 +57,8 @@ const QUOTE_UNIT_VI: Record<string, string> = {
 };
 
 /** Map catalog unit codes to Vietnamese labels shown on the quote sheet and exports. */
+export const QUOTE_SHEET_MAX_SERVICES = 4;
+
 export function quoteUnitLabel(unit: string | null | undefined): string {
   const raw = String(unit ?? '').trim();
   if (!raw) return '';
@@ -75,7 +89,10 @@ export type QuoteSheetItem = {
   phase_name: string;
   task: string;
   subtask: string;
+  task_description?: string;
+  deliverable?: string;
   role_code: string;
+  role_name?: string;
   est_hours: number;
   qty: number;
   unit: string;
@@ -89,12 +106,15 @@ export type QuoteSheetLineInput = {
   hours: number;
   qty?: number;
   included: boolean;
+  pricing_snapshot?: LibraryQuoteLineSnapshot;
 };
 
 export type QuoteSheetRow = {
   item_code: string;
   task: string;
   subtask: string;
+  task_description?: string;
+  deliverable?: string;
   role_code: string;
   role_label: string;
   hours: number;
@@ -109,6 +129,7 @@ export type QuoteSheetRow = {
   hourly_vnd: number;
   amount_vnd: number;
   included: boolean;
+  pricing_snapshot?: LibraryQuoteLineSnapshot;
 };
 
 export type QuoteSheetGroup = {
@@ -179,6 +200,87 @@ export function quoteLineAmount(hours: number, qty: number, hourlyVnd: number): 
   return Math.round(hours * qty * hourlyVnd);
 }
 
+/** Library sell unit × qty, else stored snapshot amount, else staff hourly fallback. */
+export type QuoteRowSellInput = {
+  chargeable: boolean;
+  included: boolean;
+  hours: number;
+  qty: number;
+  hourly_vnd?: number;
+  amount_vnd?: number;
+  pricing_snapshot?: LibraryQuoteLineSnapshot;
+};
+
+export function quoteRowSellAmount(input: QuoteRowSellInput): number {
+  if (!input.chargeable || !input.included) return 0;
+  const qty = Number.isFinite(input.qty) && input.qty > 0 ? input.qty : 1;
+  const snap = input.pricing_snapshot;
+  const sellUnit = Number(snap?.sell_unit_vnd ?? snap?.price_snapshot_json?.sell_price ?? 0);
+  if (sellUnit > 0) return Math.round(sellUnit * qty);
+  if (snap?.amount_vnd != null && snap.amount_vnd > 0) return Math.round(snap.amount_vnd);
+  const hourly = Number(input.hourly_vnd ?? 0);
+  const hours = Number(input.hours ?? 0);
+  if (hourly > 0 && hours > 0) return Math.round(hours * qty * hourly);
+  const stored = Number(input.amount_vnd ?? 0);
+  return stored > 0 ? Math.round(stored) : 0;
+}
+
+/** Customer-facing line description: legacy subtask, else library task_description, else deliverable. */
+export function quoteSheetRowDetail(
+  subtask?: string | null,
+  taskDescription?: string | null,
+  deliverable?: string | null,
+): string {
+  for (const part of [subtask, taskDescription, deliverable]) {
+    const text = String(part ?? '').trim();
+    if (text) return text;
+  }
+  return '';
+}
+
+export function quoteRowExportDescription(
+  row: Pick<QuoteSheetRow, 'subtask' | 'task_description' | 'deliverable'>,
+): string {
+  const text = quoteSheetRowDetail(row.subtask, row.task_description, row.deliverable);
+  return text || '—';
+}
+
+/** Đơn giá xuất file: sell line amount ÷ qty (formula qty × unit = sell). */
+export function quoteRowExportUnitPrice(input: QuoteRowSellInput): number {
+  const qty = Number.isFinite(input.qty) && input.qty > 0 ? input.qty : 1;
+  const amount = quoteRowSellAmount(input);
+  if (!Number.isFinite(amount) || amount <= 0) return 0;
+  return Math.round(amount / qty);
+}
+
+/** Recompute row sell amounts and sheet totals from quoteRowSellAmount (single source of truth). */
+export function applyQuoteSheetSellAmounts(view: QuoteSheetView): QuoteSheetView {
+  let total = 0;
+  const groups = view.groups.map((group) => ({
+    ...group,
+    rows: group.rows.map((row) => {
+      const amount_vnd = row.included ? quoteRowSellAmount(row) : 0;
+      if (row.included) total += amount_vnd;
+      return { ...row, amount_vnd };
+    }),
+  }));
+  const commercial = quoteCommercial(total, view.promo_percent, view.vat_percent);
+  return { ...view, groups, total_vnd: total, ...commercial };
+}
+
+export function quoteSheetRoleLabel(
+  item: Pick<QuoteSheetItem, 'role_code' | 'role_name'>,
+  libTask?: Pick<LibraryQuoteTaskRow, 'role_name'> | null,
+): string {
+  const fromLib = String(libTask?.role_name ?? item.role_name ?? '').trim();
+  if (fromLib) return fromLib;
+  const legacy = QUOTE_SHEET_ROLE_LABEL[item.role_code];
+  if (legacy) return legacy;
+  const code = String(item.role_code ?? '').trim();
+  if (!code) return '';
+  return code.toUpperCase() === code ? code : code.toUpperCase();
+}
+
 export function clampQuotePercent(value: unknown): number {
   const amount = Number(value);
   if (!Number.isFinite(amount) || amount < 0) return 0;
@@ -219,7 +321,7 @@ export function parseQuoteServiceCodes(raw: string | undefined | null): string[]
         .map((part) => part.trim().toUpperCase())
         .filter((part) => /^[A-Z0-9]{2,8}$/.test(part)),
     ),
-  ];
+  ].slice(0, QUOTE_SHEET_MAX_SERVICES);
   return codes;
 }
 
@@ -245,12 +347,17 @@ export function readStoredQuoteSheet(raw: unknown): {
     const hours = Number(row.hours);
     const qtyRaw = Number(row.qty);
     const qty = Number.isFinite(qtyRaw) && qtyRaw > 0 ? Math.min(Math.round(qtyRaw * 100) / 100, 9999) : undefined;
+    const pricing_snapshot =
+      row.pricing_snapshot && typeof row.pricing_snapshot === 'object'
+        ? (row.pricing_snapshot as LibraryQuoteLineSnapshot)
+        : undefined;
     lines.push({
       item_code: itemCode,
       staff_id: staffId != null && Number.isFinite(staffId) && staffId > 0 ? Math.trunc(staffId) : null,
       hours: Number.isFinite(hours) ? hours : 0,
       qty,
       included: row.included !== false,
+      pricing_snapshot,
     });
   }
   return {
@@ -258,6 +365,42 @@ export function readStoredQuoteSheet(raw: unknown): {
     lines,
     vat_percent: clampQuotePercent(record.vat_percent),
     promo_percent: clampQuotePercent(record.promo_percent),
+  };
+}
+
+export function refreshStoredLineSnapshots(
+  lines: QuoteSheetLineInput[],
+  items: QuoteSheetItem[],
+  library: LibraryQuoteContext,
+  libraryTasks: Map<string, LibraryQuoteTaskRow>,
+): QuoteSheetLineInput[] {
+  const hoursByCode = new Map(items.map((item) => [item.code, item.est_hours]));
+  return lines.map((line) => {
+    if (!line.included) return { ...line, pricing_snapshot: undefined };
+    const task = libraryTasks.get(line.item_code);
+    if (!task) return line;
+    const hours = clampHours(line.hours, hoursByCode.get(line.item_code) ?? line.hours);
+    const qty = line.qty ?? 1;
+    const priced = priceLibraryTaskLine(task, hours, qty, library);
+    return priced ? { ...line, hours, qty, pricing_snapshot: priced } : line;
+  });
+}
+
+export function stripQuoteSheetView(view: QuoteSheetView, canViewMoney: boolean): QuoteSheetView {
+  if (canViewMoney) return view;
+  return {
+    ...view,
+    staff: view.staff.map((row) => stripQuoteSheetStaff(row, false)),
+    groups: view.groups.map((group) => ({
+      ...group,
+      rows: group.rows.map((row) => {
+        const next = stripQuoteSheetRow(row, false) as QuoteSheetRow;
+        if (row.pricing_snapshot) {
+          next.pricing_snapshot = stripP13PriceSnapshot(row.pricing_snapshot, false) as LibraryQuoteLineSnapshot;
+        }
+        return next;
+      }),
+    })),
   };
 }
 
@@ -285,6 +428,8 @@ export function assembleQuoteSheet(input: {
   overrides: QuoteSheetLineInput[];
   vatPercent?: number;
   promoPercent?: number;
+  library?: LibraryQuoteContext | null;
+  libraryTasks?: Map<string, LibraryQuoteTaskRow>;
 }): QuoteSheetView {
   const staffById = new Map(input.staff.map((row) => [row.id, row]));
   const overrideByCode = new Map(input.overrides.map((row) => [row.item_code, row]));
@@ -301,19 +446,42 @@ export function assembleQuoteSheet(input: {
     const qty = clampHours(override?.qty ?? item.qty, item.qty);
     const requestedStaff = override?.staff_id ?? defaultStaffId(item.role_code, input.staff);
     const person = requestedStaff != null ? staffById.get(requestedStaff) ?? null : null;
-    const included = chargeable && override ? override.included : false;
-    const amount = included ? quoteLineAmount(hours, qty, person?.hourly_vnd ?? 0) : 0;
+    const included = chargeable ? (override ? override.included : false) : false;
+    const libTask = input.libraryTasks?.get(item.code);
+    let pricing_snapshot = override?.pricing_snapshot;
+    let amount = 0;
+    if (input.library && libTask) {
+      const priced = priceLibraryTaskLine(libTask, hours, qty, input.library);
+      if (priced) {
+        if (!pricing_snapshot) pricing_snapshot = priced;
+        if (included) amount = priced.amount_vnd;
+      }
+    }
+    if (included && amount === 0) {
+      if (pricing_snapshot?.amount_vnd != null) {
+        amount = pricing_snapshot.amount_vnd;
+      } else {
+        amount = quoteLineAmount(hours, qty, person?.hourly_vnd ?? 0);
+      }
+    }
+    const libraryPriced =
+      included &&
+      amount > 0 &&
+      (pricing_snapshot?.price_snapshot_json?.source === 'library' || Boolean(input.library && libTask));
     if (included) {
       includedCount += 1;
       total += amount;
-      if (!person || person.hourly_vnd <= 0) missingStaff += 1;
+      if (!libraryPriced && (!person || person.hourly_vnd <= 0)) missingStaff += 1;
     }
+    const detail = quoteSheetRowDetail(item.subtask, item.task_description, item.deliverable);
     const row: QuoteSheetRow = {
       item_code: item.code,
       task: item.task,
-      subtask: item.subtask,
+      subtask: detail,
+      task_description: item.task_description,
+      deliverable: item.deliverable,
       role_code: item.role_code,
-      role_label: QUOTE_SHEET_ROLE_LABEL[item.role_code] ?? item.role_code,
+      role_label: quoteSheetRoleLabel(item, libTask),
       hours,
       qty,
       unit: quoteUnitLabel(item.unit),
@@ -326,6 +494,7 @@ export function assembleQuoteSheet(input: {
       hourly_vnd: person?.hourly_vnd ?? 0,
       amount_vnd: amount,
       included,
+      pricing_snapshot,
     };
     const key = `${item.service_code}:${item.phase_code}`;
     let group = groupByKey.get(key);
@@ -343,8 +512,7 @@ export function assembleQuoteSheet(input: {
     group.rows.push(row);
   }
 
-  const commercial = quoteCommercial(total, input.promoPercent ?? 0, input.vatPercent ?? 0);
-  return {
+  const draft: QuoteSheetView = {
     editable: input.editable,
     services: input.services,
     staff: input.staff,
@@ -353,6 +521,7 @@ export function assembleQuoteSheet(input: {
     included_count: includedCount,
     missing_staff_count: missingStaff,
     total_vnd: total,
-    ...commercial,
+    ...quoteCommercial(total, input.promoPercent ?? 0, input.vatPercent ?? 0),
   };
+  return applyQuoteSheetSellAmounts(draft);
 }

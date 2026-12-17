@@ -23,6 +23,7 @@ import {
 } from './staff-auth.types';
 import { signStaffJwt, StaffJwtPayload, verifyStaffJwt } from './staff-jwt.util';
 import { parseNumericStaffSub } from './staff-user-id.util';
+import { resolveCrmStaffIdForFk } from './staff-crm-staff-id.resolve';
 import { ensureCrmStaffReceiveColumns } from '../crm-staff/crm-staff-schema.util';
 import {
   exchangeStaffAuthorizationCode,
@@ -219,25 +220,9 @@ export class StaffAuthService {
     return this.pool;
   }
 
-  /** Map staff JWT (UUID sub) to numeric crm_staff.id for PG bigint columns. */
+  /** Map staff JWT to numeric crm_staff.id for PG bigint / FK columns. */
   async resolveCrmStaffUserId(payload: StaffJwtPayload | undefined): Promise<number | null> {
-    if (!payload?.sub) return null;
-    const numeric = parseNumericStaffSub(payload.sub);
-    if (numeric != null) return numeric;
-    const email = payload.email?.trim();
-    if (!email) return null;
-    try {
-      const result = await this.db.query(
-        `SELECT id FROM crm_staff
-         WHERE active = TRUE AND lower(trim(email)) = lower(trim($1))
-         LIMIT 1`,
-        [email],
-      );
-      const id = result.rows[0]?.id;
-      return id != null ? Number(id) : null;
-    } catch {
-      return null;
-    }
+    return resolveCrmStaffIdForFk(this.db, payload);
   }
 
   async login(

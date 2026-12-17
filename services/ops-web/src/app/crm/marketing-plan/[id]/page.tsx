@@ -6,7 +6,14 @@ import { CrmDeliveryPageShell } from '@/components/crm/CrmDeliveryPageShell';
 import { DetailPageLayout } from '@/components/layout';
 import { GrowthSectionsPanel } from '@/components/crm/GrowthSectionsPanel';
 import { InsertInsightPlanPanel } from '@/components/research/InsertInsightPlanPanel';
-import { fetchMarketingPlanDetail, patchMarketingPlan, staffMe, staffRefresh } from '@/lib/api';
+import { MarketingPlanLeadWorkspace } from '@/components/crm/MarketingPlanLeadWorkspace';
+import {
+  fetchMarketingPlanDetail,
+  patchMarketingPlan,
+  staffMe,
+  staffRefresh,
+  type MarketingPlanWorkspaceDetail,
+} from '@/lib/api';
 import { fetchRoleKpiSummary } from '@/lib/kpi-hub-api';
 import {
   clearSession,
@@ -24,7 +31,7 @@ export default function CrmMarketingPlanDetailPage() {
   const params = useParams();
   const planId = Number(params.id);
   const [user, setUser] = useState<StoredStaffUser | null>(null);
-  const [plan, setPlan] = useState<Record<string, unknown> | null>(null);
+  const [plan, setPlan] = useState<MarketingPlanWorkspaceDetail | Record<string, unknown> | null>(null);
   const [name, setName] = useState('');
   const [status, setStatus] = useState('');
   const [notes, setNotes] = useState('');
@@ -68,6 +75,13 @@ export default function CrmMarketingPlanDetailPage() {
     }
   }, [router]);
 
+  const applyPlan = useCallback((data: MarketingPlanWorkspaceDetail | Record<string, unknown>) => {
+    setPlan(data);
+    setName(String(data.name ?? ''));
+    setStatus(String(data.status ?? 'draft'));
+    setNotes(String(data.notes ?? ''));
+  }, []);
+
   useEffect(() => {
     if (!Number.isFinite(planId) || planId <= 0) {
       setError('ID không hợp lệ');
@@ -80,10 +94,7 @@ export default function CrmMarketingPlanDetailPage() {
       setLoading(true);
       try {
         const data = await fetchMarketingPlanDetail(access, planId);
-        setPlan(data);
-        setName(String(data.name ?? ''));
-        setStatus(String(data.status ?? 'draft'));
-        setNotes(String(data.notes ?? ''));
+        applyPlan(data);
         try {
           const meUser = getStoredUser();
           if (
@@ -102,7 +113,7 @@ export default function CrmMarketingPlanDetailPage() {
         setLoading(false);
       }
     })();
-  }, [ensureAuth, planId]);
+  }, [ensureAuth, planId, applyPlan]);
 
   async function onSave(e: React.FormEvent) {
     e.preventDefault();
@@ -118,7 +129,7 @@ export default function CrmMarketingPlanDetailPage() {
         status,
         notes: notes.trim(),
       });
-      setPlan({ ...plan, ...updated });
+      setPlan((prev) => (prev ? { ...prev, ...updated } : prev));
       setMessage('Đã lưu');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lưu thất bại');
@@ -140,136 +151,180 @@ export default function CrmMarketingPlanDetailPage() {
     );
   }
 
+  const workspace = (plan as MarketingPlanWorkspaceDetail | null)?.workspace ?? null;
+  const official = Boolean(workspace);
   const milestones = (plan?.milestones as Array<{ id: number; title: string; status: string }>) ?? [];
 
   return (
     <CrmDeliveryPageShell
       user={user}
       onLogout={logout}
-      title={`Kế hoạch #${planId}`}
+      title={official ? 'Marketing Plan theo Lead' : `Kế hoạch #${planId}`}
       hideToolbar
       breadcrumb={[
         { label: 'CRM', href: '/crm/leads' },
         { label: 'Triển khai DV', href: '/crm/service-delivery' },
-        { label: 'Kế hoạch marketing', href: '/crm/marketing-plan' },
-        { label: `#${planId}` },
+        { label: 'Marketing Plan theo Lead', href: '/crm/marketing-plan' },
+        { label: official ? (String(plan?.name ?? '') || `#${planId}`) : `#${planId}` },
       ]}
     >
-      <DetailPageLayout
-        backHref="/crm/marketing-plan"
-        backLabel="← Kế hoạch marketing"
-        title={`#${planId} · ${String(plan?.name ?? name)}`}
-      >
-        {loading ? <p className="muted">Đang tải…</p> : null}
-        {error ? <p className="error">{error}</p> : null}
-        {message ? <p style={{ color: 'var(--accent)' }}>{message}</p> : null}
-        {reviewKpiCount > 0 ? (
-          <p
-            data-testid="role-kpi-review-banner"
-            style={{
-              padding: '0.75rem 1rem',
-              borderRadius: 10,
-              border: '1px solid var(--border)',
-              background: 'color-mix(in srgb, var(--accent) 12%, transparent)',
-            }}
-          >
-            Role KPI chờ duyệt ({reviewKpiCount}).{' '}
-            <a href={`/crm/kpi-hub/role-kpi?plan_id=${planId}&status=review`}>Mở Role KPI →</a>
-          </p>
-        ) : null}
-        {plan && !loading ? (
-          <form onSubmit={(e) => void onSave(e)} style={{ display: 'grid', gap: '0.75rem' }}>
-            <label style={{ display: 'grid', gap: '0.35rem' }}>
-              <span className="muted">Tên</span>
-              <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                disabled={!hasCap(user, 'crm_board', 'edit') || saving}
-                style={{
-                  background: 'var(--bg)',
-                  border: '1px solid var(--border)',
-                  borderRadius: 8,
-                  padding: '0.55rem 0.75rem',
-                  color: 'var(--text)',
-                }}
-              />
-            </label>
-            <label style={{ display: 'grid', gap: '0.35rem' }}>
-              <span className="muted">Trạng thái</span>
-              <select
-                value={status}
-                onChange={(e) => setStatus(e.target.value)}
-                disabled={!hasCap(user, 'crm_board', 'edit') || saving}
-                style={{
-                  background: 'var(--bg)',
-                  border: '1px solid var(--border)',
-                  borderRadius: 8,
-                  padding: '0.55rem 0.75rem',
-                  color: 'var(--text)',
-                }}
-              >
-                {['draft', 'review', 'active', 'paused', 'completed', 'archived', 'cancelled'].map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label style={{ display: 'grid', gap: '0.35rem' }}>
-              <span className="muted">Ghi chú</span>
-              <textarea
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                rows={3}
-                disabled={!hasCap(user, 'crm_board', 'edit') || saving}
-                style={{
-                  background: 'var(--bg)',
-                  border: '1px solid var(--border)',
-                  borderRadius: 8,
-                  padding: '0.55rem 0.75rem',
-                  color: 'var(--text)',
-                  resize: 'vertical',
-                }}
-              />
-            </label>
-            <button type="submit" className="btn btn-sm" disabled={saving || !hasCap(user, 'crm_board', 'edit')}>
-              Lưu
-            </button>
-            {milestones.length > 0 ? (
-              <div>
-                <h3 style={{ fontSize: '1rem' }}>Milestone ({milestones.length})</h3>
-                <ul style={{ margin: 0, paddingLeft: '1.1rem' }}>
-                  {milestones.map((m) => (
-                    <li key={m.id}>
-                      {m.title} — {m.status}
-                    </li>
+      {official ? (
+        <div data-mpw-page="official">
+          {loading ? <p className="muted" style={{ padding: '12px 18px' }}>Đang tải…</p> : null}
+          {error ? <p className="error" style={{ padding: '8px 18px' }}>{error}</p> : null}
+          {message ? <p className="mpw-msg mpw-msg--ok" style={{ margin: '8px 18px 0' }}>{message}</p> : null}
+          {reviewKpiCount > 0 ? (
+            <p
+              data-testid="role-kpi-review-banner"
+              style={{
+                margin: '8px 18px 0',
+                padding: '0.6rem 0.85rem',
+                borderRadius: 10,
+                border: '1px solid var(--border)',
+                background: 'color-mix(in srgb, var(--accent) 12%, transparent)',
+              }}
+            >
+              Role KPI chờ duyệt ({reviewKpiCount}).{' '}
+              <a href={`/crm/kpi-hub/role-kpi?plan_id=${planId}&status=review`}>Mở Role KPI →</a>
+            </p>
+          ) : null}
+          {workspace && getAccessToken() ? (
+            <MarketingPlanLeadWorkspace
+              token={getAccessToken()!}
+              detail={plan as MarketingPlanWorkspaceDetail}
+              user={user}
+              canEdit={hasCap(user, 'crm_board', 'edit')}
+              onUpdated={(next) => {
+                applyPlan(next);
+              }}
+              onMessage={setMessage}
+              onError={(msg) => {
+                if (msg === 'Chưa đủ điều kiện gửi CEO duyệt') {
+                  setError('');
+                  return;
+                }
+                setError(msg);
+              }}
+            />
+          ) : null}
+        </div>
+      ) : (
+        <DetailPageLayout
+          backHref="/crm/marketing-plan"
+          backLabel="← Kế hoạch marketing"
+          title={`#${planId} · ${String(plan?.name ?? name)}`}
+        >
+          {loading ? <p className="muted">Đang tải…</p> : null}
+          {error ? <p className="error">{error}</p> : null}
+          {message ? <p style={{ color: 'var(--accent)' }}>{message}</p> : null}
+          {reviewKpiCount > 0 ? (
+            <p
+              data-testid="role-kpi-review-banner"
+              style={{
+                padding: '0.75rem 1rem',
+                borderRadius: 10,
+                border: '1px solid var(--border)',
+                background: 'color-mix(in srgb, var(--accent) 12%, transparent)',
+              }}
+            >
+              Role KPI chờ duyệt ({reviewKpiCount}).{' '}
+              <a href={`/crm/kpi-hub/role-kpi?plan_id=${planId}&status=review`}>Mở Role KPI →</a>
+            </p>
+          ) : null}
+          {plan && !loading ? (
+            <form onSubmit={(e) => void onSave(e)} style={{ display: 'grid', gap: '0.75rem', marginTop: '1rem' }}>
+              <label style={{ display: 'grid', gap: '0.35rem' }}>
+                <span className="muted">Tên</span>
+                <input
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  disabled={!hasCap(user, 'crm_board', 'edit') || saving}
+                  style={{
+                    background: 'var(--bg)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 8,
+                    padding: '0.55rem 0.75rem',
+                    color: 'var(--text)',
+                  }}
+                />
+              </label>
+              <label style={{ display: 'grid', gap: '0.35rem' }}>
+                <span className="muted">Trạng thái</span>
+                <select
+                  value={status}
+                  onChange={(e) => setStatus(e.target.value)}
+                  disabled={!hasCap(user, 'crm_board', 'edit') || saving}
+                  style={{
+                    background: 'var(--bg)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 8,
+                    padding: '0.55rem 0.75rem',
+                    color: 'var(--text)',
+                  }}
+                >
+                  {['draft', 'review', 'active', 'paused', 'completed', 'archived', 'cancelled'].map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
                   ))}
-                </ul>
-              </div>
-            ) : null}
-          </form>
-        ) : null}
-        {plan && !loading && getAccessToken() ? (
-          <GrowthSectionsPanel
-            token={getAccessToken()!}
-            planId={planId}
-            canEdit={hasCap(user, 'crm_board', 'edit')}
-          />
-        ) : null}
-        {plan && !loading ? (
-          <InsertInsightPlanPanel
-            planId={planId}
-            researchJson={plan.khtn_market_research_json}
-            user={user}
-            onInserted={(snapshot) => {
-              setPlan((prev) =>
-                prev ? { ...prev, khtn_market_research_json: JSON.stringify(snapshot) } : prev,
-              );
-              setMessage('Đã chèn insight');
-            }}
-          />
-        ) : null}
-      </DetailPageLayout>
+                </select>
+              </label>
+              <label style={{ display: 'grid', gap: '0.35rem' }}>
+                <span className="muted">Ghi chú</span>
+                <textarea
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  rows={3}
+                  disabled={!hasCap(user, 'crm_board', 'edit') || saving}
+                  style={{
+                    background: 'var(--bg)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 8,
+                    padding: '0.55rem 0.75rem',
+                    color: 'var(--text)',
+                    resize: 'vertical',
+                  }}
+                />
+              </label>
+              <button type="submit" className="btn btn-sm" disabled={saving || !hasCap(user, 'crm_board', 'edit')}>
+                Lưu
+              </button>
+              {milestones.length > 0 ? (
+                <div>
+                  <h3 style={{ fontSize: '1rem' }}>Milestone ({milestones.length})</h3>
+                  <ul style={{ margin: 0, paddingLeft: '1.1rem' }}>
+                    {milestones.map((m) => (
+                      <li key={m.id}>
+                        {m.title} — {m.status}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+            </form>
+          ) : null}
+          {plan && !loading && getAccessToken() ? (
+            <GrowthSectionsPanel
+              token={getAccessToken()!}
+              planId={planId}
+              canEdit={hasCap(user, 'crm_board', 'edit')}
+            />
+          ) : null}
+          {plan && !loading ? (
+            <InsertInsightPlanPanel
+              planId={planId}
+              researchJson={(plan as Record<string, unknown>).khtn_market_research_json}
+              user={user}
+              onInserted={(snapshot) => {
+                setPlan((prev) =>
+                  prev ? { ...prev, khtn_market_research_json: JSON.stringify(snapshot) } : prev,
+                );
+                setMessage('Đã chèn insight');
+              }}
+            />
+          ) : null}
+        </DetailPageLayout>
+      )}
     </CrmDeliveryPageShell>
   );
 }

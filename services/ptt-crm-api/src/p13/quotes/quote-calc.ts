@@ -1,5 +1,10 @@
 import Decimal from 'decimal.js';
 import {
+  priceLibraryTaskLine,
+  type LibraryQuoteContext,
+  type LibraryQuoteLineSnapshot,
+} from '../catalog/catalog-library-quote';
+import {
   collectActivationMissing,
   previewPricing,
   type PricingItemInput,
@@ -90,6 +95,7 @@ export type PricedLine = {
 
 export type QuoteTotals = {
   lines: PricedLine[];
+  library_snapshots?: Record<string, LibraryQuoteLineSnapshot>;
   totals: {
     fee_subtotal: string | null;
     extra_discount_amount: string | null;
@@ -191,6 +197,59 @@ function scopeLines(service: QuoteServiceRef, level: PricingLevel): string[] {
     .filter(Boolean);
 }
 
+function applyLibraryPricing(
+  priced: PricedLine[],
+  rawLines: QuoteLineInput[],
+  items: QuoteItemRef[],
+  library: LibraryQuoteContext,
+  out: Record<string, LibraryQuoteLineSnapshot>,
+): boolean {
+  let any = false;
+  for (const line of priced) {
+    if (line.line_type === 'item' && line.item_code) {
+      const task = library.tasks.get(line.item_code);
+      if (!task) continue;
+      const item = items.find((row) => row.code === line.item_code);
+      const hours = item?.est_hours ?? line.hours ?? '0';
+      const snap = priceLibraryTaskLine(task, hours, line.qty, library);
+      if (!snap) continue;
+      line.list_unit_price = snap.sell_unit_vnd;
+      line.unit_price = snap.sell_unit_vnd;
+      line.hours = snap.hours_snapshot;
+      out[line.item_code] = snap;
+      any = true;
+      continue;
+    }
+    if (line.line_type === 'package' && line.service_code && line.level_code) {
+      const level = line.level_code as PricingLevel;
+      const rank = RANK[level];
+      let total = new Decimal(0);
+      const included = items.filter(
+        (item) =>
+          item.service_code === line.service_code &&
+          item.billable &&
+          !item.client_only &&
+          RANK[item.min_level] <= rank,
+      );
+      for (const item of included) {
+        const task = library.tasks.get(item.code);
+        if (!task) continue;
+        const snap = priceLibraryTaskLine(task, item.est_hours, item.default_qty, library);
+        if (!snap) continue;
+        total = total.plus(snap.sell_unit_vnd);
+        out[item.code] = snap;
+      }
+      if (total.gt(0)) {
+        line.list_unit_price = total.toFixed(0);
+        line.unit_price = total.toFixed(0);
+        any = true;
+      }
+    }
+  }
+  void rawLines;
+  return any;
+}
+
 export function calculateQuote(input: {
   lines: QuoteLineInput[];
   extra_discount_pct?: string | null;
@@ -202,6 +261,7 @@ export function calculateQuote(input: {
   version?: { id: string; code: string } | null;
   services: QuoteServiceRef[];
   items: QuoteItemRef[];
+  library?: LibraryQuoteContext | null;
 }): QuoteTotals {
   const priced: PricedLine[] = [];
   const engineLines: PricingLineInput[] = [];
@@ -359,11 +419,19 @@ export function calculateQuote(input: {
     });
   });
 
+  const librarySnapshots: Record<string, LibraryQuoteLineSnapshot> = {};
+  const libraryUsed =
+    input.library != null && input.library.tasks.size > 0
+      ? applyLibraryPricing(priced, input.lines, input.items, input.library, librarySnapshots)
+      : false;
+
   const missing = new Set<string>();
   let preview: PricingPreview | null = null;
   if (!input.roles || !input.pricing || !input.version) {
-    missing.add('pricing_version');
-    warnings.add('pricing_params_incomplete');
+    if (!libraryUsed) {
+      missing.add('pricing_version');
+      warnings.add('pricing_params_incomplete');
+    }
   } else {
     for (const key of collectActivationMissing(input.roles, input.pricing, input.items)) missing.add(key);
     if (missing.size) warnings.add('pricing_params_incomplete');
@@ -418,10 +486,49 @@ export function calculateQuote(input: {
   }
 
   const feeLines = priced.filter((line) => line.line_type === 'package' || line.line_type === 'item' || line.line_type === 'custom');
-  const ready = missing.size === 0 && feeLines.every((line) => line.amount != null);
+  let ready = missing.size === 0 && feeLines.every((line) => line.amount != null);
   const reasons = new Set<string>();
   let effective: string | null = null;
   let totals: QuoteTotals['totals'] = null;
+  if (libraryUsed && missing.size === 0 && feeLines.every((line) => line.amount != null) && !preview) {
+    const fee = feeLines.reduce((sum, line) => sum.plus(line.amount ?? 0), new Decimal(0));
+    const list = feeLines.reduce(
+      (sum, line) => sum.plus(new Decimal(line.list_unit_price ?? line.unit_price ?? 0).mul(line.qty)),
+      new Decimal(0),
+    );
+    const lineDiscount = feeLines.reduce((sum, line) => {
+      const gross = new Decimal(line.list_unit_price ?? line.unit_price ?? 0).mul(line.qty);
+      return sum.plus(gross.minus(line.amount ?? 0));
+    }, new Decimal(0));
+    const extraPct = new Decimal(input.extra_discount_pct || '0');
+    const extra = new Decimal(dong(fee.mul(extraPct)));
+    const after = fee.minus(extra);
+    const vatPct = new Decimal(input.pricing?.vat_pct ?? '0.08');
+    const vat = new Decimal(dong(after.mul(vatPct)));
+    const feeTotal = after.plus(vat);
+    const ad = priced.filter((line) => line.line_type === 'ad_budget').reduce((sum, line) => sum.plus(line.amount ?? 0), new Decimal(0));
+    const third = priced.filter((line) => line.line_type === 'third_party').reduce((sum, line) => sum.plus(line.amount ?? 0), new Decimal(0));
+    const pass = ad.plus(third);
+    effective = list.eq(0) ? '0' : lineDiscount.plus(extra).div(list).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed();
+    totals = {
+      fee_subtotal: dong(fee),
+      extra_discount_amount: dong(extra),
+      fee_after_discount: dong(after),
+      fee_vat: dong(vat),
+      fee_total: dong(feeTotal),
+      grand_total: dong(feeTotal.plus(pass)),
+      list_fee_total: dong(list),
+      ad_budget_total: dong(ad),
+      ads_fee_total: '0',
+      third_party_total: dong(third),
+      booking_fee_total: '0',
+      passthrough_vat: '0',
+      passthrough_total: dong(pass),
+      cost_total: null,
+      margin_pct_effective: input.library?.config.target_margin_pct ?? null,
+    };
+    ready = true;
+  }
   if (ready && feeLines.length && preview) {
     const fee = feeLines.reduce((sum, line) => sum.plus(line.amount ?? 0), new Decimal(0));
     const list = feeLines.reduce((sum, line) => sum.plus(new Decimal(line.list_unit_price ?? line.unit_price ?? 0).mul(line.qty)), new Decimal(0));
@@ -482,6 +589,7 @@ export function calculateQuote(input: {
 
   return {
     lines: priced,
+    library_snapshots: Object.keys(librarySnapshots).length ? librarySnapshots : undefined,
     totals,
     effective_discount_pct: effective,
     needs_approval: reasons.size > 0,

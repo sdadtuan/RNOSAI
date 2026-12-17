@@ -4,11 +4,13 @@ import { validatePreliminaryPlan } from '../leads-funnel/presales-marketing-plan
 import { ensureAgencyClientOnPromote } from './contract-promote-client-pg.util';
 import type { ContractPromoteResult } from './contract.types';
 import { seedPostOnboardLifecycleTasks } from './lifecycle-tasks-seed-pg.util';
+import { legacyQuoteDeliverySeedOnPromoteEnabled } from './contract-promote-flags.util';
 import { seedQuoteDeliveryTasks } from './quote-delivery-tasks-pg.util';
 import {
   ensureImplementationHandoffOnTrienKhai,
   notifyMarketingLeadersImplementationHandoff,
 } from '../leads-funnel/implementation-handoff.pg.util';
+import { ensureOfficialMarketingPlanOnApprove, stampOfficialMarketingPlanGate } from '../marketing-plans/stamp-official-marketing-plan-gate.pg.util';
 
 export interface PresalesPromoteSource {
   presalesId: number;
@@ -139,13 +141,15 @@ export class ContractPromotePgUtil {
             WHERE lead_id = $1`,
           [leadId, ts],
         ), undefined);
-        await optionalPromoteStep(client, 'quote_delivery_tasks', () => seedQuoteDeliveryTasks(client, {
-          leadId,
-          lifecycleId,
-          presalesId,
-          assignedAm,
-          startedAt: ts,
-        }), undefined);
+        if (legacyQuoteDeliverySeedOnPromoteEnabled()) {
+          await optionalPromoteStep(client, 'quote_delivery_tasks', () => seedQuoteDeliveryTasks(client, {
+            leadId,
+            lifecycleId,
+            presalesId,
+            assignedAm,
+            startedAt: ts,
+          }), undefined);
+        }
         if (manageTx) await client.query('COMMIT');
         return withClient;
       }
@@ -484,13 +488,15 @@ export class ContractPromotePgUtil {
       ), undefined);
     }
 
-    await optionalPromoteStep(client, 'quote_delivery_tasks', () => seedQuoteDeliveryTasks(client, {
-      leadId,
-      lifecycleId,
-      presalesId,
-      assignedAm,
-      startedAt: ts,
-    }), undefined);
+    if (legacyQuoteDeliverySeedOnPromoteEnabled()) {
+      await optionalPromoteStep(client, 'quote_delivery_tasks', () => seedQuoteDeliveryTasks(client, {
+        leadId,
+        lifecycleId,
+        presalesId,
+        assignedAm,
+        startedAt: ts,
+      }), undefined);
+    }
     await optionalPromoteStep(
       client,
       'post_onboard_lifecycle_tasks',
@@ -517,6 +523,17 @@ export class ContractPromotePgUtil {
         undefined,
       );
     }
+    await optionalPromoteStep(
+      client,
+      'ensure_official_mp',
+      () => ensureOfficialMarketingPlanOnApprove(client, {
+        leadId,
+        lifecycleId,
+        presalesId,
+        ts,
+      }),
+      null,
+    );
     await optionalPromoteStep(
       client,
       'link_presales_expenses',
@@ -578,6 +595,7 @@ export class ContractPromotePgUtil {
       ],
     );
     const officialId = Number(insert.rows[0].id);
+    await stampOfficialMarketingPlanGate(client, officialId, draft);
     await client.query(`UPDATE crm_service_lifecycle SET marketing_plan_id = $2, updated_at = $3::timestamptz WHERE id = $1`, [
       lifecycleId,
       officialId,
@@ -601,7 +619,15 @@ export class ContractPromotePgUtil {
     );
     const draft = draftResult.rows[0] as Record<string, unknown> | undefined;
     if (!draft) {
-      if (skipGate) return;
+      if (skipGate) {
+        await ensureOfficialMarketingPlanOnApprove(client, {
+          leadId,
+          lifecycleId,
+          presalesId,
+          ts,
+        });
+        return;
+      }
       throw new Error('Thiếu Kế hoạch MKT sơ bộ');
     }
     if (!skipGate) {
@@ -624,6 +650,7 @@ export class ContractPromotePgUtil {
       [`LC-${lifecycleId}-OFFICIAL`, name, leadId, presalesId, lifecycleId, ts, Number(draft.id)],
     );
     const officialId = Number(insert.rows[0].id);
+    await stampOfficialMarketingPlanGate(client, officialId, draft);
     await client.query(`UPDATE crm_service_lifecycle SET marketing_plan_id = $2, updated_at = $3::timestamptz WHERE id = $1`, [
       lifecycleId,
       officialId,

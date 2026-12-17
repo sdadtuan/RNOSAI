@@ -9,10 +9,13 @@ import {
   StaffRosterViewGuard,
   StaffRosterWriteGuard,
 } from './guards/staff-roster.guard';
+import { StaffImplConfigWriteGuard } from './guards/staff-impl-config-write.guard';
 import { StaffKpiViewGuard } from '../kpi/guards/staff-kpi.guard';
+import { StaffWorkloadService } from './staff-workload.service';
+import { StaffWorkloadViewGuard } from './guards/staff-workload.guard';
 
 @Module({
-  imports: [StaffAuthModule, KpiModule, forwardRef(() => LeadsModule)],
+  imports: [StaffAuthModule, forwardRef(() => KpiModule), forwardRef(() => LeadsModule)],
   controllers: [CrmStaffController],
   providers: [
     CrmStaffService,
@@ -20,7 +23,10 @@ import { StaffKpiViewGuard } from '../kpi/guards/staff-kpi.guard';
     StaffRosterViewGuard,
     StaffRosterWriteGuard,
     StaffKpiViewGuard,
+    StaffImplConfigWriteGuard,
+    StaffWorkloadService,
+    StaffWorkloadViewGuard,
   ],
-  exports: [CrmStaffService],
+  exports: [CrmStaffService, StaffWorkloadService],
 })
 export class CrmStaffModule {}

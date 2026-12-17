@@ -22,7 +22,7 @@ import {
   DISCOVERY_JOB_TITLE_FALLBACK,
   DISCOVERY_TEMPERATURE_OPTIONS,
   DISCOVERY_TIMELINE_OPTIONS,
-  attachServiceScopeChildren,
+  attachServiceItemChildren,
   groupCatalogServices,
   isDiscoveryComplete,
   normalizeSalesDiscoveryBrief,
@@ -31,6 +31,7 @@ import {
   readDiscoveryBriefFromAnswers,
   type SalesDiscoveryBrief,
 } from './sales-discovery.util';
+import { LIBRARY_BRIEF_GROUPS_SQL, LIBRARY_BRIEF_ITEMS_SQL } from '../p13/catalog/library-brief-options';
 import { recordLifecycleMilestone } from '../lifecycle-milestone/lifecycle-milestone.pg.util';
 import { reconcileAiSummaryWithLiveBant } from '../service-lifecycle/lifecycle-consult.util';
 import {
@@ -1033,37 +1034,26 @@ export class IntakePgRepository implements OnModuleDestroy {
       services: Array<{ slug: string; name: string; children?: Array<{ slug: string; name: string }> }>;
     }>;
   }> {
-    const servicesResult = await this.db.query(
-      `SELECT slug, name FROM crm_catalog_services
-        WHERE active IS TRUE
-        ORDER BY sort_order NULLS LAST, slug`,
-    );
-    const services = (servicesResult.rows as Array<{ slug: string; name: string }>).map((row) => ({
-      slug: String(row.slug),
-      name: String(row.name),
+    const groupsResult = await this.db.query(LIBRARY_BRIEF_GROUPS_SQL);
+    const services = (
+      groupsResult.rows as Array<{
+        code: string;
+        name: string;
+        brief_category_key?: string | null;
+        brief_category_title?: string | null;
+        brief_category_sort?: number | null;
+      }>
+    ).map((row) => ({
+      slug: String(row.code ?? '').trim().toUpperCase(),
+      name: String(row.name ?? '').trim() || String(row.code ?? '').trim(),
+      brief_category_key: row.brief_category_key,
+      brief_category_title: row.brief_category_title,
+      brief_category_sort: row.brief_category_sort,
     }));
-    const scopeResult = await this.db.query(
-      `SELECT s.slug AS service_slug,
-              r.id AS scope_id,
-              r.feature,
-              r.sort_order
-         FROM crm_catalog_services s
-         JOIN crm_services cs
-           ON lower(trim(cs.name)) = lower(trim(s.name))
-          AND cs.is_active IS TRUE
-         JOIN crm_service_scope_rows r
-           ON r.service_id = cs.id
-        WHERE s.active IS TRUE
-          AND coalesce(nullif(trim(r.feature), ''), '') <> ''
-        ORDER BY s.slug, r.sort_order NULLS LAST, r.id`,
-    );
-    const scoped = attachServiceScopeChildren(
+    const itemResult = await this.db.query(LIBRARY_BRIEF_ITEMS_SQL);
+    const scoped = attachServiceItemChildren(
       services,
-      (scopeResult.rows as Array<{ service_slug: string; scope_id: number | string; feature: string }>).map((row) => ({
-        service_slug: String(row.service_slug),
-        scope_id: row.scope_id,
-        feature: String(row.feature ?? ''),
-      })),
+      itemResult.rows as Array<{ service_code: string; item_id: number; item_code: string; task_name: string }>,
     );
     const lookups = await this.db.query(
       `SELECT kind, option_key, label FROM crm_lead_lookup_options

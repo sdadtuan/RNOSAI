@@ -575,7 +575,7 @@ export function LeadContractSubmitCard({
 
   return (
     <section className="ahd-card lead-contract-submit-card" data-testid="lead-contract-submit-card">
-      <h3 className="ahd-card__title">Gửi GĐKD duyệt</h3>
+<h3 className="ahd-card__title">Gửi GĐKD duyệt</h3>
       {localError ? <p className="muted">{localError}</p> : null}
       <button
         type="button"

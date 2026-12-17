@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, Optional } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, Optional } from '@nestjs/common';
 import { AgencySideEffectsService } from '../agency/agency-side-effects.service';
 import { B2bCommissionLedgerService } from '../b2b-projects/b2b-commission-ledger.service';
 import { SopAutoStartService } from '../sop/sop-auto-start.service';
@@ -6,6 +6,8 @@ import { StaffAuthService } from '../staff-auth/staff-auth.service';
 import { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import { StaffNotificationsRepository } from '../staff-notifications/staff-notifications.repository';
 import { LeadsContractPgRepository } from './leads-contract-pg.repository';
+import { ImplProjectRrService } from './impl-project-rr.service';
+import type { ImplProjectDetail } from './impl-project-rr.pg.util';
 import {
   CONTRACT_AM_ONLY_MESSAGE,
   canWriteLeadContract,
@@ -26,11 +28,76 @@ export class LeadsContractService {
     private readonly b2bCommissionLedger: B2bCommissionLedgerService,
     private readonly staffAuth: StaffAuthService,
     private readonly notifications: StaffNotificationsRepository,
+    private readonly implRr: ImplProjectRrService,
     @Optional() private readonly agencySideEffects?: AgencySideEffectsService,
   ) {}
 
   getReadiness(leadId: number): Promise<ContractReadiness> {
     return this.pgRepo.getReadiness(leadId);
+  }
+
+  async getImplProject(
+    leadId: number,
+    staffUser?: StaffJwtPayload,
+    viaInternal = false,
+  ): Promise<ImplProjectDetail | null> {
+    const isCeo = viaInternal
+      ? true
+      : staffUser
+        ? await this.isCeoOrSuperAdmin(staffUser)
+        : false;
+    const actorStaffId =
+      staffUser && !viaInternal ? await this.staffAuth.resolveCrmStaffUserId(staffUser) : null;
+    return this.pgRepo.getImplProjectDetailForLead(leadId, actorStaffId, isCeo);
+  }
+
+  private async isCeoOrSuperAdmin(staffUser: StaffJwtPayload): Promise<boolean> {
+    if (await this.staffAuth.isSuperAdminUser(staffUser)) return true;
+    const me = await this.staffAuth.me(staffUser);
+    const position = String(me.position_code ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, '');
+    return position === 'ceo';
+  }
+
+  private async actorStaffId(staffUser?: StaffJwtPayload): Promise<number | null> {
+    if (!staffUser) return null;
+    return this.staffAuth.resolveCrmStaffUserId(staffUser);
+  }
+
+  async acceptImplProjectLeader(leadId: number, staffUser?: StaffJwtPayload, viaInternal = false) {
+    const staffId = viaInternal ? null : await this.actorStaffId(staffUser);
+    if (!staffId) {
+      throw new ForbiddenException({ error: 'Unauthorized' });
+    }
+    try {
+      const out = await this.pgRepo.acceptImplProjectLeaderForLead(leadId, staffId);
+      return { project: out.project };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('hết hạn') || msg.includes('không phải') || msg.includes('Không có lời mời')) {
+        throw new ConflictException({ error: msg, message: msg });
+      }
+      throw err;
+    }
+  }
+
+  async ceoAssignImplProjectLeader(
+    leadId: number,
+    staffId: number,
+    staffUser?: StaffJwtPayload,
+    viaInternal = false,
+  ) {
+    if (!viaInternal) {
+      if (!staffUser || !(await this.isCeoOrSuperAdmin(staffUser))) {
+        throw new ForbiddenException({ error: 'missing_cap' });
+      }
+    }
+    const ceoStaffId = viaInternal ? null : await this.actorStaffId(staffUser);
+    const out = await this.pgRepo.ceoAssignImplProjectLeaderForLead(leadId, staffId, ceoStaffId);
+    await this.implRr.dispatchNotifications(out.notifies);
+    return { project: out.project };
   }
 
   async getContractForLead(leadId: number): Promise<{ contract: ContractRow | null; approval: ContractApprovalRow | null }> {
@@ -125,11 +192,11 @@ export class LeadsContractService {
       createdBy: current.contract?.created_by,
     });
     const approval = await this.pgRepo.submitForApproval(contractId, leadId, actor, notes);
-    const gdkdIds = await this.pgRepo.gdkdAuthUserIds();
+    const ceoIds = await this.pgRepo.ceoAuthUserIds();
     await this.notifyUsers(
-      gdkdIds,
-      'Hợp đồng chờ GDKD duyệt',
-      `Lead #${leadId} — AM đã gửi HĐ, cần GDKD duyệt.`,
+      ceoIds,
+      'Hợp đồng chờ CEO duyệt',
+      `Lead #${leadId} — AM đã gửi HĐ, cần CEO duyệt.`,
       leadId,
     );
     return approval;
@@ -157,8 +224,8 @@ export class LeadsContractService {
       await this.notifyAmDecision(
         row.lead_id,
         email,
-        'GDKD từ chối hợp đồng',
-        `Lead #${row.lead_id} — GDKD đã từ chối HĐ.${decisionNotes ? ' ' + decisionNotes : ''}`,
+        'CEO từ chối hợp đồng',
+        `Lead #${row.lead_id} — CEO đã từ chối HĐ.${decisionNotes ? ' ' + decisionNotes : ''}`,
       );
     }
     return row;
@@ -166,6 +233,7 @@ export class LeadsContractService {
 
   async approve(approvalId: number, actor: string) {
     const result = await this.pgRepo.approveAndPromote(approvalId, actor);
+    await this.implRr.dispatchNotifications(result.impl_rr_notifies).catch(() => undefined);
     // Approval is committed above; the steps below are optional and only log on failure.
     await this.b2bCommissionLedger
       .postOnContractActive({
@@ -201,7 +269,7 @@ export class LeadsContractService {
       await this.notifyAmDecision(
         Number(result.contract.lead_id),
         amEmail,
-        'GDKD đã duyệt hợp đồng',
+        'CEO đã duyệt hợp đồng',
         `Lead #${result.contract.lead_id} — HĐ đã được duyệt, lead sang Triển khai.`,
       ).catch((err: unknown) => {
         console.warn(`[contract-approve] AM notify skipped: ${(err as Error)?.message ?? err}`);

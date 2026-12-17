@@ -118,11 +118,43 @@ export function QtCatalogGroups({
   items,
   selected,
   onSelect,
+  libraryGroups,
 }: {
   items: QtCatalogItem[];
   selected?: string | null;
   onSelect?: (group: string | null) => void;
+  libraryGroups?: Array<{ key: string; title: string; description?: string; service_count?: number }>;
 }) {
+  if (libraryGroups?.length) {
+    return (
+      <div className="qt-cat-grid" role="tablist" aria-label="Lọc nhóm pricing library">
+        <button
+          type="button"
+          className={`qt-cat-item${selected ? '' : ' qt-cat-item--on'}`}
+          data-filter="all"
+          onClick={onSelect ? () => onSelect(null) : undefined}
+        >
+          <h3>Tất cả</h3>
+          <p className="qt-muted">{items.length} task</p>
+        </button>
+        {libraryGroups.map((group) => {
+          const count = items.filter((item) => item.group === group.key).length;
+          return (
+            <button
+              key={group.key}
+              type="button"
+              className={`qt-cat-item${selected === group.key ? ' qt-cat-item--on' : ''}`}
+              data-group={group.key}
+              onClick={onSelect ? () => onSelect(group.key) : undefined}
+            >
+              <h3>{group.title || group.key.toUpperCase()}</h3>
+              <p className="qt-muted">{count || group.service_count || 0} task</p>
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
   const keys = catalogGroupKeys(items);
   return (
     <div className="qt-cat-grid" role="tablist" aria-label="Lọc nhóm Portfolio">
@@ -305,21 +337,30 @@ export function QtCatalogDrawer({
           </>
         ) : null}
         {active === 'pricing' ? (
-          hasFinance && drawer?.pricing?.restricted !== true ? (
-            <>
-              <p>
-                {drawer?.pricing?.package_tiers?.length
-                  ? drawer.pricing.package_tiers
-                      .map((tier) => `${tier.tier}: ${tier.suggested_vnd == null ? dash(null) : tier.suggested_vnd}`)
-                      .join(' · ')
-                  : dash(null)}
-              </p>
-              <p>Cost {textOrDash(drawer?.pricing?.cost_labor_vnd)}</p>
-              <p>Media/pass-through {drawer?.pricing?.media_pass_through || item.media_pass_through ? 'tách fee' : 'không'}</p>
-            </>
-          ) : (
-            <p className="qt-muted">Pricing &amp; Cost · cần crm_quote.finance · {dash(null)}</p>
-          )
+          <>
+            <p>
+              Giá bán (SELL){' '}
+              {textOrDash(
+                item.price_vnd ??
+                  drawer?.pricing?.package_tiers?.find((tier) => tier.tier === 'standard')?.suggested_vnd,
+              )}
+            </p>
+            {drawer?.pricing?.restricted !== true ? (
+              <>
+                <p>
+                  {drawer?.pricing?.package_tiers?.length
+                    ? drawer.pricing.package_tiers
+                        .map((tier) => `${tier.tier}: ${tier.suggested_vnd == null ? dash(null) : tier.suggested_vnd}`)
+                        .join(' · ')
+                    : dash(null)}
+                </p>
+                <p>Cost {textOrDash(drawer?.pricing?.cost_labor_vnd)}</p>
+                <p>Media/pass-through {drawer?.pricing?.media_pass_through || item.media_pass_through ? 'tách fee' : 'không'}</p>
+              </>
+            ) : (
+              <p className="qt-muted">Chi tiết cost / rate · CEO hoặc SUPER-ADMIN</p>
+            )}
+          </>
         ) : null}
         {active === 'policy' ? (
           <p>
@@ -545,8 +586,14 @@ export function QtCatalogView({
   importError = '',
   onImportCatalog,
   onRetry,
+  catalogSource,
+  taskCount,
+  libraryGroups,
 }: {
   items: QtCatalogItem[];
+  catalogSource?: string;
+  taskCount?: number;
+  libraryGroups?: Array<{ key: string; title: string; description?: string; service_count?: number }>;
   templateKey?: string | null;
   selectedGroup?: string | null;
   onSelectGroup?: (group: string | null) => void;
@@ -616,24 +663,43 @@ export function QtCatalogView({
   const visible = selectedGroup
     ? items.filter((item) => item.group === selectedGroup)
     : items;
-  const portfolioCount = items.filter((item) => /^DV\d{2}$/i.test(String(item.dv_code ?? ''))).length;
+  const libraryMode = catalogSource === 'library';
+  const portfolioCount = libraryMode
+    ? taskCount ?? items.length
+    : items.filter((item) => /^DV\d{2}$/i.test(String(item.dv_code ?? ''))).length;
   const hasVidTpl = items.some((item) => item.template_key === VID_TPL_01);
   const emptyCopy = selectedGroup
-    ? 'Nhóm này không có DV trong Portfolio 21'
-    : 'Chưa tải được Portfolio 21 DV';
+    ? libraryMode
+      ? 'Nhóm này chưa có task'
+      : 'Nhóm này không có DV trong Portfolio 21'
+    : libraryMode
+      ? 'Chưa tải được pricing library'
+      : 'Chưa tải được Portfolio 21 DV';
 
   return (
     <div className="qt-catalog">
       <header className="qt-head">
         <div>
           <p className="qt-crumb">Kinh doanh / Báo giá / Service Catalog</p>
-          <h1>Service Catalog</h1>
+          <h1>{libraryMode ? 'Pricing Library' : 'Service Catalog'}</h1>
           <p className="qt-muted">
-            Chọn DV từ Portfolio để add Quote · quản trị nhóm/DV tại{' '}
-            <Link className="qt-link" href="/admin/services/portfolio">
-              Admin Portfolio 21 DV
-            </Link>
-            {portfolioCount ? ` · ${portfolioCount} dịch vụ` : ''}
+            {libraryMode ? (
+              <>
+                Chọn task từ thư viện 12 nhóm / 364 task · chỉnh giá tại{' '}
+                <Link className="qt-link" href="/crm/service-catalog/pricing">
+                  Service Catalog / Pricing
+                </Link>
+                {portfolioCount ? ` · ${portfolioCount} task` : ''}
+              </>
+            ) : (
+              <>
+                Chọn DV từ Portfolio để add Quote · quản trị nhóm/DV tại{' '}
+                <Link className="qt-link" href="/admin/services/portfolio">
+                  Admin Portfolio 21 DV
+                </Link>
+                {portfolioCount ? ` · ${portfolioCount} dịch vụ` : ''}
+              </>
+            )}
           </p>
         </div>
         <div className="qt-head__actions">
@@ -666,7 +732,12 @@ export function QtCatalogView({
       ) : null}
 
       <div aria-busy={loading}>
-        <QtCatalogGroups items={items} selected={selectedGroup} onSelect={onSelectGroup} />
+        <QtCatalogGroups
+          items={items}
+          selected={selectedGroup}
+          onSelect={onSelectGroup}
+          libraryGroups={libraryMode ? libraryGroups : undefined}
+        />
         <section className="qt-catalog-list">
           {visible.length ? (
             visible.map((item) => (
@@ -677,7 +748,7 @@ export function QtCatalogView({
               />
             ))
           ) : (
-            <p className="qt-empty">{loading ? 'Đang tải Portfolio 21 DV…' : emptyCopy}</p>
+            <p className="qt-empty">{loading ? (libraryMode ? 'Đang tải pricing library…' : 'Đang tải Portfolio 21 DV…') : emptyCopy}</p>
           )}
         </section>
       </div>
@@ -704,6 +775,11 @@ export function QtCatalog() {
   const [addingPackage, setAddingPackage] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [importNotice, setImportNotice] = useState('');
+  const [catalogSource, setCatalogSource] = useState('');
+  const [taskCount, setTaskCount] = useState(0);
+  const [libraryGroups, setLibraryGroups] = useState<
+    Array<{ key: string; title: string; description?: string; service_count?: number }>
+  >([]);
 
   const load = useCallback(async () => {
     const token = getAccessToken();
@@ -727,9 +803,27 @@ export function QtCatalog() {
         : Array.isArray(doc.families)
           ? doc.families
           : [];
-      setItems(families);
+      const taskRows = Array.isArray(doc.tasks) ? doc.tasks : families;
+      setItems(taskRows);
       setPackages(Array.isArray(doc.packages) ? doc.packages : []);
       setRateCards(Array.isArray(doc.rate_cards) ? doc.rate_cards : []);
+      setCatalogSource(String(doc.catalog_source ?? ''));
+      setTaskCount(Number(doc.task_count ?? taskRows.length));
+      setLibraryGroups(
+        Array.isArray(doc.groups)
+          ? doc.groups
+              .filter(
+                (row): row is { key: string; title: string; description?: string; service_count?: number } =>
+                  Boolean(row && typeof row === 'object' && 'key' in row),
+              )
+              .map((row) => ({
+                key: String(row.key),
+                title: String(row.title ?? row.key),
+                description: typeof row.description === 'string' ? row.description : undefined,
+                service_count: typeof row.service_count === 'number' ? row.service_count : undefined,
+              }))
+          : [],
+      );
     } catch (caught) {
       setItems([]);
       setPackages([]);
@@ -763,6 +857,9 @@ export function QtCatalog() {
   return (
     <QtCatalogView
       items={items}
+      catalogSource={catalogSource}
+      taskCount={taskCount}
+      libraryGroups={libraryGroups}
       templateKey={templateKey}
       selectedGroup={activeGroup}
       onSelectGroup={(group) => {

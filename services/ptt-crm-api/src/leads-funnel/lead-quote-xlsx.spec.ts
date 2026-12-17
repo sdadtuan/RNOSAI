@@ -1,5 +1,12 @@
 import ExcelJS from 'exceljs';
-import { hourlyFromPosition, assembleQuoteSheet, type QuoteSheetItem, type QuoteSheetStaff } from './quote-sheet.util';
+import {
+  hourlyFromPosition,
+  assembleQuoteSheet,
+  quoteRowExportUnitPrice,
+  quoteRowSellAmount,
+  type QuoteSheetItem,
+  type QuoteSheetStaff,
+} from './quote-sheet.util';
 import {
   renderLeadQuoteXlsx,
   resolveBaoGiaTemplatePath,
@@ -238,5 +245,182 @@ describe('lead quote xlsx', () => {
     expect(normalizeCtr(0.05)).toBe(0.05);
     expect(normalizeCtr(5)).toBe(0.05);
     expect(normalizeCtr(null)).toBeNull();
+  });
+
+  it('maps export unit price from library sell snapshot, not staff hourly cost', async () => {
+    const staff: QuoteSheetStaff[] = [
+      {
+        id: 7,
+        name: 'An',
+        position_code: 'AE',
+        position_name: 'Account Executive',
+        monthly_salary_vnd: 15_000_000,
+        hours_per_month: 176,
+        hourly_vnd: hourlyFromPosition(15_000_000, 176),
+      },
+    ];
+    const pricing_snapshot = {
+      hours_snapshot: '2',
+      cost_snapshot: '900000',
+      sell_unit_vnd: '1215000',
+      amount_vnd: 900_000,
+      price_snapshot_json: {
+        source: 'library' as const,
+        hourly_rate: '150000',
+        labor_cost: '900000',
+        management_fee: '72000',
+        sell_price: '1215000',
+        management_fee_pct: '0.08',
+        margin_pct: '0.40',
+        pricing_mode: 'auto' as const,
+      },
+      catalog_snapshot_json: {
+        code: 'BOT-07-02',
+        task: 'Bot support',
+        quote_role_id: 'AE',
+        role_name: 'Account Executive',
+      },
+    };
+    const view = assembleQuoteSheet({
+      editable: false,
+      services: [],
+      staff,
+      items: [
+        {
+          code: 'BOT-07-02',
+          service_code: 'BOT',
+          service_name: 'Bot',
+          phase_code: 'run',
+          phase_name: 'Run',
+          task: 'Bot support',
+          subtask: '',
+          task_description: 'Mô tả công việc từ thư viện giá',
+          role_code: 'am',
+          est_hours: 2,
+          qty: 1,
+          unit: 'times',
+          billable: true,
+          client_only: false,
+        },
+      ],
+      selectedServiceCodes: ['BOT'],
+      overrides: [
+        {
+          item_code: 'BOT-07-02',
+          staff_id: 7,
+          hours: 2,
+          qty: 1,
+          included: true,
+          pricing_snapshot,
+        },
+      ],
+    });
+    const row = view.groups[0]!.rows[0]!;
+    expect(quoteRowSellAmount(row)).toBe(1_215_000);
+    expect(quoteRowExportUnitPrice(row)).toBe(1_215_000);
+    expect(row.amount_vnd).toBe(1_215_000);
+    const xlsx = await renderLeadQuoteXlsx(view, 'Test');
+    const sheet = await loadSheet(xlsx);
+    let dataRow = 0;
+    let unit = 0;
+    let amount = 0;
+    sheet.eachRow((line, rowNumber) => {
+      if (rowNumber < 13) return;
+      if (typeof line.getCell(1).value !== 'number') return;
+      dataRow += 1;
+      unit = Number(line.getCell(7).value);
+      const amountCell = line.getCell(8).value;
+      amount =
+        typeof amountCell === 'number'
+          ? amountCell
+          : amountCell && typeof amountCell === 'object' && 'result' in amountCell
+            ? Number((amountCell as { result?: number }).result)
+            : Number(amountCell);
+    });
+    expect(dataRow).toBe(1);
+    expect(unit).toBe(1_215_000);
+    expect(amount).toBe(1_215_000);
+    expect(sheet.getCell('C9').value).toBe(view.grand_total_vnd);
+  });
+
+  it('keeps library task_description in Mô tả while exporting sell unit prices', async () => {
+    const libraryLine = 'Mô tả công việc từ thư viện giá';
+    const view = assembleQuoteSheet({
+      editable: false,
+      services: [],
+      staff: [
+        {
+          id: 7,
+          name: 'An',
+          position_code: 'AE',
+          position_name: 'Account Executive',
+          monthly_salary_vnd: 15_000_000,
+          hours_per_month: 176,
+          hourly_vnd: hourlyFromPosition(15_000_000, 176),
+        },
+      ],
+      items: [
+        {
+          code: 'BOT-07-02',
+          service_code: 'BOT',
+          service_name: 'Bot',
+          phase_code: 'run',
+          phase_name: 'Run',
+          task: 'Bot support',
+          subtask: '',
+          task_description: libraryLine,
+          role_code: 'am',
+          est_hours: 2,
+          qty: 1,
+          unit: 'times',
+          billable: true,
+          client_only: false,
+        },
+      ],
+      selectedServiceCodes: ['BOT'],
+      overrides: [
+        {
+          item_code: 'BOT-07-02',
+          staff_id: 7,
+          hours: 2,
+          qty: 1,
+          included: true,
+          pricing_snapshot: {
+            hours_snapshot: '2',
+            cost_snapshot: '900000',
+            sell_unit_vnd: '1215000',
+            amount_vnd: 900_000,
+            price_snapshot_json: {
+              source: 'library' as const,
+              hourly_rate: '150000',
+              labor_cost: '900000',
+              management_fee: '72000',
+              sell_price: '1215000',
+              management_fee_pct: '0.08',
+              margin_pct: '0.40',
+              pricing_mode: 'auto' as const,
+            },
+            catalog_snapshot_json: {
+              code: 'BOT-07-02',
+              task: 'Bot support',
+              quote_role_id: 'AE',
+              role_name: 'Account Executive',
+            },
+          },
+        },
+      ],
+    });
+    const xlsx = await renderLeadQuoteXlsx(view, 'Lead 900000001');
+    const sheet = await loadSheet(xlsx);
+    expect(textOf(await rowsOf(xlsx))).toContain(libraryLine);
+    expect(textOf(await rowsOf(xlsx))).not.toMatch(/\|\s*—\s*\|/);
+    let unit = 0;
+    sheet.eachRow((line, rowNumber) => {
+      if (rowNumber < 13 || typeof line.getCell(1).value !== 'number') return;
+      unit = Number(line.getCell(7).value);
+      expect(String(line.getCell(4).value ?? '')).toBe(libraryLine);
+    });
+    expect(unit).toBe(1_215_000);
+    expect(view.grand_total_vnd).toBe(1_215_000);
   });
 });

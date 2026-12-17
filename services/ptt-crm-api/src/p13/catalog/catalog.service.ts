@@ -7,6 +7,14 @@ import { CatalogSchemaError } from './catalog-seed';
 import { importCatalog, sha256Text, type ImportOptions, type ImportSummary } from './catalog-import';
 import { PgCatalog } from './pg-catalog';
 import { P13PricingService } from '../pricing/pricing.service';
+import {
+  buildLibraryQuoteContext,
+  priceLibraryTaskLine,
+  type LibraryQuoteContext,
+  type LibraryQuoteRoleRow,
+  type LibraryQuoteTaskRow,
+} from './catalog-library-quote';
+import { scopeMatrixFromLibraryItems, scopeRowsFromLibraryItems } from './catalog-library-scope.util';
 
 const LEVEL_RANK: Record<string, number> = { basic: 1, standard: 2, advanced: 3 };
 
@@ -93,7 +101,7 @@ export class P13CatalogService {
     );
     const service = services[0];
     if (!service) throw new NotFoundException({ error: 'not_found', code: 'service_not_found' });
-    const [items, inputs, deliverables, kpis, risks, scope, phases] = await Promise.all([
+    const [items, inputs, deliverables, kpis, risks, phases] = await Promise.all([
       this.db().query(`SELECT code, phase_code, seq_in_phase, sort_order, task, subtask, standard, raci,
                               main_role_code, tool, deliverable, approval_gate, gate_approver, min_level,
                               est_hours::text AS est_hours, planned_hours::text AS planned_hours,
@@ -113,18 +121,34 @@ export class P13CatalogService {
       this.db().query(`SELECT code, risk, likelihood, impact, mitigation, owner_role_code, sort_order
                          FROM crm_service_risks WHERE service_id = (SELECT id FROM crm_services WHERE code = $1)
                          ORDER BY sort_order, code`, [code]),
-      this.db().query(`SELECT sort_order, feature, basic_text, standard_text, advanced_text
-                         FROM crm_service_scope_rows WHERE service_id = (SELECT id FROM crm_services WHERE code = $1)
-                         ORDER BY sort_order`, [code]),
       this.db().query(`SELECT code, name, seq FROM crm_service_phases ORDER BY seq`),
     ]);
     const itemRows = items as Array<Record<string, unknown>>;
-    const scopeRows = scope as Array<Record<string, unknown>>;
+    const scopeRows = scopeRowsFromLibraryItems(
+      itemRows.map((row) => ({
+        code: String(row.code ?? ''),
+        task: String(row.task ?? ''),
+        subtask: row.subtask != null ? String(row.subtask) : null,
+        deliverable: row.deliverable != null ? String(row.deliverable) : null,
+        min_level: row.min_level != null ? String(row.min_level) : null,
+      })),
+    );
+    const scopeMatrix = scopeMatrixFromLibraryItems(
+      itemRows.map((row) => ({
+        code: String(row.code ?? ''),
+        task: String(row.task ?? ''),
+        subtask: row.subtask != null ? String(row.subtask) : null,
+        deliverable: row.deliverable != null ? String(row.deliverable) : null,
+        min_level: row.min_level != null ? String(row.min_level) : null,
+      })),
+    );
+    const libraryCtx = await this.loadLibraryQuoteContextForItems(itemRows);
+    const pricing_active = libraryCtx != null;
     return {
       ...service,
-      pricing_active: false,
-      price_note: 'pricing_pending',
-      package_hours: packageHours(itemRows),
+      pricing_active,
+      price_note: pricing_active ? 'library' : 'pricing_pending',
+      package_hours: packageHours(itemRows, libraryCtx),
       counts: {
         items: itemRows.length,
         gates: itemRows.filter((row) => row.approval_gate === true).length,
@@ -137,12 +161,12 @@ export class P13CatalogService {
       deliverables,
       kpis,
       risks,
-      scope,
-      scope_matrix: scopeRows.map((row) => ({
+      scope: scopeRows,
+      scope_matrix: scopeMatrix.map((row) => ({
         feature: row.feature,
-        basic: row.basic_text,
-        standard: row.standard_text,
-        advanced: row.advanced_text,
+        basic: row.basic,
+        standard: row.standard,
+        advanced: row.advanced,
       })),
     };
   }
@@ -232,19 +256,79 @@ export class P13CatalogService {
          FROM crm_catalog_imports ORDER BY id DESC LIMIT 20`,
     );
   }
+
+  private async loadLibraryQuoteContextForItems(
+    items: Array<Record<string, unknown>>,
+  ): Promise<{ library: LibraryQuoteContext; tasks: Map<string, LibraryQuoteTaskRow> } | null> {
+    const codes = items.map((row) => String(row.code ?? '')).filter(Boolean);
+    if (!codes.length) return null;
+    try {
+      const configRows = await this.db().query<{
+        management_fee_pct: string;
+        target_margin_pct: string;
+      }>(`SELECT management_fee_pct::text, target_margin_pct::text FROM crm_quote_pricing_config WHERE id = 1`);
+      const config = configRows[0];
+      if (!config) return null;
+      const roleRows = await this.db().query<LibraryQuoteRoleRow>(
+        `SELECT role_id, applied_hourly::text AS applied_hourly FROM crm_quote_roles`,
+      );
+      const taskRows = await this.db().query<LibraryQuoteTaskRow>(
+        `SELECT i.code, i.task,
+                COALESCE(NULLIF(i.quote_role_id, ''), i.main_role_code, '') AS quote_role_id,
+                r.name AS role_name,
+                i.est_hours::text AS est_hours,
+                i.default_hourly_rate::text, i.default_labor_cost::text, i.default_management_fee::text, i.default_sell_price::text,
+                i.override_hourly_rate::text, i.override_labor_cost::text, i.override_management_fee::text, i.override_sell_price::text,
+                i.override_margin_pct::text, i.override_management_fee_pct::text
+           FROM crm_service_items i
+           LEFT JOIN crm_quote_roles r ON r.role_id = i.quote_role_id
+          WHERE i.is_active AND i.quote_role_id IS NOT NULL AND i.code = ANY($1::text[])`,
+        [codes],
+      );
+      if (!taskRows.length) return null;
+      const library = buildLibraryQuoteContext(
+        {
+          management_fee_pct: String(config.management_fee_pct),
+          target_margin_pct: String(config.target_margin_pct),
+        },
+        taskRows,
+        roleRows,
+      );
+      return { library, tasks: library.tasks };
+    } catch (err) {
+      console.error('[P13CatalogService.loadLibraryQuoteContextForItems]', err);
+      return null;
+    }
+  }
 }
 
-function packageHours(items: Array<Record<string, unknown>>): Record<string, { hours: string; price_vnd: null }> {
-  const out: Record<string, { hours: string; price_vnd: null }> = {};
+type PackageHoursRow = { hours: string; price_vnd: number | null };
+
+function packageHours(
+  items: Array<Record<string, unknown>>,
+  libraryCtx: { library: LibraryQuoteContext; tasks: Map<string, LibraryQuoteTaskRow> } | null,
+): Record<string, PackageHoursRow> {
+  const out: Record<string, PackageHoursRow> = {};
   for (const [level, rank] of Object.entries(LEVEL_RANK)) {
     let hours = '0.00';
+    let sellTotal = 0;
+    let priced = false;
     for (const item of items) {
-      if (item.billable !== true) continue;
+      if (item.billable !== true || item.client_only === true) continue;
       const itemRank = LEVEL_RANK[String(item.min_level)] ?? 99;
       if (itemRank > rank) continue;
       hours = addDecimal(hours, String(item.est_hours), String(item.default_qty ?? '1'));
+      const code = String(item.code ?? '');
+      const task = libraryCtx?.tasks.get(code);
+      if (task && libraryCtx) {
+        const snap = priceLibraryTaskLine(task, String(item.est_hours ?? '0'), String(item.default_qty ?? '1'), libraryCtx.library);
+        if (snap) {
+          sellTotal += snap.amount_vnd;
+          priced = true;
+        }
+      }
     }
-    out[level] = { hours, price_vnd: null };
+    out[level] = { hours, price_vnd: priced ? sellTotal : null };
   }
   return out;
 }

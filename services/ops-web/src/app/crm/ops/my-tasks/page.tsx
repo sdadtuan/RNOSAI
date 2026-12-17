@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { CrmDeliveryPageShell } from '@/components/crm/CrmDeliveryPageShell';
 import { OpsSpecialistDashboardPanel } from '@/components/ops/OpsDashboardPanels';
+import { ImplTaskMineSection } from '@/components/crm/ImplTaskMineSection';
 import { fetchOpsDashboardSpecialist, type OpsDashboardSpecialistPayload } from '@/lib/ops-dv-api';
 import { isOpsDvFeEnabled } from '@/lib/ops-dv-flags';
 import {
@@ -21,9 +22,12 @@ import { staffMe, staffRefresh } from '@/lib/api';
 export default function CrmOpsMyTasksPage() {
   const router = useRouter();
   const [user, setUser] = useState<StoredStaffUser | null>(null);
+  const [accessToken, setAccessToken] = useState<string | null>(null);
   const [data, setData] = useState<OpsDashboardSpecialistPayload | null>(null);
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [opsError, setOpsError] = useState('');
+  const [opsLoading, setOpsLoading] = useState(false);
+  const [toast, setToast] = useState('');
+  const [implErr, setImplErr] = useState('');
 
   const ensureAuth = useCallback(async (): Promise<string | null> => {
     let access = getAccessToken();
@@ -38,7 +42,7 @@ export default function CrmOpsMyTasksPage() {
       setUser(me);
       updateStoredUser(me);
       if (!hasCap(me, 'crm_board', 'view')) {
-        setError('Không có quyền xem task');
+        setImplErr('Không có quyền xem task');
         return null;
       }
       return access;
@@ -60,19 +64,23 @@ export default function CrmOpsMyTasksPage() {
   }, [router]);
 
   useEffect(() => {
-    if (!isOpsDvFeEnabled()) {
-      setError('Ops DV chưa bật (NEXT_PUBLIC_OPS_DV).');
-      return;
-    }
+    void ensureAuth().then((access) => {
+      if (access) setAccessToken(access);
+    });
+  }, [ensureAuth]);
+
+  useEffect(() => {
+    if (!isOpsDvFeEnabled()) return;
     void ensureAuth().then(async (access) => {
       if (!access) return;
-      setLoading(true);
+      setOpsLoading(true);
       try {
         setData(await fetchOpsDashboardSpecialist(access));
+        setOpsError('');
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Tải task thất bại');
+        setOpsError(err instanceof Error ? err.message : 'Tải task thất bại');
       } finally {
-        setLoading(false);
+        setOpsLoading(false);
       }
     });
   }, [ensureAuth]);
@@ -85,11 +93,26 @@ export default function CrmOpsMyTasksPage() {
         router.replace('/login');
       }}
       title="Task của tôi"
-      subtitle="Checklist tuần Ops DV (pending)"
-      loading={loading}
+      loading={opsLoading}
     >
-      {error ? <p className="error">{error}</p> : null}
-      {data ? <OpsSpecialistDashboardPanel data={data} /> : null}
+      {toast ? <p className="text-success">{toast}</p> : null}
+      {implErr ? <p className="error">{implErr}</p> : null}
+      {accessToken && !implErr ? (
+        <ImplTaskMineSection
+          token={accessToken}
+          onMessage={(m) => {
+            setToast(m);
+            setImplErr('');
+          }}
+          onError={(m) => setImplErr(m)}
+        />
+      ) : null}
+      {isOpsDvFeEnabled() ? (
+        <>
+          {opsError ? <p className="error">{opsError}</p> : null}
+          {data ? <OpsSpecialistDashboardPanel data={data} /> : null}
+        </>
+      ) : null}
     </CrmDeliveryPageShell>
   );
 }
