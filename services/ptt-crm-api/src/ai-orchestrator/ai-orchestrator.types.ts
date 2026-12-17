@@ -39,6 +39,14 @@ export const AI_STEP_KEYS = [
   'qa_check',
   'quote_submit',
   'quote_review',
+  'contract_submit',
+  'contract_review',
+  'leader_accept',
+  'mkt_plan',
+  'mkt_plan_review',
+  'impl_plan',
+  'impl_plan_review',
+  'impl_activate',
 ] as const;
 
 /** Steps of the old CEO-package flow. Kept only so old runs still render; they are skipped on upgrade. */
@@ -66,6 +74,14 @@ export const AI_STEP_LABEL_VI: Record<AiStepKey, string> = {
   qa_check: 'AI tự kiểm tra',
   quote_submit: 'Nộp báo giá cho CEO (đủ 3 file)',
   quote_review: 'Chờ CEO duyệt báo giá',
+  contract_submit: 'Nộp hợp đồng cho GDKD duyệt',
+  contract_review: 'Chờ GDKD duyệt hợp đồng',
+  leader_accept: 'AI Marketing Leader nhận dự án Triển khai',
+  mkt_plan: 'Marketing Plan chính thức (AI Leader soạn & nộp CEO)',
+  mkt_plan_review: 'Chờ CEO duyệt Marketing Plan chính thức',
+  impl_plan: 'Kế hoạch Triển khai (AI Leader lập & nộp CEO)',
+  impl_plan_review: 'Chờ CEO duyệt Kế hoạch Triển khai',
+  impl_activate: 'Kích hoạt công việc Triển khai',
   marketing_plan_draft: 'Kế hoạch Marketing (nháp) — bước cũ',
   exec_summary: 'Tóm tắt trình CEO — bước cũ',
   ceo_package: 'CEO duyệt gói — bước cũ',
@@ -88,6 +104,14 @@ export const AI_STEP_STAGE: Record<AiStepKey, AiStage | null> = {
   qa_check: null,
   quote_submit: 'quote',
   quote_review: null,
+  contract_submit: 'contract',
+  contract_review: null,
+  leader_accept: 'marketing_plan',
+  mkt_plan: 'marketing_plan',
+  mkt_plan_review: null,
+  impl_plan: 'marketing_plan',
+  impl_plan_review: null,
+  impl_activate: 'marketing_plan',
   marketing_plan_draft: 'marketing_plan',
   exec_summary: null,
   ceo_package: null,
@@ -100,7 +124,13 @@ export const AI_STEP_STAGE: Record<AiStepKey, AiStage | null> = {
 };
 
 /** Steps that only wait for a human decision made on the existing CRM screens. */
-export const AI_WAIT_STEPS: ReadonlySet<AiStepKey> = new Set<AiStepKey>(['solution_review', 'quote_review']);
+export const AI_WAIT_STEPS: ReadonlySet<AiStepKey> = new Set<AiStepKey>([
+  'solution_review',
+  'quote_review',
+  'contract_review',
+  'mkt_plan_review',
+  'impl_plan_review',
+]);
 
 /** No orchestrator-only gates any more: approvals happen on the normal CRM screens. */
 export const AI_GATE_STEPS: ReadonlySet<AiStepKey> = new Set<AiStepKey>();

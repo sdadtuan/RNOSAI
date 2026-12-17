@@ -95,6 +95,47 @@ export class ImplTaskService {
     return position === 'ceo';
   }
 
+  private async isStaffAiAgent(client: import('pg').PoolClient, staffId: number | null | undefined): Promise<boolean> {
+    if (!staffId) return false;
+    try {
+      const r = await client.query(
+        `SELECT COALESCE(is_ai_agent, FALSE) AS flag FROM crm_staff WHERE id = $1 LIMIT 1`,
+        [staffId],
+      );
+      return r.rows[0]?.flag === true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async notifyCeos(client: import('pg').PoolClient, title: string, body: string, leadId: number): Promise<void> {
+    try {
+      const r = await client.query(
+        `SELECT u.id
+           FROM staff_users u
+           JOIN crm_positions p ON p.id = u.position_id
+          WHERE u.active IS TRUE
+            AND lower(trim(p.code)) = 'ceo'`,
+      );
+      for (const row of r.rows) {
+        const uid = String(row.id ?? '').trim();
+        if (!uid) continue;
+        await this.notifications
+          .create({
+            user_id: uid,
+            kind: 'lead_contract',
+            title,
+            body,
+            link_href: `/crm/leads/${leadId}`,
+            meta_json: { lead_id: leadId, ceo_task_review: true },
+          })
+          .catch(() => undefined);
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
   private async notifyStaff(staffId: number, title: string, body: string, leadId: number): Promise<void> {
     const uid = await this.notifications.authUserIdForStaff(staffId);
     if (!uid) return;
@@ -194,12 +235,21 @@ export class ImplTaskService {
     const activated = bundle.proj?.tasks_activated_at != null;
 
     const staffIds = [...new Set(bundle.tasks.map((t) => t.assignee_staff_id).filter((id): id is number => id != null))];
-    const nameMap = await this.taskPg.withClient(async (client) => {
-      if (!staffIds.length) return new Map<number, string>();
-      const r = await client.query(`SELECT id, name FROM crm_staff WHERE id = ANY($1::bigint[])`, [staffIds]);
-      const m = new Map<number, string>();
-      for (const row of r.rows) m.set(Number(row.id), String(row.name ?? ''));
-      return m;
+    const { nameMap, aiMap, leaderIsAi } = await this.taskPg.withClient(async (client) => {
+      const nm = new Map<number, string>();
+      const am = new Map<number, boolean>();
+      const allIds = [...new Set([...staffIds, ...(project.marketing_leader_id ? [project.marketing_leader_id] : [])])];
+      if (allIds.length) {
+        const r = await client.query(
+          `SELECT id, name, COALESCE(is_ai_agent, FALSE) AS is_ai_agent FROM crm_staff WHERE id = ANY($1::bigint[])`,
+          [allIds],
+        ).catch(async () => client.query(`SELECT id, name, FALSE AS is_ai_agent FROM crm_staff WHERE id = ANY($1::bigint[])`, [allIds]));
+        for (const row of r.rows) {
+          nm.set(Number(row.id), String(row.name ?? ''));
+          am.set(Number(row.id), row.is_ai_agent === true);
+        }
+      }
+      return { nameMap: nm, aiMap: am, leaderIsAi: project.marketing_leader_id != null && am.get(project.marketing_leader_id) === true };
     });
 
     const taskById = new Map(
@@ -222,6 +272,7 @@ export class ImplTaskService {
       return {
         ...t,
         assignee_name: t.assignee_staff_id != null ? nameMap.get(t.assignee_staff_id) ?? '' : '',
+        assignee_is_ai: t.assignee_staff_id != null ? aiMap.get(t.assignee_staff_id) === true : false,
         logs: bundle.logs.filter((l) => Number(l.task_id) === t.id).map((l) => mapImplTaskLogRow(l)),
         submissions: bundle.subs.filter((s) => Number(s.task_id) === t.id).map((s) => mapImplTaskSubmissionRow(s)),
         waiting: deps.waiting,
@@ -239,7 +290,7 @@ export class ImplTaskService {
           can_accept: myTask && mayAcceptTask(t.status) && !deps.waiting,
           can_log: myTask && mayLogProgress(t.status),
           can_submit: myTask && maySubmitDeliverable(t.status),
-          can_review: (isLeader || isCeo) && mayReviewTask(t.status),
+          can_review: (leaderIsAi ? isCeo : isLeader || isCeo) && mayReviewTask(t.status),
         },
       };
     });
@@ -248,6 +299,8 @@ export class ImplTaskService {
       project: {
         id: project.id,
         status: project.status,
+        leader_is_ai: leaderIsAi,
+        reviewer_role: leaderIsAi ? 'CEO' : 'Leader',
         tasks_activated_at: mappedProject.tasks_activated_at,
         activation_due_at: mappedProject.activation_due_at,
       },
@@ -746,7 +799,15 @@ export class ImplTaskService {
       );
       const leadId = Number(proj.rows[0]?.lead_id);
       const leaderId = proj.rows[0]?.marketing_leader_id != null ? Number(proj.rows[0].marketing_leader_id) : null;
-      if (leaderId) {
+      const leaderIsAi = await this.isStaffAiAgent(client, leaderId);
+      if (leaderIsAi) {
+        await this.notifyCeos(
+          client,
+          'Nộp sản phẩm chờ CEO nghiệm thu (Leader là AI)',
+          `Lead #${leadId} — ${task.title}`,
+          leadId,
+        );
+      } else if (leaderId) {
         await this.notifyStaff(leaderId, 'Nộp sản phẩm chờ nghiệm thu', task.title, leadId);
       }
 
@@ -777,12 +838,28 @@ export class ImplTaskService {
       ]);
       if (!sub.rows[0]) throw new NotFoundException({ error: 'submission_not_found' });
 
+      if (await this.isStaffAiAgent(client, staffId)) {
+        throw new ForbiddenException({
+          error: 'ai_cannot_approve',
+          message: 'Nhân sự AI không được duyệt/nghiệm thu công việc — CEO sẽ nghiệm thu.',
+        });
+      }
       const proj = await client.query(
         `SELECT lead_id, marketing_leader_id FROM crm_impl_projects WHERE id = $1`,
         [task.project_id],
       );
       const leaderId = proj.rows[0]?.marketing_leader_id != null ? Number(proj.rows[0].marketing_leader_id) : null;
-      if (!isCeo && staffId !== leaderId) throw new ForbiddenException({ error: 'missing_cap' });
+      const leaderIsAi = await this.isStaffAiAgent(client, leaderId);
+      if (leaderIsAi) {
+        if (!isCeo) {
+          throw new ForbiddenException({
+            error: 'ceo_review_required',
+            message: 'Dự án có Marketing Leader là AI — chỉ CEO được nghiệm thu công việc.',
+          });
+        }
+      } else if (!isCeo && staffId !== leaderId) {
+        throw new ForbiddenException({ error: 'missing_cap' });
+      }
       if (!mayReviewTask(task.status)) throw new BadRequestException('Không duyệt được ở trạng thái này.');
 
       if (decision === 'return') {

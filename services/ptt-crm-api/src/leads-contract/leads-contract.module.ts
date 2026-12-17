@@ -50,6 +50,6 @@ import { CrmStaffModule } from '../crm-staff/crm-staff.module';
     ServiceDeliveryNestGuard,
     StaffContractCeoApproveGuard,
   ],
-  exports: [LeadsContractService, LeadsContractPgRepository],
+  exports: [LeadsContractService, LeadsContractPgRepository, ImplPlanService, ImplTaskService],
 })
 export class LeadsContractModule {}

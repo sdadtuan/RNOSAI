@@ -898,4 +898,119 @@ export class AiOrchestratorRepository implements OnModuleDestroy {
       role_code: String(x.role_code ?? ''),
     }));
   }
+
+  /**
+   * For a "Giao AI" project whose leader slot has not been accepted by any human yet, redirect the pending
+   * invitation to the AI Marketing Leader so it can call the normal acceptImplProjectLeader endpoint.
+   * Never steals a project that a human leader already accepted.
+   */
+  async inviteAiLeaderIfUnassigned(
+    leadId: number,
+    aiLeaderStaffId: number,
+  ): Promise<{ status: 'no_project' | 'already_assigned' | 'invited'; leader_id?: number }> {
+    const client = await this.db.connect();
+    try {
+      await client.query('BEGIN');
+      const projRes = await client.query(
+        `SELECT id, marketing_leader_id FROM crm_impl_projects WHERE lead_id = $1 FOR UPDATE`,
+        [leadId],
+      );
+      const proj = projRes.rows[0] as Record<string, unknown> | undefined;
+      if (!proj) {
+        await client.query('ROLLBACK');
+        return { status: 'no_project' };
+      }
+      const existingLeader = proj.marketing_leader_id != null ? Number(proj.marketing_leader_id) : null;
+      if (existingLeader && existingLeader > 0) {
+        await client.query('COMMIT');
+        return { status: 'already_assigned', leader_id: existingLeader };
+      }
+      const projectId = Number(proj.id);
+      const now = new Date();
+      const ts = now.toISOString();
+      const expires = new Date(now.getTime() + 60 * 60 * 1000).toISOString();
+      await client.query(
+        `UPDATE crm_impl_project_invites SET status = 'cancelled', responded_at = $2::timestamptz
+          WHERE project_id = $1 AND status = 'pending'`,
+        [projectId, ts],
+      );
+      const roundRes = await client.query(
+        `SELECT COALESCE(MAX(round_order), 0) + 1 AS n FROM crm_impl_project_invites WHERE project_id = $1`,
+        [projectId],
+      );
+      const roundOrder = Number(roundRes.rows[0]?.n ?? 1) || 1;
+      const invRes = await client.query(
+        `INSERT INTO crm_impl_project_invites
+           (project_id, staff_id, round_order, status, invited_at, expires_at, created_at)
+         VALUES ($1, $2, $3, 'pending', $4::timestamptz, $5::timestamptz, $4::timestamptz)
+         RETURNING id`,
+        [projectId, aiLeaderStaffId, roundOrder, ts, expires],
+      );
+      const inviteId = Number(invRes.rows[0].id);
+      await client.query(
+        `UPDATE crm_impl_projects
+            SET current_invite_id = $2, status = 'CHO_TRIEN_KHAI', updated_at = $3::timestamptz
+          WHERE id = $1`,
+        [projectId, inviteId, ts],
+      );
+      await client.query('COMMIT');
+      return { status: 'invited' };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Latest official Marketing Plan created for a lead (when contract was approved). */
+  async getOfficialMarketingPlanForLead(
+    leadId: number,
+  ): Promise<{ id: number; mp_workflow_status: string; mp_return_notes: string } | null> {
+    const r = await this.db.query(
+      `SELECT id, COALESCE(mp_workflow_status, 'draft') AS mp_workflow_status, COALESCE(mp_return_notes, '') AS mp_return_notes
+         FROM crm_marketing_plans
+        WHERE lead_id = $1 AND plan_kind = 'official'
+        ORDER BY id DESC LIMIT 1`,
+      [leadId],
+    );
+    const row = r.rows[0] as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      id: Number(row.id),
+      mp_workflow_status: String(row.mp_workflow_status ?? 'draft'),
+      mp_return_notes: String(row.mp_return_notes ?? ''),
+    };
+  }
+
+  /** Enabled AI staff keyed by upper-case quote_role_id (used when assigning Triển khai plan rows). */
+  async listEnabledAiStaffByRole(): Promise<Map<string, number>> {
+    const map = new Map<string, number>();
+    const run = async (withEnabled: boolean) => {
+      const r = await this.db.query(
+        `SELECT id, upper(trim(quote_role_id)) AS role_id
+           FROM crm_staff
+          WHERE active IS TRUE
+            AND COALESCE(is_ai_agent, FALSE) IS TRUE
+            ${withEnabled ? 'AND COALESCE(ai_enabled, TRUE) IS TRUE' : ''}
+            AND quote_role_id IS NOT NULL
+            AND trim(quote_role_id) <> ''
+          ORDER BY id`,
+      );
+      for (const row of r.rows as Array<Record<string, unknown>>) {
+        const role = String(row.role_id ?? '').trim().toUpperCase();
+        if (role && !map.has(role)) map.set(role, Number(row.id));
+      }
+    };
+    try {
+      await run(true);
+    } catch {
+      try {
+        await run(false);
+      } catch {
+        /* ignore */
+      }
+    }
+    return map;
+  }
 }

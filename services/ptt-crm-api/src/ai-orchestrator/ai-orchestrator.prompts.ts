@@ -7,6 +7,7 @@ export const AI_STEP_PROMPT_FILES: Partial<Record<AiStepKey, string[]>> = {
   solution: ['business-strategist'],
   quote: ['sales-proposal-strategist', 'specialized-pricing-analyst'],
   contract: ['specialized-document-generator', 'legal-document-review'],
+  mkt_plan: ['marketing-social-media-strategist'],
   marketing_plan_draft: ['marketing-social-media-strategist'],
   marketing_plan: ['marketing-social-media-strategist'],
   qa_check: ['testing-reality-checker'],

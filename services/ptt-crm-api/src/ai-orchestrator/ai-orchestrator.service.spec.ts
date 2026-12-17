@@ -1,8 +1,11 @@
 import { AiOrchestratorService } from './ai-orchestrator.service';
 import { AI_STEP_KEYS, AI_STEP_STAGE, type AiMode, type AiRunRow, type AiStepKey, type AiStepRow } from './ai-orchestrator.types';
 import { resolveStepModes } from './ai-mode.util';
+import { emptySections, validateSectionsForSubmit } from '../marketing-plans/marketing-plan-sections.util';
+import { patchSection } from '../marketing-plans/marketing-plan-workspace.pg';
 
 const AI_STAFF = 501;
+const AI_LEADER = 502;
 
 function makeFakeRepo(modes: Record<string, AiMode>, settingsOver: Record<string, unknown> = {}, opts: { noAiStaff?: boolean } = {}) {
   const run: AiRunRow = {
@@ -44,7 +47,11 @@ function makeFakeRepo(modes: Record<string, AiMode>, settingsOver: Record<string
     quoteCatalogItemsByCodes: async (codes: string[]) => codes.includes('A1')
       ? [{ code: 'A1', service_code: 'SV1', est_hours: 10, default_qty: 1, unit: 'month', billable: true, client_only: false, role_code: 'AM' }]
       : [],
-    getAiStaff: async () => (opts.noAiStaff ? null : { staff_id: AI_STAFF, name: 'AI Account Manager', email: 'ai.am@ai-agent.local', position_id: 10, user_id: 'uuid-ai' }),
+    getAiStaff: async (persona: string) => {
+      if (opts.noAiStaff) return null;
+      if (persona === 'marketing-leader') return { staff_id: AI_LEADER, name: 'AI Marketing Leader', email: 'ai.leader@ai-agent.local', position_id: 11, user_id: 'uuid-ai-leader' };
+      return { staff_id: AI_STAFF, name: 'AI Account Manager', email: 'ai.am@ai-agent.local', position_id: 10, user_id: 'uuid-ai' };
+    },
     staffName: async (id: number) => (id === 108 ? 'Marketing Leader Local' : ''),
     ensureStandardSteps: async () => false,
     assignUnclaimedSolutionToAi: jest.fn(async () => true),
@@ -60,6 +67,9 @@ function makeFakeRepo(modes: Record<string, AiMode>, settingsOver: Record<string
     setRunModes: async () => undefined,
     getDealOverride: async () => null,
     getLatestRunForLead: async () => run,
+    inviteAiLeaderIfUnassigned: jest.fn(async () => ({ status: 'invited' as const })),
+    getOfficialMarketingPlanForLead: jest.fn(async () => null as { id: number; mp_workflow_status: string; mp_return_notes: string } | null),
+    listEnabledAiStaffByRole: jest.fn(async () => new Map<string, number>([['CC', 601], ['AM', AI_STAFF]])),
   };
   return repo;
 }
@@ -114,28 +124,97 @@ function makeFunnel(opts: { quoteTotal?: number; failQuoteFile?: boolean; owner?
 
 function makeService(repo: ReturnType<typeof makeFakeRepo>, f: ReturnType<typeof makeFunnel>) {
   const llm = { completeJson: async (input: { stubJson: () => Record<string, unknown> }) => ({ parsed: input.stubJson(), tokenUsage: {}, modelName: 'stub', stubMode: true }) };
-  let created = false;
+  const state = {
+    contract: null as { id: number; status: string } | null,
+    approval: null as { id: number; status: string; decided_by?: string; decision_notes?: string; created_at?: string } | null,
+    implProject: null as { id: number; marketing_leader_id: number | null; status: string } | null,
+    mpSections: emptySections(),
+    mpStatus: 'draft' as 'draft' | 'pending_ceo' | 'returned' | 'approved',
+    mpReturnNotes: '',
+    implPlan: { editable: null as any, submitted: null as any, returned: null as any, effective: null as any, versions: [] as any[], rows: [] as any[] },
+    tasksActivatedAt: null as string | null,
+  };
+  repo.getOfficialMarketingPlanForLead.mockImplementation(async () => ({
+    id: 90,
+    mp_workflow_status: state.mpStatus,
+    mp_return_notes: state.mpReturnNotes,
+  }));
   const contracts = {
-    getContractForLead: async () => ({ contract: created ? { id: 5, status: 'draft' } : null, approval: null }),
-    createDraft: jest.fn(async () => { created = true; return { id: 5 }; }),
-    patchContract: jest.fn(async () => ({ id: 5 })),
+    getContractForLead: async () => ({ contract: state.contract, approval: state.approval }),
+    createDraft: jest.fn(async () => { state.contract = { id: 5, status: 'draft' }; return state.contract; }),
+    patchContract: jest.fn(async () => state.contract ?? { id: 5 }),
     approve: jest.fn(),
-    submit: jest.fn(),
+    submit: jest.fn(async () => {
+      state.approval = { id: 11, status: 'pending', created_at: new Date().toISOString() };
+      return state.approval;
+    }),
+    getImplProject: jest.fn(async () => (state.implProject ? { project: state.implProject } : null)),
+    acceptImplProjectLeader: jest.fn(async () => {
+      if (state.implProject) state.implProject.marketing_leader_id = AI_LEADER;
+      return { project: state.implProject };
+    }),
+  };
+  const mpWorkspace = {
+    detailWithWorkspace: jest.fn(async () => ({
+      id: 90,
+      workspace: {
+        sections: state.mpSections,
+        workflow_status: state.mpStatus,
+        return_notes: state.mpReturnNotes,
+        missing: validateSectionsForSubmit(state.mpSections),
+      },
+    })),
+    patchSection: jest.fn(async (_id: number, key: any, body: any) => {
+      state.mpSections = patchSection(state.mpSections, key, body);
+    }),
+    submitToCeo: jest.fn(async () => { state.mpStatus = 'pending_ceo'; }),
+    ceoApprove: jest.fn(),
+  };
+  const implPlan = {
+    getPlan: jest.fn(async () => ({ ...state.implPlan })),
+    createDraft: jest.fn(async () => {
+      const v = { id: 1, status: 'draft' };
+      state.implPlan.editable = v;
+      state.implPlan.versions = [v];
+      state.implPlan.rows = [{ id: 10, title: 'Quản trị fanpage', role_id: 'CC', planned_hours: 10, acceptance_criteria: '' }];
+      return { version: v, rows: state.implPlan.rows };
+    }),
+    revise: jest.fn(async () => {
+      const v = { id: state.implPlan.versions.length + 1, status: 'draft' };
+      state.implPlan.editable = v;
+      state.implPlan.returned = null;
+      state.implPlan.versions.push(v);
+      return { version: v, rows: state.implPlan.rows };
+    }),
+    getProposal: jest.fn(async () => ({ rows: [] })),
+    updateRows: jest.fn(async (_l: number, _v: number, rows: any[]) => { state.implPlan.rows = rows; return { rows }; }),
+    submit: jest.fn(async (_l: number, vid: number) => {
+      const v = { id: vid, status: 'submitted' };
+      state.implPlan.editable = null;
+      state.implPlan.submitted = v;
+      state.implPlan.versions = state.implPlan.versions.map((x) => (x.id === vid ? v : x));
+      return { ok: true, version: v };
+    }),
+    approve: jest.fn(),
+  };
+  const implTasks = {
+    listForLead: jest.fn(async () => ({ project: { id: 7, tasks_activated_at: state.tasksActivatedAt }, tasks: [] })),
+    activate: jest.fn(async () => { state.tasksActivatedAt = new Date().toISOString(); return { activated: true, task_count: 1 }; }),
   };
   const contractsPg = { ceoAuthUserIds: async () => ['u1'], authUserIdByEmail: async () => 'u2' };
   const notifications = { create: jest.fn(async () => ({})) };
   const svc = new AiOrchestratorService(
     repo as never, llm as never, {} as never, contracts as never, contractsPg as never,
-    {} as never, {} as never, {} as never, {} as never, {} as never, notifications as never,
+    mpWorkspace as never, {} as never, {} as never, {} as never, {} as never, notifications as never,
     {
       openAiKeyPresent: true,
       completeJson: async (input: { stubJson: () => Record<string, unknown>; provider: string; model: string }) => ({
         parsed: input.stubJson(), tokenUsage: {}, modelName: input.model, stubMode: true, provider: input.provider,
       }),
     } as never,
-    f.funnel as never, f.funnelPg as never,
+    f.funnel as never, f.funnelPg as never, implPlan as never, implTasks as never,
   );
-  return { svc, contracts };
+  return { svc, contracts, mpWorkspace, implPlan, implTasks, state };
 }
 
 const st = (repo: ReturnType<typeof makeFakeRepo>) => Object.fromEntries(repo.steps.map((s) => [s.step_key, s.status]));
@@ -205,7 +284,94 @@ describe('AiOrchestratorService standard chain (Giao AI = Giao AM flow)', () => 
     f.ps.quote_approved_at = new Date().toISOString();
     await svc.processRun(1);
     expect(st(repo).quote_review).toBe('done');
+    expect(st(repo).contract_submit).toBe('done');
+    expect(st(repo).contract_review).toBe('ai_running');
+    expect((repo.run.context_json.waiting_on as { who: string }).who).toBe('GDKD');
+  });
+
+  it('Phase 2 end-to-end: GDKD contract reject/approve → AI Leader accept → official MP submit/return/approve → Triển khai plan submit/return/approve → activate', async () => {
+    const repo = makeFakeRepo(resolveStepModes({ global_mode: 'ai_auto', stage_modes: {} }, null));
+    const f = makeFunnel();
+    const { svc, contracts, mpWorkspace, implPlan, implTasks, state } = makeService(repo, f);
+
+    // Phase 1 through CEO quote approval
+    await svc.processRun(1);
+    f.ps.solution_approved_at = new Date().toISOString();
+    await svc.processRun(1);
+    f.ps.quote_approved_at = new Date().toISOString();
+    await svc.processRun(1);
+    expect(contracts.submit).toHaveBeenCalledTimes(1);
+    expect(st(repo).contract_review).toBe('ai_running');
+
+    // GDKD rejects contract → AI revises and resubmits
+    state.approval = { id: 11, status: 'rejected', decision_notes: 'Bổ sung điều khoản thanh toán đợt 2' };
+    await svc.processRun(1);
+    expect(contracts.patchContract).toHaveBeenCalled();
+    expect(contracts.submit).toHaveBeenCalledTimes(2);
+    expect(st(repo).contract_review).toBe('ai_running');
+
+    // GDKD approves contract → project created → AI Leader accepts → official MP submitted to CEO
+    state.contract = { id: 5, status: 'active' };
+    state.approval = { id: 12, status: 'approved', decided_by: 'gdkd-test' };
+    state.implProject = { id: 7, marketing_leader_id: null, status: 'CHO_TRIEN_KHAI' };
+    await svc.processRun(1);
+    expect(contracts.acceptImplProjectLeader).toHaveBeenCalledTimes(1);
+    expect(mpWorkspace.submitToCeo).toHaveBeenCalledTimes(1);
+    expect(mpWorkspace.ceoApprove).not.toHaveBeenCalled();
+    expect(st(repo).mkt_plan_review).toBe('ai_running');
+    expect((repo.run.context_json.waiting_on as { who: string }).who).toBe('CEO');
+
+    // CEO returns official MP → AI revises and resubmits
+    state.mpStatus = 'returned';
+    state.mpReturnNotes = 'Làm rõ KPI chuyển đổi';
+    await svc.processRun(1);
+    expect(mpWorkspace.submitToCeo).toHaveBeenCalledTimes(2);
+    expect(st(repo).mkt_plan_review).toBe('ai_running');
+
+    // CEO approves official MP → AI Leader creates Triển khai plan, assigns AI staff, submits to CEO
+    state.mpStatus = 'approved';
+    await svc.processRun(1);
+    expect(implPlan.createDraft).toHaveBeenCalledTimes(1);
+    expect(implPlan.updateRows).toHaveBeenCalledTimes(1);
+    expect((implPlan.updateRows.mock.calls[0][2] as Array<{ assignee_staff_id: number }>)[0].assignee_staff_id).toBe(601);
+    expect(implPlan.submit).toHaveBeenCalledTimes(1);
+    expect(implPlan.approve).not.toHaveBeenCalled();
+    expect(st(repo).impl_plan_review).toBe('ai_running');
+
+    // CEO returns Triển khai plan → AI Leader revises and resubmits
+    state.implPlan.submitted = null;
+    state.implPlan.returned = { id: 1, status: 'returned', review_comment: 'Điều chỉnh tiến độ' };
+    state.implPlan.versions = [{ id: 1, status: 'returned', review_comment: 'Điều chỉnh tiến độ' }];
+    await svc.processRun(1);
+    expect(implPlan.revise).toHaveBeenCalledTimes(1);
+    expect(implPlan.submit).toHaveBeenCalledTimes(2);
+    expect(st(repo).impl_plan_review).toBe('ai_running');
+
+    // CEO approves Triển khai plan → AI Leader activates tasks → run completes
+    state.implPlan.submitted = null;
+    state.implPlan.effective = { id: 2, status: 'approved' };
+    state.implPlan.versions = [{ id: 1, status: 'returned' }, { id: 2, status: 'approved' }];
+    await svc.processRun(1);
+    expect(implTasks.activate).toHaveBeenCalledTimes(1);
+    expect(st(repo).impl_activate).toBe('done');
     expect(repo.run.status).toBe('completed');
+  });
+
+  it('Phase 2: human leader already accepted project → AI hands off (human_owner), does not steal', async () => {
+    const repo = makeFakeRepo(resolveStepModes({ global_mode: 'ai_auto', stage_modes: {} }, null));
+    const f = makeFunnel();
+    const { svc, contracts, state } = makeService(repo, f);
+    await svc.processRun(1);
+    f.ps.solution_approved_at = new Date().toISOString();
+    await svc.processRun(1);
+    f.ps.quote_approved_at = new Date().toISOString();
+    await svc.processRun(1);
+    state.contract = { id: 5, status: 'active' };
+    state.approval = { id: 12, status: 'approved' };
+    state.implProject = { id: 7, marketing_leader_id: 108, status: 'DA_NHAN_LEADER' };
+    await svc.processRun(1);
+    expect(repo.run.handoff_code).toBe('human_owner');
+    expect(contracts.acceptImplProjectLeader).not.toHaveBeenCalled();
   });
 
   it('Sales request-solution-edits sends the AI back to the Solution step', async () => {
