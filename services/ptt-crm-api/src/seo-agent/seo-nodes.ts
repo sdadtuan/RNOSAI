@@ -432,7 +432,7 @@ async function runGsc(input: ExecuteSeoInput): Promise<SeoNodeResult> {
     url: endpoint,
     method: 'POST',
     headers,
-    body: JSON.stringify({ startDate: range.start, endDate: range.end, dimensions: ['date'], rowLimit: 25000 }),
+    body: JSON.stringify({ startDate: range.start, endDate: range.end, dimensions: ['date'], rowLimit: 25000, dataState: 'all' }),
     timeoutMs: nodeTimeoutMs(input.config),
   });
   if (dailyResponse.status === 401) resetGscTokenCache();

@@ -5,6 +5,7 @@ import { AppConfigService } from '../config/app-config.service';
 import { PersistIssue, PersistPage, SeoPersist } from './seo-persist';
 import { summariseGeo } from './seo-geo.util';
 import { roundMs, toDecimalOrNull, toIntOrNull, toIntOrZero } from './seo-number.util';
+import { mirrorPayloadToSeoAeo } from './seo-aeo-mirror.util';
 
 type Sql = Pool | PoolClient;
 
@@ -46,7 +47,11 @@ export class SeoResultsRepository implements OnModuleDestroy {
     const client = await this.db.connect();
     try {
       await client.query('BEGIN');
-      if (input.payload) await this.writePayload(client, input, input.payload);
+      if (input.payload) {
+        await this.writePayload(client, input, input.payload);
+        // Copy to the seo_aeo tables the SEO pages read. Own SAVEPOINT: a mirror error never fails this write.
+        await mirrorPayloadToSeoAeo(client, input.siteId, input.payload);
+      }
       await this.writeCosts(client, input);
       await client.query('COMMIT');
     } catch (err) {

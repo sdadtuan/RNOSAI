@@ -127,6 +127,24 @@ Không chạy migration này trên production từ máy build.
 
 Chạy: `npx jest src/seo-agent/seo-agent.spec.ts src/automation-engine --watchman=false` trong `services/ptt-crm-api`.
 
+## Mirror sang `seo_aeo` (Batch 3, phương án B)
+
+Các trang `/seo/technical` và `/seo/reports` đọc `seo_aeo.*`, còn workflow ghi `public.seo_agent_*`. Sau mỗi `persist()` thành công phần ghi agent, `seo-aeo-mirror.util.ts` sao chép sang `seo_aeo` trong CÙNG transaction, bên trong SAVEPOINT riêng:
+
+| Nguồn | Đích | Ghi chú |
+| --- | --- | --- |
+| `page_metrics` (chỉ `mobile`) | `seo_cwv_snapshots` | `source='pagespeed'`, `cwv_rating` từ `cwvRating()`, không ghi trùng `(customer_id, url, checked_at)` |
+| `gsc` daily | `seo_gsc_daily_stats` | `query=''`, `page=''`, UPSERT theo UNIQUE `(customer_id, stat_date, query, page)`. KHÔNG mirror `gsc_queries` |
+| issue `category='technical'` | `seo_technical_issues` | `open→detected`, `info→low`, chống trùng bằng cột `fingerprint` |
+
+- Chỉ mirror khi `seo_agent_sites.customer_id` khác NULL.
+- Mirror lỗi thì `ROLLBACK TO SAVEPOINT`, ghi log warn (chỉ loại dữ liệu và mã lỗi Postgres) và phần ghi chính vẫn COMMIT.
+- Cần áp `deploy/sql/seo_aeo_agent_mirror.sql` (thêm cột `fingerprint` và unique index một phần, idempotent) TRƯỚC khi deploy mã. Chưa áp thì mirror issue bị bỏ qua kèm cảnh báo `pg_code=42703`, các mirror khác vẫn chạy.
+- Backfill dữ liệu cũ: `DATABASE_URL=... npx ts-node --transpile-only scripts/backfill-seo-aeo-mirror.ts --dry-run` (mặc định, chạy trong transaction READ ONLY, chỉ in số dòng) rồi `--apply` khi đã được duyệt. Idempotent.
+- `runGsc` gửi `dataState: 'all'` cho request theo ngày để lấy cả dữ liệu mới chưa chốt.
+
+**Cảnh báo đếm đôi:** báo cáo cộng `SUM(clicks)` trên `seo_gsc_daily_stats`. Nếu connector Python (`ptt_seo/connectors/gsc_sync.py`) sau này ghi từng query vào bảng này, phải TẮT mirror GSC (bỏ nhánh `gsc` trong `mirrorPayloadToSeoAeo`) trước, nếu không mỗi click bị đếm hai lần.
+
 ## Giới hạn đã biết
 
 - GSC dùng service account trong `SEO_GSC_SERVICE_ACCOUNT_JSON`. Email đó phải được thêm vào từng property.

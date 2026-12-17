@@ -1,4 +1,4 @@
-function cwvRating(lcpMs: number | null, cls: number | null, inpMs: number | null): string {
+export function cwvRating(lcpMs: number | null, cls: number | null, inpMs: number | null): string {
   if (lcpMs == null && cls == null && inpMs == null) return 'unknown';
   let fails = 0;
   let checks = 0;
