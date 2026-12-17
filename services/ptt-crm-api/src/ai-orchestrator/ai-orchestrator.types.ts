@@ -24,14 +24,26 @@ export const AI_STAGE_LABEL_VI: Record<AiStage, string> = {
   video: 'Video',
 };
 
-/** Ordered orchestration steps. Gates (ceo_package, final_review) always stop for a human. */
+/**
+ * Ordered orchestration steps of the standard chain: "Giao AI" goes through the same CRM steps, screens and
+ * approvers as "Giao AM". The AI acts as the assignee (AM) and never approves; *_review steps wait for the
+ * human decision (Sales approves Solution, CEO approves the quote) written by the existing screens.
+ */
 export const AI_STEP_KEYS = [
   'brief',
   'solution',
+  'solution_submit',
+  'solution_review',
   'quote',
   'contract',
-  'marketing_plan_draft',
   'qa_check',
+  'quote_submit',
+  'quote_review',
+] as const;
+
+/** Steps of the old CEO-package flow. Kept only so old runs still render; they are skipped on upgrade. */
+export const AI_LEGACY_STEP_KEYS = [
+  'marketing_plan_draft',
   'exec_summary',
   'ceo_package',
   'apply_approvals',
@@ -41,33 +53,42 @@ export const AI_STEP_KEYS = [
   'video',
   'final_review',
 ] as const;
-export type AiStepKey = (typeof AI_STEP_KEYS)[number];
+
+export type AiStepKey = (typeof AI_STEP_KEYS)[number] | (typeof AI_LEGACY_STEP_KEYS)[number];
 
 export const AI_STEP_LABEL_VI: Record<AiStepKey, string> = {
   brief: 'Brief chốt khách',
-  solution: 'Giải pháp',
-  quote: 'Báo giá nháp',
-  contract: 'Hợp đồng nháp',
-  marketing_plan_draft: 'Kế hoạch Marketing (nháp)',
+  solution: 'Solution (AI AM soạn vào Kế hoạch MKT sơ bộ)',
+  solution_submit: 'Nộp Solution cho Sales',
+  solution_review: 'Chờ Sales duyệt Solution',
+  quote: 'Bảng báo giá (quote sheet)',
+  contract: 'Hợp đồng nháp + file DOCX',
   qa_check: 'AI tự kiểm tra',
-  exec_summary: 'Tóm tắt trình CEO',
-  ceo_package: 'CEO duyệt gói',
-  apply_approvals: 'Áp dụng duyệt (báo giá, HĐ)',
-  marketing_plan: 'Kế hoạch Marketing chính thức',
-  content: 'Content',
-  image: 'Hình ảnh',
-  video: 'Video',
-  final_review: 'Duyệt cuối (CEO / Leader)',
+  quote_submit: 'Nộp báo giá cho CEO (đủ 3 file)',
+  quote_review: 'Chờ CEO duyệt báo giá',
+  marketing_plan_draft: 'Kế hoạch Marketing (nháp) — bước cũ',
+  exec_summary: 'Tóm tắt trình CEO — bước cũ',
+  ceo_package: 'CEO duyệt gói — bước cũ',
+  apply_approvals: 'Áp dụng duyệt — bước cũ',
+  marketing_plan: 'Kế hoạch Marketing chính thức — bước cũ',
+  content: 'Content — bước cũ',
+  image: 'Hình ảnh — bước cũ',
+  video: 'Video — bước cũ',
+  final_review: 'Duyệt cuối — bước cũ',
 };
 
-/** Which stage switch governs each step (null = always AI, follows global switch only for on/off). */
+/** Which stage switch governs each step (null = no switch: waits for a human decision or internal check). */
 export const AI_STEP_STAGE: Record<AiStepKey, AiStage | null> = {
   brief: 'solution',
   solution: 'solution',
+  solution_submit: 'solution',
+  solution_review: null,
   quote: 'quote',
   contract: 'contract',
-  marketing_plan_draft: 'marketing_plan',
   qa_check: null,
+  quote_submit: 'quote',
+  quote_review: null,
+  marketing_plan_draft: 'marketing_plan',
   exec_summary: null,
   ceo_package: null,
   apply_approvals: null,
@@ -78,7 +99,20 @@ export const AI_STEP_STAGE: Record<AiStepKey, AiStage | null> = {
   final_review: null,
 };
 
-export const AI_GATE_STEPS: ReadonlySet<AiStepKey> = new Set<AiStepKey>(['ceo_package', 'final_review']);
+/** Steps that only wait for a human decision made on the existing CRM screens. */
+export const AI_WAIT_STEPS: ReadonlySet<AiStepKey> = new Set<AiStepKey>(['solution_review', 'quote_review']);
+
+/** No orchestrator-only gates any more: approvals happen on the normal CRM screens. */
+export const AI_GATE_STEPS: ReadonlySet<AiStepKey> = new Set<AiStepKey>();
+
+/** Who the run is waiting on, shown on the deal card with a link to the existing screen. */
+export interface AiWaitingOn {
+  step: AiStepKey;
+  who: string;
+  label: string;
+  href: string;
+  since?: string;
+}
 
 export type AiStepStatus =
   | 'pending'
@@ -125,7 +159,9 @@ export type AiHandoffCode =
   | 'qa_blocking'
   | 'ceo_rejected'
   | 'final_rejected'
-  | 'module_error';
+  | 'module_error'
+  | 'ai_staff_missing'
+  | 'human_owner';
 
 export interface AiOrchSettings {
   global_mode: AiMode;

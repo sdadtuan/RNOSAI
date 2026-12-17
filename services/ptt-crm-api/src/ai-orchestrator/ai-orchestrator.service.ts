@@ -59,6 +59,22 @@ import {
 import { AiOrchestratorRepository } from './ai-orchestrator.repository';
 import { onLeadStatusChanged, type LeadStatusChangedEvent } from './ai-orchestrator.events';
 import { buildStepSystemPrompt } from './ai-orchestrator.prompts';
+import { LeadsFunnelService } from '../leads-funnel/leads-funnel.service';
+import { LeadsFunnelPgRepository } from '../leads-funnel/leads-funnel-pg.repository';
+import { planContentFromRow, preliminaryPlanHasSolutionFile, solutionSubmitGaps } from '../leads-funnel/presales-marketing-plan.util';
+import { mergeSolutionAiIntoStrategy, packSolutionAi } from '../leads-funnel/solution-ai-draft.util';
+import { SOLUTION_FILE_MAX_COUNT, parseSolutionStoredFiles } from '../leads-funnel/solution-file-bytes.util';
+import type { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
+import {
+  AI_AM_PERSONA,
+  AI_SOLUTION_FILE_ID,
+  buildQuoteSheetBody,
+  fileIsStale,
+  missingBeforeCeo,
+  quoteWaitState,
+  solutionSectionsFromAi,
+  solutionWaitState,
+} from './ai-standard-chain.util';
 
 /** Short QA system prompt so the QA request fits Groq's 8k tokens/minute limit. */
 const QA_SYSTEM_PROMPT = [
@@ -80,6 +96,7 @@ import {
   type AiStage,
   type AiStepKey,
   type AiStepRow,
+  type AiWaitingOn,
 } from './ai-orchestrator.types';
 
 export const AI_ORCH_ACTOR = 'ai-orchestrator';
@@ -89,7 +106,8 @@ type StepResult =
   | { kind: 'poll'; output?: Record<string, unknown>; context?: Record<string, unknown>; delayMs?: number }
   | { kind: 'handoff'; code: AiHandoffCode; reason: string; output?: Record<string, unknown>; context?: Record<string, unknown> }
   | { kind: 'skip'; reason: string; output?: Record<string, unknown>; context?: Record<string, unknown> }
-  | { kind: 'retry'; reason: string };
+  | { kind: 'retry'; reason: string }
+  | { kind: 'rewind'; to: AiStepKey; reason: string; context?: Record<string, unknown> };
 
 type Ctx = Record<string, unknown>;
 
@@ -150,9 +168,16 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     private readonly contentWorkflow: ContentWorkflowService,
     private readonly notifications: StaffNotificationsRepository,
     private readonly orchLlm: AiOrchestratorLlmClient,
+    private readonly funnel: LeadsFunnelService,
+    private readonly funnelPg: LeadsFunnelPgRepository,
   ) {}
 
   onModuleInit(): void {
+    // Old CEO-package runs move to the standard chain (re-runnable; no-op once upgraded).
+    void this.repo.upgradeOpenRuns().then(
+      (n) => (n ? this.logger.log('AI runs upgraded to the standard chain: ' + n) : undefined),
+      (err) => this.logger.warn('AI run upgrade skipped: ' + errMessage(err)),
+    );
     this.unsubscribe = onLeadStatusChanged((evt) => {
       void this.onLeadStatusChanged(evt).catch((err) =>
         this.logger.warn('lead status hook failed lead=' + evt.leadId + ': ' + errMessage(err)),
@@ -411,11 +436,14 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
   // ======================= read models =======================
   async describeRun(run: AiRunRow) {
     const steps = await this.repo.listSteps(run.id);
-    const badge = runBadge(run.status);
+    const waiting = rec(run.context_json.waiting_on);
+    const waitingOn = run.status === 'running' && waiting.label ? (waiting as unknown as AiWaitingOn) : null;
+    const badge = waitingOn ? 'waiting_approval' : runBadge(run.status);
     return {
       ...run,
+      waiting_on: waitingOn,
       badge,
-      badge_label: AI_BADGE_LABEL_VI[badge],
+      badge_label: waitingOn ? 'Chờ ' + waitingOn.who + ' duyệt' : AI_BADGE_LABEL_VI[badge],
       steps: steps.map((s) => {
         const b = stepBadge(s.status);
         return { ...s, label: AI_STEP_LABEL_VI[s.step_key], badge: b, badge_label: AI_BADGE_LABEL_VI[b] };
@@ -463,16 +491,11 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     if (run.status !== 'waiting_human') throw new BadRequestException({ error: 'run_not_waiting_human', status: run.status });
     const step = await this.currentWaitingStep(run);
     if (!step) throw new BadRequestException({ error: 'no_step' });
-    if (step.step_key === 'ceo_package' || step.step_key === 'final_review') {
-      // After a rejection: send the package again.
-      await this.repo.patchStep(runId, step.step_key, { status: 'pending', handoff_code: null, handoff_reason: null });
-    } else {
-      await this.repo.patchStep(runId, step.step_key, {
-        status: 'done',
-        finished: true,
-        output: { completed_by_human: actor, human_note: str(note, 2000) },
-      });
-    }
+    await this.repo.patchStep(runId, step.step_key, {
+      status: 'done',
+      finished: true,
+      output: { completed_by_human: actor, human_note: str(note, 2000) },
+    });
     await this.repo.patchRun(runId, { status: 'running', handoff_code: null, handoff_reason: null, next_tick_at: new Date() });
     await this.repo.addEvent(runId, 'human_resume', actor, 'Người xử lý xác nhận xong bước ' + AI_STEP_LABEL_VI[step.step_key] + (note ? ': ' + note : ''));
     setImmediate(() => void this.processRun(runId).catch(() => undefined));
@@ -488,10 +511,6 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     if (fromStep) {
       const idx = steps.findIndex((s) => s.step_key === fromStep);
       if (idx < 0) throw new BadRequestException({ error: 'unknown_step' });
-      const ceoIdx = steps.findIndex((s) => s.step_key === 'ceo_package');
-      if (run.ceo_decision === 'approve' && idx <= ceoIdx) {
-        throw new BadRequestException({ error: 'already_ceo_approved', message: 'Gói đã được CEO duyệt — không chạy lại bước trước đó.' });
-      }
       startIdx = idx;
     }
     if (startIdx < 0) throw new BadRequestException({ error: 'nothing_to_retry' });
@@ -514,77 +533,6 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     return this.getRunDetail(runId);
   }
 
-  async ceoDecision(runId: number, decision: string, actor: string, notes?: string) {
-    const run = await this.mustRun(runId);
-    if (run.status !== 'waiting_ceo') throw new BadRequestException({ error: 'run_not_waiting_ceo', status: run.status });
-    const d = String(decision).toLowerCase();
-    if (d === 'approve') {
-      await this.repo.patchStep(runId, 'ceo_package', { status: 'done', finished: true, output: { approved_by: actor, notes: str(notes, 2000) } });
-      await this.repo.patchRun(
-        runId,
-        { status: 'running', ceo_decision: 'approve', ceo_decision_by: actor, ceo_decision_notes: str(notes, 2000) || null, next_tick_at: new Date(), handoff_code: null, handoff_reason: null },
-        { ceo_actor: actor },
-      );
-      await this.repo.addEvent(runId, 'ceo_approved', actor, 'CEO duyệt gói giải pháp / báo giá / hợp đồng.' + (notes ? ' ' + notes : ''));
-      setImmediate(() => void this.processRun(runId).catch(() => undefined));
-    } else if (d === 'reject') {
-      const reason = str(notes, 2000);
-      if (!reason) throw new BadRequestException({ error: 'reason_required', message: 'Nhập lý do từ chối.' });
-      await this.repo.patchStep(runId, 'ceo_package', { status: 'rejected', handoff_code: 'ceo_rejected', handoff_reason: reason });
-      await this.repo.patchRun(runId, {
-        status: 'waiting_human',
-        ceo_decision: 'reject',
-        ceo_decision_by: actor,
-        ceo_decision_notes: reason,
-        handoff_code: 'ceo_rejected',
-        handoff_reason: 'CEO từ chối: ' + reason,
-      });
-      await this.repo.addEvent(runId, 'ceo_rejected', actor, 'CEO từ chối gói: ' + reason);
-      await this.notifyRunOwner(run, 'CEO từ chối gói AI — cần người xử lý', 'Lead #' + run.lead_id + ': ' + reason);
-    } else {
-      throw new BadRequestException({ error: 'invalid_decision' });
-    }
-    return this.getRunDetail(runId);
-  }
-
-  async finalDecision(runId: number, decision: string, actor: string, notes?: string) {
-    const run = await this.mustRun(runId);
-    if (run.status !== 'waiting_final_review') throw new BadRequestException({ error: 'run_not_waiting_final_review', status: run.status });
-    const d = String(decision).toLowerCase();
-    if (d === 'approve') {
-      await this.repo.patchStep(runId, 'final_review', { status: 'done', finished: true, output: { approved_by: actor, notes: str(notes, 2000) } });
-      await this.repo.patchRun(runId, {
-        status: 'completed',
-        current_step: null,
-        final_decision: 'approve',
-        final_decision_by: actor,
-        final_decision_notes: str(notes, 2000) || null,
-        completed: true,
-        handoff_code: null,
-        handoff_reason: null,
-      });
-      await this.repo.addEvent(runId, 'completed', actor, 'Duyệt cuối — dự án hoàn thành.');
-      await this.notifyRunOwner(run, 'Dự án AI đã hoàn thành', 'Lead #' + run.lead_id + ' đã được duyệt cuối.');
-    } else if (d === 'reject') {
-      const reason = str(notes, 2000);
-      if (!reason) throw new BadRequestException({ error: 'reason_required', message: 'Nhập lý do từ chối.' });
-      await this.repo.patchStep(runId, 'final_review', { status: 'rejected', handoff_code: 'final_rejected', handoff_reason: reason });
-      await this.repo.patchRun(runId, {
-        status: 'waiting_human',
-        final_decision: 'reject',
-        final_decision_by: actor,
-        final_decision_notes: reason,
-        handoff_code: 'final_rejected',
-        handoff_reason: 'Duyệt cuối bị từ chối: ' + reason,
-      });
-      await this.repo.addEvent(runId, 'final_rejected', actor, 'Duyệt cuối bị từ chối: ' + reason);
-      await this.notifyRunOwner(run, 'Duyệt cuối bị từ chối — cần chỉnh sửa', 'Lead #' + run.lead_id + ': ' + reason);
-    } else {
-      throw new BadRequestException({ error: 'invalid_decision' });
-    }
-    return this.getRunDetail(runId);
-  }
-
   private async mustRun(runId: number): Promise<AiRunRow> {
     const run = await this.repo.getRun(runId);
     if (!run) throw new NotFoundException({ error: 'run_not_found' });
@@ -594,6 +542,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
   // ======================= engine =======================
   /** Advance a run as far as possible (until it waits on a human, a gate, or an async job). */
   async processRun(runId: number): Promise<void> {
+    await this.repo.ensureStandardSteps(runId).catch((err) => this.logger.warn('upgrade run ' + runId + ' failed: ' + errMessage(err)));
     for (let guard = 0; guard < 20; guard += 1) {
       const run = await this.repo.getRun(runId);
       if (!run || run.status !== 'running') return;
@@ -611,14 +560,9 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
         return;
       }
       if (step.status === 'waiting_approval') {
-        await this.repo.patchRun(runId, { status: step.step_key === 'ceo_package' ? 'waiting_ceo' : 'waiting_final_review' });
-        return;
-      }
-
-      // Gates
-      if (AI_GATE_STEPS.has(step.step_key)) {
-        await this.openGate(run, step.step_key);
-        return;
+        // Old CEO-package gate rows: the standard chain has no orchestrator gate any more.
+        await this.repo.patchStep(runId, step.step_key, { status: 'skipped', finished: true });
+        continue;
       }
 
       const mode: AiMode = (run.modes_json[step.step_key] as AiMode) ?? 'ai_draft';
@@ -705,13 +649,24 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
         await this.handoff(run, step.step_key, result.code, result.reason);
         return;
       }
+      if (result.kind === 'rewind') {
+        const from = steps.findIndex((s) => s.step_key === result.to);
+        const upto = steps.findIndex((s) => s.step_key === step.step_key);
+        for (let i = Math.max(0, from); i <= upto; i += 1) {
+          await this.repo.patchStep(runId, steps[i].step_key, { status: 'pending', handoff_code: null, handoff_reason: null, error_text: null });
+        }
+        await this.repo.addEvent(runId, 'rework', AI_ORCH_ACTOR, result.reason + ' — AI làm lại từ bước ' + AI_STEP_LABEL_VI[result.to] + '.');
+        await this.notifyRunOwner(run, 'AI làm lại theo yêu cầu — Lead #' + run.lead_id, result.reason);
+        continue;
+      }
       if (result.kind === 'skip') {
         await this.repo.patchStep(runId, step.step_key, { status: 'skipped', finished: true, output: { ...(result.output ?? {}), skip_reason: result.reason } });
         await this.repo.addEvent(runId, 'step_skipped', AI_ORCH_ACTOR, AI_STEP_LABEL_VI[step.step_key] + ': ' + result.reason);
         continue;
       }
       // done
-      if (stage && mode === 'ai_draft' && !result.skipDraftReview) {
+      // Standard chain: the human review is the normal CRM approval (Sales / CEO / GDKD), not an extra orchestrator stop.
+      if (stage && mode === 'ai_draft' && !result.skipDraftReview && run.approval_policy !== 'standard_chain') {
         await this.repo.patchStep(runId, step.step_key, { output: result.output ?? {} });
         await this.handoff(run, step.step_key, 'draft_review',
           'AI đã soạn xong "' + AI_STEP_LABEL_VI[step.step_key] + '" — chờ người xem/sửa rồi bấm "Đã xử lý xong" để đi tiếp.');
@@ -730,19 +685,6 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       await this.notifyRunOwner(run, 'AI Agent cần người xử lý — Lead #' + run.lead_id, reason);
     } else {
       await this.notifyRunOwner(run, 'Chờ người xử lý: ' + AI_STEP_LABEL_VI[key] + ' — Lead #' + run.lead_id, reason);
-    }
-  }
-
-  private async openGate(run: AiRunRow, key: AiStepKey): Promise<void> {
-    await this.repo.patchStep(run.id, key, { status: 'waiting_approval', started: true });
-    if (key === 'ceo_package') {
-      await this.repo.patchRun(run.id, { status: 'waiting_ceo', current_step: key });
-      await this.repo.addEvent(run.id, 'ceo_package', AI_ORCH_ACTOR, 'Gói giải pháp + báo giá + hợp đồng đã trình CEO.');
-      await this.notifyCeos('Gói AI chờ CEO duyệt — Lead #' + run.lead_id, str(rec(run.context_json.summary).headline, 300) || 'Giải pháp, báo giá, hợp đồng đã sẵn sàng.', run);
-    } else {
-      await this.repo.patchRun(run.id, { status: 'waiting_final_review', current_step: key });
-      await this.repo.addEvent(run.id, 'final_review', AI_ORCH_ACTOR, 'Content / hình ảnh / video đã xong — chờ duyệt cuối.');
-      await this.notifyCeos('Chờ duyệt cuối (content/ảnh/video) — Lead #' + run.lead_id, 'Sản phẩm marketing đã sẵn sàng để duyệt cuối.', run);
     }
   }
 
@@ -906,40 +848,33 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
 
   // ======================= steps =======================
   private async executeStep(run: AiRunRow, key: AiStepKey, ctx: Ctx, mode: AiMode): Promise<StepResult> {
+    void mode;
     switch (key) {
       case 'brief':
         return this.stepBrief(run);
       case 'solution':
         return this.stepSolution(run, ctx);
+      case 'solution_submit':
+        return this.stepSolutionSubmit(run);
+      case 'solution_review':
+        return this.pollSolutionReview(run);
       case 'quote':
         return this.stepQuote(run, ctx);
       case 'contract':
         return this.stepContract(run, ctx);
-      case 'marketing_plan_draft':
-        return this.stepMarketingPlanDraft(run, ctx);
       case 'qa_check':
         return this.stepQa(run, ctx);
-      case 'exec_summary':
-        return this.stepSummary(run, ctx);
-      case 'apply_approvals':
-        return this.stepApplyApprovals(run, ctx);
-      case 'marketing_plan':
-        return this.stepMarketingPlan(run, ctx, mode);
-      case 'content':
-        return this.stepContentStart(run, ctx);
-      case 'image':
-        return this.stepImageStart(run, ctx);
-      case 'video':
-        return this.stepVideoStart(run, ctx);
+      case 'quote_submit':
+        return this.stepQuoteSubmit(run, ctx);
+      case 'quote_review':
+        return this.pollQuoteReview(run);
       default:
-        return { kind: 'skip', reason: 'no_handler' };
+        return { kind: 'skip', reason: 'Bước cũ (gói CEO) đã bỏ — AI đi theo luồng chuẩn của CRM.' };
     }
   }
 
   private async pollStep(run: AiRunRow, key: AiStepKey, ctx: Ctx, mode: AiMode): Promise<StepResult> {
-    if (key === 'content') return this.pollContent(run, ctx, mode);
-    if (key === 'image' || key === 'video') return this.pollMediaJobs(run, ctx, key);
-    // Synchronous step interrupted (process restart) → run it again.
+    // Wait steps re-read the human markers; a synchronous step interrupted by a restart runs again.
     return this.executeStep(run, key, ctx, mode);
   }
 
@@ -968,109 +903,265 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     return { kind: 'done', output: { brief, ...llm.meta }, context: { brief } };
   }
 
+  // ======================= standard chain: AI acts as the AM =======================
+  /** Identity of the AI Account Manager (crm_staff.is_ai_agent + staff_users) used to call the CRM services. */
+  private async aiAm(): Promise<{ staffId: number; actor: string; name: string; user: StaffJwtPayload } | null> {
+    const s = await this.repo.getAiStaff(AI_AM_PERSONA);
+    if (!s || !s.user_id || !(s.position_id > 0)) return null;
+    const now = Math.floor(Date.now() / 1000);
+    return {
+      staffId: s.staff_id,
+      actor: s.email,
+      name: s.name,
+      user: { sub: s.user_id, email: s.email, display_name: s.name, position_id: s.position_id, token_type: 'access', iat: now, exp: now + 900 },
+    };
+  }
+
+  private aiStaffMissing(): StepResult {
+    return {
+      kind: 'handoff',
+      code: 'ai_staff_missing',
+      reason: 'Chưa có nhân sự AI "AI Account Manager" trong CRM (chạy migration 20261218090000_ai_staff_agents.sql) — AI chưa thể làm thay AM.',
+    };
+  }
+
+  private leadHref(leadId: number): string {
+    return '/crm/leads/' + leadId;
+  }
+
+  /** Sales chose "Giao AI": the AI AM takes the Solution case through the normal claim. Returns a handoff when it must not. */
+  private async ensureAiSolutionOwner(run: AiRunRow, ai: { staffId: number; actor: string; user: StaffJwtPayload }): Promise<StepResult | null> {
+    const snap = await this.funnelPg.getPresalesSnapshot(run.lead_id);
+    if (!snap) return { kind: 'handoff', code: 'missing_data', reason: 'Lead chưa có pre-sales — Sales cần "Giao AI" (nộp brief) trước.' };
+    const ps = snap.presales;
+    const hs = str(ps.handoff_status, 40);
+    const owner = Number(ps.solution_owner_staff_id ?? 0);
+    if (hs === 'pending') {
+      if (owner !== ai.staffId) await this.repo.assignUnclaimedSolutionToAi(ps.id, ai.staffId);
+      await this.funnel.claimSolution(run.lead_id, ai.staffId, ai.actor, ai.user);
+      await this.repo.addEvent(run.id, 'ai_claimed', ai.actor, 'AI Account Manager nhận case Solution (như AM bấm "Nhận case").');
+      return null;
+    }
+    if (hs === 'with_solution') {
+      if (owner === ai.staffId) return null;
+      if (rec(run.context_json.started_meta).via === 'am_continue' || run.context_json.ai_takeover_allowed === true) {
+        await this.repo.handOverClaimedSolutionToAi(ps.id, ai.staffId);
+        await this.repo.addEvent(run.id, 'ai_claimed', ai.actor, 'AM giao case Solution cho AI Account Manager làm tiếp.');
+        return null;
+      }
+      const name = (await this.repo.staffName(owner)) || 'AM #' + owner;
+      return {
+        kind: 'handoff',
+        code: 'human_owner',
+        reason: 'Case Solution đang do ' + name + ' phụ trách — AI không giành case. Người phụ trách làm tiếp trên màn Solution, hoặc bấm "Giao AI làm tiếp".',
+      };
+    }
+    return {
+      kind: 'handoff',
+      code: 'missing_data',
+      reason: 'Lead chưa ở bước AM làm Solution (trạng thái hiện tại: ' + (hs || 'chưa giao Solution') + ') — Sales cần bấm "Giao AI" để chuyển sang Solution.',
+    };
+  }
+
+  /** Write the Solution into the preliminary marketing plan as the "Solution AI" draft (same place the AM screen uses). */
+  private async writeSolutionDraft(leadId: number, ai: { user: StaffJwtPayload }, solution: Ctx, brief: Ctx): Promise<void> {
+    const mp = await this.funnel.getMarketingPlan(leadId);
+    const content = planContentFromRow(mp.plan as Record<string, unknown>);
+    const title = str(solution.title, 300) || 'Solution — Lead #' + leadId;
+    const packed = packSolutionAi({ status: 'ready', source: 'agent', completed_at: new Date().toISOString(), title, sections: solutionSectionsFromAi(solution, brief) });
+    const kpis = arr(solution.kpis).map((k) => [str(rec(k).name, 200), str(rec(k).target, 200)].filter(Boolean).join(': ')).filter(Boolean);
+    await this.funnel.patchMarketingPlan(
+      leadId,
+      {
+        name: content.name || title,
+        ...(content.north_star || content.objectives ? {} : { objectives: kpis.join('\n') || str(solution.executive_overview, 1000) }),
+        strategy_framework: mergeSolutionAiIntoStrategy(content.strategy_framework, packed),
+      },
+      ai.user,
+    );
+  }
+
+  /** Export the Solution PDF (same generator as "Xuất PDF") and attach it to the plan's Solution files. */
+  private async attachSolutionPdf(leadId: number, ai: { user: StaffJwtPayload }): Promise<{ ok: boolean; name?: string; note?: string }> {
+    const out = await this.funnel.exportSolutionProposal(leadId, ai.user);
+    const mp = await this.funnel.getMarketingPlan(leadId);
+    const content = planContentFromRow(mp.plan as Record<string, unknown>);
+    const others = parseSolutionStoredFiles(content.strategy_framework).filter((f) => f.id !== AI_SOLUTION_FILE_ID);
+    if (others.length >= SOLUTION_FILE_MAX_COUNT) return { ok: false, note: 'Kế hoạch đã đủ ' + SOLUTION_FILE_MAX_COUNT + ' file — không đính kèm thêm PDF.' };
+    const file = { id: AI_SOLUTION_FILE_ID, name: out.filename, mime: 'application/pdf', data_url: 'data:application/pdf;base64,' + out.buffer.toString('base64'), size: out.buffer.length };
+    await this.funnel.patchMarketingPlan(leadId, { strategy_framework: { ...content.strategy_framework, mkt_files: JSON.stringify([...others, file]) } }, ai.user);
+    return { ok: true, name: out.filename };
+  }
+
   private async stepSolution(run: AiRunRow, ctx: Ctx): Promise<StepResult> {
-    const llm = await this.runLlm('solution', 'Đề xuất giải pháp marketing tổng thể cho khách (chiến lược, kênh, phạm vi dịch vụ, lộ trình, KPI). Không nêu giá.', { brief: ctx.brief },
+    const ai = await this.aiAm();
+    if (!ai) return this.aiStaffMissing();
+    const snap0 = await this.funnelPg.getPresalesSnapshot(run.lead_id);
+    if (snap0?.presales.solution_approved_at) {
+      return { kind: 'done', skipDraftReview: true, output: { note: 'Sales đã duyệt Solution — không soạn lại.' } };
+    }
+    if (str(snap0?.presales.handoff_status, 40) === 'released') {
+      return { kind: 'done', skipDraftReview: true, output: { note: 'Solution đã nộp cho Sales — chờ Sales duyệt.' } };
+    }
+    const owner = await this.ensureAiSolutionOwner(run, ai);
+    if (owner) return owner;
+    const snap = await this.funnelPg.getPresalesSnapshot(run.lead_id);
+    const revision = str(snap?.presales.solution_revision_note, 500);
+    const llm = await this.runLlm('solution',
+      'Đề xuất giải pháp marketing tổng thể cho khách (chiến lược, kênh, phạm vi dịch vụ, lộ trình, KPI). Không nêu giá.' +
+        (revision ? ' Sales yêu cầu chỉnh Solution: "' + revision + '" — sửa đúng các điểm này, giữ phần còn lại.' : ''),
+      { brief: ctx.brief, ...(revision ? { revision_request: revision, previous_solution: compactForQa(rec(ctx.solution)) } : {}) },
       '{"title":string,"executive_overview":string,"strategy":string,"channels":string[],"scope_items":string[],"phases":[{"name":string,"duration":string,"deliverables":string[]}],"kpis":[{"name":string,"target":string}],"assumptions":string[],"missing":string[],"blocking":boolean}',
-      () => ({ title: '(stub) Giải pháp', executive_overview: 'stub', channels: ['facebook'], scope_items: [], phases: [], kpis: [{ name: 'Leads', target: '100/tháng' }], blocking: false }));
+      () => ({ title: '(stub) Giải pháp', executive_overview: 'stub', strategy: 'stub', channels: ['facebook'], scope_items: ['Fanpage'], phases: [], kpis: [{ name: 'Leads', target: '100/tháng' }], blocking: false }));
     if (!llm.ok) return llm.result;
     if (llm.parsed.blocking === true) {
       return { kind: 'handoff', code: 'missing_data', reason: 'Thiếu dữ liệu để dựng giải pháp: ' + strList(llm.parsed.missing).join('; '), context: { solution: llm.parsed } };
     }
-    return { kind: 'done', output: { solution: llm.parsed, ...llm.meta }, context: { solution: llm.parsed } };
+    await this.writeSolutionDraft(run.lead_id, ai, llm.parsed, rec(ctx.brief));
+    return {
+      kind: 'done',
+      skipDraftReview: true,
+      output: { solution: llm.parsed, written_to: 'Kế hoạch MKT sơ bộ (Solution AI)', ...(revision ? { revision_request: revision } : {}), ...llm.meta },
+      context: { solution: llm.parsed },
+    };
   }
 
+  /** Nộp Solution cho Sales: completeness check (solutionSubmitGaps) + Solution PDF, then release-to-sales. */
+  private async stepSolutionSubmit(run: AiRunRow): Promise<StepResult> {
+    const ai = await this.aiAm();
+    if (!ai) return this.aiStaffMissing();
+    const snap = await this.funnelPg.getPresalesSnapshot(run.lead_id);
+    if (!snap) return { kind: 'handoff', code: 'missing_data', reason: 'Lead chưa có pre-sales.' };
+    if (snap.presales.solution_approved_at || str(snap.presales.handoff_status, 40) === 'released') {
+      return { kind: 'done', skipDraftReview: true, output: { note: 'Solution đã nộp cho Sales.' } };
+    }
+    const owner = await this.ensureAiSolutionOwner(run, ai);
+    if (owner) return owner;
+    let pdf: { ok: boolean; name?: string; note?: string } = { ok: false };
+    try {
+      pdf = await this.attachSolutionPdf(run.lead_id, ai);
+    } catch (err) {
+      pdf = { ok: false, note: 'Không xuất được PDF Solution: ' + errMessage(err) };
+    }
+    const plan = await this.funnelPg.getPreliminaryPlan(snap.presales.id);
+    const gaps = solutionSubmitGaps(plan);
+    if (gaps.length) {
+      return { kind: 'handoff', code: 'missing_data', reason: 'Chưa nộp được Solution cho Sales: ' + [...gaps, pdf.note].filter(Boolean).join(' '), output: { solution_pdf: pdf } };
+    }
+    await this.funnel.releaseToSales(run.lead_id, ai.staffId, ai.actor, ai.user);
+    return {
+      kind: 'done',
+      skipDraftReview: true,
+      output: { released_to_sales: true, solution_pdf: pdf },
+      context: { files: { ...rec(run.context_json.files), solution_pdf: pdf.name ?? null } },
+    };
+  }
+
+  /** Waits for Sales: approve-solution → done; request-solution-edits → AI rewrites the Solution. */
+  private async pollSolutionReview(run: AiRunRow): Promise<StepResult> {
+    const snap = await this.funnelPg.getPresalesSnapshot(run.lead_id);
+    if (!snap) return { kind: 'handoff', code: 'missing_data', reason: 'Lead chưa có pre-sales.' };
+    const state = solutionWaitState(snap.presales as unknown as Record<string, unknown>);
+    if (state === 'approved') {
+      return { kind: 'done', skipDraftReview: true, output: { approved_at: snap.presales.solution_approved_at, approved_by: 'Sales (màn Solution)' }, context: { waiting_on: null } };
+    }
+    if (state === 'edits_requested') {
+      const note = str(snap.presales.solution_revision_note, 500);
+      return { kind: 'rewind', to: 'solution', reason: 'Sales yêu cầu chỉnh Solution' + (note ? ': ' + note : ''), context: { waiting_on: null } };
+    }
+    if (state === 'waiting_sales') {
+      const waiting: AiWaitingOn = { step: 'solution_review', who: 'Sales', label: 'Chờ Sales duyệt Solution (Approve hoặc Yêu cầu chỉnh) trên màn lead', href: this.leadHref(run.lead_id), since: str(rec(snap.presales).solution_released_at, 40) || undefined };
+      return { kind: 'poll', delayMs: 60_000, output: { waiting_on: waiting }, context: { waiting_on: waiting } };
+    }
+    return { kind: 'handoff', code: 'missing_data', reason: 'Solution không còn ở bước chờ Sales duyệt (trạng thái: ' + (str(snap.presales.handoff_status, 40) || 'trống') + ').', context: { waiting_on: null } };
+  }
+
+  /** Bảng báo giá: accept-quote-case, AI picks price-list items, save quote_sheet (same as the AM quote screen). */
   private async stepQuote(run: AiRunRow, ctx: Ctx): Promise<StepResult> {
+    const ai = await this.aiAm();
+    if (!ai) return this.aiStaffMissing();
     const settingsThreshold = Number(ctx.value_threshold_vnd ?? (await this.repo.getSettings()).value_threshold_vnd);
-    const prev = rec(ctx.quote);
+    const snap = await this.funnelPg.getPresalesSnapshot(run.lead_id);
+    if (!snap) return { kind: 'handoff', code: 'missing_data', reason: 'Lead chưa có pre-sales.' };
+    const ps = snap.presales;
+    if (ps.quote_approved_at) return { kind: 'done', skipDraftReview: true, output: { note: 'CEO đã duyệt báo giá.' } };
+    if (ps.quote_sent_back_at) return { kind: 'done', skipDraftReview: true, output: { note: 'Báo giá đã nộp CEO — chờ CEO duyệt.' } };
+    if (!ps.solution_approved_at) return { kind: 'handoff', code: 'missing_data', reason: 'Sales chưa duyệt Solution — chưa lập báo giá.' };
+    if (!ps.quote_accepted_at) {
+      await this.funnel.acceptQuoteCase(run.lead_id, ai.staffId, ai.user);
+      await this.repo.addEvent(run.id, 'ai_quote_accepted', ai.actor, 'AI Account Manager nhận case báo giá (như AM bấm "Nhận case báo giá").');
+    } else if (ps.quote_assignee_staff_id && Number(ps.quote_assignee_staff_id) !== ai.staffId) {
+      const name = (await this.repo.staffName(Number(ps.quote_assignee_staff_id))) || 'AM #' + ps.quote_assignee_staff_id;
+      return { kind: 'handoff', code: 'human_owner', reason: 'Case báo giá đang do ' + name + ' phụ trách — AI không giành case.' };
+    }
+    const changeNote = str(ps.quote_change_note, 500);
     const catalog = await this.quoteCatalogForDeal(run, ctx);
     const llm = await this.runLlm('quote',
-      'Chọn gói dịch vụ phù hợp (basic | standard | premium) trong BẢNG GIÁ CRM cho giải pháp. KHÔNG được đưa ra con số giá. Chọn các hạng mục cụ thể từ price_list_items phù hợp với nhu cầu và giải pháp, trả về selected_items = [{code, qty}] (code phải đúng như trong price_list_items, qty là số lượng hoặc số tháng). Không chọn toàn bộ danh sách nếu không cần. Các hạng mục sales_selected_items đã được Sales chọn sẽ được giữ nguyên. Nếu khách cần hạng mục ngoài bảng giá / giá đặc biệt / chiết khấu riêng → non_standard=true.',
+      'Chọn các hạng mục cụ thể trong BẢNG GIÁ CRM cho giải pháp. KHÔNG được đưa ra con số giá. Trả về selected_items = [{code, qty}] (code phải đúng như trong price_list_items, qty là số lượng hoặc số tháng). Không chọn toàn bộ danh sách nếu không cần. Các hạng mục sales_selected_items đã được Sales chọn sẽ được giữ nguyên. Nếu khách cần hạng mục ngoài bảng giá / giá đặc biệt / chiết khấu riêng → non_standard=true.' +
+        (changeNote ? ' CEO yêu cầu chỉnh báo giá: "' + changeNote + '" — sửa đúng yêu cầu này.' : ''),
       {
         brief: ctx.brief,
-        solution: ctx.solution,
-        available_tiers: ['basic', 'standard', 'premium'],
+        solution: compactForQa(rec(ctx.solution)),
         price_list_items: catalog.promptItems,
         sales_selected_items: catalog.salesItems.map((i) => ({ code: i.code, name: i.task })),
+        ...(changeNote ? { ceo_change_request: changeNote, previous_quote_codes: arr(rec(ctx.quote).lines).map((l) => rec(l).item_code).filter(Boolean) } : {}),
       },
-      '{"package_tier":"basic|standard|premium","rationale":string,"proposal_narrative":string,"non_standard":boolean,"non_standard_reasons":string[],"selected_items":[{"code":string,"qty":number}]}',
-      () => ({ package_tier: 'standard', rationale: '(stub)', proposal_narrative: '(stub)', non_standard: false, non_standard_reasons: [] }));
+      '{"rationale":string,"proposal_narrative":string,"non_standard":boolean,"non_standard_reasons":string[],"selected_items":[{"code":string,"qty":number}]}',
+      () => ({ rationale: '(stub)', proposal_narrative: '(stub)', non_standard: false, non_standard_reasons: [], selected_items: catalog.promptItems.slice(0, 3).map((i) => ({ code: i.code, qty: 1 })) }));
     if (!llm.ok) return llm.result;
-    const tierRaw = str(llm.parsed.package_tier, 20).toLowerCase();
-    const tier = ['basic', 'standard', 'premium'].includes(tierRaw) ? tierRaw : 'standard';
-
-    let proposalId = Number(prev.proposal_id ?? 0);
-    if (!(proposalId > 0)) {
-      try {
-        const created = await this.proposals.create({
-          lead_id: run.lead_id,
-          auto_lines: true,
-          package_tier: tier,
-          source: 'lead',
-          title: str(rec(ctx.solution).title, 200) || 'Báo giá AI — Lead #' + run.lead_id,
-          notes: ('[AI Agent quản lý] ' + str(llm.parsed.proposal_narrative, 3500)).slice(0, 4000),
-        }, { staffAuthVia: 'internal', idempotencyKey: 'ai-orch-run-' + run.id + '-quote' });
-        const cr = created as { id?: number; proposal?: { id?: number } };
-        proposalId = Number(cr.id ?? cr.proposal?.id ?? 0);
-      } catch (err) {
-        return { kind: 'handoff', code: 'missing_data', reason: 'Không lưu được báo giá: ' + plainQuoteError(errMessage(err)), output: { quote_draft: llm.parsed, ...llm.meta, save_error: errMessage(err).slice(0, 500) } };
-      }
+    const picks: Array<{ code: string; qty?: number }> = [
+      ...catalog.salesItems.map((i) => ({ code: i.code })),
+      ...arr(llm.parsed.selected_items).map((x) => ({ code: str(rec(x).code, 60), qty: Number(rec(x).qty ?? 0) || undefined })),
+    ].filter((p) => p.code);
+    const items = await this.repo.quoteCatalogItemsByCodes(picks.map((p) => p.code));
+    const months = monthsFromText(rec(ctx.brief).timeline, rec(ctx.solution).timeline);
+    const built = buildQuoteSheetBody({ picks, catalog: items, staffId: ai.staffId, months });
+    const missingItems = [...catalog.missing, ...built.missing];
+    if (!built.included) {
+      return { kind: 'handoff', code: 'non_standard_pricing', reason: 'Không dựng được bảng báo giá từ bảng giá CRM: ' + (missingItems.join('; ') || 'AI không chọn được hạng mục nào.'), output: { quote_draft: llm.parsed, ...llm.meta } };
     }
-    let detail = (await this.proposals.detail(proposalId)) as unknown as Record<string, unknown>;
-    let lines = arr(detail.lines).map((l) => rec(l));
-    let priceFill: PriceFillResult | null = null;
-    const draftStatus = String(detail.status ?? 'draft');
-    if (proposalId > 0 && (!lines.length || draftStatus === 'draft')) {
-      // (Re)fill from the CRM price list while the quote is still a draft; putLines replaces the AI lines (idempotent).
-      priceFill = await this.fillQuoteLinesFromPriceList(run, ctx, proposalId, tier, llm.parsed);
-      detail = (await this.proposals.detail(proposalId)) as unknown as Record<string, unknown>;
-      lines = arr(detail.lines).map((l) => rec(l));
-    }
-    const total = Number(detail.total_vnd ?? 0) || lines.reduce((s, l) => s + (Number(l.final_price_vnd ?? 0) || 0), 0);
+    await this.funnel.saveQuoteSheet(run.lead_id, ai.staffId, built.body, ai.user);
+    const view = await this.funnel.getQuoteSheet(run.lead_id, undefined, ai.user);
+    const rows = (view?.groups ?? []).flatMap((g) => g.rows).filter((r) => r.included);
     const quote = {
-      proposal_id: proposalId,
-      package_tier: tier,
-      total_vnd: total,
-      lines_count: lines.length,
-      lines: lines.slice(0, 60).map((l) => ({ dv_code: l.dv_code, name: l.name ?? l.task ?? rec(l.catalog_snapshot_json).name ?? null, qty: l.qty ?? null, service_slug: l.service_slug, package_tier: l.package_tier, final_price_vnd: l.final_price_vnd, item_type: l.item_type ?? null })),
-      ...(priceFill ? { price_fill: { requested: priceFill.requested, missing: priceFill.missing, errors: priceFill.errors } } : {}),
-      lines_subtotal_vnd: lines.reduce((acc, l) => acc + (Number(l.final_price_vnd ?? 0) || 0), 0),
-      vat_vnd: Number(detail.fee_vat ?? 0) || Math.max(0, total - lines.reduce((acc, l) => acc + (Number(l.final_price_vnd ?? 0) || 0), 0)),
-      total_note: 'total_vnd là tổng thanh toán đã gồm VAT; lines_subtotal_vnd là tổng các dòng trước VAT.',
-      rationale: str(llm.parsed.rationale, 3000),
-      narrative: str(llm.parsed.proposal_narrative, 6000),
+      source: 'quote_sheet',
       price_source: 'crm_price_list',
+      total_vnd: Number(view?.grand_total_vnd ?? 0),
+      lines_subtotal_vnd: Number(view?.total_vnd ?? 0),
+      vat_vnd: Number(view?.vat_vnd ?? 0),
+      total_note: 'total_vnd là tổng thanh toán (sau khuyến mãi, gồm VAT) của bảng báo giá; lines_subtotal_vnd là tổng các việc trước VAT.',
+      service_codes: view?.selected_service_codes ?? built.body.service_codes,
+      included_count: Number(view?.included_count ?? 0),
+      missing_staff_count: Number(view?.missing_staff_count ?? 0),
+      lines_count: rows.length,
+      lines: rows.slice(0, 40).map((r) => ({ item_code: r.item_code, name: r.task, qty: r.qty, unit: r.unit, final_price_vnd: r.amount_vnd, staff: r.staff_name })),
+      rationale: str(llm.parsed.rationale, 3000),
+      narrative: str(llm.parsed.proposal_narrative, 4000),
+      saved_at: new Date().toISOString(),
+      ...(changeNote ? { ceo_change_request: changeNote } : {}),
     };
-    const lineIssues = detectNonStandardQuoteLines(
-      lines.map((l) => ({ final_price_vnd: Number(l.final_price_vnd ?? 0), is_custom: String(l.item_type ?? '') === 'custom' })),
-    );
-    const missingItems = priceFill ? [...priceFill.missing, ...priceFill.errors] : [];
-    // Sales already picked exact catalog items: the AI not seeing price_list_items is not a pricing problem.
+    const lineIssues = detectNonStandardQuoteLines(rows.map((r) => ({ final_price_vnd: Number(r.amount_vnd ?? 0), is_custom: false })));
     let aiNonStandard = llm.parsed.non_standard === true;
     let aiReasons = strList(llm.parsed.non_standard_reasons);
-    if (aiNonStandard && catalog.explicit && lines.length && !missingItems.length) {
+    if (aiNonStandard && catalog.explicit && rows.length && !missingItems.length) {
       aiReasons = aiReasons.filter((r) => !/price_list_items/i.test(r));
       if (!aiReasons.length) aiNonStandard = false;
     }
     if (aiNonStandard || lineIssues.length || missingItems.length) {
-      const reasons = [
-        ...aiReasons,
-        ...lineIssues,
-        ...(missingItems.length ? ['Không tìm thấy trong bảng giá CRM: ' + missingItems.join('; ')] : []),
-      ];
+      const reasons = [...aiReasons, ...lineIssues, ...(missingItems.length ? ['Không tìm thấy trong bảng giá CRM: ' + missingItems.join('; ')] : [])];
       return { kind: 'handoff', code: 'non_standard_pricing', reason: 'Báo giá cần giá/hạng mục ngoài bảng giá: ' + reasons.join('; '), output: { quote }, context: { quote } };
     }
-    if (isOverValueThreshold(total, settingsThreshold)) {
+    if (isOverValueThreshold(quote.total_vnd, settingsThreshold)) {
       return {
         kind: 'handoff',
         code: 'value_over_threshold',
-        reason: 'Giá trị deal ' + total.toLocaleString('vi-VN') + 'đ vượt ngưỡng ' + settingsThreshold.toLocaleString('vi-VN') + 'đ — cần người xử lý.',
+        reason: 'Giá trị deal ' + quote.total_vnd.toLocaleString('vi-VN') + 'đ vượt ngưỡng ' + settingsThreshold.toLocaleString('vi-VN') + 'đ — cần người xử lý.',
         output: { quote },
         context: { quote },
       };
     }
-    return { kind: 'done', output: { quote, ...llm.meta }, context: { quote } };
+    return { kind: 'done', skipDraftReview: true, output: { quote, ...llm.meta }, context: { quote } };
   }
-
 
   /** Price-list candidates for the deal: exact Sales item picks + items of the deal's service group(s). */
   private async quoteCatalogForDeal(run: AiRunRow, ctx: Ctx) {
@@ -1197,42 +1288,61 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     return result;
   }
 
+  /**
+   * Hợp đồng nháp (chosen: right after the quote sheet, before sending the quote): the existing "tạo HĐ nháp"
+   * (leads-contract createDraft, as the AI AM) + the contract DOCX from the quote sheet ("Tạo file hợp đồng").
+   * The contract still goes to GDKD for approval later.
+   */
   private async stepContract(run: AiRunRow, ctx: Ctx): Promise<StepResult> {
+    const ai = await this.aiAm();
+    if (!ai) return this.aiStaffMissing();
     const quote = rec(ctx.quote);
+    const snap = await this.funnelPg.getPresalesSnapshot(run.lead_id);
+    if (snap?.presales.quote_sent_back_at && !snap.presales.quote_approved_at) {
+      return { kind: 'done', skipDraftReview: true, output: { note: 'Báo giá đang chờ CEO — giữ nguyên HĐ nháp.' } };
+    }
     const llm = await this.runLlm('contract',
       'Soạn các điều khoản chính cho hợp đồng dựa trên MẪU HỢP ĐỒNG CHUẨN PTT (không viết lại toàn bộ mẫu). Rà soát rủi ro pháp lý. Nếu khách cần điều khoản ngoài mẫu chuẩn → custom_clauses_required=true.',
-      { brief: ctx.brief, solution: ctx.solution, quote: { total_vnd: quote.total_vnd, package_tier: quote.package_tier, lines: quote.lines } },
+      { brief: ctx.brief, solution: compactForQa(rec(ctx.solution)), quote: compactQuoteForQa(quote) },
       '{"contract_title":string,"scope_summary":string,"key_terms":string[],"payment_terms":string,"duration":string,"risks":string[],"custom_clauses_required":boolean,"custom_clause_reasons":string[]}',
       () => ({ contract_title: 'Hợp đồng dịch vụ (stub)', key_terms: [], payment_terms: 'Theo mẫu chuẩn', custom_clauses_required: false, custom_clause_reasons: [] }));
     if (!llm.ok) return llm.result;
-    let contractId = Number(rec(ctx.contract).contract_id ?? 0);
-    if (!(contractId > 0)) {
-      try {
-        const existing = await this.contracts.getContractForLead(run.lead_id);
-        if (existing.contract) {
-          contractId = Number(existing.contract.id);
-        } else {
-          const notes = [
-            '[AI Agent quản lý — dựa trên mẫu HĐ chuẩn]',
-            str(llm.parsed.scope_summary, 1500),
-            'Điều khoản chính: ' + strList(llm.parsed.key_terms).join(' | '),
-            'Thanh toán: ' + str(llm.parsed.payment_terms, 500),
-            'Thời hạn: ' + str(llm.parsed.duration, 200),
-          ].join('\n');
-          const created = await this.contracts.createDraft(
-            run.lead_id,
-            { title: str(llm.parsed.contract_title, 300) || undefined, amount_vnd: Number(quote.total_vnd ?? 0) || undefined, notes: notes.slice(0, 8000) },
-            AI_ORCH_ACTOR,
-            undefined,
-            true,
-          );
-          contractId = Number(created.id);
+    const amount = Number(quote.total_vnd ?? 0) || undefined;
+    const notes = [
+      '[AI Account Manager — dựa trên mẫu HĐ chuẩn, bản nháp trước khi CEO duyệt báo giá]',
+      str(llm.parsed.scope_summary, 1500),
+      'Điều khoản chính: ' + strList(llm.parsed.key_terms).join(' | '),
+      'Thanh toán: ' + str(llm.parsed.payment_terms, 500),
+      'Thời hạn: ' + str(llm.parsed.duration, 200),
+    ].join('\n').slice(0, 8000);
+    let contractId = 0;
+    try {
+      const existing = await this.contracts.getContractForLead(run.lead_id);
+      if (existing.contract) {
+        contractId = Number(existing.contract.id);
+        if (String(existing.contract.status ?? '') === 'draft' && amount) {
+          await this.contracts.patchContract(contractId, run.lead_id, { amount_vnd: amount } as never, ai.actor, ai.user).catch(() => undefined);
         }
-      } catch (err) {
-        return { kind: 'handoff', code: 'missing_data', reason: 'Không tạo được HĐ nháp từ mẫu: ' + errMessage(err), output: { contract_draft: llm.parsed, ...llm.meta, save_error: errMessage(err).slice(0, 500) } };
+      } else {
+        const created = await this.contracts.createDraft(
+          run.lead_id,
+          { title: str(llm.parsed.contract_title, 300) || undefined, amount_vnd: amount, notes },
+          ai.actor,
+          ai.user,
+        );
+        contractId = Number(created.id);
       }
+    } catch (err) {
+      return { kind: 'handoff', code: 'missing_data', reason: 'Không tạo được HĐ nháp từ mẫu: ' + errMessage(err), output: { contract_draft: llm.parsed, ...llm.meta, save_error: errMessage(err).slice(0, 500) } };
     }
-    const contract = { contract_id: contractId, ...llm.parsed };
+    let docx: string | null = null;
+    try {
+      const files = await this.funnel.regenerateContractDealFile(run.lead_id, ai.user);
+      docx = files?.contract.current?.file_name ?? null;
+    } catch (err) {
+      return { kind: 'handoff', code: 'missing_data', reason: 'Đã tạo HĐ nháp #' + contractId + ' nhưng chưa tạo được file DOCX: ' + errMessage(err), output: { contract: { contract_id: contractId, ...llm.parsed } } };
+    }
+    const contract = { contract_id: contractId, docx_file: docx, ...llm.parsed };
     if (llm.parsed.custom_clauses_required === true) {
       return {
         kind: 'handoff',
@@ -1242,7 +1352,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
         context: { contract },
       };
     }
-    return { kind: 'done', output: { contract, ...llm.meta }, context: { contract } };
+    return { kind: 'done', skipDraftReview: true, output: { contract, ...llm.meta }, context: { contract, files: { ...rec(ctx.files), contract_docx: docx } } };
   }
 
   private async stepMarketingPlanDraft(run: AiRunRow, ctx: Ctx): Promise<StepResult> {
@@ -1269,8 +1379,8 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
 
   private async stepQa(run: AiRunRow, ctx: Ctx): Promise<StepResult> {
     const llm = await this.runLlm('qa_check',
-      'Kiểm tra chéo gói trước khi trình CEO: giải pháp khớp brief? báo giá khớp phạm vi (giá lấy từ bảng giá CRM, không được sửa)? HĐ khớp báo giá? Kế hoạch Marketing khả thi? Lưu ý: quote.total_vnd là tổng đã gồm VAT, bằng lines_subtotal_vnd + vat_vnd; tổng các dòng báo giá bằng lines_subtotal_vnd là bình thường, không phải lỗi. Chỉ đưa vào blocking_issues những lỗi nghiêm trọng.',
-      compactForQa(cleanListsDeep({ brief: ctx.brief, solution: ctx.solution, quote: compactQuoteForQa(ctx.quote), contract: ctx.contract, marketing_plan: ctx.mp_draft }) as Record<string, unknown>),
+      'Kiểm tra chéo trước khi nộp báo giá cho CEO: giải pháp khớp brief? báo giá khớp phạm vi (giá lấy từ bảng giá CRM, không được sửa)? HĐ khớp báo giá? Lưu ý: quote.total_vnd là tổng thanh toán đã gồm VAT; tổng các dòng bằng lines_subtotal_vnd là bình thường, không phải lỗi. Chỉ đưa vào blocking_issues những lỗi nghiêm trọng.',
+      compactForQa(cleanListsDeep({ brief: ctx.brief, solution: ctx.solution, quote: compactQuoteForQa(ctx.quote), contract: ctx.contract }) as Record<string, unknown>),
       '{"pass":boolean,"blocking_issues":string[],"warnings":string[],"score":number}',
       () => ({ pass: true, blocking_issues: [], warnings: ['(stub)'], score: 80 }));
     if (!llm.ok) return llm.result;
@@ -1278,87 +1388,89 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     if (blocking.length) {
       return { kind: 'handoff', code: 'qa_blocking', reason: 'AI tự kiểm tra phát hiện lỗi: ' + blocking.join('; '), output: { qa: llm.parsed }, context: { qa: llm.parsed } };
     }
-    return { kind: 'done', output: { qa: llm.parsed, ...llm.meta }, context: { qa: llm.parsed } };
+    return { kind: 'done', skipDraftReview: true, output: { qa: llm.parsed, ...llm.meta }, context: { qa: llm.parsed } };
   }
 
-  private async stepSummary(run: AiRunRow, ctx: Ctx): Promise<StepResult> {
-    const llm = await this.runLlm('exec_summary',
-      'Viết bản tóm tắt 1 trang cho CEO để duyệt gói: khách, giải pháp, báo giá (con số lấy nguyên từ quote.total_vnd), HĐ, kế hoạch marketing, rủi ro, đề xuất.',
-      { brief: ctx.brief, solution: ctx.solution, quote: ctx.quote, contract: ctx.contract, marketing_plan: ctx.mp_draft, qa: ctx.qa },
-      '{"headline":string,"summary_markdown":string,"decision_points":string[],"risks":string[],"recommendation":string}',
-      () => ({ headline: 'Lead #' + run.lead_id + ' — gói AI (stub)', summary_markdown: '(stub)', decision_points: [], risks: [], recommendation: 'Duyệt' }));
-    if (!llm.ok) return llm.result;
-    return { kind: 'done', output: { summary: llm.parsed, ...llm.meta }, context: { summary: llm.parsed } };
-  }
-
-  private async stepApplyApprovals(run: AiRunRow, ctx: Ctx): Promise<StepResult> {
-    const ceoActor = str(ctx.ceo_actor, 200) || str(run.ceo_decision_by, 200) || 'ceo';
-    const warnings: string[] = [];
-    const quote = rec(ctx.quote);
-    const proposalId = Number(quote.proposal_id ?? 0);
-    if (proposalId > 0) {
-      try {
-        const d = (await this.proposals.detail(proposalId)) as unknown as Record<string, unknown>;
-        if (String(d.status ?? '') === 'draft') await this.proposals.patchStatus(proposalId, { status: 'sent' }, ceoActor);
-      } catch (err) {
-        warnings.push('Báo giá: ' + errMessage(err));
-      }
-    }
-    const contract = rec(ctx.contract);
-    const contractId = Number(contract.contract_id ?? 0);
-    let lifecycleId = Number(ctx.lifecycle_id ?? 0) || null;
-    if (contractId > 0 && !lifecycleId) {
-      try {
-        const current = await this.contracts.getContractForLead(run.lead_id);
-        if (!current.contract) {
-          return { kind: 'handoff', code: 'missing_data', reason: 'Không tìm thấy HĐ nháp của lead để áp dụng duyệt.', output: { warnings } };
-        }
-        let approvalId = current.approval && current.approval.status === 'pending' ? Number(current.approval.id) : 0;
-        if (current.contract && String(current.contract.status ?? '') !== 'active') {
-          if (!approvalId) {
-            const approval = await this.contractsPg.submitForApproval(contractId, run.lead_id, AI_ORCH_ACTOR, 'AI Agent quản lý — CEO đã duyệt gói (policy ceo_only)');
-            approvalId = Number(approval.id);
-          }
-          const approved = await this.contracts.approve(approvalId, ceoActor);
-          lifecycleId = Number(approved.lifecycle_id ?? 0) || null;
-        } else if (current.contract) {
-          lifecycleId = Number((current.contract as unknown as Record<string, unknown>).lifecycle_id ?? 0) || null;
-        }
-      } catch (err) {
-        return { kind: 'handoff', code: 'module_error', reason: 'Không áp dụng được duyệt HĐ: ' + errMessage(err), output: { warnings } };
-      }
-    }
-    return { kind: 'done', output: { warnings, lifecycle_id: lifecycleId, approved_by: ceoActor }, context: { lifecycle_id: lifecycleId } };
-  }
-
-  private async stepMarketingPlan(run: AiRunRow, ctx: Ctx, mode: AiMode): Promise<StepResult> {
-    const draft = rec(ctx.mp_draft);
-    if (!Object.keys(draft).length) return { kind: 'handoff', code: 'missing_data', reason: 'Chưa có Kế hoạch Marketing nháp từ AI.' };
-    const name = 'KH Marketing — ' + (str(rec(ctx.brief).customer_name, 200) || 'Lead #' + run.lead_id);
-    const planId = await this.repo.ensureOfficialMarketingPlan(run.lead_id, name);
-    if (!planId) return { kind: 'handoff', code: 'module_error', reason: 'Không tạo/tìm được Marketing Plan chính thức cho lead.' };
+  /**
+   * Nộp báo giá cho CEO. Before send-quote-to-sales all 3 files must exist: Solution (PDF / Solution AI in the
+   * preliminary plan), quote Excel and contract DOCX. Missing files are generated with the existing exports; if
+   * anything is still missing the AI hands off with a Vietnamese list and does not submit.
+   */
+  private async stepQuoteSubmit(run: AiRunRow, ctx: Ctx): Promise<StepResult> {
+    const ai = await this.aiAm();
+    if (!ai) return this.aiStaffMissing();
+    const snap = await this.funnelPg.getPresalesSnapshot(run.lead_id);
+    if (!snap) return { kind: 'handoff', code: 'missing_data', reason: 'Lead chưa có pre-sales.' };
+    if (snap.presales.quote_approved_at) return { kind: 'done', skipDraftReview: true, output: { note: 'CEO đã duyệt báo giá.' } };
+    if (snap.presales.quote_sent_back_at) return { kind: 'done', skipDraftReview: true, output: { note: 'Báo giá đã nộp CEO.' } };
+    const savedAt = str(rec(ctx.quote).saved_at, 40) || null;
+    const generated: string[] = [];
     const errors: string[] = [];
-    const sectionKeys = ['brief', 'research', 'strategy', 'content', 'media', 'crm_conversion', 'work_plan', 'budget', 'kpi', 'review'];
-    for (const key of sectionKeys) {
-      const content = rec(draft[key]);
-      if (!Object.keys(content).length) continue;
+    const plan = await this.funnelPg.getPreliminaryPlan(snap.presales.id);
+    const hasSolution = preliminaryPlanHasSolutionFile(plan);
+    let quoteFile = await this.funnelPg.latestDealFile(run.lead_id, 'quote');
+    if (!quoteFile || fileIsStale(quoteFile.created_at, savedAt)) {
       try {
-        await this.mpWorkspace.patchSection(planId, key, { content, status: 'done' } as never);
+        await this.funnel.createQuoteDealFile(run.lead_id, ai.user);
+        generated.push('file báo giá (Excel)');
       } catch (err) {
-        errors.push(key + ': ' + errMessage(err));
+        errors.push('Không tạo được file báo giá: ' + errMessage(err));
       }
+      quoteFile = await this.funnelPg.latestDealFile(run.lead_id, 'quote');
     }
-    const status = await this.repo.marketingPlanWorkflowStatus(planId);
-    if (mode === 'ai_auto' && status !== 'approved') {
+    let contractFile = await this.funnelPg.latestDealFile(run.lead_id, 'contract');
+    if (!contractFile || fileIsStale(contractFile.created_at, savedAt)) {
       try {
-        if (status !== 'pending_ceo') await this.mpWorkspace.submitToCeo(planId, AI_ORCH_ACTOR, 'AI Agent quản lý — nằm trong gói CEO đã duyệt.');
-        const ceoActor = str(ctx.ceo_actor, 200) || str(run.ceo_decision_by, 200) || 'ceo';
-        await this.mpWorkspace.ceoApprove(planId, ceoActor, 'Duyệt qua gói AI Agent quản lý (run #' + run.id + ').');
+        await this.funnel.regenerateContractDealFile(run.lead_id, ai.user);
+        generated.push('file hợp đồng nháp (DOCX)');
       } catch (err) {
-        return { kind: 'handoff', code: 'missing_data', reason: 'Marketing Plan cần bổ sung trước khi duyệt: ' + errMessage(err), output: { plan_id: planId, errors }, context: { mp_plan_id: planId } };
+        errors.push('Không tạo được file hợp đồng: ' + errMessage(err));
       }
+      contractFile = await this.funnelPg.latestDealFile(run.lead_id, 'contract');
     }
-    return { kind: 'done', output: { plan_id: planId, errors, href: '/crm/marketing-plan/' + planId }, context: { mp_plan_id: planId } };
+    const view = await this.funnel.getQuoteSheet(run.lead_id, undefined, ai.user);
+    const missing = missingBeforeCeo({
+      hasSolution,
+      hasQuoteFile: Boolean(quoteFile?.storage_path) && !fileIsStale(quoteFile?.created_at, savedAt),
+      hasContractFile: Boolean(contractFile?.storage_path) && !fileIsStale(contractFile?.created_at, savedAt),
+      includedCount: Number(view?.included_count ?? 0),
+      missingStaffCount: Number(view?.missing_staff_count ?? 0),
+    });
+    const files = {
+      solution: hasSolution ? str(rec(ctx.files).solution_pdf, 300) || 'Solution AI trong Kế hoạch MKT sơ bộ' : null,
+      quote_xlsx: quoteFile?.file_name ?? null,
+      contract_docx: contractFile?.file_name ?? null,
+    };
+    if (missing.length) {
+      return {
+        kind: 'handoff',
+        code: 'missing_data',
+        reason: 'Chưa nộp báo giá cho CEO vì còn thiếu: ' + [...missing, ...errors].join(' '),
+        output: { files, generated },
+        context: { files },
+      };
+    }
+    await this.funnel.sendQuoteToSales(run.lead_id, ai.staffId, ai.user);
+    return { kind: 'done', skipDraftReview: true, output: { sent_to_ceo: true, files, generated }, context: { files } };
+  }
+
+  /** Waits for the CEO on the normal quote screen: approve-quote → done; request-quote-edits → AI redoes the quote. */
+  private async pollQuoteReview(run: AiRunRow): Promise<StepResult> {
+    const snap = await this.funnelPg.getPresalesSnapshot(run.lead_id);
+    if (!snap) return { kind: 'handoff', code: 'missing_data', reason: 'Lead chưa có pre-sales.' };
+    const state = quoteWaitState(snap.presales as unknown as Record<string, unknown>);
+    if (state === 'approved') {
+      return { kind: 'done', skipDraftReview: true, output: { approved_at: snap.presales.quote_approved_at, approved_by: 'CEO (màn báo giá)' }, context: { waiting_on: null } };
+    }
+    if (state === 'edits_requested') {
+      const note = str(snap.presales.quote_change_note, 500);
+      return { kind: 'rewind', to: 'quote', reason: 'CEO yêu cầu chỉnh báo giá' + (note ? ': ' + note : ''), context: { waiting_on: null } };
+    }
+    if (state === 'waiting_ceo') {
+      const waiting: AiWaitingOn = { step: 'quote_review', who: 'CEO', label: 'Chờ CEO duyệt báo giá (đủ Solution, báo giá Excel, hợp đồng DOCX) trên màn lead', href: this.leadHref(run.lead_id), since: str(snap.presales.quote_sent_back_at, 40) || undefined };
+      return { kind: 'poll', delayMs: 120_000, output: { waiting_on: waiting }, context: { waiting_on: waiting } };
+    }
+    return { kind: 'rewind', to: 'quote_submit', reason: 'Báo giá chưa ở trạng thái chờ CEO — nộp lại.', context: { waiting_on: null } };
   }
 
   private lifecycleOrHandoff(ctx: Ctx): number | StepResult {

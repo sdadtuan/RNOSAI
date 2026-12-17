@@ -511,7 +511,18 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
         `SELECT COALESCE(can_receive_solution, FALSE) AS flag FROM crm_staff WHERE id = $1 LIMIT 1`,
         [staffId],
       );
-      return result.rows[0]?.flag === true;
+      if (result.rows[0]?.flag === true) return true;
+    } catch {
+      return false;
+    }
+    // AI staff (crm_staff.is_ai_agent) may take the Solution case it was given ("Giao AI") without joining the
+    // automatic Solution pool (the pool query reads can_receive_solution directly, which stays FALSE for AI staff).
+    try {
+      const ai = await this.db.query(
+        `SELECT COALESCE(is_ai_agent, FALSE) AS flag FROM crm_staff WHERE id = $1 AND active IS TRUE LIMIT 1`,
+        [staffId],
+      );
+      return ai.rows[0]?.flag === true;
     } catch {
       return false;
     }

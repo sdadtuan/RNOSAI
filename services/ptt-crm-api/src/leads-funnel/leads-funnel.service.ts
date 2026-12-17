@@ -1555,6 +1555,33 @@ export class LeadsFunnelService {
     }
   }
 
+  /**
+   * Re-create the contract DOCX from the current quote sheet (same generator and permission as "Tạo file hợp đồng").
+   * Used when the quote changed after the first file was made, so the file always matches the sheet.
+   */
+  async regenerateContractDealFile(leadId: number, staffUser?: StaffJwtPayload) {
+    try {
+      const access = await this.quoteSheetAccess(staffUser);
+      const perm = await this.dealFilePermissions(leadId, 'contract', access, staffUser);
+      if (!perm.can_upload) {
+        throw new ForbiddenException({ error: perm.blocked_reason || 'Bạn không được tạo file hợp đồng.' });
+      }
+      const out = await this.pgRepo.quoteContractDocx(leadId);
+      await this.persistGeneratedDealFile(
+        leadId,
+        'contract',
+        out.filename,
+        CONTRACT_DOCX_MIME,
+        out.buffer,
+        staffUser,
+        'replace-export',
+      );
+      return await this.listDealFiles(leadId, staffUser);
+    } catch (err) {
+      this.funnelError(err);
+    }
+  }
+
   async listDealFiles(leadId: number, staffUser?: StaffJwtPayload) {
     try {
       const access = await this.quoteSheetAccess(staffUser);

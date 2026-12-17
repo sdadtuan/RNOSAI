@@ -1,8 +1,9 @@
-import { Module } from '@nestjs/common';
+import { forwardRef, Module } from '@nestjs/common';
 import { AiIntelligenceConfigService } from '../ai-intelligence/ai-intelligence.config';
 import { AiLlmClient } from '../ai-intelligence/ai-llm.client';
 import { ContentMarketingModule } from '../content-marketing/content-marketing.module';
 import { LeadsContractModule } from '../leads-contract/leads-contract.module';
+import { LeadsFunnelModule } from '../leads-funnel/leads-funnel.module';
 import { StaffContractCeoApproveGuard } from '../leads-funnel/guards/staff-contract-ceo-approve.guard';
 import { MarketingPlansModule } from '../marketing-plans/marketing-plans.module';
 import { ProposalsModule } from '../proposals/proposals.module';
@@ -26,6 +27,7 @@ import { AiOrchestratorWorker } from './ai-orchestrator.worker';
     LeadsContractModule,
     MarketingPlansModule,
     ContentMarketingModule,
+    forwardRef(() => LeadsFunnelModule),
   ],
   controllers: [AiOrchestratorController],
   providers: [

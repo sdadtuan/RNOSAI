@@ -111,6 +111,8 @@ export interface AiRun {
   approval_policy: string;
   badge: AiBadge;
   badge_label: string;
+  /** Set while the run waits for a human decision on a normal CRM screen (Sales / CEO / GDKD). */
+  waiting_on?: { step: string; who: string; label: string; href: string; since?: string } | null;
   context_json: Record<string, unknown>;
   handoff_code: string | null;
   handoff_reason: string | null;
@@ -203,10 +205,6 @@ export const aiOrchApi = {
   resume: (t: string, id: number, note?: string) => call<{ run: AiRun }>(t, `/runs/${id}/resume`, { method: 'POST', body: { note } }),
   retry: (t: string, id: number, fromStep?: string) => call<{ run: AiRun }>(t, `/runs/${id}/retry`, { method: 'POST', body: { from_step: fromStep } }),
   cancel: (t: string, id: number, reason?: string) => call<{ run: AiRun }>(t, `/runs/${id}/cancel`, { method: 'POST', body: { reason } }),
-  ceoDecision: (t: string, id: number, decision: 'approve' | 'reject', notes?: string) =>
-    call<{ run: AiRun }>(t, `/runs/${id}/ceo-decision`, { method: 'POST', body: { decision, notes } }),
-  finalDecision: (t: string, id: number, decision: 'approve' | 'reject', notes?: string) =>
-    call<{ run: AiRun }>(t, `/runs/${id}/final-decision`, { method: 'POST', body: { decision, notes } }),
 };
 
 export function formatVnd(n: unknown): string {

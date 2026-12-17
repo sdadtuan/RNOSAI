@@ -2,9 +2,11 @@ import { AiOrchestratorService } from './ai-orchestrator.service';
 import { AI_STEP_KEYS, AI_STEP_STAGE, type AiMode, type AiRunRow, type AiStepKey, type AiStepRow } from './ai-orchestrator.types';
 import { resolveStepModes } from './ai-mode.util';
 
-function makeFakeRepo(modes: Record<string, AiMode>, settingsOver: Record<string, unknown> = {}) {
+const AI_STAFF = 501;
+
+function makeFakeRepo(modes: Record<string, AiMode>, settingsOver: Record<string, unknown> = {}, opts: { noAiStaff?: boolean } = {}) {
   const run: AiRunRow = {
-    id: 1, lead_id: 42, status: 'running', current_step: 'brief', approval_policy: 'ceo_only', modes_json: modes,
+    id: 1, lead_id: 42, status: 'running', current_step: 'brief', approval_policy: 'standard_chain', modes_json: modes,
     context_json: { value_threshold_vnd: 200_000_000 }, handoff_code: null, handoff_reason: null, ceo_decision: null,
     ceo_decision_by: null, ceo_decision_at: null, ceo_decision_notes: null, final_decision: null, final_decision_by: null,
     final_decision_at: null, final_decision_notes: null, created_by: 'sale@ptt.vn', created_at: '', updated_at: '', completed_at: null,
@@ -13,7 +15,7 @@ function makeFakeRepo(modes: Record<string, AiMode>, settingsOver: Record<string
     id: i + 1, run_id: 1, step_key: k, stage: AI_STEP_STAGE[k], mode: modes[k], status: 'pending', output_json: {},
     handoff_code: null, handoff_reason: null, error_text: null, attempts: 0, started_at: null, finished_at: null, updated_at: '',
   }));
-  const events: string[] = [];
+  const events: Array<{ kind: string; message: string }> = [];
   const repo = {
     run, steps, events,
     getSettings: async () => ({ global_mode: 'ai_auto', stage_modes: {}, value_threshold_vnd: 200_000_000, trigger_statuses: ['chot'], final_reviewer_positions: ['ceo'], updated_by: '', updated_at: null, ...settingsOver }),
@@ -31,16 +33,22 @@ function makeFakeRepo(modes: Record<string, AiMode>, settingsOver: Record<string
       if ('handoff_reason' in patch) s.handoff_reason = patch.handoff_reason as string | null;
       if (patch.output) s.output_json = { ...s.output_json, ...(patch.output as Record<string, unknown>) };
     },
-    addEvent: async (_id: number, kind: string) => { events.push(kind); },
-    loadLeadContext: async () => ({ lead: { sqlite_lead_id: 42, full_name: 'ACME', meta_json: '{}' }, presales: { service_slug: '' } }),
-    ensureOfficialMarketingPlan: async () => 7,
-    marketingPlanWorkflowStatus: async () => 'draft',
+    addEvent: async (_id: number, kind: string, _actor: string, message: string) => { events.push({ kind, message }); },
+    loadLeadContext: async () => ({ lead: { sqlite_lead_id: 42, full_name: 'ACME', meta_json: '{}' }, presales: { service_slug: 'item:1' } }),
     listEvents: async () => [],
     listLibraryGroups: async () => [],
-    findLibraryItemsByIds: async () => [],
+    findLibraryItemsByIds: async () => [{ id: 1, code: 'A1', task: 'Quản trị fanpage', unit: 'month', default_qty: 1, phase_code: '', sell_price: 10_000_000, group_code: 'G1' }],
     findLibraryItemsByCodes: async () => [],
     listLibraryItemsByGroup: async () => [],
-    recalcQuoteHeaderTotal: async () => null,
+    listRelatedLibraryItems: async () => [],
+    quoteCatalogItemsByCodes: async (codes: string[]) => codes.includes('A1')
+      ? [{ code: 'A1', service_code: 'SV1', est_hours: 10, default_qty: 1, unit: 'month', billable: true, client_only: false, role_code: 'AM' }]
+      : [],
+    getAiStaff: async () => (opts.noAiStaff ? null : { staff_id: AI_STAFF, name: 'AI Account Manager', email: 'ai.am@ai-agent.local', position_id: 10, user_id: 'uuid-ai' }),
+    staffName: async (id: number) => (id === 108 ? 'Marketing Leader Local' : ''),
+    ensureStandardSteps: async () => false,
+    assignUnclaimedSolutionToAi: jest.fn(async () => true),
+    handOverClaimedSolutionToAi: jest.fn(async () => true),
     getProviderHealth: async () => ({}),
     saveProviderHealth: async () => undefined,
     saveFailover: async () => undefined,
@@ -56,23 +64,68 @@ function makeFakeRepo(modes: Record<string, AiMode>, settingsOver: Record<string
   return repo;
 }
 
-function makeService(repo: ReturnType<typeof makeFakeRepo>, opts: { total?: number; linePrice?: number } = {}) {
-  const llm = { completeJson: async (input: { stubJson: () => Record<string, unknown> }) => ({ parsed: input.stubJson(), tokenUsage: {}, modelName: 'stub', stubMode: true }) };
-  const proposals = {
-    create: async () => ({ id: 99 }),
-    detail: async () => ({ id: 99, status: 'draft', total_vnd: opts.total ?? 50_000_000, lines: [{ dv_code: 'DV1', final_price_vnd: opts.linePrice ?? 50_000_000 }] }),
-    patchStatus: async () => ({}),
+type Ps = Record<string, unknown>;
+
+function makeFunnel(opts: { quoteTotal?: number; failQuoteFile?: boolean; owner?: number; handoff?: string } = {}) {
+  const ps: Ps = { id: 248, handoff_status: opts.handoff ?? 'pending', solution_owner_staff_id: opts.owner ?? 108, quote_assignee_staff_id: null };
+  let plan: Record<string, unknown> = { id: 74, name: '', strategy_framework_json: {} };
+  let sheet: { service_codes: string[]; lines: Array<{ item_code: string; staff_id: number | null; included: boolean; qty: number }> } | null = null;
+  const files: Record<string, { file_name: string; storage_path: string; created_at: string } | null> = { quote: null, contract: null };
+  const calls: string[] = [];
+  const stamp = () => new Date(Date.now() + calls.length).toISOString();
+  const funnel = {
+    calls,
+    claimSolution: jest.fn(async (_l: number, staffId: number) => { calls.push('claim'); ps.handoff_status = 'with_solution'; ps.solution_owner_staff_id = staffId; }),
+    getMarketingPlan: async () => ({ ok: true, plan }),
+    patchMarketingPlan: jest.fn(async (_l: number, body: { strategy_framework?: Record<string, string>; name?: string }) => {
+      calls.push('patch_plan');
+      plan = { ...plan, ...(body.name ? { name: body.name } : {}), strategy_framework_json: { ...(plan.strategy_framework_json as object), ...(body.strategy_framework ?? {}) } };
+    }),
+    exportSolutionProposal: async () => ({ buffer: Buffer.from('%PDF-1.4'), filename: 'Solution PTT Ads - ACME.pdf' }),
+    releaseToSales: jest.fn(async () => { calls.push('release'); ps.handoff_status = 'released'; ps.solution_released_at = stamp(); }),
+    acceptQuoteCase: jest.fn(async (_l: number, staffId: number) => { calls.push('accept_quote'); ps.quote_accepted_at = stamp(); ps.quote_assignee_staff_id = staffId; }),
+    saveQuoteSheet: jest.fn(async (_l: number, _s: number, body: typeof sheet) => { calls.push('save_sheet'); sheet = body; }),
+    getQuoteSheet: async () => {
+      const rows = (sheet?.lines ?? []).map((l) => ({ item_code: l.item_code, task: 'Quản trị fanpage', qty: l.qty, unit: 'tháng', amount_vnd: 10_000_000, staff_name: 'AI Account Manager', included: l.included }));
+      const total = opts.quoteTotal ?? 11_000_000;
+      return { groups: [{ rows }], included_count: rows.filter((r) => r.included).length, missing_staff_count: (sheet?.lines ?? []).filter((l) => l.included && !l.staff_id).length, total_vnd: 10_000_000, vat_vnd: 1_000_000, grand_total_vnd: total, selected_service_codes: sheet?.service_codes ?? [] };
+    },
+    createQuoteDealFile: jest.fn(async () => {
+      if (opts.failQuoteFile) throw new Error('excel export failed');
+      calls.push('quote_file');
+      files.quote = { file_name: 'bao-gia-42-v1.xlsx', storage_path: 'x', created_at: stamp() };
+    }),
+    regenerateContractDealFile: jest.fn(async () => {
+      calls.push('contract_file');
+      files.contract = { file_name: 'hop-dong-42.docx', storage_path: 'y', created_at: stamp() };
+      return { contract: { current: files.contract } };
+    }),
+    sendQuoteToSales: jest.fn(async () => { calls.push('send_ceo'); ps.quote_sent_back_at = stamp(); }),
+    approveQuote: jest.fn(),
+    approveSubmittedSolution: jest.fn(),
   };
+  const funnelPg = {
+    getPresalesSnapshot: async () => ({ presales: { ...ps } }),
+    getPreliminaryPlan: async () => plan,
+    latestDealFile: async (_l: number, kind: 'quote' | 'contract') => (files[kind] ? { ...files[kind] } : null),
+  };
+  return { funnel, funnelPg, ps, files, getPlan: () => plan };
+}
+
+function makeService(repo: ReturnType<typeof makeFakeRepo>, f: ReturnType<typeof makeFunnel>) {
+  const llm = { completeJson: async (input: { stubJson: () => Record<string, unknown> }) => ({ parsed: input.stubJson(), tokenUsage: {}, modelName: 'stub', stubMode: true }) };
   let created = false;
   const contracts = {
     getContractForLead: async () => ({ contract: created ? { id: 5, status: 'draft' } : null, approval: null }),
-    createDraft: async () => { created = true; return { id: 5 }; },
-    approve: async () => ({ lifecycle_id: 77 }),
+    createDraft: jest.fn(async () => { created = true; return { id: 5 }; }),
+    patchContract: jest.fn(async () => ({ id: 5 })),
+    approve: jest.fn(),
+    submit: jest.fn(),
   };
-  const contractsPg = { ceoAuthUserIds: async () => ['u1'], authUserIdByEmail: async () => 'u2', submitForApproval: async () => ({ id: 11 }) };
+  const contractsPg = { ceoAuthUserIds: async () => ['u1'], authUserIdByEmail: async () => 'u2' };
   const notifications = { create: jest.fn(async () => ({})) };
   const svc = new AiOrchestratorService(
-    repo as never, llm as never, proposals as never, contracts as never, contractsPg as never,
+    repo as never, llm as never, {} as never, contracts as never, contractsPg as never,
     {} as never, {} as never, {} as never, {} as never, {} as never, notifications as never,
     {
       openAiKeyPresent: true,
@@ -80,49 +133,133 @@ function makeService(repo: ReturnType<typeof makeFakeRepo>, opts: { total?: numb
         parsed: input.stubJson(), tokenUsage: {}, modelName: input.model, stubMode: true, provider: input.provider,
       }),
     } as never,
+    f.funnel as never, f.funnelPg as never,
   );
-  return { svc, notifications };
+  return { svc, contracts };
 }
 
-describe('AiOrchestratorService state machine', () => {
+const st = (repo: ReturnType<typeof makeFakeRepo>) => Object.fromEntries(repo.steps.map((s) => [s.step_key, s.status]));
+
+describe('AiOrchestratorService standard chain (Giao AI = Giao AM flow)', () => {
   beforeAll(() => { process.env.PTT_AI_ORCH_ALLOW_STUB = '1'; });
   afterAll(() => { delete process.env.PTT_AI_ORCH_ALLOW_STUB; });
 
-  it('ai_auto runs all pre-CEO steps and stops at the CEO gate', async () => {
-    const modes = resolveStepModes({ global_mode: 'ai_auto', stage_modes: {} }, null);
-    const repo = makeFakeRepo(modes);
-    const { svc, notifications } = makeService(repo);
+  it('AI AM claims, writes the Solution into the plan, attaches the PDF, releases to Sales and waits for Sales', async () => {
+    const repo = makeFakeRepo(resolveStepModes({ global_mode: 'ai_auto', stage_modes: {} }, null));
+    const f = makeFunnel();
+    const { svc } = makeService(repo, f);
     await svc.processRun(1);
-    expect(repo.run.status).toBe('waiting_ceo');
-    const st = Object.fromEntries(repo.steps.map((s) => [s.step_key, s.status]));
-    expect(st.brief).toBe('done');
-    expect(st.quote).toBe('done');
-    expect(st.contract).toBe('done');
-    expect(st.exec_summary).toBe('done');
-    expect(st.ceo_package).toBe('waiting_approval');
-    expect((repo.run.context_json.quote as Record<string, unknown>).price_source).toBe('crm_price_list');
-    expect(notifications.create).toHaveBeenCalled();
+    expect(repo.assignUnclaimedSolutionToAi).toHaveBeenCalledWith(248, AI_STAFF);
+    expect(f.funnel.claimSolution.mock.calls[0][1]).toBe(AI_STAFF);
+    const sf = f.getPlan().strategy_framework_json as Record<string, string>;
+    expect(JSON.parse(sf.solution_ai).status).toBe('ready');
+    expect(JSON.parse(sf.mkt_files)[0].name).toContain('.pdf');
+    expect(f.ps.handoff_status).toBe('released');
+    expect(st(repo).solution_review).toBe('ai_running');
+    expect(repo.run.status).toBe('running');
+    expect((repo.run.context_json.waiting_on as { who: string }).who).toBe('Sales');
+    expect(f.funnel.approveSubmittedSolution).not.toHaveBeenCalled();
   });
 
-  it('ai_draft pauses after each AI step for human review', async () => {
-    const modes = resolveStepModes({ global_mode: 'ai_draft', stage_modes: {} }, null);
-    const repo = makeFakeRepo(modes);
-    const { svc } = makeService(repo);
+  it('after Sales approves: quote sheet as AI staff, early contract + DOCX, all 3 files, then send to CEO and wait', async () => {
+    const repo = makeFakeRepo(resolveStepModes({ global_mode: 'ai_auto', stage_modes: {} }, null));
+    const f = makeFunnel();
+    const { svc, contracts } = makeService(repo, f);
+    await svc.processRun(1);
+    f.ps.solution_approved_at = new Date().toISOString();
+    await svc.processRun(1);
+    expect(f.funnel.acceptQuoteCase.mock.calls[0][1]).toBe(AI_STAFF);
+    const body = f.funnel.saveQuoteSheet.mock.calls[0][2] as { service_codes: string[]; lines: Array<{ staff_id: number }> };
+    expect(body.service_codes).toEqual(['SV1']);
+    expect(body.lines[0].staff_id).toBe(AI_STAFF);
+    expect(contracts.createDraft).toHaveBeenCalled();
+    const order = f.funnel.calls;
+    expect(order.indexOf('contract_file')).toBeLessThan(order.indexOf('send_ceo'));
+    expect(order.indexOf('quote_file')).toBeLessThan(order.indexOf('send_ceo'));
+    expect(st(repo).quote_submit).toBe('done');
+    expect(st(repo).quote_review).toBe('ai_running');
+    expect((repo.run.context_json.waiting_on as { who: string }).who).toBe('CEO');
+    const files = repo.run.context_json.files as Record<string, string>;
+    expect(files.quote_xlsx).toContain('.xlsx');
+    expect(files.contract_docx).toContain('.docx');
+    expect(files.solution).toBeTruthy();
+    expect(f.funnel.approveQuote).not.toHaveBeenCalled();
+    expect(contracts.approve).not.toHaveBeenCalled();
+    expect(contracts.submit).not.toHaveBeenCalled();
+  });
+
+  it('CEO request-quote-edits makes the AI redo the quote and resubmit; CEO approve completes the phase', async () => {
+    const repo = makeFakeRepo(resolveStepModes({ global_mode: 'ai_auto', stage_modes: {} }, null));
+    const f = makeFunnel();
+    const { svc } = makeService(repo, f);
+    await svc.processRun(1);
+    f.ps.solution_approved_at = new Date().toISOString();
+    await svc.processRun(1);
+    f.ps.quote_sent_back_at = null;
+    f.ps.quote_change_note = 'Giảm phạm vi tháng đầu';
+    await svc.processRun(1);
+    expect(repo.events.some((e) => e.kind === 'rework' && e.message.includes('Giảm phạm vi'))).toBe(true);
+    expect(f.funnel.saveQuoteSheet).toHaveBeenCalledTimes(2);
+    expect(f.funnel.sendQuoteToSales).toHaveBeenCalledTimes(2);
+    expect(f.funnel.regenerateContractDealFile.mock.calls.length).toBeGreaterThanOrEqual(2);
+    f.ps.quote_approved_at = new Date().toISOString();
+    await svc.processRun(1);
+    expect(st(repo).quote_review).toBe('done');
+    expect(repo.run.status).toBe('completed');
+  });
+
+  it('Sales request-solution-edits sends the AI back to the Solution step', async () => {
+    const repo = makeFakeRepo(resolveStepModes({ global_mode: 'ai_auto', stage_modes: {} }, null));
+    const f = makeFunnel();
+    const { svc } = makeService(repo, f);
+    await svc.processRun(1);
+    f.ps.handoff_status = 'with_solution';
+    f.ps.solution_revision_note = 'Thêm kênh TikTok';
+    await svc.processRun(1);
+    expect(repo.events.some((e) => e.kind === 'rework' && e.message.includes('TikTok'))).toBe(true);
+    expect(f.funnel.releaseToSales).toHaveBeenCalledTimes(2);
+    expect(st(repo).solution_review).toBe('ai_running');
+  });
+
+  it('ai_draft mode does not add an extra orchestrator review stop', async () => {
+    const repo = makeFakeRepo(resolveStepModes({ global_mode: 'ai_draft', stage_modes: {} }, null));
+    const f = makeFunnel();
+    const { svc } = makeService(repo, f);
+    await svc.processRun(1);
+    expect(repo.run.handoff_code).toBeNull();
+    expect(st(repo).solution_review).toBe('ai_running');
+  });
+
+  it('a case claimed by a human AM is not taken by the AI', async () => {
+    const repo = makeFakeRepo(resolveStepModes({ global_mode: 'ai_auto', stage_modes: {} }, null));
+    const f = makeFunnel({ handoff: 'with_solution', owner: 108 });
+    const { svc } = makeService(repo, f);
+    await svc.processRun(1);
+    expect(repo.run.handoff_code).toBe('human_owner');
+    expect(repo.run.handoff_reason).toContain('Marketing Leader Local');
+    expect(f.funnel.claimSolution).not.toHaveBeenCalled();
+    expect(repo.handOverClaimedSolutionToAi).not.toHaveBeenCalled();
+  });
+
+  it('never sends the quote to the CEO while a file is missing', async () => {
+    const repo = makeFakeRepo(resolveStepModes({ global_mode: 'ai_auto', stage_modes: {} }, null));
+    const f = makeFunnel({ failQuoteFile: true });
+    const { svc } = makeService(repo, f);
+    await svc.processRun(1);
+    f.ps.solution_approved_at = new Date().toISOString();
     await svc.processRun(1);
     expect(repo.run.status).toBe('waiting_human');
-    expect(repo.run.handoff_code).toBe('draft_review');
-    expect(repo.steps[0].status).toBe('waiting_human');
-    await svc.resume(1, 'sale@ptt.vn', 'ok');
-    await new Promise((r) => setTimeout(r, 50));
-    expect(repo.steps[0].status).toBe('done');
-    expect(repo.steps[1].step_key).toBe('solution');
-    expect(repo.steps[1].status).toBe('waiting_human');
+    expect(repo.run.current_step).toBe('quote_submit');
+    expect(repo.run.handoff_reason).toContain('Thiếu file báo giá');
+    expect(f.funnel.sendQuoteToSales).not.toHaveBeenCalled();
   });
 
   it('manual stage hands off to a human', async () => {
-    const modes = resolveStepModes({ global_mode: 'ai_auto', stage_modes: { quote: 'manual' } }, null);
-    const repo = makeFakeRepo(modes);
-    const { svc } = makeService(repo);
+    const repo = makeFakeRepo(resolveStepModes({ global_mode: 'ai_auto', stage_modes: { quote: 'manual' } }, null));
+    const f = makeFunnel();
+    const { svc } = makeService(repo, f);
+    await svc.processRun(1);
+    f.ps.solution_approved_at = new Date().toISOString();
     await svc.processRun(1);
     expect(repo.run.status).toBe('waiting_human');
     expect(repo.run.current_step).toBe('quote');
@@ -130,45 +267,31 @@ describe('AiOrchestratorService state machine', () => {
   });
 
   it('deal value over threshold hands off', async () => {
-    const modes = resolveStepModes({ global_mode: 'ai_auto', stage_modes: {} }, null);
-    const repo = makeFakeRepo(modes);
-    const { svc } = makeService(repo, { total: 500_000_000, linePrice: 500_000_000 });
+    const repo = makeFakeRepo(resolveStepModes({ global_mode: 'ai_auto', stage_modes: {} }, null));
+    const f = makeFunnel({ quoteTotal: 500_000_000 });
+    const { svc } = makeService(repo, f);
+    await svc.processRun(1);
+    f.ps.solution_approved_at = new Date().toISOString();
     await svc.processRun(1);
     expect(repo.run.handoff_code).toBe('value_over_threshold');
   });
 
-  it('zero-price line (not in price list) hands off as non-standard', async () => {
-    const modes = resolveStepModes({ global_mode: 'ai_auto', stage_modes: {} }, null);
-    const repo = makeFakeRepo(modes);
-    const { svc } = makeService(repo, { linePrice: 0 });
+  it('no AI staff → handoff, nothing is claimed', async () => {
+    const repo = makeFakeRepo(resolveStepModes({ global_mode: 'ai_auto', stage_modes: {} }, null), {}, { noAiStaff: true });
+    const f = makeFunnel();
+    const { svc } = makeService(repo, f);
     await svc.processRun(1);
-    expect(repo.run.handoff_code).toBe('non_standard_pricing');
+    expect(repo.run.handoff_code).toBe('ai_staff_missing');
+    expect(f.funnel.claimSolution).not.toHaveBeenCalled();
   });
 
   it('LLM not configured → handoff when stub not allowed', async () => {
     delete process.env.PTT_AI_ORCH_ALLOW_STUB;
-    const modes = resolveStepModes({ global_mode: 'ai_auto', stage_modes: {} }, null);
-    const repo = makeFakeRepo(modes);
-    const { svc } = makeService(repo);
+    const repo = makeFakeRepo(resolveStepModes({ global_mode: 'ai_auto', stage_modes: {} }, null));
+    const f = makeFunnel();
+    const { svc } = makeService(repo, f);
     await svc.processRun(1);
     expect(repo.run.handoff_code).toBe('llm_not_configured');
     process.env.PTT_AI_ORCH_ALLOW_STUB = '1';
-  });
-
-  it('CEO reject returns to human with reason; CEO approve applies contract approval', async () => {
-    const modes = resolveStepModes({ global_mode: 'ai_auto', stage_modes: {} }, null);
-    const repo = makeFakeRepo(modes);
-    const { svc } = makeService(repo);
-    await svc.processRun(1);
-    await svc.ceoDecision(1, 'reject', 'ceo@ptt.vn', 'Giá chưa hợp lý');
-    expect(repo.run.status).toBe('waiting_human');
-    expect(repo.run.handoff_reason).toContain('Giá chưa hợp lý');
-    await svc.resume(1, 'sale@ptt.vn');
-    await new Promise((r) => setTimeout(r, 50));
-    expect(repo.run.status).toBe('waiting_ceo');
-    await svc.ceoDecision(1, 'approve', 'ceo@ptt.vn');
-    await new Promise((r) => setTimeout(r, 100));
-    expect(repo.steps.find((s) => s.step_key === 'apply_approvals')!.status).toBe('done');
-    expect(repo.run.context_json.lifecycle_id).toBe(77);
   });
 });

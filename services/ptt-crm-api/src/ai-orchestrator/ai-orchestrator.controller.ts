@@ -18,7 +18,6 @@ import { StaffContractCeoApproveGuard } from '../leads-funnel/guards/staff-contr
 import { StaffAuthService } from '../staff-auth/staff-auth.service';
 import { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import { StaffOrInternalKeyGuard } from '../staff-auth/staff-or-internal-key.guard';
-import { canActAsFinalReviewer } from './ai-approval-policy.util';
 import { AiOrchestratorService } from './ai-orchestrator.service';
 import {
   AI_BADGE_LABEL_VI,
@@ -183,19 +182,6 @@ export class AiOrchestratorController {
     return this.service.cancel(id, this.actor(req), body?.reason);
   }
 
-  @Post('runs/:id/ceo-decision')
-  @UseGuards(StaffContractCeoApproveGuard)
-  ceoDecision(@Req() req: StaffReq, @Param('id', ParseIntPipe) id: number, @Body() body: { decision?: string; notes?: string }) {
-    return this.service.ceoDecision(id, String(body?.decision ?? ''), this.actor(req), body?.notes);
-  }
-
-  @Post('runs/:id/final-decision')
-  async finalDecision(@Req() req: StaffReq, @Param('id', ParseIntPipe) id: number, @Body() body: { decision?: string; notes?: string }) {
-    const settings = await this.service.getSettings();
-    const p = await this.position(req);
-    if (!canActAsFinalReviewer(p.code, p.superAdmin, settings.final_reviewer_positions)) {
-      throw new ForbiddenException({ error: 'final_reviewer_only', message: 'Chỉ CEO hoặc Leader được duyệt cuối.' });
-    }
-    return this.service.finalDecision(id, String(body?.decision ?? ''), this.actor(req), body?.notes);
-  }
+  // CEO package / final-review decisions were removed: approvals happen on the normal CRM screens
+  // (Sales approve-solution, CEO approve-quote, GDKD contract approval, CEO plan approvals).
 }

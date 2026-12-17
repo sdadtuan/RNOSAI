@@ -64,10 +64,10 @@ describe('ai-mode.util', () => {
 });
 
 describe('ai-approval-policy', () => {
-  it('manual keeps standard chain, AI goes CEO-only', () => {
+  it('every deal uses the standard chain (ceo_only dropped)', () => {
     expect(resolveApprovalPolicy('manual')).toBe('standard_chain');
-    expect(resolveApprovalPolicy('ai_draft')).toBe('ceo_only');
-    expect(resolveApprovalPolicy('ai_auto')).toBe('ceo_only');
+    expect(resolveApprovalPolicy('ai_draft')).toBe('standard_chain');
+    expect(resolveApprovalPolicy('ai_auto')).toBe('standard_chain');
   });
   it('final reviewer', () => {
     expect(canActAsFinalReviewer('CEO', false, ['ceo'])).toBe(true);

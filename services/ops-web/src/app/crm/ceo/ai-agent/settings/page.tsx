@@ -168,7 +168,7 @@ export default function AiAgentSettingsPage() {
     <StaffPageShell
       user={user}
       onLogout={logout}
-      breadcrumb={[{ label: 'CEO', href: '/crm/ceo' }, { label: 'AI Agent quản lý', href: '/crm/ceo/ai-agent' }, { label: 'Cài đặt' }]}
+      breadcrumb={[{ label: 'CEO', href: '/crm/ceo' }, { label: 'AI Agent quản lý — Cài đặt' }]}
       width="default"
     >
       <h1 style={{ marginTop: 0 }}>Cài đặt AI Agent quản lý</h1>
@@ -464,8 +464,8 @@ export default function AiAgentSettingsPage() {
             <button type="button" className="btn btn-primary" disabled={busy || !token} onClick={() => void save()}>
               Lưu cài đặt
             </button>
-            <Link href="/crm/ceo/ai-agent" className="btn btn-secondary">
-              Về màn duyệt
+            <Link href="/crm/ceo" className="btn btn-secondary">
+              Về trang CEO
             </Link>
           </div>
           {s.updated_by ? (

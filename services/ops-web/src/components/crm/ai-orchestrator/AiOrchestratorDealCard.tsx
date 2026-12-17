@@ -40,7 +40,7 @@ const META_KEYS = new Set(['model', 'stub', 'provider', 'provider_label', 'fallb
 
 type StepLike = { step_key: string; status: string; output_json: Record<string, unknown>; handoff_reason: string | null; error_text: string | null };
 
-function StepDetails({ step, runContext }: { step: StepLike; runContext: Record<string, unknown> }) {
+function StepDetails({ step, runContext, leadId }: { step: StepLike; runContext: Record<string, unknown>; leadId?: number }) {
   const o = (step.output_json ?? {}) as Record<string, unknown>;
   const draft: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(o)) if (!META_KEYS.has(k)) draft[k] = v;
@@ -55,6 +55,9 @@ function StepDetails({ step, runContext }: { step: StepLike; runContext: Record<
   const planId = Number(o.plan_id ?? (step.step_key === 'marketing_plan' ? runContext?.mp_plan_id : 0) ?? 0);
   const links: Array<{ href: string; label: string }> = [];
   if (step.step_key === 'quote' && proposalId > 0) links.push({ href: '/crm/proposals/' + proposalId, label: 'Mở báo giá #' + proposalId });
+  if (['solution', 'solution_submit', 'solution_review', 'quote', 'quote_submit', 'quote_review'].includes(step.step_key) && step.status !== 'pending') {
+    if (leadId) links.push({ href: '/crm/leads/' + leadId, label: 'Mở màn Solution / Báo giá của deal' });
+  }
   if (step.step_key === 'contract' && contractId > 0) links.push({ href: '/crm/account-management/contracts/' + contractId, label: 'Mở hợp đồng #' + contractId });
   if ((step.step_key === 'marketing_plan' || step.step_key === 'marketing_plan_draft') && planId > 0) links.push({ href: '/crm/marketing-plan/' + planId, label: 'Mở Marketing Plan #' + planId });
   const reason = step.status !== 'done' ? step.handoff_reason || step.error_text : null;
@@ -141,7 +144,8 @@ export function AiOrchestratorDealCard({ token, leadId }: { token: string; leadI
   }, [load]);
 
   const run = state?.run ?? null;
-  const live = run && (run.status === 'running');
+  // Refresh often while the AI works; while it waits for Sales/CEO the card refreshes when reopened.
+  const live = run && run.status === 'running' && !run.waiting_on;
   useEffect(() => {
     if (!live) return;
     const t = setInterval(() => void load(), 8000);
@@ -198,6 +202,22 @@ export function AiOrchestratorDealCard({ token, leadId }: { token: string; leadI
         </div>
       ) : null}
 
+      {run?.waiting_on ? (
+        <div className="banner banner-info" style={{ marginTop: 8 }} data-testid="ai-orch-waiting-on">
+          <b>Bước hiện tại: {currentStep?.label ?? run.waiting_on.label}</b> — đang chờ <b>{run.waiting_on.who}</b>: {run.waiting_on.label}.{' '}
+          <Link href={run.waiting_on.href}>Mở màn xử lý →</Link>
+        </div>
+      ) : null}
+
+      {run?.context_json?.files ? (
+        <div className="muted" style={{ marginTop: 6, fontSize: '0.82rem' }} data-testid="ai-orch-files">
+          Hồ sơ: Solution {(run.context_json.files as Record<string, unknown>).solution ? '✓' : '—'} · Báo giá Excel{' '}
+          {(run.context_json.files as Record<string, unknown>).quote_xlsx ? '✓' : '—'} · Hợp đồng DOCX{' '}
+          {(run.context_json.files as Record<string, unknown>).contract_docx ? '✓' : '—'}{' '}
+          <Link href={'/crm/leads/' + leadId}>(xem trong hồ sơ deal)</Link>
+        </div>
+      ) : null}
+
       {run?.status === 'waiting_human' && run.handoff_reason ? (
         <div className="banner banner-warning" style={{ marginTop: 8 }}>
           <b>Chờ người xử lý{currentStep ? ` — ${currentStep.label}` : ''}:</b> {plainReasonVi(run.handoff_reason)}
@@ -235,11 +255,6 @@ export function AiOrchestratorDealCard({ token, leadId }: { token: string; leadI
               >
                 Khởi chạy AI Agent
               </button>
-            ) : null}
-            {run ? (
-              <Link href={`/crm/ceo/ai-agent?run=${run.id}`} className="btn btn-sm btn-secondary">
-                Màn duyệt CEO
-              </Link>
             ) : null}
           </div>
 
@@ -281,7 +296,7 @@ export function AiOrchestratorDealCard({ token, leadId }: { token: string; leadI
                         <span className="muted" style={{ fontSize: '0.78rem' }}>— {s.handoff_reason}</span>
                       ) : null}
                     </span>
-                    <StepDetails step={s} runContext={(run.context_json ?? {}) as Record<string, unknown>} />
+                    <StepDetails step={s} leadId={leadId} runContext={(run.context_json ?? {}) as Record<string, unknown>} />
                   </li>
                 ))}
               </ol>
@@ -299,7 +314,7 @@ export function AiOrchestratorDealCard({ token, leadId }: { token: string; leadI
                     style={{ minWidth: 240 }}
                   />
                   <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void act(() => aiOrchApi.resume(token, run.id, note))}>
-                    {currentStep?.step_key === 'ceo_package' || currentStep?.step_key === 'final_review' ? 'Gửi duyệt lại' : 'Đã xử lý xong — tiếp tục'}
+                    Đã xử lý xong — tiếp tục
                   </button>
                   <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => void act(() => aiOrchApi.retry(token, run.id))}>
                     Cho AI làm lại bước này

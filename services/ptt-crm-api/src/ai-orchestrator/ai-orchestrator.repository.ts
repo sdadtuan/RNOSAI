@@ -13,7 +13,9 @@ import {
 import { calcPayable } from '../proposals/quote-money.util';
 import { normalizeFailover, normalizeHealth, type FailoverEntry, type ProviderHealthMap } from './ai-failover.util';
 import { decryptAccessToken, encryptAccessToken, vaultConfigured } from '../agency/token-vault.util';
+import type { QuoteCatalogItem } from './ai-standard-chain.util';
 import {
+  AI_LEGACY_STEP_KEYS,
   AI_STEP_KEYS,
   AI_STEP_STAGE,
   type AiDealOverride,
@@ -762,5 +764,138 @@ export class AiOrchestratorRepository implements OnModuleDestroy {
       header_total_vnd: Number(money.payableVnd),
       vat_bps: vatBps,
     };
+  }
+
+  // ---------- standard chain (Giao AI = Giao AM flow) ----------
+  /** The AI staff row for a persona plus its staff_users id (identity used to call the CRM services). */
+  async getAiStaff(persona: string): Promise<{ staff_id: number; name: string; email: string; position_id: number; user_id: string | null } | null> {
+    try {
+      const r = await this.db.query(
+        `SELECT s.id, s.name, s.email, COALESCE(u.position_id, s.position_id) AS position_id, u.id AS user_id
+           FROM crm_staff s
+           LEFT JOIN staff_users u ON lower(trim(u.email)) = lower(trim(s.email)) AND u.active IS TRUE
+          WHERE s.active IS TRUE AND COALESCE(s.is_ai_agent, FALSE) IS TRUE AND s.agent_persona = $1
+          ORDER BY s.id
+          LIMIT 1`,
+        [persona],
+      );
+      const x = r.rows[0] as Record<string, unknown> | undefined;
+      if (!x) return null;
+      return {
+        staff_id: Number(x.id),
+        name: String(x.name ?? ''),
+        email: String(x.email ?? ''),
+        position_id: Number(x.position_id ?? 0),
+        user_id: x.user_id ? String(x.user_id) : null,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async staffName(staffId: number | null | undefined): Promise<string> {
+    if (!staffId) return '';
+    const r = await this.db.query('SELECT name FROM crm_staff WHERE id = $1 LIMIT 1', [staffId]).catch(() => ({ rows: [] as Array<Record<string, unknown>> }));
+    return String(r.rows[0]?.name ?? '').trim();
+  }
+
+  /** Put the new step list on an old run; old CEO-package steps become skipped. Re-runnable. */
+  async ensureStandardSteps(runId: number): Promise<boolean> {
+    const r = await this.db.query('SELECT step_key, seq FROM crm_ai_orch_steps WHERE run_id = $1', [runId]);
+    const rows = r.rows as Array<{ step_key: string; seq: number }>;
+    const have = new Set(rows.map((x) => String(x.step_key)));
+    const legacy = new Set<string>(AI_LEGACY_STEP_KEYS);
+    const needs =
+      AI_STEP_KEYS.some((k, i) => !have.has(k) || Number(rows.find((x) => x.step_key === k)?.seq) !== i + 1) ||
+      rows.some((x) => legacy.has(String(x.step_key)) && Number(x.seq) < 1000);
+    if (!needs) return false;
+    let seq = 0;
+    for (const key of AI_STEP_KEYS) {
+      seq += 1;
+      await this.db.query(
+        `INSERT INTO crm_ai_orch_steps (run_id, step_key, seq, stage, status) VALUES ($1, $2, $3, $4, 'pending')
+         ON CONFLICT (run_id, step_key) DO UPDATE SET seq = EXCLUDED.seq, stage = EXCLUDED.stage`,
+        [runId, key, seq, AI_STEP_STAGE[key]],
+      );
+    }
+    await this.db.query(
+      `UPDATE crm_ai_orch_steps
+          SET seq = 1000 + seq,
+              status = CASE WHEN status IN ('done', 'skipped') THEN status ELSE 'skipped' END,
+              handoff_code = CASE WHEN status IN ('done', 'skipped') THEN handoff_code ELSE NULL END,
+              handoff_reason = CASE WHEN status IN ('done', 'skipped') THEN handoff_reason ELSE 'Bước cũ (gói CEO) đã bỏ — AI đi theo luồng chuẩn của CRM.' END,
+              updated_at = NOW()
+        WHERE run_id = $1 AND step_key = ANY($2::text[]) AND seq < 1000`,
+      [runId, [...AI_LEGACY_STEP_KEYS]],
+    );
+    await this.db.query(
+      `UPDATE crm_ai_orch_runs
+          SET approval_policy = 'standard_chain',
+              status = CASE WHEN status IN ('waiting_ceo', 'waiting_final_review') THEN 'running' ELSE status END,
+              next_tick_at = CASE WHEN status IN ('waiting_ceo', 'waiting_final_review') THEN NOW() ELSE next_tick_at END,
+              updated_at = NOW()
+        WHERE id = $1`,
+      [runId],
+    );
+    return true;
+  }
+
+  /** Upgrade every open run to the standard chain (called once at startup). */
+  async upgradeOpenRuns(): Promise<number> {
+    await this.ensureSchema();
+    const r = await this.db.query(`SELECT id FROM crm_ai_orch_runs WHERE status NOT IN ('completed', 'cancelled')`);
+    let n = 0;
+    for (const row of r.rows as Array<{ id: number }>) {
+      if (await this.ensureStandardSteps(Number(row.id))) n += 1;
+    }
+    return n;
+  }
+
+  /**
+   * Sales chose "Giao AI": the still-unclaimed Solution case (auto-assigned by the pool) goes to the AI AM.
+   * Only touches a case nobody has claimed yet (handoff_status = 'pending').
+   */
+  async assignUnclaimedSolutionToAi(presalesId: number, aiStaffId: number): Promise<boolean> {
+    const r = await this.db.query(
+      `UPDATE crm_lead_presales SET solution_owner_staff_id = $2, updated_at = NOW()
+        WHERE id = $1 AND handoff_status = 'pending' RETURNING id`,
+      [presalesId, aiStaffId],
+    );
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  /** The human AM pressed "Giao AI làm tiếp": the claimed case moves to the AI AM. */
+  async handOverClaimedSolutionToAi(presalesId: number, aiStaffId: number): Promise<boolean> {
+    const r = await this.db.query(
+      `UPDATE crm_lead_presales SET solution_owner_staff_id = $2, updated_at = NOW()
+        WHERE id = $1 AND handoff_status = 'with_solution' RETURNING id`,
+      [presalesId, aiStaffId],
+    );
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  /** Quote-sheet catalog rows (crm_service_items with a quote role) for exact item codes. */
+  async quoteCatalogItemsByCodes(codes: string[]): Promise<QuoteCatalogItem[]> {
+    const list = [...new Set(codes.map((c) => String(c ?? '').trim().toUpperCase()).filter(Boolean))];
+    if (!list.length) return [];
+    const r = await this.db.query(
+      `SELECT i.code, upper(trim(s.code)) AS service_code, i.est_hours, i.default_qty, COALESCE(i.unit, '') AS unit,
+              i.billable, i.client_only, COALESCE(NULLIF(i.quote_role_id, ''), i.main_role_code, '') AS role_code
+         FROM crm_service_items i
+         JOIN crm_services s ON s.id = i.service_id
+        WHERE i.is_active AND s.is_active AND i.quote_role_id IS NOT NULL
+          AND upper(trim(i.code)) = ANY($1::text[])`,
+      [list],
+    );
+    return (r.rows as Array<Record<string, unknown>>).map((x) => ({
+      code: String(x.code ?? ''),
+      service_code: String(x.service_code ?? ''),
+      est_hours: Number(x.est_hours ?? 0) || 0,
+      default_qty: Math.max(1, Number(x.default_qty ?? 1) || 1),
+      unit: String(x.unit ?? ''),
+      billable: Boolean(x.billable),
+      client_only: Boolean(x.client_only),
+      role_code: String(x.role_code ?? ''),
+    }));
   }
 }

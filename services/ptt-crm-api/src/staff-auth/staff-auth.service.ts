@@ -524,7 +524,19 @@ export class StaffAuthService {
          FROM crm_staff WHERE lower(trim(email)) = lower(trim($1)) LIMIT 1`,
         [payload.email],
       );
-      return result.rows[0]?.flag === true;
+      if (result.rows[0]?.flag === true) return true;
+    } catch {
+      return false;
+    }
+    // AI staff (crm_staff.is_ai_agent) takes the Solution case it was given ("Giao AI") without joining the
+    // automatic pool, so can_receive_solution stays FALSE for it.
+    try {
+      const ai = await this.db.query(
+        `SELECT COALESCE(is_ai_agent, FALSE) AS flag
+         FROM crm_staff WHERE lower(trim(email)) = lower(trim($1)) AND active IS TRUE LIMIT 1`,
+        [payload.email],
+      );
+      return ai.rows[0]?.flag === true;
     } catch {
       return false;
     }

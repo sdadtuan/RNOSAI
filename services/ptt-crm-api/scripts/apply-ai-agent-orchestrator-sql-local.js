@@ -16,6 +16,7 @@ const MIGRATIONS = [
   '20261217153000_ai_orch_provider_gemini.sql',
   '20261217160000_ai_orch_custom_provider.sql',
   '20261217170000_ai_orch_provider_failover.sql',
+  '20261218090000_ai_staff_agents.sql',
 ];
 
 async function main() {
@@ -40,10 +41,14 @@ async function main() {
     "SELECT column_name FROM information_schema.columns WHERE table_name='crm_ai_orch_settings' AND column_name IN ('llm_provider','stage_providers_json','openai_model','gemini_model','gemini_fallback_openai','gemini_api_key_enc','gemini_key_last4','gemini_key_updated_by','gemini_key_updated_at','custom_base_url','custom_model','custom_fallback_openai','custom_api_key_enc','custom_key_last4','custom_key_updated_by','custom_key_updated_at')",
   );
   const st = await pool.query("SELECT llm_provider, openai_model, gemini_model, gemini_fallback_openai, custom_base_url, custom_model, (gemini_api_key_enc IS NOT NULL) AS has_gemini_key, (custom_api_key_enc IS NOT NULL) AS has_custom_key FROM crm_ai_orch_settings LIMIT 1").catch(() => ({ rows: [] }));
+  const ai = await pool.query(
+    "SELECT s.id, s.name, s.agent_persona, s.can_receive_solution, (u.id IS NOT NULL) AS has_identity FROM crm_staff s LEFT JOIN staff_users u ON lower(u.email) = lower(s.email) WHERE COALESCE(s.is_ai_agent, FALSE) ORDER BY s.id",
+  ).catch(() => ({ rows: [] }));
   await pool.end();
   const ok = check.rows[0].n === 5 && cols.rows.length === 16;
   console.log('APPLIED_AI_ORCH', ok ? 'ok' : JSON.stringify({ tables: check.rows[0].n, cols: cols.rows.map((r) => r.column_name) }));
   if (st.rows[0]) console.log('SETTINGS', JSON.stringify(st.rows[0]));
+  console.log('AI_STAFF', JSON.stringify(ai.rows));
 }
 
 main().catch((err) => {
