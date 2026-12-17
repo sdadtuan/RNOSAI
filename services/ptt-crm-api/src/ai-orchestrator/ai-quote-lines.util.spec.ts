@@ -38,3 +38,12 @@ describe('AI quote price-list resolution', () => {
     expect(monthsFromText('Ngay trong tháng')).toBeNull();
   });
 });
+
+import { isTransientLlmError } from './ai-sales-brief.util';
+
+describe('all-providers-failed retry classification', () => {
+  it('retries when the failover summary is marked transient even if another provider is out of credit', () => {
+    expect(isTransientLlmError('Tất cả AI dự phòng đều lỗi: Groq: LLM HTTP 429 TPM | ChatGPT: no credits remaining [transient-all]')).toBe(true);
+    expect(isTransientLlmError('Tất cả AI dự phòng đều lỗi: ChatGPT: no credits remaining')).toBe(false);
+  });
+});

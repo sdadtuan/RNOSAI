@@ -118,6 +118,8 @@ export const LLM_MAX_ATTEMPTS = 4;
 
 export function isTransientLlmError(message: string): boolean {
   const m = String(message ?? '');
+  // Failover summary: at least one provider failed transiently -> worth retrying later.
+  if (m.includes('[transient-all]')) return true;
   if (/credit_balance_exhausted|insufficient_quota|no credits remaining|billing/i.test(m)) return false;
   if (/LLM HTTP 40[123]\b/.test(m)) return false;
   if (/LLM HTTP (429|500|502|503|504)\b/.test(m)) return true;
