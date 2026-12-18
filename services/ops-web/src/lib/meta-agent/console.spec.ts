@@ -21,6 +21,10 @@ import {
   validateUntil,
   verdictView,
   writableLevels,
+  groupParams,
+  paramGroup,
+  llmStateView,
+  percent,
 } from './console';
 
 const manager = { can_manage_autonomy: true, can_lower_autonomy: true, max_level: 'L1', audit_log_enabled: true };
@@ -161,5 +165,47 @@ describe('gọi API: chỉ Bearer, không header quyền', () => {
     stub(200, '%PDF-1.4', { 'content-type': 'application/pdf' });
     const blob = await fetchAuditPdf('t');
     expect(blob.size).toBeGreaterThan(0);
+  });
+});
+
+describe('tab Tham số: tìm và nhóm theo tiền tố', () => {
+  const rows = [
+    { key: 'llm.daily_cap_usd', value: '50', source: 'owner', status: 'đã chốt' },
+    { key: 'autonomy.max_level', value: 'L1', source: 'Phụ lục A', status: 'đã chốt' },
+    { key: 'utm.content_holds', value: 'ad_id', source: 'FR-11.3', status: 'đã chốt' },
+    { key: 'llm.cap_warn_ratio', value: '0.70', source: 'owner', status: 'đã chốt' },
+    { key: 'utm.click_param', value: null, source: 'FR-11.3', status: 'null' },
+  ];
+  it('tiền tố là phần trước dấu chấm đầu tiên', () => {
+    expect(paramGroup('llm.daily_cap_usd')).toBe('llm');
+    expect(paramGroup('PB-02.min_hours_since_start')).toBe('PB-02');
+    expect(paramGroup('nodot')).toBe('nodot');
+  });
+  it('gom theo nhóm, giữ thứ tự gốc', () => {
+    expect(groupParams(rows, '').map((g) => [g.group, g.rows.length])).toEqual([
+      ['llm', 2],
+      ['autonomy', 1],
+      ['utm', 2],
+    ]);
+  });
+  it('tìm theo tên, giá trị hoặc nguồn; chọn nhóm thì chỉ còn nhóm đó', () => {
+    expect(groupParams(rows, 'WARN').flatMap((g) => g.rows.map((r) => r.key))).toEqual(['llm.cap_warn_ratio']);
+    expect(groupParams(rows, 'ad_id').flatMap((g) => g.rows.map((r) => r.key))).toEqual(['utm.content_holds']);
+    expect(groupParams(rows, 'chưa chốt').flatMap((g) => g.rows.map((r) => r.key))).toEqual(['utm.click_param']);
+    expect(groupParams(rows, '', 'utm').map((g) => g.group)).toEqual(['utm']);
+    expect(groupParams(rows, 'zzz')).toEqual([]);
+  });
+});
+
+describe('tab LLM: trạng thái hạn mức', () => {
+  it('mỗi trạng thái có chữ riêng; null là Chưa chốt', () => {
+    expect(llmStateView('warn').label).toBe('Cảnh báo');
+    expect(llmStateView('light_only').label).toBe('Chỉ dùng mô hình nhẹ');
+    expect(llmStateView('stopped').tone).toBe('error');
+    expect(llmStateView(null).label).toBe('Chưa chốt');
+  });
+  it('tỷ lệ hiển thị phần trăm, thiếu thì Chưa chốt', () => {
+    expect(percent(0.7)).toBe('70%');
+    expect(percent(null)).toBe('Chưa chốt');
   });
 });

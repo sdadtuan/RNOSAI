@@ -35,6 +35,36 @@ export function bareAdAccountId(value: string): string {
   return value.replace(/^act_/i, '');
 }
 
+function numberOrNull(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+export type CapThresholds = { warn: number | null; light_only: number | null; stop: number | null };
+/** null = a cap or a threshold is missing, so the state is "Chưa chốt", never "ok". */
+export type CapState = 'ok' | 'warn' | 'light_only' | 'stopped' | null;
+const STATE_RANK: Record<Exclude<CapState, null>, number> = { ok: 0, warn: 1, light_only: 2, stopped: 3 };
+
+/** Same rule as ptt_meta/llm_gateway.py `cap_decision`: warn, then light model only, then stop. */
+export function capState(spentUsd: number, capUsd: number | null, t: CapThresholds): { ratio: number | null; state: CapState } {
+  if (capUsd == null || capUsd <= 0 || !Number.isFinite(spentUsd)) return { ratio: null, state: null };
+  const ratio = spentUsd / capUsd;
+  if (t.warn == null || t.light_only == null || t.stop == null) return { ratio, state: null };
+  if (ratio >= t.stop) return { ratio, state: 'stopped' };
+  if (ratio >= t.light_only) return { ratio, state: 'light_only' };
+  if (ratio >= t.warn) return { ratio, state: 'warn' };
+  return { ratio, state: 'ok' };
+}
+
+export function worstState(states: CapState[]): CapState {
+  if (states.some((state) => state === null)) {
+    const known = states.filter((state): state is Exclude<CapState, null> => state !== null);
+    return known.some((state) => state === 'stopped') ? 'stopped' : null;
+  }
+  return states.reduce<CapState>((worst, state) => (STATE_RANK[state!] > STATE_RANK[worst ?? 'ok'] ? state : worst), 'ok');
+}
+
 /** Postgres "relation / column does not exist": the mapping cannot be checked, so the write is refused. */
 function mappingMissing(err: unknown): boolean {
   const code = (err as { code?: string } | null)?.code;
@@ -431,6 +461,14 @@ export class SettingsService {
     const caps = this.params
       .filter((row) => /^llm\.(daily|monthly|tenant_daily|tenant_monthly|task)_cap_usd$|^llm\.cap_.*_ratio$/.test(row.key))
       .map((row) => ({ key: row.key, value: row.value, status: row.status }));
+    const value = (key: string) => this.params.find((row) => row.key === key)?.value ?? null;
+    const thresholds = {
+      warn: numberOrNull(value('llm.cap_warn_ratio')),
+      light_only: numberOrNull(value('llm.cap_light_only_ratio')),
+      stop: numberOrNull(value('llm.cap_stop_ratio')),
+    };
+    const tz = typeof value('llm.cap_timezone') === 'string' ? String(value('llm.cap_timezone')) : null;
+    const roleCaps = (value('agents.role_monthly_cap_usd') ?? null) as Record<string, unknown> | null;
     return runWithMetaTenant(principal.tenantId, async () => {
       const month = await queryWithMetaTenant(
         this.base.db,
@@ -444,13 +482,60 @@ export class SettingsService {
          ORDER BY role_name, usage_kind`,
         [principal.tenantId],
       );
+      // Same windows and statuses as ptt_meta/llm_gateway.py `_spent`: reserved money counts against the cap.
+      const today = tz ? `(now() AT TIME ZONE $2)::date` : 'current_date';
+      const values: unknown[] = tz ? [principal.tenantId, tz] : [principal.tenantId];
+      const spent = await queryWithMetaTenant(
+        this.base.db,
+        `SELECT COALESCE(sum(cost_usd) FILTER (WHERE period_day = ${today}), 0)::text AS tenant_day,
+                COALESCE(sum(cost_usd) FILTER (WHERE period_month = date_trunc('month', ${today})::date), 0)::text AS tenant_month
+         FROM meta_llm_spend
+         WHERE tenant_id = $1::uuid AND status IN ('reserved', 'posted')`,
+        values,
+      );
+      // Chat quota is per user and role (gateway `_spent`). Only the highest user per role leaves the API, never who.
+      const perUser = await queryWithMetaTenant(
+        this.base.db,
+        `SELECT role_name, max(spent)::text AS top_user_usd, count(*)::int AS users
+         FROM (
+           SELECT role_name, user_id, sum(cost_usd) AS spent
+           FROM meta_llm_spend
+           WHERE tenant_id = $1::uuid AND usage_kind = 'chat' AND status IN ('reserved', 'posted')
+             AND period_month = date_trunc('month', ${today})::date
+           GROUP BY role_name, user_id
+         ) per_user
+         GROUP BY role_name`,
+        values,
+      );
       const rows = month.rows as Array<{ cost_usd: string }>;
       const total = rows.reduce((sum, row) => sum + Number(row.cost_usd), 0);
+      const used = (spent.rows[0] ?? { tenant_day: '0', tenant_month: '0' }) as { tenant_day: string; tenant_month: string };
+      const tenantDayCap = numberOrNull(value('llm.tenant_daily_cap_usd'));
+      const tenantMonthCap = numberOrNull(value('llm.tenant_monthly_cap_usd'));
+      const tenant = [
+        { key: 'tenant_day', spent_usd: used.tenant_day, cap_usd: tenantDayCap },
+        { key: 'tenant_month', spent_usd: used.tenant_month, cap_usd: tenantMonthCap },
+      ].map((row) => ({ ...row, ...capState(Number(row.spent_usd), row.cap_usd, thresholds) }));
+      const top = new Map(
+        (perUser.rows as Array<{ role_name: string; top_user_usd: string; users: number }>).map((row) => [row.role_name, row]),
+      );
+      const roleQuotas = roleCaps
+        ? Object.entries(roleCaps).map(([role, cap]) => {
+            const found = top.get(role);
+            const capUsd = numberOrNull(cap);
+            const topUsd = found ? found.top_user_usd : '0';
+            return { role, cap_usd: capUsd, top_user_usd: topUsd, users: found?.users ?? 0, ...capState(Number(topUsd), capUsd, thresholds) };
+          })
+        : null;
       return {
         ok: true,
         month_total_usd: total.toFixed(4),
         by_role: month.rows,
         caps,
+        thresholds,
+        tenant,
+        state: worstState(tenant.map((row) => row.state)),
+        role_quotas: roleQuotas,
         model_selectable: false,
         access: this.access(principal),
       };

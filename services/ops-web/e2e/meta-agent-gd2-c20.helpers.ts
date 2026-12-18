@@ -127,7 +127,18 @@ export type C20Options = {
   flagOff?: Array<'settings' | 'preflight' | 'audit'>;
   /** Bảng lượng LLM tháng này (mặc định có số). */
   llmSpend?: boolean;
+  /** Trạng thái hạn mức tenant do máy chủ tính (mặc định 'ok'). */
+  llmState?: 'ok' | 'warn' | 'light_only' | 'stopped' | null;
 };
+
+const param = (key: string) => PARAMS.find((row) => row.key === key)?.value ?? null;
+const num = (value: unknown) => (value === null || value === undefined ? null : Number(value));
+/** Số đã dùng hôm nay cho từng trạng thái, tính theo ngưỡng thật trong policy_params (trần ngày của tenant). */
+function tenantDaySpend(state: C20Options['llmState']): string {
+  const cap = num(param('llm.tenant_daily_cap_usd')) ?? 0;
+  const ratio = { ok: 0.2, warn: 0.75, light_only: 0.95, stopped: 1, null: 0.2 }[String(state ?? 'null') as 'ok'];
+  return (cap * ratio).toFixed(2);
+}
 
 export type C20Calls = {
   requests: Array<{ method: string; path: string; query: string; auth: string; forged: string[]; body: Record<string, unknown> | null }>;
@@ -235,7 +246,24 @@ export async function mockConsoleApi(page: Page, options: C20Options = {}): Prom
             ok: true,
             month_total_usd: spend ? '4.2500' : '0.0000',
             by_role: spend ? [{ role_name: 'analyst', usage_kind: 'rec', calls: 12, cost_usd: '4.2500', tokens: 34000 }] : [],
-            caps: PARAMS.filter((row) => /^llm\.(daily|monthly|tenant_daily|tenant_monthly|task)_cap_usd$/.test(row.key)).map((row) => ({ key: row.key, value: row.value, status: row.status })),
+            caps: PARAMS.filter((row) => /^llm\.(daily|monthly|tenant_daily|tenant_monthly|task)_cap_usd$|^llm\.cap_.*_ratio$/.test(row.key)).map((row) => ({ key: row.key, value: row.value, status: row.status })),
+            thresholds:
+              options.llmState === null
+                ? { warn: null, light_only: null, stop: null }
+                : { warn: num(param('llm.cap_warn_ratio')), light_only: num(param('llm.cap_light_only_ratio')), stop: num(param('llm.cap_stop_ratio')) },
+            tenant: [
+              { key: 'tenant_day', spent_usd: tenantDaySpend(options.llmState ?? 'ok'), cap_usd: num(param('llm.tenant_daily_cap_usd')), ratio: Number(tenantDaySpend(options.llmState ?? 'ok')) / (num(param('llm.tenant_daily_cap_usd')) ?? 1), state: options.llmState === undefined ? 'ok' : options.llmState },
+              { key: 'tenant_month', spent_usd: spend ? '4.2500' : '0', cap_usd: num(param('llm.tenant_monthly_cap_usd')), ratio: spend ? 4.25 / (num(param('llm.tenant_monthly_cap_usd')) ?? 1) : 0, state: options.llmState === null ? null : 'ok' },
+            ],
+            state: options.llmState === undefined ? 'ok' : options.llmState,
+            role_quotas: Object.entries((param('agents.role_monthly_cap_usd') ?? {}) as Record<string, string>).map(([role, cap]) => ({
+              role,
+              cap_usd: Number(cap),
+              top_user_usd: role === 'media_buyer' && spend ? '18.00' : '0',
+              users: role === 'media_buyer' && spend ? 2 : 0,
+              ratio: role === 'media_buyer' && spend ? 18 / Number(cap) : 0,
+              state: options.llmState === null ? null : role === 'media_buyer' && spend ? 'warn' : 'ok',
+            })),
             model_selectable: false,
             access: access(),
           });
@@ -323,7 +351,7 @@ export async function mockConsoleApi(page: Page, options: C20Options = {}): Prom
         findings,
         health: options.empty ? null : { score: '72.5', by_group: {}, rank_label: 'Khá', created_at: NOW },
         truncated: false,
-        access: { scope: 'tenant', can_export: caps.has('meta_agent_audit:export') },
+        access: { scope: 'tenant', can_export: caps.has('meta_agent_audit:export') && auditLog, audit_log_enabled: auditLog },
       });
     }
     return json(route, 404, { error: 'not_found' });

@@ -82,6 +82,10 @@ export type RoleTemplate = { role_code: string; caps: string[] };
 export type RoleAssignment = { role_code: string; display_name: string };
 export type LlmRoleRow = { role_name: string; usage_kind: string; calls: number; cost_usd: string; tokens: number };
 export type LlmCap = { key: string; value: unknown; status: string };
+export type LlmCapState = 'ok' | 'warn' | 'light_only' | 'stopped' | null;
+export type LlmThresholds = { warn: number | null; light_only: number | null; stop: number | null };
+export type LlmTenantUsage = { key: string; spent_usd: string; cap_usd: number | null; ratio: number | null; state: LlmCapState };
+export type LlmRoleQuota = { role: string; cap_usd: number | null; top_user_usd: string; users: number; ratio: number | null; state: LlmCapState };
 export type ListBody<T> = { rows: T[]; clients: ClientOption[]; access: SettingsAccess };
 
 export type PreflightCheck = {
@@ -139,6 +143,10 @@ export const fetchLlm = (token: string) =>
     month_total_usd: b.month_total_usd == null ? null : String(b.month_total_usd),
     by_role: arr<LlmRoleRow>(b.by_role),
     caps: arr<LlmCap>(b.caps),
+    thresholds: (b.thresholds ?? { warn: null, light_only: null, stop: null }) as LlmThresholds,
+    tenant: arr<LlmTenantUsage>(b.tenant),
+    state: (b.state ?? null) as LlmCapState,
+    role_quotas: Array.isArray(b.role_quotas) ? (b.role_quotas as LlmRoleQuota[]) : null,
     model_selectable: b.model_selectable === true,
   }));
 
@@ -316,6 +324,42 @@ export type ConsoleFailure = { kind: ConsoleFailureKind; code: string; text: str
 export function toFailure(error: unknown, fallback?: string): ConsoleFailure {
   if (error instanceof ConsoleApiError) return { kind: error.kind, code: error.code, text: consoleErrorText(error, fallback) };
   return { kind: 'error', code: 'network', text: consoleErrorText(error, fallback) };
+}
+
+/* ---------- Tham số: tìm và nhóm theo tiền tố ---------- */
+
+/** Tiền tố trước dấu chấm đầu tiên: `llm.`, `autonomy.`, `utm.`… Khoá không có dấu chấm thuộc nhóm của chính nó. */
+export function paramGroup(key: string): string {
+  const at = key.indexOf('.');
+  return at > 0 ? key.slice(0, at) : key;
+}
+
+/** Tìm trong tên, giá trị và nguồn (không phân biệt hoa thường), rồi gom theo tiền tố, giữ thứ tự gốc. */
+export function groupParams(rows: ParamRow[], needle: string, group = ''): Array<{ group: string; rows: ParamRow[] }> {
+  const q = needle.trim().toLowerCase();
+  const out = new Map<string, ParamRow[]>();
+  for (const row of rows) {
+    const name = paramGroup(row.key);
+    if (group && name !== group) continue;
+    if (q && ![row.key, showValue(row.value), row.source ?? ''].some((text) => String(text).toLowerCase().includes(q))) continue;
+    out.set(name, [...(out.get(name) ?? []), row]);
+  }
+  return [...out.entries()].map(([name, items]) => ({ group: name, rows: items }));
+}
+
+/* ---------- LLM: trạng thái hạn mức ---------- */
+
+/** Chữ cho trạng thái do máy chủ tính từ ngưỡng `llm.cap_*_ratio`. null là chưa đủ tham số: "Chưa chốt". */
+export function llmStateView(state: LlmCapState): Labelled {
+  if (state === 'ok') return { label: 'Trong hạn mức', tone: 'ok' };
+  if (state === 'warn') return { label: 'Cảnh báo', tone: 'warn' };
+  if (state === 'light_only') return { label: 'Chỉ dùng mô hình nhẹ', tone: 'warn' };
+  if (state === 'stopped') return { label: 'Đã dừng', tone: 'error' };
+  return { label: NOT_SET, tone: 'muted' };
+}
+
+export function percent(ratio: number | null | undefined): string {
+  return ratio == null || !Number.isFinite(ratio) ? NOT_SET : `${Math.round(ratio * 100)}%`;
 }
 
 /* ---------- Kiểm tra form (hiện lỗi dưới ô nhập) ---------- */

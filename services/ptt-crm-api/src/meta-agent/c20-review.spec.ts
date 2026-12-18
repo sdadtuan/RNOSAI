@@ -9,7 +9,7 @@ import {
   feedbackRules,
   RecommendationsService,
 } from './recommendations.service';
-import { bareAdAccountId, maxAutonomyLevel, type Param, SettingsService, writableMaxLevel } from './settings.service';
+import { bareAdAccountId, capState, maxAutonomyLevel, type Param, SettingsService, worstState, writableMaxLevel } from './settings.service';
 import { CLIENT_A1, REC_ID, TENANT_A, USER_A, VIEW_DECIDE, fakePool, principal, staffJwt, type Handler } from './meta-agent-testkit-spec';
 
 /** Follow-ups of the C20 review: fail-closed autonomy, ownership checks, export audit, feedback rules. */
@@ -195,5 +195,65 @@ describe('C20 review follow-ups', () => {
       expect(await api.feedback(staff, REC_ID, { decision: 'accept', comment: '123456' })).toEqual({ ok: false, error: 'comment_too_long' });
       expect(calls).toEqual([]);
     });
+  });
+});
+
+describe('LLM tab: thresholds come from policy_params, nothing hard-coded', () => {
+  const t = { warn: 0.7, light_only: 0.9, stop: 1 };
+
+  it('warn, light-only and stop follow the configured ratios', () => {
+    expect(capState(1, 3, t)).toEqual({ ratio: 1 / 3, state: 'ok' });
+    expect(capState(2.1, 3, t).state).toBe('warn');
+    expect(capState(2.7, 3, t).state).toBe('light_only');
+    expect(capState(3, 3, t).state).toBe('stopped');
+    expect(capState(2.1, 3, { warn: 0.5, light_only: 0.6, stop: 0.65 }).state).toBe('stopped');
+  });
+
+  it('a missing cap or threshold is "not decided" (null), never "ok"', () => {
+    expect(capState(1, null, t)).toEqual({ ratio: null, state: null });
+    expect(capState(1, 3, { ...t, warn: null }).state).toBeNull();
+    expect(worstState(['ok', null])).toBeNull();
+    expect(worstState(['stopped', null])).toBe('stopped');
+    expect(worstState(['ok', 'light_only', 'warn'])).toBe('light_only');
+  });
+
+  it('the API reports thresholds, tenant usage and per-role chat quotas, and no user id or model name', async () => {
+    process.env.PTT_META_AGENT_AUTONOMY_CONFIG_ENABLED = '1';
+    process.env.PTT_META_AGENT_LLM_ENABLED = '1';
+    try {
+      const { settings, calls } = build(admin(), (text) => {
+        if (text.includes('AS tenant_day')) return { rows: [{ tenant_day: '2.80', tenant_month: '10' }] };
+        if (text.includes('top_user_usd')) return { rows: [{ role_name: 'media_buyer', top_user_usd: '20', users: 2 }] };
+        return text.includes('meta_llm_spend') ? { rows: [] } : undefined;
+      });
+      const out = (await settings.llm(staff)) as unknown as {
+        thresholds: Record<string, number>;
+        tenant: Array<{ key: string; state: string; cap_usd: number }>;
+        state: string;
+        role_quotas: Array<{ role: string; cap_usd: number; state: string; users: number }>;
+      };
+      expect(out.thresholds).toEqual({ warn: 0.7, light_only: 0.9, stop: 1 });
+      expect(out.tenant).toEqual([
+        expect.objectContaining({ key: 'tenant_day', cap_usd: 3, state: 'light_only' }),
+        expect.objectContaining({ key: 'tenant_month', cap_usd: 60, state: 'ok' }),
+      ]);
+      expect(out.state).toBe('light_only');
+      expect(out.role_quotas.find((r) => r.role === 'media_buyer')).toMatchObject({ cap_usd: 25, state: 'warn', users: 2 });
+      expect(out.role_quotas.find((r) => r.role === 'approver')).toMatchObject({ cap_usd: 5, state: 'ok', users: 0 });
+      expect(JSON.stringify(out)).not.toMatch(/claude|haiku|sonnet|opus/i);
+      const day = calls.find((c) => c.text.includes('AS tenant_day'))!;
+      expect(day.values).toEqual([TENANT_A, 'Asia/Ho_Chi_Minh']);
+      expect(day.text).toContain("status IN ('reserved', 'posted')");
+      expect(JSON.stringify(out)).not.toContain('user_id');
+
+      settings.params = settings.params.filter((row) => !row.key.startsWith('llm.cap_') && row.key !== 'agents.role_monthly_cap_usd');
+      const unset = (await settings.llm(staff)) as unknown as { state: string | null; role_quotas: unknown; thresholds: Record<string, unknown> };
+      expect(unset.thresholds).toEqual({ warn: null, light_only: null, stop: null });
+      expect(unset.state).toBeNull();
+      expect(unset.role_quotas).toBeNull();
+    } finally {
+      delete process.env.PTT_META_AGENT_LLM_ENABLED;
+      delete process.env.PTT_META_AGENT_AUTONOMY_CONFIG_ENABLED;
+    }
   });
 });

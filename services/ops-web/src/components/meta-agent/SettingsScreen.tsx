@@ -27,6 +27,10 @@ import {
   validateObjectId,
   validatePlaybookCode,
   validateUntil,
+  groupParams,
+  llmStateView,
+  percent,
+  type LlmCapState,
   type ClientOption,
   type SettingsAccess,
 } from '@/lib/meta-agent/console';
@@ -484,15 +488,14 @@ function PinsTab() {
 function ParamsTab() {
   const list = useLoader(fetchParams, true, 'params');
   const [filter, setFilter] = useState('');
-  const rows = useMemo(() => {
-    const needle = filter.trim().toLowerCase();
-    const all = list.data ?? [];
-    return needle ? all.filter((row) => row.key.toLowerCase().includes(needle)) : all;
-  }, [list.data, filter]);
+  const [group, setGroup] = useState('');
+  const groups = useMemo(() => groupParams(list.data ?? [], ''), [list.data]);
+  const shown = useMemo(() => groupParams(list.data ?? [], filter, group), [list.data, filter, group]);
   if (list.loading && !list.data) return <p>Đang tải…</p>;
   if (list.failure) return <FailureNotice failure={list.failure} onRetry={() => void list.reload()} subject="tham số" />;
   if (!list.data) return null;
   const unset = list.data.filter((row) => row.value === null).length;
+  const count = shown.reduce((sum, item) => sum + item.rows.length, 0);
   return (
     <Card>
       <h3>Tham số chính sách</h3>
@@ -505,36 +508,58 @@ function ParamsTab() {
         <StatCard value={unset} label="Chưa chốt" accent="warm" />
         <StatCard value={list.data.length - unset} label="Có giá trị" accent="won" />
       </div>
-      <FormField id="param-filter" label="Lọc theo tên tham số">
-        <Input id="param-filter" value={filter} onChange={(e) => setFilter(e.target.value)} />
-      </FormField>
-      {rows.length === 0 ? (
+      <div className="maa-form maa-form--inline">
+        <FormField id="param-filter" label="Tìm tham số" hint="Tìm theo tên, giá trị hoặc nguồn">
+          <Input id="param-filter" type="search" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        </FormField>
+        <FormField id="param-group" label="Nhóm">
+          <Select id="param-group" value={group} onChange={(e) => setGroup(e.target.value)}>
+            <option value="">Tất cả nhóm ({groups.length})</option>
+            {groups.map((item) => (
+              <option key={item.group} value={item.group}>
+                {item.group}. ({item.rows.length})
+              </option>
+            ))}
+          </Select>
+        </FormField>
+      </div>
+      <p className="maa-sm muted" data-testid="maa-param-count">
+        {count} tham số trong {shown.length} nhóm
+      </p>
+      {shown.length === 0 ? (
         <p data-testid="maa-empty">Không có tham số nào khớp.</p>
       ) : (
-        <div className="data-table-wrap data-table-wrap--scroll-only">
-          <Table className="data-table maa-settings-table" aria-label="Tham số">
-            <thead>
-              <tr>
-                <th>Tham số</th>
-                <th>Giá trị</th>
-                <th>Nguồn</th>
-                <th>Trạng thái</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={row.key}>
-                  <td className="mono">{row.key}</td>
-                  <td className="mono">{showValue(row.value)}</td>
-                  <td>{showValue(row.source)}</td>
-                  <td>
-                    <ToneBadge view={paramStatusView(row.status)} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </Table>
-        </div>
+        shown.map((item) => (
+          <section key={item.group} className="maa-param-group" data-testid="maa-param-group" aria-label={`Nhóm ${item.group}`}>
+            <h4 className="maa-param-group__title">
+              <span className="maa-param">{item.group}.</span> <span className="maa-sm muted">{item.rows.length} tham số</span>
+            </h4>
+            <div className="data-table-wrap data-table-wrap--scroll-only">
+              <Table className="data-table maa-settings-table" aria-label={`Tham số nhóm ${item.group}`}>
+                <thead>
+                  <tr>
+                    <th>Tham số</th>
+                    <th>Giá trị</th>
+                    <th>Nguồn</th>
+                    <th>Trạng thái</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {item.rows.map((row) => (
+                    <tr key={row.key}>
+                      <td className="mono">{row.key}</td>
+                      <td className="mono">{showValue(row.value)}</td>
+                      <td>{showValue(row.source)}</td>
+                      <td>
+                        <ToneBadge view={paramStatusView(row.status)} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Table>
+            </div>
+          </section>
+        ))
       )}
     </Card>
   );
@@ -622,18 +647,134 @@ function RolesTab() {
 
 /* ---------- LLM (chỉ đọc, không có chỗ chọn mô hình) ---------- */
 
+function LlmStateNotice({ state }: { state: LlmCapState }) {
+  if (state === 'warn') {
+    return (
+      <div className="maa-callout maa-callout--warn" role="status" data-testid="maa-llm-warn">
+        <b>Sắp chạm hạn mức</b>
+        <span>Chi phí LLM của tenant đã qua ngưỡng cảnh báo.</span>
+      </div>
+    );
+  }
+  if (state === 'light_only') {
+    return (
+      <div className="maa-callout maa-callout--warn" role="status" data-testid="maa-llm-light">
+        <b>Chỉ dùng mô hình nhẹ</b>
+        <span>Đã qua ngưỡng tiết kiệm: mọi lời gọi chuyển sang mô hình nhẹ do hệ thống cố định.</span>
+      </div>
+    );
+  }
+  if (state === 'stopped') {
+    return (
+      <div className="maa-callout maa-callout--danger" role="alert" data-testid="maa-llm-stopped">
+        <b>Đã dừng gọi mô hình</b>
+        <span>Chạm trần chi phí (CB-06). Cảnh báo được gửi cho Admin trong ứng dụng; không có lời gọi mới tới khi sang kỳ mới.</span>
+      </div>
+    );
+  }
+  if (state === null) {
+    return (
+      <div className="maa-callout maa-callout--info" role="status" data-testid="maa-llm-unset">
+        <b>Trạng thái hạn mức: {NOT_SET}</b>
+        <span>Thiếu trần hoặc ngưỡng trong policy_params nên chưa tính được.</span>
+      </div>
+    );
+  }
+  return null;
+}
+
 function LlmTab() {
   const list = useLoader(fetchLlm, true, 'llm');
   if (list.loading && !list.data) return <p>Đang tải…</p>;
   if (list.failure) return <FailureNotice failure={list.failure} onRetry={() => void list.reload()} subject="chi phí LLM" />;
   if (!list.data) return null;
-  const { month_total_usd: total, by_role: byRole, caps } = list.data;
+  const { month_total_usd: total, by_role: byRole, caps, thresholds, tenant, state, role_quotas: roleQuotas } = list.data;
   return (
     <>
       <OpenQuestion>
         <b>Không có chỗ chọn mô hình</b>
         <span>Mô hình do hệ thống cố định. Trang này chỉ hiện chi phí tháng này và hạn mức đang áp dụng.</span>
       </OpenQuestion>
+      <LlmStateNotice state={state} />
+      <Card>
+        <h3>Ngưỡng hạn mức</h3>
+        <ul className="maa-list" data-testid="maa-llm-thresholds">
+          <li>
+            Từ <b>{percent(thresholds.warn)}</b> (<span className="maa-param">llm.cap_warn_ratio</span>): cảnh báo.
+          </li>
+          <li>
+            Từ <b>{percent(thresholds.light_only)}</b> (<span className="maa-param">llm.cap_light_only_ratio</span>): chỉ dùng mô hình
+            nhẹ (<span className="maa-param">agents.model_routing.light</span>).
+          </li>
+          <li>
+            Từ <b>{percent(thresholds.stop)}</b> (<span className="maa-param">llm.cap_stop_ratio</span>): dừng gọi mô hình và báo
+            Admin.
+          </li>
+        </ul>
+        {tenant.length === 0 ? null : (
+          <div className="data-table-wrap data-table-wrap--scroll-only">
+            <Table className="data-table maa-settings-table" aria-label="Mức dùng của tenant">
+              <thead>
+                <tr>
+                  <th>Hạn mức tenant</th>
+                  <th>Đã dùng (USD)</th>
+                  <th>Trần (USD)</th>
+                  <th>Tỷ lệ</th>
+                  <th>Trạng thái</th>
+                </tr>
+              </thead>
+              <tbody>
+                {tenant.map((row) => (
+                  <tr key={row.key}>
+                    <td>{row.key === 'tenant_day' ? 'Hôm nay' : 'Tháng này'}</td>
+                    <td className="mono">{row.spent_usd}</td>
+                    <td className="mono">{showValue(row.cap_usd)}</td>
+                    <td className="mono">{percent(row.ratio)}</td>
+                    <td>
+                      <ToneBadge view={llmStateView(row.state)} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          </div>
+        )}
+      </Card>
+      <Card>
+        <h3>Hạn mức chat theo vai trò (mỗi người, mỗi tháng)</h3>
+        {roleQuotas === null ? (
+          <p data-testid="maa-role-quota-unset">
+            {NOT_SET} (<span className="maa-param">agents.role_monthly_cap_usd</span> chưa có).
+          </p>
+        ) : (
+          <div className="data-table-wrap data-table-wrap--scroll-only">
+            <Table className="data-table maa-settings-table" aria-label="Hạn mức chat theo vai trò">
+              <thead>
+                <tr>
+                  <th>Vai trò</th>
+                  <th>Hạn mức (USD)</th>
+                  <th>Người dùng nhiều nhất (USD)</th>
+                  <th>Số người đã dùng</th>
+                  <th>Trạng thái</th>
+                </tr>
+              </thead>
+              <tbody>
+                {roleQuotas.map((row) => (
+                  <tr key={row.role}>
+                    <td className="mono">{row.role}</td>
+                    <td className="mono">{showValue(row.cap_usd)}</td>
+                    <td className="mono">{row.top_user_usd}</td>
+                    <td>{row.users}</td>
+                    <td>
+                      <ToneBadge view={llmStateView(row.state)} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          </div>
+        )}
+      </Card>
       <div className="maa-grid maa-grid--3 maa-summary-grid">
         <StatCard value={total === null ? NOT_SET : `$${total}`} label="Chi phí LLM tháng này" accent="iris" />
         <StatCard value={byRole.reduce((sum, row) => sum + row.calls, 0)} label="Số lần gọi" accent="sky" />
