@@ -69,6 +69,16 @@ export class MetaPrincipalService implements OnModuleDestroy {
     return this.staffTenantColumn;
   }
 
+  /** True when `userRef` is a staff user that may hold a role in `tenantId` (own tenant when staff_users has one). */
+  async staffUserInTenant(userRef: string, tenantId: string): Promise<boolean> {
+    if (!UUID.test(userRef) || !UUID.test(tenantId)) return false;
+    const staffTenant = await this.hasStaffTenantColumn();
+    const result = staffTenant
+      ? await this.db.query(`SELECT 1 FROM staff_users WHERE id = $1::uuid AND tenant_id = $2::uuid`, [userRef, tenantId])
+      : await this.db.query(`SELECT 1 FROM staff_users WHERE id = $1::uuid`, [userRef]);
+    return (result.rowCount ?? 0) > 0;
+  }
+
   async resolve(staff: StaffJwtPayload | undefined): Promise<MetaPrincipal> {
     if (!staff || staff.token_type !== 'access' || staff.scope) {
       throw new UnauthorizedException({ error: 'Unauthorized' });
