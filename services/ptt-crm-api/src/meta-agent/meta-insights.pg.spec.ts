@@ -1,0 +1,312 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { Pool } from 'pg';
+import { MetaConsoleBase } from './meta-console.base';
+import { C21_FLAGS, PORTAL_SUMMARY_TENANTS } from './meta-insights.base';
+import { MetaInsightsService } from './meta-insights.service';
+import { MetaPrincipalService } from './meta-principal.service';
+import { PortalAgentSummaryService } from './portal-agent-summary.service';
+import { CLIENT_A1, CLIENT_A2, CLIENT_B1, TENANT_A, TENANT_B, staffJwt } from './meta-agent-testkit-spec';
+
+/**
+ * Runs the REAL SQL of the C21 APIs on a local Postgres test database with the real DDL files.
+ * Skipped unless PTT_META_TENANT_TEST_DATABASE_URL is set; the database name must contain "test".
+ * Everything lives in its own schema (c21_insights). NEVER point this at production.
+ */
+const DB_URL = (process.env.PTT_META_TENANT_TEST_DATABASE_URL ?? '').trim();
+function dbNameLooksSafe(value: string): boolean {
+  try {
+    return /test/i.test(new URL(value).pathname);
+  } catch {
+    return false;
+  }
+}
+const SAFE = DB_URL !== '' && dbNameLooksSafe(DB_URL);
+const describeDb = SAFE ? describe : describe.skip;
+const SCHEMA = 'c21_insights';
+
+function scopedUrl(value: string): string {
+  const url = new URL(value);
+  url.searchParams.set('options', `-c search_path=${SCHEMA}`);
+  return url.toString();
+}
+
+const SPECS = path.resolve(__dirname, '../../../../docs/specs');
+const ddl = (name: string) => fs.readFileSync(path.join(SPECS, name), 'utf8');
+
+const ADMIN_A = 'aaaaaaaa-0000-4000-8000-000000000001';
+const APPROVER_A1 = 'aaaaaaaa-0000-4000-8000-000000000002';
+const BUYER_A1 = 'aaaaaaaa-0000-4000-8000-000000000005';
+const AM_A1 = 'aaaaaaaa-0000-4000-8000-000000000006';
+const ADMIN_B = 'bbbbbbbb-0000-4000-8000-000000000001';
+
+describeDb('C21 insights APIs against real Postgres', () => {
+  let admin: Pool;
+  let insights: MetaInsightsService;
+  let portal: PortalAgentSummaryService;
+  let base: MetaConsoleBase;
+  let principals: MetaPrincipalService;
+  const saved: Record<string, string | undefined> = {};
+  const ENV = [...Object.values(C21_FLAGS), PORTAL_SUMMARY_TENANTS, 'PTT_META_AGENT_TENANT_RLS_ENABLED'];
+  const as = (sub: string) => staffJwt(sub);
+
+  async function seed() {
+    for (const table of [
+      'meta_trust_scores', 'meta_shadow_actions', 'meta_backtest_runs', 'meta_agent_runs', 'meta_agent_role_runs',
+      'meta_verifier_results', 'meta_llm_spend', 'meta_client_memory', 'meta_recommendation_feedback', 'meta_recommendations',
+      'staff_user_clients', 'tenant_role_assignments', 'staff_users', 'clients',
+    ]) {
+      await admin.query(`DELETE FROM ${table}`);
+    }
+    for (const [id, tenant, name] of [
+      [CLIENT_A1, TENANT_A, 'Khách mẫu A1'],
+      [CLIENT_A2, TENANT_A, 'Khách mẫu A2'],
+      [CLIENT_B1, TENANT_B, 'Khách mẫu B1'],
+    ]) {
+      await admin.query('INSERT INTO clients (id, tenant_id, name) VALUES ($1, $2, $3)', [id, tenant, name]);
+    }
+    for (const id of [ADMIN_A, APPROVER_A1, BUYER_A1, AM_A1, ADMIN_B]) {
+      await admin.query('INSERT INTO staff_users (id, display_name) VALUES ($1, $2)', [id, 'Người thử']);
+    }
+    for (const [tenant, user, role] of [
+      [TENANT_A, ADMIN_A, 'admin_tenant'],
+      [TENANT_A, APPROVER_A1, 'approver'],
+      [TENANT_A, BUYER_A1, 'media_buyer'],
+      [TENANT_A, AM_A1, 'account_manager'],
+      [TENANT_B, ADMIN_B, 'admin_tenant'],
+    ]) {
+      await admin.query('INSERT INTO tenant_role_assignments (id, tenant_id, user_ref, role_code) VALUES (gen_random_uuid(), $1, $2, $3)', [tenant, user, role]);
+    }
+    for (const [user, client] of [
+      [APPROVER_A1, CLIENT_A1],
+      [BUYER_A1, CLIENT_A1],
+      [AM_A1, CLIENT_A1],
+    ]) {
+      await admin.query('INSERT INTO staff_user_clients (user_id, client_id) VALUES ($1, $2)', [user, client]);
+    }
+    const trust = (tenant: string, client: string, account: string, date: string, score: string | null) =>
+      admin.query(
+        `INSERT INTO meta_trust_scores (id, tenant_id, client_id, ad_account_id, action_type, score_date, acceptance_rate, n_acceptance,
+           n_improvement, n_rollback, n_decisions, n_shadow, n_shadow_no_action, score, weak_indicator, eligible, reason, cb11_marked, cb11_reason)
+         VALUES (gen_random_uuid(), $1, $2, $3, 'budget', $4, 0.5, 10, 0, 0, 12, 5, 1, $5, true, false, 'chưa đủ mẫu', false, '')`,
+        [tenant, client, account, date, score],
+      );
+    await trust(TENANT_A, CLIENT_A1, 'act_1', '2026-12-01', null);
+    await trust(TENANT_A, CLIENT_A1, 'act_1', '2026-12-10', null);
+    await trust(TENANT_A, CLIENT_A2, 'act_2', '2026-12-10', null);
+    await trust(TENANT_B, CLIENT_B1, 'act_9', '2026-12-10', '0.9');
+    for (const [tenant, client, agreement, matched] of [
+      [TENANT_A, CLIENT_A1, true, 'd1'],
+      [TENANT_A, CLIENT_A1, false, 'd2'],
+      [TENANT_A, CLIENT_A1, null, null],
+      [TENANT_B, CLIENT_B1, true, 'd9'],
+    ] as Array<[string, string, boolean | null, string | null]>) {
+      await admin.query(
+        `INSERT INTO meta_shadow_actions (id, tenant_id, client_id, object_ref, action, proposed_at, matched_decision_id, agreement)
+         VALUES (gen_random_uuid(), $1, $2, 'cmp_1', 'pause', now(), $3, $4)`,
+        [tenant, client, matched, agreement],
+      );
+    }
+    await admin.query(
+      `INSERT INTO meta_backtest_runs (id, tenant_id, client_id, ad_account_id, rule_or_playbook, code_version, seed, metrics, passed, reason, l2_ready)
+       VALUES (gen_random_uuid(), $1, $2, 'act_1', 'PB-01', 'v1', 's', '{"agreement": 0.7}', NULL, 'threshold_unset', false),
+              (gen_random_uuid(), $3, $4, 'act_9', 'PB-01', 'v1', 's', '{}', true, 'ok', false)`,
+      [TENANT_A, CLIENT_A1, TENANT_B, CLIENT_B1],
+    );
+    for (const [tenant, client, kind, summary] of [
+      [TENANT_A, CLIENT_A1, 'goal', 'Mục tiêu CPL A1'],
+      [TENANT_A, CLIENT_A1, 'decision', 'Đã từ chối đề xuất tăng ngân sách'],
+      [TENANT_A, CLIENT_A2, 'goal', 'Mục tiêu A2'],
+      [TENANT_B, CLIENT_B1, 'goal', 'Mục tiêu B1'],
+    ]) {
+      await admin.query(
+        `INSERT INTO meta_client_memory (id, tenant_id, client_id, kind, source, source_ref, version, created_by, payload)
+         VALUES (gen_random_uuid(), $1, $2, $3, 'human', 'ref', 1, 'u', $4)`,
+        [tenant, client, kind, JSON.stringify({ summary })],
+      );
+    }
+    const rec = (tenant: string, client: string, status: string, key: string) =>
+      admin.query(
+        `INSERT INTO meta_recommendations (id, tenant_id, client_id, ad_account_id, type, object_id, action, reason, evidence, expected_impact,
+           confidence, measurement_method, risk_level, playbook_code, status, expires_at, idempotency_key, data_fingerprint)
+         VALUES (gen_random_uuid(), $1, $2, 'act_1', 'budget', 'cmp_1', '{}', 'r', '{}', '{}', 'thấp', 'm', 'chua_cau_hinh', 'PB-01', $3,
+           now() + interval '1 day', $4, 'f')`,
+        [tenant, client, status, key],
+      );
+    await rec(TENANT_A, CLIENT_A1, 'accepted_manual', 'k1');
+    await rec(TENANT_A, CLIENT_A1, 'accepted_manual', 'k2');
+    await rec(TENANT_A, CLIENT_A1, 'từ chối', 'k3');
+    await rec(TENANT_A, CLIENT_A1, 'chờ duyệt', 'k4');
+    await rec(TENANT_A, CLIENT_A2, 'chờ duyệt', 'k5');
+    await rec(TENANT_B, CLIENT_B1, 'accepted_manual', 'k6');
+    const spend = (tenant: string, client: string, user: string, role: string, kind: string, usd: string) =>
+      admin.query(
+        `INSERT INTO meta_llm_spend (id, tenant_id, client_id, user_id, role_name, task_name, model_name, usage_kind, input_tokens, output_tokens,
+           cost_usd, period_day, period_month, status)
+         VALUES (gen_random_uuid(), $1, $2, $3, $4, 't', 'm', $5, 1, 1, $6, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date,
+           date_trunc('month', now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'posted')`,
+        [tenant, client, user, role, kind, usd],
+      );
+    await spend(TENANT_A, CLIENT_A1, BUYER_A1, 'media_buyer', 'chat', '20');
+    await spend(TENANT_A, CLIENT_A1, 'reporter', 'Reporter', 'background', '1.25');
+    await spend(TENANT_B, CLIENT_B1, ADMIN_B, 'admin_tenant', 'chat', '9');
+    await admin.query(
+      `INSERT INTO meta_agent_runs (id, tenant_id, client_id, ad_account_id, playbook_code, workflow_id, status, started_at, idempotency_key)
+       VALUES (gen_random_uuid(), $1, $2, 'act_1', 'PB-01', 'w1', 'completed', now(), 'i1'),
+              (gen_random_uuid(), $3, $4, 'act_9', 'PB-01', 'w9', 'running', now(), 'i9')`,
+      [TENANT_A, CLIENT_A1, TENANT_B, CLIENT_B1],
+    );
+    await admin.query(
+      `INSERT INTO meta_verifier_results (id, tenant_id, report_kind, ok) VALUES
+         (gen_random_uuid(), $1, 'digest', false), (gen_random_uuid(), $1, 'digest', true), (gen_random_uuid(), $2, 'digest', false)`,
+      [TENANT_A, TENANT_B],
+    );
+    await admin.query(
+      `INSERT INTO meta_agent_role_runs (id, tenant_id, client_id, role_name, verdict, masked_note) VALUES
+         (gen_random_uuid(), $1, $2, 'Verifier', 'block', ''), (gen_random_uuid(), $3, $4, 'Verifier', 'block', '')`,
+      [TENANT_A, CLIENT_A1, TENANT_B, CLIENT_B1],
+    );
+  }
+
+  beforeAll(async () => {
+    for (const name of ENV) saved[name] = process.env[name];
+    for (const flag of Object.values(C21_FLAGS)) process.env[flag] = '1';
+    process.env[PORTAL_SUMMARY_TENANTS] = TENANT_A;
+    process.env.PTT_META_AGENT_TENANT_RLS_ENABLED = '0';
+    const root = new Pool({ connectionString: DB_URL });
+    await root.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE; CREATE SCHEMA ${SCHEMA};`);
+    await root.end();
+    admin = new Pool({ connectionString: scopedUrl(DB_URL) });
+    await admin.query(`
+      CREATE TABLE schema_migrations (version VARCHAR(64) PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), description TEXT);
+      CREATE TABLE tenants (id UUID PRIMARY KEY);
+      INSERT INTO tenants (id) VALUES ('${TENANT_A}'), ('${TENANT_B}');
+      CREATE TABLE clients (id UUID PRIMARY KEY, tenant_id UUID NOT NULL, name VARCHAR(255) NOT NULL);
+      CREATE TABLE staff_users (id UUID PRIMARY KEY, display_name TEXT);
+      CREATE TABLE tenant_role_assignments (
+        id UUID PRIMARY KEY, tenant_id UUID NOT NULL, user_ref TEXT NOT NULL, role_code TEXT NOT NULL,
+        UNIQUE (tenant_id, user_ref, role_code));
+    `);
+    for (const file of [
+      '2026-08-07-postgresql-ddl-staff-user-clients.sql',
+      '2026-12-15-meta-agent-gd2-recommendations.sql',
+      '2026-12-15-meta-agent-gd2-agent-runs.sql',
+      '2026-12-15-meta-agent-gd2-shadow-account.sql',
+      '2026-12-15-meta-agent-gd2-trust.sql',
+      '2026-12-15-meta-agent-gd2-backtest.sql',
+      '2026-12-15-meta-agent-gd2-memory.sql',
+      '2026-12-15-meta-agent-gd2-memory-version.sql',
+      '2026-12-15-meta-agent-gd2-roles.sql',
+      '2026-12-15-meta-agent-gd2-llm.sql',
+    ]) {
+      // agent-run-durability.sql inspects the public schema; only its shadow column matters here.
+      if (file.endsWith('shadow-account.sql')) await admin.query('ALTER TABLE meta_shadow_actions ADD COLUMN IF NOT EXISTS playbook_code TEXT');
+      await admin.query(ddl(file));
+    }
+    const config = { databaseUrl: scopedUrl(DB_URL) } as never;
+    principals = new MetaPrincipalService(config);
+    base = new MetaConsoleBase(config, principals);
+    insights = new MetaInsightsService(base);
+    portal = new PortalAgentSummaryService(config);
+  });
+
+  beforeEach(seed);
+
+  afterAll(async () => {
+    for (const name of ENV) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+    base?.onModuleDestroy();
+    principals?.onModuleDestroy();
+    portal?.onModuleDestroy();
+    await admin?.end();
+    const root = new Pool({ connectionString: DB_URL });
+    await root.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
+    await root.end();
+  });
+
+  it('trust: latest row per account and action, own tenant only, assigned clients only for approver; null score stays null', async () => {
+    const all = (await insights.trust(as(ADMIN_A))) as { rows: Array<Record<string, unknown>> };
+    expect(all.rows).toHaveLength(2);
+    expect(all.rows.every((row) => row.score === null)).toBe(true);
+    expect(all.rows.map((row) => row.score_date).sort()).toEqual(['2026-12-10', '2026-12-10']);
+    const approver = (await insights.trust(as(APPROVER_A1))) as { rows: Array<Record<string, unknown>> };
+    expect(approver.rows.map((row) => row.client_id)).toEqual([CLIENT_A1]);
+    const b = (await insights.trust(as(ADMIN_B))) as { rows: Array<Record<string, unknown>> };
+    expect(b.rows.map((row) => row.client_id)).toEqual([CLIENT_B1]);
+    await expect(insights.trust(as(APPROVER_A1), { client_id: CLIENT_A2 })).rejects.toMatchObject({ status: 403 });
+    await expect(insights.trust(as(BUYER_A1))).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('shadow: agreement rate over matched proposals only, with its sample size', async () => {
+    const out = (await insights.shadow(as(ADMIN_A))) as { rows: unknown[]; summary: Record<string, unknown> };
+    expect(out.rows).toHaveLength(3);
+    expect(out.summary).toMatchObject({ total: 3, matched: 2, agreed: 1, agreement: { value: 0.5, n: 2 } });
+  });
+
+  it('backtest: passed null stays null ("Chưa chốt"), tenant B rows never appear', async () => {
+    const out = (await insights.backtest(as(ADMIN_A))) as { rows: Array<Record<string, unknown>>; thresholds: Array<{ key: string; value: unknown }> };
+    expect(out.rows).toHaveLength(1);
+    expect(out.rows[0]).toMatchObject({ passed: null, l2_ready: false, client_id: CLIENT_A1 });
+    expect(out.thresholds.find((t) => t.key === 'backtest.step_minutes')?.value).toBeNull();
+  });
+
+  it('agent health: runs, Verifier blocks, role runs and LLM cost of the session tenant only', async () => {
+    const out = (await insights.agentHealth(as(ADMIN_A))) as Record<string, any>;
+    expect(out.runs).toEqual([{ status: 'completed', n: 1 }]);
+    expect(out.verifier).toEqual([{ report_kind: 'digest', total: 2, blocked: 1 }]);
+    expect(out.roles).toEqual([{ role_name: 'Verifier', verdict: 'block', n: 1 }]);
+    expect(out.llm.tenant_month_usd).toBe('21.2500');
+    expect(JSON.stringify(out)).not.toContain(ADMIN_B);
+    await expect(insights.agentHealth(as(APPROVER_A1))).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('memory: client filter on the server, decision rows hidden from media_buyer, AM sees only A1', async () => {
+    const adminRows = (await insights.memory(as(ADMIN_A), { client_id: CLIENT_A1 })) as { rows: Array<Record<string, unknown>> };
+    expect(adminRows.rows.map((r) => r.kind).sort()).toEqual(['decision', 'goal']);
+    const buyer = (await insights.memory(as(BUYER_A1))) as { rows: Array<Record<string, unknown>> };
+    expect(buyer.rows.map((r) => r.summary)).toEqual(['Mục tiêu CPL A1']);
+    const am = (await insights.memory(as(AM_A1))) as { rows: Array<Record<string, unknown>> };
+    expect(am.rows.every((r) => r.client_id === CLIENT_A1)).toBe(true);
+    await expect(insights.memory(as(AM_A1), { client_id: CLIENT_A2 })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('chat: per-user quota from params, mock answer, nothing written; at 100% it stops', async () => {
+    const before = (await admin.query('SELECT count(*)::int AS n FROM meta_llm_spend')).rows[0].n;
+    const info = (await insights.chatInfo(as(BUYER_A1))) as Record<string, any>;
+    expect(info.quota).toEqual([expect.objectContaining({ role: 'media_buyer', cap_usd: 25, spent_usd: '20.00000000', state: 'warn' })]);
+    const answer = (await insights.chatAsk(as(BUYER_A1), { question: 'Tổng quan khách?' })) as Record<string, any>;
+    expect(answer).toMatchObject({ mode: 'mock', writes: false, saved: false });
+    expect(answer.facts).toEqual([
+      { label: 'Khách bạn được xem', value: 1 },
+      { label: 'Mục bộ nhớ khách', value: 1 },
+    ]);
+    expect((await admin.query('SELECT count(*)::int AS n FROM meta_llm_spend')).rows[0].n).toBe(before);
+    await admin.query(`UPDATE meta_llm_spend SET cost_usd = 25 WHERE user_id = $1`, [BUYER_A1]);
+    await expect(insights.chatAsk(as(BUYER_A1), { question: 'x' })).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('client report and dashboard card: counts from meta_recommendations this month, LLM cost only for admin', async () => {
+    const report = (await insights.clientReport(as(APPROVER_A1), { client_id: CLIENT_A1 })) as Record<string, any>;
+    expect(report.report.effectiveness).toMatchObject({ total: 4, accepted: 2, rejected: 1, pending: 1, acceptance: { value: 2 / 3, n: 3 } });
+    expect(report.report.sections.map((s: { key: string }) => s.key)).toEqual(['what_changed', 'why', 'result', 'next_step']);
+    expect(report.report.sections.find((s: { key: string }) => s.key === 'result').text).toBeNull();
+    await expect(insights.clientReport(as(APPROVER_A1), { client_id: CLIENT_A2 })).rejects.toMatchObject({ status: 403 });
+    const card = (await insights.dashboardCard(as(ADMIN_A))) as Record<string, any>;
+    expect(card.proposals).toMatchObject({ total: 5, pending: 2 });
+    expect(card.llm_month_usd).toBe('21.2500');
+    expect(card.trust).toEqual({ rows: 2, scored: 0, eligible: 0, weak: 2 });
+    const approverCard = (await insights.dashboardCard(as(APPROVER_A1))) as Record<string, any>;
+    expect(approverCard.llm_month_usd).toBeNull();
+    expect(approverCard.proposals.total).toBe(4);
+  });
+
+  it('portal: only the signed-in client of an enabled tenant, no trust or LLM data', async () => {
+    const a1 = (await portal.summary({ client_id: CLIENT_A1 } as never)) as Record<string, any>;
+    expect(a1).toMatchObject({ ok: true, counts: { accepted: 2, pending: 1 } });
+    expect(JSON.stringify(a1)).not.toMatch(/trust|llm|cost/i);
+    const b1 = await portal.summary({ client_id: CLIENT_B1 } as never);
+    expect(b1).toEqual({ ok: false, error: 'portal_summary_not_enabled' });
+  });
+});

@@ -36,8 +36,8 @@ export function canSubmitCampaignWrite(caps: StaffSectionCap[]): boolean {
 
 /**
  * Role templates from spec v2.6 section 1.4. Tenants assign people; nobody is seeded.
- * The `*:view` and `meta_agent_audit:export` names for the C20 pages are PROPOSED names (Q-N10, owner
- * decides). This constant is the one place that says who may open which page.
+ * The `*:view` and `meta_agent_audit:export` names for the C20 pages and `meta_agent_chat:read` for the C21
+ * chat page are PROPOSED names (Q-N10, owner decides). This constant is the one place that says who may open which page.
  */
 export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
   admin_tenant: [
@@ -56,6 +56,7 @@ export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
     'meta_agent_preflight:view',
     'meta_agent_audit:view',
     'meta_agent_audit:export',
+    'meta_agent_chat:read',
   ],
   approver: [
     'meta_campaign_write:approve_high',
@@ -70,6 +71,7 @@ export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
     'meta_agent_memory:forget',
     'meta_agent_settings:view',
     'meta_agent_preflight:view',
+    'meta_agent_chat:read',
   ],
   media_buyer: [
     'meta_campaign_write:approve',
@@ -78,6 +80,7 @@ export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
     'meta_agent_pin:write',
     'meta_agent_memory:read',
     'meta_agent_settings:view',
+    'meta_agent_chat:read',
   ],
   account_manager: [
     'meta_intelligence:view',
@@ -87,6 +90,7 @@ export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
     'meta_agent_preflight:view',
     'meta_agent_memory:read',
     'meta_agent_memory:write',
+    'meta_agent_chat:read',
   ],
   client_viewer: ['client_portal:read'],
   client_approver: ['client_budget:approve', 'content:approve_ca3', 'kb_source:approve'],

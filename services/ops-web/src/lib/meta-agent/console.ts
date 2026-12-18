@@ -21,7 +21,20 @@ export class ConsoleApiError extends Error {
 }
 
 const BASE = '/api/v1/meta-agent';
-const FLAG_OFF_CODES = new Set(['settings_disabled', 'llm_disabled', 'preflight_disabled', 'audit_full_disabled']);
+const FLAG_OFF_CODES = new Set([
+  'settings_disabled',
+  'llm_disabled',
+  'preflight_disabled',
+  'audit_full_disabled',
+  'trust_disabled',
+  'shadow_disabled',
+  'backtest_disabled',
+  'agent_health_disabled',
+  'chat_disabled',
+  'memory_disabled',
+  'client_report_disabled',
+  'dashboard_card_disabled',
+]);
 
 type Envelope = Record<string, unknown> & { ok?: boolean; error?: string; message?: string };
 
@@ -35,7 +48,10 @@ function classify(status: number, code: string): ConsoleFailureKind {
   return 'error';
 }
 
-async function call<T = Envelope>(token: string, path: string, init: RequestInit = {}): Promise<T> {
+const call = <T = Envelope,>(token: string, path: string, init: RequestInit = {}) => consoleCall<T>(token, path, init);
+
+/** Gọi API meta-agent với Bearer. Dùng chung cho C20 và C21. */
+export async function consoleCall<T = Envelope>(token: string, path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`${META_API_BASE}${BASE}${path}`, {
     ...init,
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(init.headers ?? {}) },

@@ -1,0 +1,279 @@
+import { expect, test, type Page } from '@playwright/test';
+import {
+  CLIENT_A1,
+  CLIENT_A2,
+  TENANT_A_TOKEN,
+  TENANT_B_TOKEN,
+  login,
+  mockInsightsApi,
+  param,
+  shotBoth,
+  type C21Options,
+  type Persona,
+} from './meta-agent-gd2-c21.helpers';
+
+type PageDef = { name: string; route: string; api: string; ready: string };
+const PAGES: PageDef[] = [
+  { name: 'trust', route: '/meta/agent/trust', api: '/trust', ready: 'Trust Score' },
+  { name: 'shadow', route: '/meta/agent/shadow', api: '/shadow', ready: 'Đề xuất shadow' },
+  { name: 'backtest', route: '/meta/agent/backtest', api: '/backtest', ready: 'Lần chạy backtest' },
+  { name: 'agent-health', route: '/meta/agent/agent-health', api: '/agent-health', ready: 'Vòng chạy gần đây' },
+  { name: 'chat', route: '/meta/agent/chat', api: '/chat', ready: 'Hạn mức chat của bạn' },
+  { name: 'memory', route: '/meta/agent/memory', api: '/memory', ready: 'Bộ nhớ khách' },
+  { name: 'report-client', route: '/meta/agent/reports/client', api: '/reports/client', ready: '' },
+];
+
+const bodyText = async (page: Page) => (await page.locator('body').innerText()) ?? '';
+const alertBox = (page: Page) => page.locator('[role="alert"]:not(#__next-route-announcer__)');
+
+async function expectNoPii(page: Page) {
+  const text = await bodyText(page);
+  expect(text).not.toMatch(/[\w.+-]+@[\w-]+\.[\w.]+/);
+  expect(text).not.toMatch(/(?:\+?84|0)[\s.-]?\d{3}[\s.-]?\d{3}[\s.-]?\d{3}/);
+  expect(text).not.toContain('ALLOW_AUTO');
+  expect(await page.content()).not.toContain(TENANT_A_TOKEN);
+}
+
+async function expectNoOverflow(page: Page) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(300);
+  const width = await page.evaluate(() => document.documentElement.scrollWidth);
+  expect(width).toBeLessThanOrEqual(391);
+  await page.setViewportSize({ width: 1440, height: 900 });
+}
+
+async function open(page: Page, persona: Persona, route: string, options: C21Options = {}, token = TENANT_A_TOKEN) {
+  await login(page, persona, token);
+  const calls = await mockInsightsApi(page, options);
+  await page.goto(route);
+  return calls;
+}
+
+async function ready(page: Page, def: PageDef) {
+  if (def.ready) await expect(page.getByRole('table', { name: def.ready })).toBeVisible();
+  else await expect(page.getByLabel('Khách', { exact: true })).toBeVisible();
+}
+
+test.describe('Trust Score', () => {
+  test('luồng chính: thành phần, cỡ mẫu, ngưỡng thiếu là "Chưa chốt", không tự nâng mức', async ({ page }) => {
+    const calls = await open(page, 'admin_tenant', '/meta/agent/trust');
+    const table = page.getByRole('table', { name: 'Trust Score' });
+    await expect(table).toBeVisible();
+    await expect(table.getByRole('row')).toHaveCount(3);
+    await expect(table.getByText('Chưa chốt').first()).toBeVisible();
+    await expect(table.getByText('62%')).toBeVisible();
+    await expect(table.getByText('(n = 13)')).toBeVisible();
+    const thresholds = page.getByTestId('maa-thresholds');
+    await expect(thresholds).toContainText(`Số quyết định tối thiểu: ${param('trust_score.min_decisions')}`);
+    await expect(thresholds).toContainText('Tỷ lệ chấp nhận tối thiểu: Chưa chốt');
+    await expect(page.getByTestId('maa-not-executed')).toContainText('không tự nâng mức tự chủ');
+    await expectNoPii(page);
+    expect(calls.requests.every((r) => r.forged.length === 0 && r.method === 'GET')).toBe(true);
+    await shotBoth(page, 'trust');
+    await expectNoOverflow(page);
+  });
+
+  test('approver_a1 chỉ thấy A1; lọc khách đi qua tham số truy vấn, máy chủ lọc', async ({ page }) => {
+    const calls = await open(page, 'approver_a1', '/meta/agent/trust');
+    await expect(page.getByRole('table', { name: 'Trust Score' }).getByRole('row')).toHaveCount(2);
+    await expect(page.getByText('Khách mẫu A2')).toHaveCount(0);
+    await page.getByLabel('Khách', { exact: true }).selectOption(CLIENT_A1);
+    await expect.poll(() => calls.requests.some((r) => r.query.includes(`client_id=${CLIENT_A1}`))).toBe(true);
+  });
+
+  test('tenant B chỉ thấy tenant B', async ({ page }) => {
+    await open(page, 'admin_tenant', '/meta/agent/trust', {}, TENANT_B_TOKEN);
+    await expect(page.getByRole('table', { name: 'Trust Score' })).toContainText('Khách mẫu B1');
+    await expect(page.getByText('Khách mẫu A1')).toHaveCount(0);
+  });
+});
+
+test.describe('Shadow, Backtest', () => {
+  test('shadow: đồng thuận chỉ tính trên đề xuất đã có quyết định thật, kèm cỡ mẫu', async ({ page }) => {
+    await open(page, 'admin_tenant', '/meta/agent/shadow');
+    await expect(page.getByRole('table', { name: 'Đề xuất shadow' }).getByRole('row')).toHaveCount(4);
+    await expect(page.getByText('50% (n = 2)')).toBeVisible();
+    await expect(page.getByText('Chưa có quyết định thật')).toBeVisible();
+    await expect(page.getByTestId('maa-thresholds')).toContainText('Tỷ lệ đồng thuận tối thiểu: Chưa chốt');
+    await expectNoPii(page);
+    await shotBoth(page, 'shadow');
+    await expectNoOverflow(page);
+  });
+
+  test('backtest: chỉ đọc, kết quả và bước chưa chốt hiện "Chưa chốt", không có nút chạy', async ({ page }) => {
+    const calls = await open(page, 'admin_tenant', '/meta/agent/backtest');
+    const table = page.getByRole('table', { name: 'Lần chạy backtest' });
+    await expect(table.getByRole('row')).toHaveCount(3);
+    await expect(table.getByText('Chưa chốt').first()).toBeVisible();
+    await expect(page.getByTestId('maa-thresholds')).toContainText('Bước replay: Chưa chốt');
+    await expect(page.getByTestId('maa-thresholds')).toContainText('Số bước tối đa: Chưa chốt');
+    await expect(page.getByRole('button', { name: /chạy/i })).toHaveCount(0);
+    expect(calls.requests.every((r) => r.method === 'GET')).toBe(true);
+    await shotBoth(page, 'backtest');
+    await expectNoOverflow(page);
+  });
+});
+
+test.describe('Sức khoẻ agent', () => {
+  test('admin: vòng chạy, vai trò, Verifier chặn, chi phí LLM theo vai trò; không tên mô hình, không id người', async ({ page }) => {
+    await open(page, 'admin_tenant', '/meta/agent/agent-health');
+    await expect(page.getByRole('table', { name: 'Vòng chạy gần đây' })).toBeVisible();
+    await expect(page.getByRole('table', { name: 'Verifier' })).toContainText('digest');
+    await expect(page.getByRole('table', { name: 'Chi phí LLM theo vai trò' })).toContainText('$1.25');
+    await expect(page.getByText(`trần $${Number(param('llm.tenant_monthly_cap_usd')).toFixed(2)}`)).toBeVisible();
+    expect(await bodyText(page)).not.toMatch(/claude|haiku|sonnet|opus|gpt|gemini/i);
+    await expectNoPii(page);
+    await shotBoth(page, 'agent-health');
+    await expectNoOverflow(page);
+  });
+
+  test('approver không có meta_agent:configure: báo thiếu quyền', async ({ page }) => {
+    await open(page, 'approver', '/meta/agent/agent-health');
+    await expect(page.getByTestId('maa-forbidden')).toContainText('Thiếu quyền xem sức khoẻ agent');
+  });
+});
+
+test.describe('Chat', () => {
+  test('media_buyer: hạn mức 25 USD/tháng từ tham số, mô hình giả, không có chỗ chọn mô hình, không ghi gì', async ({ page }) => {
+    const calls = await open(page, 'media_buyer', '/meta/agent/chat', { chatRatio: 0.75 });
+    const quota = page.getByRole('table', { name: 'Hạn mức chat của bạn' });
+    await expect(quota).toContainText(`$${Number((param('agents.role_monthly_cap_usd') as Record<string, string>).media_buyer).toFixed(2)}`);
+    await expect(quota).toContainText('Cảnh báo');
+    await expect(page.getByLabel(/mô hình/i)).toHaveCount(0);
+    expect(await bodyText(page)).not.toMatch(/claude|haiku|sonnet|opus/i);
+    await page.getByRole('button', { name: 'Hỏi' }).click();
+    await expect(alertBox(page)).toContainText('Nhập câu hỏi.');
+    await page.getByLabel('Câu hỏi').fill('Tổng quan khách tháng này?');
+    await page.getByRole('button', { name: 'Hỏi' }).click();
+    await expect(page.getByTestId('maa-chat-answer')).toContainText('mô hình giả');
+    await expect(page.getByTestId('maa-chat-answer')).not.toContainText('Đề xuất đang chờ duyệt');
+    const post = calls.requests.find((r) => r.method === 'POST')!;
+    expect(Object.keys(post.body ?? {}).sort()).toEqual(['question']);
+    expect(calls.requests.every((r) => r.forged.length === 0)).toBe(true);
+    await shotBoth(page, 'chat');
+    await expectNoOverflow(page);
+  });
+
+  test('hết hạn mức (100%): nút Hỏi tắt, trạng thái "Đã hết hạn mức"', async ({ page }) => {
+    await open(page, 'approver', '/meta/agent/chat', { chatRatio: 1 });
+    await expect(page.getByRole('table', { name: 'Hạn mức chat của bạn' })).toContainText('Đã hết hạn mức');
+    await expect(page.getByRole('button', { name: 'Hỏi' })).toBeDisabled();
+    await shotBoth(page, 'chat-quota-stopped');
+  });
+});
+
+test.describe('Bộ nhớ khách', () => {
+  test('admin: lọc khách ở máy chủ; media_buyer không thấy loại "Quyết định đã có"', async ({ page }) => {
+    const calls = await open(page, 'admin_tenant', '/meta/agent/memory');
+    await expect(page.getByRole('table', { name: 'Bộ nhớ khách' }).getByRole('row')).toHaveCount(4);
+    await page.getByLabel('Khách', { exact: true }).selectOption(CLIENT_A2);
+    await expect.poll(() => calls.requests.some((r) => r.query.includes(`client_id=${CLIENT_A2}`))).toBe(true);
+    await expect(page.getByRole('table', { name: 'Bộ nhớ khách' }).getByRole('row')).toHaveCount(2);
+    await expectNoPii(page);
+    await page.getByLabel('Khách', { exact: true }).selectOption('');
+    await shotBoth(page, 'memory');
+    await expectNoOverflow(page);
+  });
+
+  test('media_buyer chỉ khách được phân công, không có quyết định', async ({ page }) => {
+    await open(page, 'media_buyer', '/meta/agent/memory');
+    const table = page.getByRole('table', { name: 'Bộ nhớ khách' });
+    await expect(table.getByRole('row')).toHaveCount(2);
+    await expect(table).not.toContainText('Quyết định đã có');
+    await expect(page.getByLabel('Loại').locator('option', { hasText: 'Quyết định đã có' })).toHaveCount(0);
+    await expect(page.getByText('Khách mẫu A2')).toHaveCount(0);
+  });
+});
+
+test.describe('Báo cáo khách', () => {
+  test('chọn khách: bốn phần kể, phần chưa có số liệu là "Chưa đủ dữ liệu", hiệu quả agent kèm cỡ mẫu', async ({ page }) => {
+    const calls = await open(page, 'approver', '/meta/agent/reports/client');
+    await expect(page.getByTestId('maa-empty')).toContainText('Chọn một khách');
+    await page.getByLabel('Khách', { exact: true }).selectOption(CLIENT_A1);
+    const sections = page.getByTestId('maa-report-sections');
+    await expect(sections).toContainText('Đã đổi gì');
+    await expect(sections).toContainText('2 đề xuất được duyệt');
+    await expect(sections).toContainText('Chưa đủ dữ liệu');
+    await expect(page.getByText('66.7% (n = 3)').first()).toBeVisible();
+    expect(calls.requests.some((r) => r.query.includes(`client_id=${CLIENT_A1}`))).toBe(true);
+    expect(calls.requests.every((r) => r.method === 'GET')).toBe(true);
+    await expectNoPii(page);
+    await shotBoth(page, 'report-client');
+    await expectNoOverflow(page);
+  });
+});
+
+test.describe('Thẻ GĐ2 trên Trung tâm agent', () => {
+  test('admin thấy số đề xuất, tỷ lệ chấp nhận, Trust Score và chi phí LLM tháng', async ({ page }) => {
+    await open(page, 'admin_tenant', '/meta/agent');
+    const card = page.getByTestId('maa-gd2-card');
+    await expect(card).toContainText('Đề xuất tháng này (2 chờ duyệt)');
+    await expect(card).toContainText('66.7% (n = 3)');
+    await expect(card).toContainText('Chi phí LLM tháng');
+    await shotBoth(page, 'dashboard-gd2-card');
+    await page.goto('/meta/agent/dashboard');
+    await expect(page.getByTestId('maa-gd2-card')).toBeVisible();
+  });
+
+  test('approver: không có chi phí LLM; media_buyer: thiếu quyền, không lộ số đề xuất', async ({ page }) => {
+    await open(page, 'approver', '/meta/agent');
+    await expect(page.getByTestId('maa-gd2-card')).toContainText('Tỷ lệ chấp nhận');
+    await expect(page.getByTestId('maa-gd2-card')).not.toContainText('Chi phí LLM');
+  });
+
+  test('media_buyer: thẻ báo thiếu quyền', async ({ page }) => {
+    await open(page, 'media_buyer', '/meta/agent');
+    await expect(page.getByTestId('maa-gd2-card').getByTestId('maa-forbidden')).toBeVisible();
+    await shotBoth(page, 'dashboard-gd2-card-no-permission');
+  });
+});
+
+test.describe('Trạng thái chung mọi trang', () => {
+  for (const def of PAGES) {
+    test(`${def.name}: rỗng, lỗi + thử lại, cờ máy chủ tắt`, async ({ page }) => {
+      if (def.name !== 'report-client' && def.name !== 'chat') {
+        await open(page, 'admin_tenant', def.route, { empty: true });
+        if (def.name === 'agent-health') await expect(page.getByText('Chưa có vòng chạy nào.')).toBeVisible();
+        else await expect(page.getByTestId('maa-empty')).toBeVisible();
+        await shotBoth(page, `${def.name}-empty`);
+      }
+      const calls = await open(page, 'admin_tenant', def.route, { failFirst: [def.api] });
+      await expect(page.getByTestId('maa-load-error')).toBeVisible();
+      await shotBoth(page, `${def.name}-error`);
+      calls.heal();
+      await page.getByRole('button', { name: 'Thử lại' }).click();
+      await ready(page, def);
+
+      await open(page, 'admin_tenant', def.route, { flagOff: [def.api] });
+      await expect(page.getByTestId('maa-feature-off')).toBeVisible();
+      await shotBoth(page, `${def.name}-flag-off`);
+    });
+  }
+
+  for (const def of PAGES.filter((p) => ['trust', 'shadow', 'backtest', 'agent-health', 'report-client'].includes(p.name))) {
+    test(`${def.name}: media_buyer và account_manager thiếu quyền (không thấy đề xuất)`, async ({ page }) => {
+      for (const persona of ['media_buyer', 'account_manager'] as Persona[]) {
+        await open(page, persona, def.route);
+        await expect(page.getByTestId('maa-forbidden')).toBeVisible();
+        expect(await bodyText(page)).not.toContain('Khách mẫu A1');
+      }
+      await shotBoth(page, `${def.name}-no-permission`);
+    });
+  }
+
+  test('client_viewer không vào được nhóm Meta Ads Agent', async ({ page }) => {
+    await open(page, 'client_viewer', '/meta/agent/chat');
+    await expect(page.getByText('Thiếu quyền xem Meta Ads Agent.')).toBeVisible();
+    await shotBoth(page, 'chat-no-permission');
+  });
+
+  test('menu có các mục C21', async ({ page }) => {
+    await open(page, 'admin_tenant', '/meta/agent/trust');
+    await page.getByRole('button', { name: 'Meta Ads Agent', exact: true }).click();
+    for (const label of ['Trust Score', 'Shadow', 'Backtest', 'Sức khoẻ agent', 'Chat với agent', 'Bộ nhớ khách', 'Báo cáo khách']) {
+      await expect(page.locator('.ops-nav-drawer-link', { hasText: label }).first()).toBeVisible();
+    }
+    await page.locator('.ops-nav-drawer-link', { hasText: 'Chat với agent' }).first().click();
+    await expect(page).toHaveURL(/\/meta\/agent\/chat$/);
+  });
+});
