@@ -30,6 +30,18 @@ function formulaCells(sheet: string): Map<string, string> {
   return out;
 }
 
+function rowTag(sheet: string, row: number): string | null {
+  const match = new RegExp(`<row\\b[^>]*\\br="${row}"[^>]*?/?>`).exec(sheet);
+  return match ? match[0] : null;
+}
+
+async function formulaCount(buffer: Buffer): Promise<number> {
+  const { zip, sheets } = await open(buffer);
+  let n = 0;
+  for (const path of sheets.values()) n += ((await zip.file(path)!.async('string')).match(/<f[\s>]/g) ?? []).length;
+  return n;
+}
+
 describe('seo report template files', () => {
   it('are the exact files the user supplied', () => {
     expect(createHash('sha256').update(template).digest('hex')).toBe('ddfd2640974635d64a0bae98207bb42e2d91c2d64c56303ba45d295601737a1a');
@@ -163,6 +175,49 @@ describe('fillSeoReportTemplate without data', () => {
     expect(cellXml(gsc, 'C7')).toContain('Chưa có dữ liệu');
     expect(out.stats.notApproved).toBeGreaterThan(0);
     expect(out.stats.emptyText).toBeGreaterThan(0);
+  });
+});
+
+describe('Core Web Vitals table with few URLs', () => {
+  const cwvRows = simulatedSnapshot().cwv.length;
+
+  it('hides the unused rows of B15:I44 so the two CWV charts are not squeezed', async () => {
+    const out = await fillSeoReportTemplate(template, fieldMap, buildFieldValues(simulatedSnapshot(), approved, ctx));
+    const { zip, sheets } = await open(out.buffer);
+    const cwv = await zip.file(sheets.get('Core Web Vitals')!)!.async('string');
+    expect(cwvRows).toBeGreaterThan(0);
+    expect(cwvRows).toBeLessThan(30);
+    for (let r = 15; r < 15 + cwvRows; r += 1) expect(rowTag(cwv, r)).not.toContain('hidden=');
+    for (let r = 15 + cwvRows; r <= 44; r += 1) expect(rowTag(cwv, r)).toContain('hidden="1"');
+    expect(rowTag(cwv, 14)).not.toContain('hidden=');
+    expect(rowTag(cwv, 45) ?? '').not.toContain('hidden=');
+    expect(rowTag(cwv, 46)).not.toContain('hidden=');
+  });
+
+  it('keeps row 15 visible when the table is empty and hides 16 to 44', async () => {
+    const out = await fillSeoReportTemplate(template, fieldMap, buildFieldValues(emptySnapshot(), { kind: 'none' }, ctx));
+    const { zip, sheets } = await open(out.buffer);
+    const cwv = await zip.file(sheets.get('Core Web Vitals')!)!.async('string');
+    expect(rowTag(cwv, 15)).not.toContain('hidden=');
+    expect(cellXml(cwv, 'B15')).toContain('Chưa có dữ liệu');
+    for (let r = 16; r <= 44; r += 1) expect(rowTag(cwv, r)).toContain('hidden="1"');
+  });
+
+  it('still keeps 8 charts identical to the template, 518 formulas, fullCalcOnLoad and no calcChain', async () => {
+    for (const values of [buildFieldValues(simulatedSnapshot(), approved, ctx), buildFieldValues(emptySnapshot(), { kind: 'none' }, ctx)]) {
+      const out = await fillSeoReportTemplate(template, fieldMap, values);
+      const before = await JSZip.loadAsync(template);
+      const after = await JSZip.loadAsync(out.buffer);
+      const charts = Object.keys(after.files).filter((n) => /^xl\/charts\/chart\d+\.xml$/.test(n));
+      expect(charts).toHaveLength(8);
+      for (const name of charts) {
+        expect((await after.file(name)!.async('nodebuffer')).equals(await before.file(name)!.async('nodebuffer'))).toBe(true);
+      }
+      expect(await formulaCount(template)).toBe(518);
+      expect(await formulaCount(out.buffer)).toBe(518);
+      expect(await after.file('xl/workbook.xml')!.async('string')).toMatch(/<calcPr\b[^>]*fullCalcOnLoad="1"/);
+      expect(after.file('xl/calcChain.xml')).toBeNull();
+    }
   });
 });
 

@@ -218,6 +218,17 @@ class SheetModel {
     this.dirty = true;
   }
 
+  /** Marks a row hidden, creating an empty row element when the template has none. Cells and style stay as they are. */
+  hideRow(rowNum: number): void {
+    let row = this.rows.get(rowNum);
+    if (!row) {
+      row = { num: rowNum, attrs: ` r="${rowNum}"`, cells: [], modified: false };
+      this.rows.set(rowNum, row);
+    }
+    row.attrs = `${row.attrs.replace(/\shidden="[^"]*"/, '')} hidden="1"`;
+    this.dirty = true;
+  }
+
   serialize(): string {
     const rows = [...this.rows.values()].sort((a, b) => a.num - b.num);
     const body = rows
@@ -242,6 +253,9 @@ function toCellValue(value: string | number | Date): string | number {
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? '' : excelSerial(value);
   return value;
 }
+
+/** Tables whose unused rows are hidden after filling. */
+export const HIDE_EMPTY_ROWS = new Set(['t_cwv']);
 
 export function anchorColumn(field: FieldMapField): FieldMapColumn {
   return (
@@ -346,6 +360,10 @@ export async function fillSeoReportTemplate(
     }
     const rows = table.rows.slice(0, cap);
     const anyValue = rows.some((r) => field.columns.some((c) => isNoteLike(r[c.key])));
+    if (HIDE_EMPTY_ROWS.has(field.name)) {
+      // Charts on this table plot visible cells only; hiding unused rows keeps a few URLs from being squeezed.
+      for (let r = range.r1 + Math.max(anyValue ? rows.length : 0, 1); r <= range.r2; r += 1) sheet.hideRow(r);
+    }
     if (!anyValue) {
       if (!table.optional && writeAnchor(field.empty_text || fieldMap.empty_text)) stats.emptyText += 1;
       continue;

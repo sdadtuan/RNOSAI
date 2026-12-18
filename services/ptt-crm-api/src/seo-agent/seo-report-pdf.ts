@@ -32,7 +32,7 @@ export interface PdfPlan {
   domain: string;
   periodLabel: string;
   metrics: PdfMetric[];
-  health: { score: number; parts: Array<{ label: string; score: number }> } | null;
+  health: { score: number; grade: 'Tốt' | 'Trung bình' | 'Kém'; parts: Array<{ label: string; score: number }> } | null;
   done: string[];
   next: string[];
   pages: PdfChartPage[];
@@ -83,20 +83,24 @@ export function pdfMetrics(snapshot: MonthlySnapshot): PdfMetric[] {
   return out;
 }
 
-/** The overall score exists only when all four parts have a number. A missing part means no score at all. */
+/**
+ * Same rule as the Health score on the Excel cover (D31/E31): the rounded mean of Performance (KPI 1),
+ * CWV pass rate × 100 (KPI 6) and AI visibility × 100 (KPI 17). Any missing part means no score at all.
+ */
 export function pdfHealth(snapshot: MonthlySnapshot): PdfPlan['health'] {
   const k = snapshot.kpis;
-  const total = k['14'];
-  const fixed = k['15'];
   const parts = [
     { label: 'Tốc độ website', score: k['1'] },
-    { label: 'Kỹ thuật', score: k['13'] },
+    { label: 'Tỷ lệ URL đạt CWV', score: k['6'] == null ? null : (k['6'] as number) * 100 },
     { label: 'AI nhắc thương hiệu', score: k['17'] == null ? null : (k['17'] as number) * 100 },
-    { label: 'Xử lý vấn đề', score: total != null && total > 0 && fixed != null ? ((fixed as number) / total) * 100 : null },
   ];
-  if (parts.some((p) => p.score == null)) return null;
-  const clean = parts.map((p) => ({ label: p.label, score: Math.max(0, Math.min(100, round(p.score as number, 1))) }));
-  return { score: round(clean.reduce((s, p) => s + p.score, 0) / clean.length, 0), parts: clean };
+  if (parts.some((p) => p.score == null || !Number.isFinite(p.score))) return null;
+  const score = round(parts.reduce((s, p) => s + (p.score as number), 0) / parts.length, 0);
+  return { score, grade: healthGrade(score), parts: parts.map((p) => ({ label: p.label, score: p.score as number })) };
+}
+
+export function healthGrade(score: number): 'Tốt' | 'Trung bình' | 'Kém' {
+  return score >= 80 ? 'Tốt' : score >= 50 ? 'Trung bình' : 'Kém';
 }
 
 function clean(text: string | undefined): string | null {
@@ -319,8 +323,8 @@ export function renderMonthlyReportPdf(plan: PdfPlan): Promise<Buffer> {
       }
       if (plan.health) {
         doc.moveDown(0.5);
-        doc.font('SemiBold').fontSize(12).fillColor(PDF_MOSS).text(`Điểm tổng quan: ${formatVi(plan.health.score)}/100`, left, doc.y, { width });
-        doc.font('Regular').fontSize(9.5).fillColor(MUTED).text(plan.health.parts.map((p) => `${p.label} ${formatVi(p.score)}`).join(' · '), left, doc.y, { width });
+        doc.font('SemiBold').fontSize(12).fillColor(PDF_MOSS).text(`Điểm tổng quan: ${formatVi(plan.health.score)}/100 · ${plan.health.grade}`, left, doc.y, { width });
+        doc.font('Regular').fontSize(9.5).fillColor(MUTED).text(plan.health.parts.map((p) => p.label).join(' · '), left, doc.y, { width });
       }
       bulletList(doc, 'Việc đã làm trong tháng', plan.done, left, width);
       bulletList(doc, 'Việc dự kiến tháng tới', plan.next, left, width);

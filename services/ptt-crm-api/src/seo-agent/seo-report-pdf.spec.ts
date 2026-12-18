@@ -1,6 +1,6 @@
 import { writeFileSync } from 'fs';
 import { emptySnapshot, simulatedSections, simulatedSnapshot } from './seo-monthly-report.fixtures';
-import { formatVi, niceMax, pdfHealth, pdfMetrics, planMonthlyPdf, renderMonthlyReportPdf } from './seo-report-pdf';
+import { formatVi, healthGrade, niceMax, pdfHealth, pdfMetrics, planMonthlyPdf, renderMonthlyReportPdf } from './seo-report-pdf';
 
 function pageCount(pdf: Buffer): number {
   return (pdf.toString('latin1').match(/\/Type \/Page(?!s)/g) ?? []).length;
@@ -49,15 +49,30 @@ describe('PDF page 1 metrics', () => {
 });
 
 describe('PDF overall score', () => {
-  it('needs all four parts to have a number', () => {
+  it('matches the Excel cover Health score: 63, Trung bình on the sample data', () => {
+    expect(pdfHealth(simulatedSnapshot())).toEqual({
+      score: 63,
+      grade: 'Trung bình',
+      parts: [
+        { label: 'Tốc độ website', score: expect.closeTo(72.33, 2) },
+        { label: 'Tỷ lệ URL đạt CWV', score: expect.closeTo(66.67, 2) },
+        { label: 'AI nhắc thương hiệu', score: 50 },
+      ],
+    });
+  });
+
+  it('is hidden when any of KPI 1, 6 or 17 is missing, and ignores the technical and fixed-issue numbers', () => {
     const snapshot = simulatedSnapshot();
-    expect(pdfHealth(snapshot)).not.toBeNull();
-    for (const kpi of ['1', '13', '17', '15']) {
-      const missing = { ...snapshot, kpis: { ...snapshot.kpis, [kpi]: null } };
-      expect(pdfHealth(missing)).toBeNull();
+    for (const kpi of ['1', '6', '17']) {
+      expect(pdfHealth({ ...snapshot, kpis: { ...snapshot.kpis, [kpi]: null } })).toBeNull();
     }
-    expect(pdfHealth({ ...snapshot, kpis: { ...snapshot.kpis, '14': 0 } })).toBeNull();
+    expect(pdfHealth({ ...snapshot, kpis: { ...snapshot.kpis, '13': null, '14': null, '15': null } })?.score).toBe(63);
     expect(pdfHealth(emptySnapshot())).toBeNull();
+    expect(planMonthlyPdf({ ...snapshot, kpis: { ...snapshot.kpis, '6': null } }, simulatedSections()).health).toBeNull();
+  });
+
+  it('grades like Excel E31', () => {
+    expect([80, 79, 50, 49].map(healthGrade)).toEqual(['Tốt', 'Trung bình', 'Trung bình', 'Kém']);
   });
 });
 

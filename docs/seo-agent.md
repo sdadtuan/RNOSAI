@@ -193,7 +193,7 @@ Mã nguồn: `services/ptt-crm-api/src/seo-agent/seo-monthly-report.*`, `seo-rep
 
 ### PDF khách
 
-Font Be Vietnam Pro (Regular, SemiBold, Bold), màu rêu `#4A5D3A` và đồng `#B87333`. Trang 1: 3–4 chỉ số chính (mũi tên so với tháng trước chỉ hiện khi có số tháng trước), 3 việc đã làm, 3 việc tháng tới. Mỗi trang sau: một biểu đồ vector và một câu kết luận. Mục không có dữ liệu bị ẩn. “Điểm tổng” là trung bình bốn thành phần (tốc độ KPI 1, kỹ thuật KPI 13, tỉ lệ AI nhắc tên KPI 17 × 100, lỗi đã sửa KPI 15 / KPI 14 × 100) và chỉ hiện khi đủ 4/4 có số.
+Font Be Vietnam Pro (Regular, SemiBold, Bold), màu rêu `#4A5D3A` và đồng `#B87333`. Trang 1: 3–4 chỉ số chính (mũi tên so với tháng trước chỉ hiện khi có số tháng trước), 3 việc đã làm, 3 việc tháng tới. Mỗi trang sau: một biểu đồ vector và một câu kết luận. Mục không có dữ liệu bị ẩn. “Điểm tổng quan” dùng đúng công thức Health score ô D31/E31 của bìa Excel: trung bình cộng làm tròn 0 chữ số của Performance (KPI 1), tỉ lệ URL đạt CWV × 100 (KPI 6) và tỉ lệ hiển thị trên AI × 100 (KPI 17). Thiếu một thành phần thì không hiện điểm. Xếp loại: ≥ 80 Tốt, ≥ 50 Trung bình, < 50 Kém.
 
 ### Kiểm tra SQL trên Postgres thật
 
