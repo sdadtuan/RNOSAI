@@ -220,6 +220,26 @@ export class LeadsContractPgRepository implements OnModuleDestroy {
     };
   }
 
+  /**
+   * True when the presales lifecycle was created by the AI delivery fast path (AI deal started delivery after the
+   * CEO approved the quote, contract left draft). Only then does a later human contract approval reuse it.
+   */
+  private async aiDeliveryLifecycleExists(leadId: number, lifecycleId: number): Promise<boolean> {
+    try {
+      const r = await this.db.query(
+        `SELECT 1 FROM crm_service_lifecycle lc
+          WHERE lc.id = $1 AND lc.lead_id = $2
+            AND lc.notes LIKE 'Bắt đầu triển khai deal AI%'
+            AND EXISTS (SELECT 1 FROM crm_ai_orch_runs r WHERE r.lead_id = $2)
+          LIMIT 1`,
+        [lifecycleId, leadId],
+      );
+      return Boolean(r.rows[0]);
+    } catch {
+      return false;
+    }
+  }
+
   private async resolvePresalesContext(leadId: number): Promise<{
     presales: { stage: string; status: string; tasksProgress: Record<string, { total: number; done: number }> };
     marketingPlan: Record<string, unknown> | null;
@@ -717,7 +737,9 @@ export class LeadsContractPgRepository implements OnModuleDestroy {
           alreadyConverted:
             ctx.presales.status === 'converted' && ctx.lifecycleId
               ? { lifecycle_id: ctx.lifecycleId }
-              : undefined,
+              : ctx.lifecycleId && (await this.aiDeliveryLifecycleExists(leadId, ctx.lifecycleId))
+                ? { lifecycle_id: ctx.lifecycleId, aiDeliveryUnsigned: true }
+                : undefined,
         };
       }
 

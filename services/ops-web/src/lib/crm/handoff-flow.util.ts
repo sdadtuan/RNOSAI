@@ -279,15 +279,10 @@ export function resolveHandoffFlowStep(input: HandoffFlowInput): HandoffFlowStep
 
   // CEO approval flips quote phase to hop_dong. That is step 6 Ký hợp đồng.
   // Leftover lead status dam_phan must not keep the stepper on Chờ CEO duyệt.
-  if (
-    quote === 'hop_dong' ||
-    Boolean(String(input.quoteApprovedAt ?? '').trim()) ||
-    Boolean(input.contractCreatedAt) ||
-    contractStatus === 'draft' ||
-    contractStatus === 'submitted' ||
-    contractStatus === 'pending' ||
-    contractStatus === 'pending_approval'
-  ) {
+  // An early/draft contract (contract_created_at or draft/submitted status) alone does NOT move the
+  // stepper: AI deals draft the contract before the CEO approves the quote, and stay on Báo Giá /
+  // Chờ CEO duyệt until the quote is approved (the contract stays draft for a human to sign later).
+  if (quote === 'hop_dong' || Boolean(String(input.quoteApprovedAt ?? '').trim())) {
     return 'sign_contract';
   }
 

@@ -20,7 +20,7 @@ export interface PresalesPromoteSource {
   tasks: Array<Record<string, unknown>>;
   plan: Record<string, unknown>;
   quoteApproved?: boolean;
-  alreadyConverted?: { lifecycle_id: number };
+  alreadyConverted?: { lifecycle_id: number; aiDeliveryUnsigned?: boolean };
   skipSqlitePresalesUpdate?: boolean;
 }
 
@@ -108,8 +108,26 @@ export class ContractPromotePgUtil {
         presalesId = Number(ps.id);
       }
 
-      if (String(ps.status) === 'converted' && ps.lifecycle_id) {
+      const aiDeliveryUnsigned = Boolean(presalesSource?.alreadyConverted?.aiDeliveryUnsigned);
+      if ((String(ps.status) === 'converted' && ps.lifecycle_id) || (aiDeliveryUnsigned && ps.lifecycle_id)) {
         const lifecycleId = Number(ps.lifecycle_id);
+        if (aiDeliveryUnsigned && String(contract.status ?? '').trim().toLowerCase() === 'draft') {
+          // AI deal whose delivery started before signing: the human approval now signs/activates the draft contract
+          // and reuses the lifecycle the AI delivery already created (no second lifecycle).
+          await client.query(
+            `UPDATE crm_contracts
+                SET status = 'active',
+                    signed_on = COALESCE(signed_on, $2::date),
+                    updated_at = $3::timestamptz
+              WHERE id = $1 AND status = 'draft'`,
+            [contractId, ts.slice(0, 10), ts],
+          );
+          contract.status = 'active';
+          await client.query(
+            `UPDATE crm_lead_presales SET status = 'converted', updated_at = $2::timestamptz WHERE id = $1`,
+            [presalesId, ts],
+          );
+        }
         const assignedAm = ps.assigned_am != null ? Number(ps.assigned_am) : null;
         const withClient = await this.finalizeWithAgencyClient(
           client,

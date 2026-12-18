@@ -211,7 +211,7 @@ export function AiOrchestratorDealCard({ token, leadId }: { token: string; leadI
 
       {run?.context_json?.files ? (
         <div className="muted" style={{ marginTop: 6, fontSize: '0.82rem' }} data-testid="ai-orch-files">
-          Hồ sơ: Solution {(run.context_json.files as Record<string, unknown>).solution ? '✓' : '—'} · Báo giá Excel{' '}
+          Hồ sơ: Solution {(() => { const f = run.context_json.files as Record<string, unknown>; return f.solution || f.solution_pdf ? '✓' : '—'; })()} · Báo giá Excel{' '}
           {(run.context_json.files as Record<string, unknown>).quote_xlsx ? '✓' : '—'} · Hợp đồng DOCX{' '}
           {(run.context_json.files as Record<string, unknown>).contract_docx ? '✓' : '—'}{' '}
           <Link href={'/crm/leads/' + leadId}>(xem trong hồ sơ deal)</Link>

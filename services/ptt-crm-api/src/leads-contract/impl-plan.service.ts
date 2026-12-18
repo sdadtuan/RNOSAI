@@ -1,5 +1,6 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, forwardRef, Inject } from '@nestjs/common';
 import { loadOfficialMarketingPlanGate } from '../marketing-plans/marketing-plan-impl-gate.pg.util';
+import { projectLedByActiveAiStaff } from './impl-ai-leader.pg.util';
 import { createReadStream, existsSync, mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import type { Response } from 'express';
@@ -222,9 +223,16 @@ export class ImplPlanService {
   }
 
 
+  /**
+   * Official-MP gate, bypassed ONLY on AI-led Triển khai projects: the project's marketing_leader_id is an
+   * active AI staff member. Human-led projects keep the normal CEO Marketing Plan approval gate.
+   */
   private async assertMarketingPlanGate(leadId: number) {
-    const gate = await this.planPg.withClient((client) => loadOfficialMarketingPlanGate(client, leadId));
-    if (gate.blocking) {
+    const gate = await this.planPg.withClient(async (client) => {
+      if (await projectLedByActiveAiStaff(client, leadId)) return null;
+      return loadOfficialMarketingPlanGate(client, leadId);
+    });
+    if (gate?.blocking) {
       throw new ForbiddenException({
         error: 'marketing_plan_gate',
         message: gate.message,
@@ -487,6 +495,47 @@ export class ImplPlanService {
     const ceoIds = await this.contractPg.ceoAuthUserIds();
     await this.notifyUsers(ceoIds, 'Kế hoạch MKT chờ CEO duyệt', `Lead #${leadId} — Leader đã trình kế hoạch.`, leadId);
     return { ok: true, version };
+  }
+
+  /**
+   * AI fast path: on a project led by an active AI staff member, validate the AI-prepared draft plan with the same
+   * checks as submit, then make it the effective version WITHOUT submitting to or being approved by the CEO.
+   * The version stays 'draft' (no reviewed_by). Refuses when the project leader is not AI.
+   */
+  async markAiPreparedDraftReady(
+    leadId: number,
+    versionId: number,
+    staffUser?: StaffJwtPayload,
+  ): Promise<{ ok: boolean; errors?: string[] }> {
+    const project = await this.planPg.projectByLeadId(leadId);
+    if (!project) throw new NotFoundException({ error: 'no_project' });
+    const aiLed = await this.planPg.withClient((client) => projectLedByActiveAiStaff(client, leadId));
+    if (!aiLed) throw new ForbiddenException({ error: 'not_ai_led', message: 'Chỉ áp dụng cho dự án do AI Marketing Leader phụ trách.' });
+    const staffId = await this.actorStaffId(staffUser);
+    if (staffId == null || staffId !== project.marketing_leader_id) {
+      throw new ForbiddenException({ error: 'missing_cap' });
+    }
+    const rows = await this.planPg.withClient(async (client) => {
+      const link = await this.planPg.planByVersion(client, versionId);
+      if (!link || link.lead_id !== leadId) throw new NotFoundException({ error: 'version_not_found' });
+      return this.planPg.loadRows(client, versionId);
+    });
+    if (planHasUnassigned(rows)) return { ok: false, errors: ['Còn dòng chưa phân công người thực hiện.'] };
+    const errors = validatePlanSubmitRows(rows);
+    const roleErrors = await this.planPg.withClient((client) => this.planPg.validateAssigneeRolesForSubmit(client, rows));
+    const allErrors = [...errors, ...roleErrors];
+    if (allErrors.length) return { ok: false, errors: allErrors };
+    await this.planPg.withTransaction(async (client) => {
+      const link = await this.planPg.planByVersion(client, versionId);
+      if (!link) throw new NotFoundException({ error: 'version_not_found' });
+      const v = await client.query('SELECT status FROM crm_impl_plan_versions WHERE id = $1', [versionId]);
+      if (String(v.rows[0]?.status) !== 'draft') throw new BadRequestException('Bản kế hoạch không phải bản nháp.');
+      await client.query(
+        'UPDATE crm_impl_plans SET effective_version_id = $2, updated_at = NOW() WHERE id = $1',
+        [link.plan_id, versionId],
+      );
+    });
+    return { ok: true };
   }
 
   async approve(leadId: number, versionId: number, staffUser?: StaffJwtPayload, viaInternal = false) {

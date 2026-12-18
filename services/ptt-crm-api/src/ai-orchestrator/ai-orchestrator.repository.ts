@@ -2,6 +2,10 @@ import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { AI_ORCH_DDL } from './ai-orchestrator.ddl';
+import { optionalPromoteStep } from '../leads-contract/contract-promote-pg.util';
+import { upsertImplProjectOnContractApprove } from '../leads-contract/impl-project-pg.util';
+import { seedPostOnboardLifecycleTasks } from '../leads-contract/lifecycle-tasks-seed-pg.util';
+import { ensureOfficialMarketingPlanOnApprove } from '../marketing-plans/stamp-official-marketing-plan-gate.pg.util';
 import { DEFAULT_AI_ORCH_SETTINGS, normalizeAiMode, normalizeStageModes } from './ai-mode.util';
 import {
   DEFAULT_GEMINI_MODEL,
@@ -1162,4 +1166,178 @@ export class AiOrchestratorRepository implements OnModuleDestroy {
       [taskId, blocker.slice(0, 1000)],
     );
   }
+
+  /**
+   * AI fast path after the CEO approved the quote on an AI deal ("Giao AI"):
+   * creates customer link, lifecycle, official Marketing Plan and the Triển khai project, and assigns the
+   * AI Marketing Leader directly. Writes NO crm_contract_approvals row and no GDKD/CEO approver; the contract
+   * stays 'draft' (no signed_on / contract_signed_at) for a human to sign later. Presales is NOT marked
+   * 'converted', so a later human contract approval still runs the normal promote, which reuses this lifecycle.
+   * Never takes a project already led by a human leader.
+   */
+  async startAiDelivery(
+    leadId: number,
+    aiLeaderStaffId: number,
+    actor: string,
+  ): Promise<
+    | { status: 'started'; lifecycle_id: number; official_plan_id: number | null; project_id: number; contract_id: number | null; reused_lifecycle: boolean }
+    | { status: 'human_owner'; leader_id: number }
+    | { status: 'error'; reason: string }
+  > {
+    const client = await this.db.connect();
+    const ts = new Date().toISOString();
+    try {
+      await client.query('BEGIN');
+      const psRes = await client.query('SELECT * FROM crm_lead_presales WHERE lead_id = $1 FOR UPDATE', [leadId]);
+      const ps = psRes.rows[0] as Record<string, unknown> | undefined;
+      if (!ps) {
+        await client.query('ROLLBACK');
+        return { status: 'error', reason: 'Lead chưa có pre-sales.' };
+      }
+      if (!ps.quote_approved_at) {
+        await client.query('ROLLBACK');
+        return { status: 'error', reason: 'CEO chưa duyệt báo giá.' };
+      }
+      const presalesId = Number(ps.id);
+      const ctRes = await client.query('SELECT * FROM crm_contracts WHERE lead_id = $1 ORDER BY id DESC LIMIT 1', [leadId]);
+      const contract = ctRes.rows[0] as Record<string, unknown> | undefined;
+      const contractId = contract ? Number(contract.id) : null;
+
+      // Existing project led by a human → hand off, change nothing.
+      const projBefore = await client.query('SELECT id, marketing_leader_id FROM crm_impl_projects WHERE lead_id = $1 FOR UPDATE', [leadId]);
+      const beforeLeader = projBefore.rows[0]?.marketing_leader_id != null ? Number(projBefore.rows[0].marketing_leader_id) : null;
+      if (beforeLeader && beforeLeader !== aiLeaderStaffId) {
+        const aiRow = await client.query('SELECT 1 FROM crm_staff WHERE id = $1 AND COALESCE(is_ai_agent, FALSE) IS TRUE', [beforeLeader]);
+        if (!aiRow.rows[0]) {
+          await client.query('ROLLBACK');
+          return { status: 'human_owner', leader_id: beforeLeader };
+        }
+      }
+
+      // Lifecycle: reuse if one already exists for this lead.
+      let lifecycleId = 0;
+      let reused = false;
+      const lcExisting = await client.query('SELECT id FROM crm_service_lifecycle WHERE lead_id = $1 ORDER BY id DESC LIMIT 1', [leadId]);
+      if (lcExisting.rows[0]) {
+        lifecycleId = Number(lcExisting.rows[0].id);
+        reused = true;
+      } else if (ps.lifecycle_id) {
+        lifecycleId = Number(ps.lifecycle_id);
+        reused = true;
+      } else {
+        const leadRes = await client.query(
+          'SELECT full_name, phone, email, owner_id, converted_customer_id FROM crm_leads WHERE sqlite_lead_id = $1',
+          [leadId],
+        );
+        const ld = (leadRes.rows[0] ?? {}) as Record<string, unknown>;
+        let customerId: number | null = ld.converted_customer_id != null ? Number(ld.converted_customer_id) : null;
+        if (!customerId && contract?.customer_id != null) {
+          const ph = await client.query('SELECT COALESCE(is_placeholder, FALSE) AS ph FROM crm_customers WHERE id = $1', [Number(contract.customer_id)]);
+          if (ph.rows[0] && ph.rows[0].ph !== true) customerId = Number(contract.customer_id);
+        }
+        const assignedAm = ps.assigned_am != null ? Number(ps.assigned_am) : ld.owner_id != null ? Number(ld.owner_id) : null;
+        const lcInsert = await client.query(
+          `INSERT INTO crm_service_lifecycle
+             (lead_id, customer_id, contract_id, service_slug, stage, status, assigned_am, stage_entered_at, notes, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, 'onboard', 'active', $5, $6::timestamptz, $7, $6::timestamptz, $6::timestamptz)
+           RETURNING id`,
+          [leadId, customerId, contractId, String(ps.service_slug ?? ''), assignedAm, ts,
+            ('Bắt đầu triển khai deal AI sau khi CEO duyệt báo giá — ' + actor + ' (hợp đồng giữ nháp)').slice(0, 4000)],
+        );
+        lifecycleId = Number(lcInsert.rows[0].id);
+        await optionalPromoteStep(client, 'ai_lifecycle_event', () => client.query(
+          `INSERT INTO crm_service_lifecycle_events (lifecycle_id, from_stage, to_stage, actor_type, notes, created_at)
+           VALUES ($1, 'proposal', 'onboard', 'system', $2, $3::timestamptz)`,
+          [lifecycleId, 'AI bắt đầu triển khai sau khi CEO duyệt báo giá (HĐ nháp)', ts],
+        ), undefined);
+
+        const srcTasks = (await client.query(
+          'SELECT * FROM crm_lead_presales_tasks WHERE presales_id = $1 ORDER BY stage, step_index, id',
+          [presalesId],
+        )).rows as Array<Record<string, unknown>>;
+        for (const src of srcTasks) {
+          await optionalPromoteStep(client, 'ai_copy_presales_task', () => client.query(
+            `INSERT INTO crm_svc_tasks
+               (lifecycle_id, stage, step_index, title, description, ai_prompt_key, form_fields, form_data,
+                ai_output, is_done, done_at, done_by, notes, is_custom, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11, $12, $13, $14, $15::timestamptz, $15::timestamptz)`,
+            [lifecycleId, String(src.stage ?? ''), Number(src.step_index ?? 0), String(src.title ?? ''), String(src.description ?? ''),
+              String(src.ai_prompt_key ?? ''), JSON.stringify(src.form_fields ?? []), JSON.stringify(src.form_data ?? {}),
+              String(src.ai_output ?? ''), Boolean(src.is_done), src.done_at ?? null, src.done_by != null ? Number(src.done_by) : null,
+              String(src.notes ?? ''), Boolean(src.is_custom), ts],
+          ), undefined);
+        }
+        await optionalPromoteStep(client, 'ai_post_onboard_tasks', () => seedPostOnboardLifecycleTasks(client, lifecycleId, String(ps.service_slug ?? ''), ts), undefined);
+        await optionalPromoteStep(client, 'ai_clone_official_plan', async () => {
+          const has = await client.query("SELECT 1 FROM crm_marketing_plans WHERE lead_id = $1 AND plan_kind = 'official' LIMIT 1", [leadId]);
+          if (has.rows[0]) return;
+          const draftRes = await client.query(
+            "SELECT * FROM crm_marketing_plans WHERE presales_id = $1 AND plan_kind = 'preliminary' ORDER BY id DESC LIMIT 1",
+            [presalesId],
+          );
+          const draft = draftRes.rows[0] as Record<string, unknown> | undefined;
+          if (!draft) return;
+          let name = String(draft.name ?? '').trim() || 'Marketing Plan — Lead #' + leadId;
+          if (!name.endsWith('(chính thức)')) name = (name + ' (chính thức)').slice(0, 200);
+          const ins = await client.query(
+            `INSERT INTO crm_marketing_plans (
+               code, name, status, plan_kind, lead_id, presales_id, lifecycle_id, source_plan_id,
+               north_star, objectives, notes, strategy_framework_json, target_market_prof_json,
+               target_market_steps4_json, created_at, updated_at
+             )
+             SELECT $1, $2, 'draft', 'official', $3, $4, $5, id,
+                    north_star, objectives, notes, strategy_framework_json, target_market_prof_json,
+                    target_market_steps4_json, $6::timestamptz, $6::timestamptz
+             FROM crm_marketing_plans WHERE id = $7
+             RETURNING id`,
+            ['LC-' + lifecycleId + '-OFFICIAL', name, leadId, presalesId, lifecycleId, ts, Number(draft.id)],
+          );
+          await client.query('UPDATE crm_service_lifecycle SET marketing_plan_id = $2 WHERE id = $1', [lifecycleId, Number(ins.rows[0].id)]);
+        }, undefined);
+      }
+
+      const officialId = await optionalPromoteStep(client, 'ai_ensure_official_mp', () => ensureOfficialMarketingPlanOnApprove(client, {
+        leadId, lifecycleId, presalesId, ts,
+      }), null);
+
+      // Link lifecycle on presales without marking it converted (human contract approval later still promotes/signs).
+      await client.query(
+        'UPDATE crm_lead_presales SET lifecycle_id = COALESCE(lifecycle_id, $2), updated_at = $3::timestamptz WHERE id = $1',
+        [presalesId, lifecycleId, ts],
+      );
+      await client.query(
+        "UPDATE crm_leads SET status = 'trien_khai', updated_at = $2::timestamptz, updated_by = $3 WHERE sqlite_lead_id = $1 AND status <> 'trien_khai'",
+        [leadId, ts, actor.slice(0, 120)],
+      );
+      await optionalPromoteStep(client, 'ai_impl_status', () => client.query(
+        "UPDATE crm_lead_presales SET implementation_status = COALESCE(NULLIF(implementation_status, ''), 'trien_khai') WHERE id = $1",
+        [presalesId],
+      ), undefined);
+
+      const proj = await upsertImplProjectOnContractApprove(client, leadId, contractId as number, ts);
+      await client.query(
+        "UPDATE crm_impl_project_invites SET status = 'cancelled', responded_at = $2::timestamptz WHERE project_id = $1 AND status = 'pending'",
+        [proj.id, ts],
+      );
+      await client.query(
+        `UPDATE crm_impl_projects
+            SET marketing_leader_id = $2,
+                status = CASE WHEN tasks_activated_at IS NULL AND status NOT IN ('COMPLETED', 'CANCELLED', 'DANG_TRIEN_KHAI') THEN 'DA_NHAN_LEADER' ELSE status END,
+                assigned_at = COALESCE(assigned_at, $3::timestamptz),
+                accepted_at = COALESCE(accepted_at, $3::timestamptz),
+                current_invite_id = NULL,
+                updated_at = NOW()
+          WHERE id = $1`,
+        [proj.id, aiLeaderStaffId, ts],
+      );
+      await client.query('COMMIT');
+      return { status: 'started', lifecycle_id: lifecycleId, official_plan_id: officialId ?? null, project_id: proj.id, contract_id: contractId, reused_lifecycle: reused };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      return { status: 'error', reason: 'Không bắt đầu được triển khai deal AI: ' + (err instanceof Error ? err.message : String(err)) };
+    } finally {
+      client.release();
+    }
+  }
+
 }

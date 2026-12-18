@@ -53,6 +53,8 @@ export async function upsertImplProjectOnContractApprove(
        SET contract_id = COALESCE(EXCLUDED.contract_id, crm_impl_projects.contract_id),
            status = CASE
              WHEN crm_impl_projects.status IN ('COMPLETED', 'CANCELLED') THEN crm_impl_projects.status
+             WHEN crm_impl_projects.marketing_leader_id IS NOT NULL OR crm_impl_projects.tasks_activated_at IS NOT NULL
+               THEN crm_impl_projects.status
              ELSE 'CHO_TRIEN_KHAI'
            END,
            updated_at = $3::timestamptz

@@ -891,6 +891,8 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
         return this.stepQuoteSubmit(run, ctx);
       case 'quote_review':
         return this.pollQuoteReview(run);
+      case 'delivery_start':
+        return this.stepDeliveryStart(run, ctx);
       case 'contract_submit':
         return this.stepContractSubmit(run, ctx);
       case 'contract_review':
@@ -1105,7 +1107,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       kind: 'done',
       skipDraftReview: true,
       output: { released_to_sales: true, solution_pdf: pdf },
-      context: { files: { ...rec(run.context_json.files), solution_pdf: pdf.name ?? null } },
+      context: { files: { ...rec(run.context_json.files), solution_pdf: pdf.name ?? null, solution: pdf.name ?? 'Solution AI trong Kế hoạch MKT sơ bộ' } },
     };
   }
 
@@ -1529,7 +1531,51 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     return { kind: 'rewind', to: 'quote_submit', reason: 'Báo giá chưa ở trạng thái chờ CEO — nộp lại.', context: { waiting_on: null } };
   }
 
-  // ======================= Phase 2: Contract → GDKD → Official MP → Triển khai =======================
+  // ======================= Post-quote AI fast path: delivery start → Official MP → Triển khai =======================
+
+  /**
+   * Right after the CEO approves the quote on an AI deal: create the official MP, the lifecycle and the Triển khai
+   * project, and assign the AI Marketing Leader. No crm_contract_approvals row, no GDKD/CEO approver is written and
+   * the contract stays draft for a human to sign later. A project already led by a human is never taken over.
+   */
+  private async stepDeliveryStart(run: AiRunRow, ctx: Ctx): Promise<StepResult> {
+    const ai = await this.aiAm();
+    if (!ai) return this.aiStaffMissing();
+    const leader = await this.aiLeader();
+    if (!leader) return this.aiStaffMissing('AI Marketing Leader', '20261218100000_ai_marketing_leader.sql');
+    const snap = await this.funnelPg.getPresalesSnapshot(run.lead_id);
+    if (!snap?.presales.quote_approved_at) {
+      return { kind: 'handoff', code: 'missing_data', reason: 'CEO chưa duyệt báo giá — chưa bắt đầu triển khai deal AI.' };
+    }
+    const out = await this.repo.startAiDelivery(run.lead_id, leader.staffId, ai.actor);
+    if (out.status === 'human_owner') {
+      const name = (await this.repo.staffName(out.leader_id)) || 'Leader #' + out.leader_id;
+      return { kind: 'handoff', code: 'human_owner', reason: 'Dự án Triển khai đã do ' + name + ' nhận làm Leader — AI không giành dự án.' };
+    }
+    if (out.status !== 'started') {
+      return { kind: 'handoff', code: 'missing_data', reason: out.reason };
+    }
+    await this.repo.addEvent(
+      run.id,
+      'ai_delivery_started',
+      ai.actor,
+      'AI bắt đầu triển khai deal AI sau khi CEO duyệt báo giá: Marketing Plan chính thức #' + (out.official_plan_id ?? '—') +
+        ', lifecycle #' + out.lifecycle_id + ', dự án Triển khai #' + out.project_id + ' giao AI Marketing Leader #' + leader.staffId +
+        '. Không ghi duyệt GDKD/CEO; hợp đồng #' + (out.contract_id ?? '—') + ' giữ trạng thái nháp để người ký sau.',
+    );
+    return {
+      kind: 'done',
+      skipDraftReview: true,
+      output: { ...out, ai_actor: ai.actor, ai_leader_staff_id: leader.staffId, contract_status: 'draft' },
+      context: {
+        lifecycle_id: out.lifecycle_id,
+        official_plan_id: out.official_plan_id ?? ctx.official_plan_id ?? null,
+        ai_delivery: { started_by: 'ai', contract_id: out.contract_id, project_id: out.project_id },
+      },
+    };
+  }
+
+  // ======================= Phase 2 (legacy): Contract → GDKD → Official MP → Triển khai =======================
 
   /** After CEO approves the quote, AI AM submits the contract draft to the GDKD approval queue. */
   private async stepContractSubmit(run: AiRunRow, ctx: Ctx): Promise<StepResult> {
@@ -1637,7 +1683,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     return { kind: 'done', skipDraftReview: true, output: { project_id: detail.project.id, leader_staff_id: ai.staffId } };
   }
 
-  /** AI Marketing Leader completes missing sections of the official Marketing Plan in one compact LLM call and submits to CEO. */
+  /** AI Marketing Leader completes missing sections of the official Marketing Plan in one compact LLM call (working document, not submitted to or approved by the CEO). */
   private async stepMktPlan(run: AiRunRow, ctx: Ctx): Promise<StepResult> {
     const ai = await this.aiLeader();
     if (!ai) return this.aiStaffMissing('AI Marketing Leader', '20261218100000_ai_marketing_leader.sql');
@@ -1651,11 +1697,11 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       return { kind: 'handoff', code: 'missing_data', reason: 'Marketing Plan #' + mpRow.id + ' chưa bật workspace.' };
     }
     const wState = marketingPlanWaitState(ws.workflow_status);
-    if (wState === 'approved') {
-      return { kind: 'done', skipDraftReview: true, output: { plan_id: mpRow.id, note: 'CEO đã duyệt Marketing Plan chính thức.' }, context: { official_plan_id: mpRow.id } };
+    if (wState === 'approved' || wState === 'waiting_ceo') {
+      return { kind: 'done', skipDraftReview: true, output: { plan_id: mpRow.id, note: 'Marketing Plan chính thức đã có (' + wState + ').' }, context: { official_plan_id: mpRow.id } };
     }
-    if (wState === 'waiting_ceo') {
-      return { kind: 'done', skipDraftReview: true, output: { plan_id: mpRow.id, note: 'Marketing Plan chính thức đã nộp CEO.' }, context: { official_plan_id: mpRow.id } };
+    if (rec(ctx.ai_delivery).mp_filled_plan_id === mpRow.id) {
+      return { kind: 'done', skipDraftReview: true, output: { plan_id: mpRow.id, note: 'AI đã hoàn thiện Marketing Plan chính thức (tài liệu làm việc).' }, context: { official_plan_id: mpRow.id } };
     }
     const returnNotes = wState === 'returned' ? str(ws.return_notes || mpRow.mp_return_notes, 600) : '';
     const llm = await this.runLlm(
@@ -1706,17 +1752,18 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       return {
         kind: 'handoff',
         code: 'missing_data',
-        reason: 'Chưa thể nộp Marketing Plan chính thức cho CEO vì còn thiếu: ' + stillMissing.map((m) => m.label).join('; '),
+        reason: 'Marketing Plan chính thức còn thiếu: ' + stillMissing.map((m) => m.label).join('; '),
         output: { plan_id: mpRow.id, missing: stillMissing },
         context: { official_plan_id: mpRow.id },
       };
     }
-    await this.mpWorkspace.submitToCeo(mpRow.id, ai.actor, str(llm.parsed.submission_notes, 800) || undefined);
+    // AI fast path: the official MP is a working document. It is NOT submitted to the CEO and mp_approved_by stays empty.
+    await this.repo.addEvent(run.id, 'ai_mkt_plan_filled', ai.actor, 'AI Marketing Leader đã hoàn thiện Marketing Plan chính thức #' + mpRow.id + ' (tài liệu làm việc, không trình/không duyệt thay CEO).');
     return {
       kind: 'done',
       skipDraftReview: true,
-      output: { plan_id: mpRow.id, submitted_to_ceo: true, ...llm.meta },
-      context: { official_plan_id: mpRow.id },
+      output: { plan_id: mpRow.id, sections_patched: Object.keys(patches).length, submitted_to_ceo: false, ...llm.meta },
+      context: { official_plan_id: mpRow.id, ai_delivery: { ...rec(ctx.ai_delivery), mp_filled_plan_id: mpRow.id } },
     };
   }
 
@@ -1752,12 +1799,17 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     return { kind: 'rewind', to: 'mkt_plan', reason: 'Marketing Plan chính thức chưa ở trạng thái chờ CEO — nộp lại.', context: { waiting_on: null } };
   }
 
-  /** AI Marketing Leader creates/revises the Triển khai plan draft, assigns per-role AI staff (or suggested human), and submits to CEO. */
+  /** AI Marketing Leader creates the Triển khai plan draft, assigns per-role AI staff (or suggested human), and marks it ready for activation (no CEO submission on AI-led projects). */
   private async stepImplPlan(run: AiRunRow): Promise<StepResult> {
     const ai = await this.aiLeader();
     if (!ai) return this.aiStaffMissing('AI Marketing Leader', '20261218100000_ai_marketing_leader.sql');
     let bundle = (await this.implPlan.getPlan(run.lead_id, ai.user)) as Record<string, unknown>;
     const state = implPlanWaitState(bundle as never);
+    const effStatus = String(rec(bundle.effective).status ?? '');
+    const effId = Number(bundle.effective_version_id ?? 0);
+    if (effId > 0 && effStatus === 'draft') {
+      return { kind: 'done', skipDraftReview: true, output: { version_id: effId, note: 'Kế hoạch Triển khai do AI chuẩn bị đã sẵn sàng kích hoạt.' } };
+    }
     if (state === 'approved') {
       return { kind: 'done', skipDraftReview: true, output: { note: 'CEO đã duyệt Kế hoạch Triển khai.' } };
     }
@@ -1797,19 +1849,20 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       };
     }
     await this.implPlan.updateRows(run.lead_id, versionId, filled.rows, ai.user);
-    const sub = await this.implPlan.submit(run.lead_id, versionId, ai.user);
-    if (!sub.ok) {
+    const ready = await this.implPlan.markAiPreparedDraftReady(run.lead_id, versionId, ai.user);
+    if (!ready.ok) {
       return {
         kind: 'handoff',
         code: 'missing_data',
-        reason: 'Chưa thể nộp Kế hoạch Triển khai cho CEO: ' + (sub.errors ?? []).join('; '),
-        output: { version_id: versionId, errors: sub.errors ?? [] },
+        reason: 'Kế hoạch Triển khai do AI chuẩn bị chưa đủ điều kiện kích hoạt: ' + (ready.errors ?? []).join('; '),
+        output: { version_id: versionId, errors: ready.errors ?? [] },
       };
     }
+    await this.repo.addEvent(run.id, 'ai_impl_plan_ready', ai.actor, 'AI Marketing Leader đã lập Kế hoạch Triển khai (bản #' + versionId + ', ' + filled.rows.length + ' dòng) và đánh dấu sẵn sàng kích hoạt — không trình/không duyệt thay CEO.');
     return {
       kind: 'done',
       skipDraftReview: true,
-      output: { version_id: versionId, rows_count: filled.rows.length, submitted_to_ceo: true },
+      output: { version_id: versionId, rows_count: filled.rows.length, ai_prepared: true, submitted_to_ceo: false },
       context: { impl_plan_version_id: versionId },
     };
   }

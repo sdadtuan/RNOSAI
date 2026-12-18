@@ -1,4 +1,5 @@
 import { loadOfficialMarketingPlanGate } from '../marketing-plans/marketing-plan-impl-gate.pg.util';
+import { projectLedByActiveAiStaff } from './impl-ai-leader.pg.util';
 import {
   BadRequestException,
   ForbiddenException,
@@ -314,9 +315,16 @@ export class ImplTaskService {
   }
 
 
+  /**
+   * Official-MP gate, bypassed ONLY on AI-led Triển khai projects: the project's marketing_leader_id is an
+   * active AI staff member. Human-led projects keep the normal CEO Marketing Plan approval gate.
+   */
   private async assertMarketingPlanGate(leadId: number) {
-    const gate = await this.planPg.withClient((client) => loadOfficialMarketingPlanGate(client, leadId));
-    if (gate.blocking) {
+    const gate = await this.planPg.withClient(async (client) => {
+      if (await projectLedByActiveAiStaff(client, leadId)) return null;
+      return loadOfficialMarketingPlanGate(client, leadId);
+    });
+    if (gate?.blocking) {
       throw new ForbiddenException({
         error: 'marketing_plan_gate',
         message: gate.message,
@@ -351,10 +359,19 @@ export class ImplTaskService {
         [project.id],
       );
       const eff = plan.rows[0]?.effective_version_id;
-      if (!eff) throw new BadRequestException('Chưa có kế hoạch CEO duyệt.');
-
-      const ver = await client.query(`SELECT id, status, reviewed_at FROM crm_impl_plan_versions WHERE id = $1`, [eff]);
-      if (String(ver.rows[0]?.status) !== 'approved') throw new BadRequestException('Kế hoạch chưa được duyệt.');
+      const ver = eff
+        ? await client.query(`SELECT id, status, reviewed_at FROM crm_impl_plan_versions WHERE id = $1`, [eff])
+        : null;
+      const effStatus = String(ver?.rows[0]?.status ?? '');
+      // AI fast path: on a project led by an active AI staff member, the AI-prepared draft plan may be activated
+      // directly. The draft stays 'draft' (no reviewed_by / CEO approver is recorded); the AI actor is the caller.
+      const aiPreparedDraft = effStatus === 'draft' && (await projectLedByActiveAiStaff(client, leadId));
+      if (!eff) {
+        throw new BadRequestException(
+          (await projectLedByActiveAiStaff(client, leadId)) ? 'Chưa có kế hoạch Triển khai.' : 'Chưa có kế hoạch CEO duyệt.',
+        );
+      }
+      if (effStatus !== 'approved' && !aiPreparedDraft) throw new BadRequestException('Kế hoạch chưa được duyệt.');
 
       const rows = await this.planPg.loadRows(client, Number(eff));
       const now = new Date();

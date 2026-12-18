@@ -69,6 +69,10 @@ function makeFakeRepo(modes: Record<string, AiMode>, settingsOver: Record<string
     getLatestRunForLead: async () => run,
     inviteAiLeaderIfUnassigned: jest.fn(async () => ({ status: 'invited' as const })),
     getOfficialMarketingPlanForLead: jest.fn(async () => null as { id: number; mp_workflow_status: string; mp_return_notes: string } | null),
+    startAiDelivery: jest.fn(async () => ({ status: 'started' as const, lifecycle_id: 300, official_plan_id: 90, project_id: 7, contract_id: 5, reused_lifecycle: false }) as
+      | { status: 'started'; lifecycle_id: number; official_plan_id: number | null; project_id: number; contract_id: number | null; reused_lifecycle: boolean }
+      | { status: 'human_owner'; leader_id: number }
+      | { status: 'error'; reason: string }),
     listEnabledAiStaffByRole: jest.fn(async () => new Map<string, number>([['CC', 601], ['AM', AI_STAFF]])),
   };
   return repo;
@@ -196,6 +200,13 @@ function makeService(repo: ReturnType<typeof makeFakeRepo>, f: ReturnType<typeof
       return { ok: true, version: v };
     }),
     approve: jest.fn(),
+    markAiPreparedDraftReady: jest.fn(async (_l: number, vid: number) => {
+      const v = { id: vid, status: 'draft' };
+      state.implPlan.editable = v;
+      state.implPlan.effective = v;
+      (state.implPlan as Record<string, unknown>).effective_version_id = vid;
+      return { ok: true };
+    }),
   };
   const implTasks = {
     listForLead: jest.fn(async () => ({ project: { id: 7, tasks_activated_at: state.tasksActivatedAt }, tasks: [] })),
@@ -284,94 +295,81 @@ describe('AiOrchestratorService standard chain (Giao AI = Giao AM flow)', () => 
     f.ps.quote_approved_at = new Date().toISOString();
     await svc.processRun(1);
     expect(st(repo).quote_review).toBe('done');
-    expect(st(repo).contract_submit).toBe('done');
-    expect(st(repo).contract_review).toBe('ai_running');
-    expect((repo.run.context_json.waiting_on as { who: string }).who).toBe('GDKD');
-  });
-
-  it('Phase 2 end-to-end: GDKD contract reject/approve → AI Leader accept → official MP submit/return/approve → Triển khai plan submit/return/approve → activate', async () => {
-    const repo = makeFakeRepo(resolveStepModes({ global_mode: 'ai_auto', stage_modes: {} }, null));
-    const f = makeFunnel();
-    const { svc, contracts, mpWorkspace, implPlan, implTasks, state } = makeService(repo, f);
-
-    // Phase 1 through CEO quote approval
-    await svc.processRun(1);
-    f.ps.solution_approved_at = new Date().toISOString();
-    await svc.processRun(1);
-    f.ps.quote_approved_at = new Date().toISOString();
-    await svc.processRun(1);
-    expect(contracts.submit).toHaveBeenCalledTimes(1);
-    expect(st(repo).contract_review).toBe('ai_running');
-
-    // GDKD rejects contract → AI revises and resubmits
-    state.approval = { id: 11, status: 'rejected', decision_notes: 'Bổ sung điều khoản thanh toán đợt 2' };
-    await svc.processRun(1);
-    expect(contracts.patchContract).toHaveBeenCalled();
-    expect(contracts.submit).toHaveBeenCalledTimes(2);
-    expect(st(repo).contract_review).toBe('ai_running');
-
-    // GDKD approves contract → project created → AI Leader accepts → official MP submitted to CEO
-    state.contract = { id: 5, status: 'active' };
-    state.approval = { id: 12, status: 'approved', decided_by: 'gdkd-test' };
-    state.implProject = { id: 7, marketing_leader_id: null, status: 'CHO_TRIEN_KHAI' };
-    await svc.processRun(1);
-    expect(contracts.acceptImplProjectLeader).toHaveBeenCalledTimes(1);
-    expect(mpWorkspace.submitToCeo).toHaveBeenCalledTimes(1);
-    expect(mpWorkspace.ceoApprove).not.toHaveBeenCalled();
-    expect(st(repo).mkt_plan_review).toBe('ai_running');
-    expect((repo.run.context_json.waiting_on as { who: string }).who).toBe('CEO');
-
-    // CEO returns official MP → AI revises and resubmits
-    state.mpStatus = 'returned';
-    state.mpReturnNotes = 'Làm rõ KPI chuyển đổi';
-    await svc.processRun(1);
-    expect(mpWorkspace.submitToCeo).toHaveBeenCalledTimes(2);
-    expect(st(repo).mkt_plan_review).toBe('ai_running');
-
-    // CEO approves official MP → AI Leader creates Triển khai plan, assigns AI staff, submits to CEO
-    state.mpStatus = 'approved';
-    await svc.processRun(1);
-    expect(implPlan.createDraft).toHaveBeenCalledTimes(1);
-    expect(implPlan.updateRows).toHaveBeenCalledTimes(1);
-    expect((implPlan.updateRows.mock.calls[0][2] as Array<{ assignee_staff_id: number }>)[0].assignee_staff_id).toBe(601);
-    expect(implPlan.submit).toHaveBeenCalledTimes(1);
-    expect(implPlan.approve).not.toHaveBeenCalled();
-    expect(st(repo).impl_plan_review).toBe('ai_running');
-
-    // CEO returns Triển khai plan → AI Leader revises and resubmits
-    state.implPlan.submitted = null;
-    state.implPlan.returned = { id: 1, status: 'returned', review_comment: 'Điều chỉnh tiến độ' };
-    state.implPlan.versions = [{ id: 1, status: 'returned', review_comment: 'Điều chỉnh tiến độ' }];
-    await svc.processRun(1);
-    expect(implPlan.revise).toHaveBeenCalledTimes(1);
-    expect(implPlan.submit).toHaveBeenCalledTimes(2);
-    expect(st(repo).impl_plan_review).toBe('ai_running');
-
-    // CEO approves Triển khai plan → AI Leader activates tasks → run completes
-    state.implPlan.submitted = null;
-    state.implPlan.effective = { id: 2, status: 'approved' };
-    state.implPlan.versions = [{ id: 1, status: 'returned' }, { id: 2, status: 'approved' }];
-    await svc.processRun(1);
-    expect(implTasks.activate).toHaveBeenCalledTimes(1);
-    expect(st(repo).impl_activate).toBe('done');
+    // Fast path: no GDKD contract gate; delivery starts and the chain runs on to task activation.
+    expect(st(repo).delivery_start).toBe('done');
+    expect(st(repo).contract_submit).toBeUndefined();
     expect(repo.run.status).toBe('completed');
   });
 
-  it('Phase 2: human leader already accepted project → AI hands off (human_owner), does not steal', async () => {
+  it('post-quote AI fast path: stubbed CEO quote approval → delivery start → official MP (working doc) → AI Leader plan → activation, no fake GDKD/CEO approvals, contract stays draft', async () => {
     const repo = makeFakeRepo(resolveStepModes({ global_mode: 'ai_auto', stage_modes: {} }, null));
     const f = makeFunnel();
-    const { svc, contracts, state } = makeService(repo, f);
+    const { svc, contracts, mpWorkspace, implPlan, implTasks, state } = makeService(repo, f);
+    state.contract = null;
+
+    await svc.processRun(1);
+    f.ps.solution_approved_at = new Date().toISOString();
+    await svc.processRun(1);
+    // Before CEO quote approval nothing of the delivery chain runs.
+    expect(repo.startAiDelivery).not.toHaveBeenCalled();
+    expect(st(repo).quote_review).toBe('ai_running');
+
+    // Stubbed CEO quote approval.
+    f.ps.quote_approved_at = new Date().toISOString();
+    await svc.processRun(1);
+
+    expect(repo.startAiDelivery).toHaveBeenCalledWith(42, AI_LEADER, 'ai.am@ai-agent.local');
+    expect(st(repo).delivery_start).toBe('done');
+    expect(repo.events.some((e) => e.kind === 'ai_delivery_started' && e.message.includes('giữ trạng thái nháp'))).toBe(true);
+    // No GDKD submission / approval and no CEO submission of MP or plan.
+    expect(contracts.submit).not.toHaveBeenCalled();
+    expect(contracts.approve).not.toHaveBeenCalled();
+    expect(mpWorkspace.submitToCeo).not.toHaveBeenCalled();
+    expect(mpWorkspace.ceoApprove).not.toHaveBeenCalled();
+    expect(implPlan.submit).not.toHaveBeenCalled();
+    expect(implPlan.approve).not.toHaveBeenCalled();
+    expect(state.mpStatus).toBe('draft');
+    expect((state.contract as { status: string } | null)?.status).toBe('draft');
+
+    expect(st(repo).mkt_plan).toBe('done');
+    expect(mpWorkspace.patchSection).toHaveBeenCalled();
+    expect(implPlan.createDraft).toHaveBeenCalledTimes(1);
+    expect((implPlan.updateRows.mock.calls[0][2] as Array<{ assignee_staff_id: number }>)[0].assignee_staff_id).toBe(601);
+    expect(implPlan.markAiPreparedDraftReady).toHaveBeenCalledTimes(1);
+    expect(st(repo).impl_plan).toBe('done');
+    expect(implTasks.activate).toHaveBeenCalledTimes(1);
+    expect((implTasks.activate.mock.calls[0] as unknown[])[1]).toMatchObject({ email: 'ai.leader@ai-agent.local' });
+    expect(st(repo).impl_activate).toBe('done');
+    expect(repo.run.status).toBe('completed');
+    // Removed human gates are not part of the chain any more.
+    for (const k of ['contract_submit', 'contract_review', 'leader_accept', 'mkt_plan_review', 'impl_plan_review']) {
+      expect(st(repo)[k]).toBeUndefined();
+    }
+  });
+
+  it('post-quote AI fast path: project already led by a human → handoff human_owner, nothing taken over', async () => {
+    const repo = makeFakeRepo(resolveStepModes({ global_mode: 'ai_auto', stage_modes: {} }, null));
+    const f = makeFunnel();
+    const { svc, implPlan } = makeService(repo, f);
+    repo.startAiDelivery.mockImplementation(async () => ({ status: 'human_owner' as const, leader_id: 108 }));
     await svc.processRun(1);
     f.ps.solution_approved_at = new Date().toISOString();
     await svc.processRun(1);
     f.ps.quote_approved_at = new Date().toISOString();
     await svc.processRun(1);
-    state.contract = { id: 5, status: 'active' };
-    state.approval = { id: 12, status: 'approved' };
-    state.implProject = { id: 7, marketing_leader_id: 108, status: 'DA_NHAN_LEADER' };
-    await svc.processRun(1);
     expect(repo.run.handoff_code).toBe('human_owner');
-    expect(contracts.acceptImplProjectLeader).not.toHaveBeenCalled();
+    expect(repo.run.current_step).toBe('delivery_start');
+    expect(implPlan.createDraft).not.toHaveBeenCalled();
+  });
+
+  it('solution submit records files.solution so the AI card shows the Solution tick', async () => {
+    const repo = makeFakeRepo(resolveStepModes({ global_mode: 'ai_auto', stage_modes: {} }, null));
+    const f = makeFunnel();
+    const { svc } = makeService(repo, f);
+    await svc.processRun(1);
+    const files = repo.run.context_json.files as Record<string, unknown>;
+    expect(files.solution_pdf).toBeTruthy();
+    expect(files.solution).toBeTruthy();
   });
 
   it('Sales request-solution-edits sends the AI back to the Solution step', async () => {
