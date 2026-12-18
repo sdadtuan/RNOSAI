@@ -80,4 +80,20 @@ Ba cờ C20 cũng cần `NEXT_PUBLIC_PTT_META_AGENT_ENABLED` và cờ API tươn
 
 Mọi thao tác ghi ở trang Cài đặt cần thêm `PTT_META_AGENT_AUDIT_LOG_ENABLED` bật; tắt thì máy chủ trả 409 `audit_log_disabled` và nút ghi bị ẩn (không có thay đổi nào mà không có dấu vết).
 
+Các trang C21 (chỉ đọc, route đề xuất theo Q-N10). Mỗi trang một cờ giao diện và một cờ API, tất cả mặc định OFF. Module API C21 chỉ được nạp khi có ít nhất một cờ API C21 bật. Cờ giao diện tắt thì trang hiện "Tính năng đang tắt", không gọi API, ẩn mục menu; cờ API tắt thì API trả mã `*_disabled` trước khi đọc phiên hay DB:
+
+| Trang | Cờ giao diện | Cờ API (máy chủ) | Mã khi tắt |
+|---|---|---|---|
+| `/meta/agent/trust` | `NEXT_PUBLIC_PTT_META_AGENT_TRUST_ENABLED` | `PTT_META_AGENT_TRUST_UI_ENABLED` | `trust_disabled` |
+| `/meta/agent/shadow` | `NEXT_PUBLIC_PTT_META_AGENT_SHADOW_ENABLED` | `PTT_META_AGENT_SHADOW_UI_ENABLED` | `shadow_disabled` |
+| `/meta/agent/backtest` | `NEXT_PUBLIC_PTT_META_AGENT_BACKTEST_ENABLED` | `PTT_META_AGENT_BACKTEST_UI_ENABLED` | `backtest_disabled` |
+| `/meta/agent/agent-health` | `NEXT_PUBLIC_PTT_META_AGENT_AGENT_HEALTH_ENABLED` | `PTT_META_AGENT_HEALTH_UI_ENABLED` | `agent_health_disabled` |
+| `/meta/agent/chat` | `NEXT_PUBLIC_PTT_META_AGENT_CHAT_ENABLED` | `PTT_META_AGENT_CHAT_UI_ENABLED` | `chat_disabled` |
+| `/meta/agent/memory` | `NEXT_PUBLIC_PTT_META_AGENT_MEMORY_ENABLED` | `PTT_META_AGENT_MEMORY_UI_ENABLED` | `memory_disabled` |
+| `/meta/agent/reports/client` | `NEXT_PUBLIC_PTT_META_AGENT_CLIENT_REPORT_ENABLED` | `PTT_META_AGENT_CLIENT_REPORT_UI_ENABLED` | `client_report_disabled` |
+| Thẻ GĐ2 trên `/meta/agent` (và `/meta/agent/dashboard`) | `NEXT_PUBLIC_PTT_META_AGENT_DASHBOARD_CARD_ENABLED` | `PTT_META_AGENT_DASHBOARD_CARD_ENABLED` | `dashboard_card_disabled` |
+| Portal `/client/meta/agent-summary` | `NEXT_PUBLIC_PTT_META_AGENT_PORTAL_SUMMARY_ENABLED` (portal-web) | `PTT_META_AGENT_PORTAL_SUMMARY_ENABLED` và danh sách tenant `PTT_META_AGENT_PORTAL_SUMMARY_TENANTS` | `portal_summary_disabled`, `portal_summary_not_enabled` |
+
+`PTT_META_AGENT_PORTAL_SUMMARY_TENANTS` là danh sách UUID tenant cách nhau bằng dấu phẩy; rỗng nghĩa là chưa tenant nào bật. Đây là cơ chế tạm, chờ chủ dự án chốt cách bật theo tenant.
+
 Ngưỡng số (phần trăm, số phút, số lần) không nằm trong module cờ. Khi một đợt sau cần ngưỡng, ngưỡng là cấu hình, giá trị mặc định lấy theo spec và ghi "mặc định đề xuất, cần duyệt". Trần tự áp dụng 10% (quyết định D2) là trần nền tảng, không đặt ở B0. C0 nạp tham số policy ở `ptt_meta/policy_params.py`; giá trị spec để trống giữ `null`.
