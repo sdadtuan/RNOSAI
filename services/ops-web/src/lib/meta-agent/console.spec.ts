@@ -20,6 +20,7 @@ import {
   validatePlaybookCode,
   validateUntil,
   verdictView,
+  writableLevels,
 } from './console';
 
 const manager = { can_manage_autonomy: true, can_lower_autonomy: true, max_level: 'L1', audit_log_enabled: true };
@@ -68,6 +69,17 @@ describe('nút chỉ hiện khi hợp lệ và có quyền', () => {
     expect(selectableLevels(lowerOnly)).toEqual(['L0']);
     expect(selectableLevels({ can_manage_autonomy: false, can_lower_autonomy: false, max_level: 'L1' })).toEqual([]);
     expect(selectableLevels({ ...manager, max_level: 'L0' })).toEqual(['L0']);
+  });
+  it('autonomy.max_level chưa chốt (null) thì chỉ còn L0, giống máy chủ', () => {
+    expect(writableLevels(null)).toEqual(['L0']);
+    expect(writableLevels('L2')).toEqual(['L0']);
+    expect(writableLevels('L1')).toEqual(['L0', 'L1']);
+    expect(selectableLevels({ ...manager, max_level: null })).toEqual(['L0']);
+    expect(levelChangeOptions('L0', { ...manager, max_level: null })).toEqual([]);
+  });
+  it('mã lỗi sở hữu Ad account và đối tượng có chữ dễ hiểu', () => {
+    expect(consoleErrorText(new ConsoleApiError('forbidden', 'ad_account_scope_denied', 403))).toContain('không gắn với khách');
+    expect(consoleErrorText(new ConsoleApiError('forbidden', 'object_scope_denied', 403))).toContain('không thuộc khách');
   });
   it('nút đổi nhanh bỏ mức hiện tại; nhật ký audit tắt thì không có nút nào', () => {
     expect(levelChangeOptions('L0', manager)).toEqual(['L1']);

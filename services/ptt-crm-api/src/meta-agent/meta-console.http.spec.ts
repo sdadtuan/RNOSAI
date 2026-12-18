@@ -113,7 +113,10 @@ describe('C20 console HTTP', () => {
     resolve.mockResolvedValueOnce(
       principal({ caps: new Set([C20_CAPS.settingsView, C20_CAPS.autonomyManage]), clientIds: [CLIENT_A1] }),
     );
-    handlerRef.current = (text) => (text.includes('FROM meta_autonomy_settings') ? { rows: [] } : undefined);
+    handlerRef.current = (text) => {
+      if (text.includes('FROM client_channel_accounts')) return { rows: [{ '?column?': 1 }] };
+      return text.includes('FROM meta_autonomy_settings') ? { rows: [] } : undefined;
+    };
     await request(app.getHttpServer())
       .post('/api/v1/meta-agent/settings/autonomy')
       .set('Authorization', 'Bearer good-a')

@@ -65,6 +65,7 @@ describeDb('C20 console APIs against real Postgres', () => {
       DELETE FROM meta_preflight_checks; DELETE FROM meta_preflight_dictionaries; DELETE FROM meta_client_preflight_config;
       DELETE FROM meta_audit_findings; DELETE FROM meta_health_scores; DELETE FROM meta_llm_spend;
       DELETE FROM meta_autonomy_settings; DELETE FROM meta_playbooks; DELETE FROM meta_object_pins;
+      DELETE FROM client_channel_accounts; DELETE FROM daily_performance;
       DELETE FROM staff_user_clients; DELETE FROM tenant_role_assignments; DELETE FROM staff_users; DELETE FROM clients;
     `);
     // The audit log is append-only: reset it by dropping its trigger for the test only.
@@ -75,6 +76,38 @@ describeDb('C20 console APIs against real Postgres', () => {
       [CLIENT_B1, TENANT_B, 'Khách mẫu B1'],
     ]) {
       await admin.query('INSERT INTO clients (id, tenant_id, name) VALUES ($1, $2, $3)', [id, tenant, name]);
+    }
+    // Ad account -> client links and synced objects, the only places ownership is checked against.
+    const accounts: Array<[string, string]> = [
+      [CLIENT_A1, 'act_000001'],
+      [CLIENT_A1, '1'],
+      [CLIENT_A1, 'act_2'],
+      [CLIENT_A2, 'act_2'],
+      [CLIENT_B1, 'act_000099'],
+      [CLIENT_B1, 'act_9'],
+      ...Array.from({ length: 8 }, (_, i) => [CLIENT_A1, `act_a${i}`] as [string, string]),
+      ...Array.from({ length: 8 }, (_, i) => [CLIENT_B1, `act_b${i}`] as [string, string]),
+    ];
+    for (const [client, account] of accounts) {
+      await admin.query(
+        `INSERT INTO client_channel_accounts (id, client_id, channel, external_account_id, status) VALUES (gen_random_uuid(), $1, 'meta', $2, 'active')`,
+        [client, account],
+      );
+    }
+    await admin.query(
+      `INSERT INTO client_channel_accounts (id, client_id, channel, external_account_id, status) VALUES (gen_random_uuid(), $1, 'meta', 'act_revoked', 'revoked')`,
+      [CLIENT_A1],
+    );
+    for (const [client, campaign, adset, ad] of [
+      [CLIENT_A1, 'cmp_1', 'set_1', 'ad_1'],
+      [CLIENT_A1, 'cmp_3', '', ''],
+      [CLIENT_A2, 'cmp_2', '', ''],
+      [CLIENT_B1, 'cmp_b', '', ''],
+    ]) {
+      await admin.query(
+        `INSERT INTO daily_performance (client_id, channel, external_campaign_id, external_adset_id, external_ad_id) VALUES ($1, 'meta', $2, $3, $4)`,
+        [client, campaign, adset, ad],
+      );
     }
     for (const [id, name] of [
       [ADMIN_A, 'Quản trị A'],
@@ -131,6 +164,14 @@ describeDb('C20 console APIs against real Postgres', () => {
       INSERT INTO tenants (id) VALUES ('${TENANT_A}'), ('${TENANT_B}');
       CREATE TABLE clients (id UUID PRIMARY KEY, tenant_id UUID NOT NULL, name VARCHAR(255) NOT NULL);
       CREATE TABLE staff_users (id UUID PRIMARY KEY, display_name TEXT);
+      CREATE TABLE client_channel_accounts (
+        id UUID PRIMARY KEY, client_id UUID NOT NULL REFERENCES clients (id) ON DELETE CASCADE, channel VARCHAR(16) NOT NULL,
+        external_account_id VARCHAR(128) NOT NULL, status VARCHAR(32) NOT NULL DEFAULT 'active',
+        UNIQUE (client_id, channel, external_account_id));
+      CREATE TABLE daily_performance (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(), client_id UUID NOT NULL REFERENCES clients (id) ON DELETE CASCADE,
+        channel VARCHAR(16) NOT NULL DEFAULT 'meta', external_campaign_id VARCHAR(128) NOT NULL,
+        external_adset_id VARCHAR(128) NOT NULL DEFAULT '', external_ad_id VARCHAR(128) NOT NULL DEFAULT '');
       CREATE TABLE tenant_role_assignments (
         id UUID PRIMARY KEY, tenant_id UUID NOT NULL, user_ref TEXT NOT NULL, role_code TEXT NOT NULL,
         UNIQUE (tenant_id, user_ref, role_code));
@@ -426,6 +467,64 @@ describeDb('C20 console APIs against real Postgres', () => {
     await expect(audit.findings(as(APPROVER_A1))).rejects.toMatchObject({ response: { error: 'missing_cap' } });
     const adminB = (await audit.findings(as(ADMIN_B))) as unknown as { findings: Array<{ code: string }> };
     expect(adminB.findings.map((f) => f.code)).toEqual(['AUD-99']);
+  });
+
+  // ---- C20 review follow-ups ------------------------------------------------------------------
+
+  it('autonomy: an ad account of another client, another tenant, unknown or revoked is 403 and writes nothing', async () => {
+    for (const ad of ['act_000099', 'act_b0', 'act_unknown', 'act_revoked']) {
+      await expect(settings.setAutonomy(as(ADMIN_A), { client_id: CLIENT_A1, ad_account_id: ad, level: 'L1' })).rejects.toMatchObject({
+        status: 403,
+        response: { error: 'ad_account_scope_denied' },
+      });
+    }
+    // act_2 is linked to A2 as well, but asking for it under B1 crosses the tenant
+    await expect(settings.setAutonomy(as(ADMIN_B), { client_id: CLIENT_B1, ad_account_id: 'act_2', level: 'L1' })).rejects.toMatchObject({
+      response: { error: 'ad_account_scope_denied' },
+    });
+    expect((await admin.query('SELECT count(*)::int AS n FROM meta_autonomy_settings')).rows[0].n).toBe(0);
+    expect(await auditRows(TENANT_A)).toHaveLength(0);
+    expect(await auditRows(TENANT_B)).toHaveLength(0);
+    // the bare id and the act_ form are the same account
+    expect(await settings.setAutonomy(as(ADMIN_A), { client_id: CLIENT_A1, ad_account_id: 'act_1', level: 'L1' })).toMatchObject({ ok: true });
+  });
+
+  it('pins: an object of another client or tenant is 403; ad set and ad ids of the own client are accepted', async () => {
+    for (const object of ['cmp_2', 'cmp_b', 'cmp_none']) {
+      await expect(settings.addPin(as(BUYER_A1), { client_id: CLIENT_A1, object_id: object })).rejects.toMatchObject({
+        status: 403,
+        response: { error: 'object_scope_denied' },
+      });
+    }
+    expect((await admin.query('SELECT count(*)::int AS n FROM meta_object_pins')).rows[0].n).toBe(0);
+    await settings.addPin(as(BUYER_A1), { client_id: CLIENT_A1, object_id: 'set_1' });
+    await settings.addPin(as(BUYER_A1), { client_id: CLIENT_A1, object_id: 'ad_1' });
+    expect((await admin.query('SELECT count(*)::int AS n FROM meta_object_pins')).rows[0].n).toBe(2);
+  });
+
+  it('PDF export writes one chained audit row (exporter, tenant, time, row count); audit log off refuses it', async () => {
+    await settings.setAutonomy(as(ADMIN_A), { client_id: CLIENT_A1, ad_account_id: 'act_1', level: 'L1' });
+    for (const code of ['AUD-06', 'AUD-07']) {
+      await admin.query(
+        `INSERT INTO meta_audit_findings (id, tenant_id, code, severity, object_id, evidence) VALUES (gen_random_uuid(), $1, $2, 'high', 'obj', '{}')`,
+        [TENANT_A, code],
+      );
+    }
+    await audit.pdf(as(ADMIN_A));
+    const log = await auditRows(TENANT_A);
+    expect(log).toHaveLength(2);
+    expect(log[1]).toMatchObject({ action: 'meta_agent.audit.export_pdf', actor: ADMIN_A, tenant_id: TENANT_A, seq: '2' });
+    expect(log[1].after_state).toEqual({ rows: 2, severity: null, code: null });
+    expect(log[1].created_at).toBeTruthy();
+    expect(log[1].prev_hash).toBe(log[0].hash);
+    expect(await auditRows(TENANT_B)).toHaveLength(0);
+    process.env.PTT_META_AGENT_AUDIT_LOG_ENABLED = '0';
+    try {
+      await expect(audit.pdf(as(ADMIN_A))).rejects.toMatchObject({ status: 409 });
+    } finally {
+      process.env.PTT_META_AGENT_AUDIT_LOG_ENABLED = '1';
+    }
+    expect(await auditRows(TENANT_A)).toHaveLength(2);
   });
 
   it('every C20 cap in the role templates is one the API checks (no cap invented outside the one config spot)', () => {

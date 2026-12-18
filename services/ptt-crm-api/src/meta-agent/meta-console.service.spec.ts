@@ -179,16 +179,21 @@ describe('C20 console services (settings, pre-flight, full audit)', () => {
 
     it('a lower-only role can drop to L0 but not raise to L1', async () => {
       const buyer = principal({ caps: new Set([C20_CAPS.settingsView, C20_CAPS.autonomyLower]), clientIds: [CLIENT_A1] });
-      const handler: Handler = (text) => (text.includes('FROM meta_autonomy_settings') ? { rows: [{ level: 'L1' }] } : undefined);
-      const lower = build(buyer, handler);
+      const owned = (level: string): Handler => (text) => {
+        if (text.includes('FROM client_channel_accounts')) return { rows: [{ '?column?': 1 }] };
+        return text.includes('FROM meta_autonomy_settings') ? { rows: [{ level }] } : undefined;
+      };
+      const lower = build(buyer, owned('L1'));
       await expect(lower.settings.setAutonomy(staff, { ...body, level: 'L0' })).resolves.toMatchObject({ ok: true, level: 'L0' });
-      const raise = build(buyer, (text) => (text.includes('FROM meta_autonomy_settings') ? { rows: [{ level: 'L0' }] } : undefined));
+      const raise = build(buyer, owned('L0'));
       await expect(raise.settings.setAutonomy(staff, body)).rejects.toMatchObject({ response: { error: 'lower_only' } });
       expect(raise.calls.some((c) => c.text.includes('INSERT INTO meta_autonomy_settings'))).toBe(false);
     });
 
     it('writes the change and its audit row in ONE transaction, with actor from the session', async () => {
-      const { settings, calls } = build(admin(), (text) => (text.includes('SELECT 1 FROM clients') ? { rows: [{ '?column?': 1 }] } : undefined));
+      const { settings, calls } = build(admin(), (text) =>
+        text.includes('SELECT 1 FROM clients') || text.includes('FROM client_channel_accounts') ? { rows: [{ '?column?': 1 }] } : undefined,
+      );
       await settings.setAutonomy(staff, { ...body, ...({ actor_id: 'forged', tenant_id: 'forged' } as object) });
       const texts = calls.filter((c) => c.via === 'client').map((c) => c.text);
       expect(texts[0]).toBe('BEGIN');

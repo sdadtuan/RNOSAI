@@ -20,6 +20,7 @@ import {
   saveAutonomy,
   savePlaybook,
   selectableLevels,
+  writableLevels,
   showValue,
   validateAdAccount,
   validateClient,
@@ -147,6 +148,10 @@ function AutonomyTab() {
       <OpenQuestion>
         <b>Mức tự chủ ở GĐ2</b>
         <span>Chỉ có L0 (chỉ đề xuất) và L1 (cần người duyệt). L2 trở lên chưa tồn tại; không có mức tự động chạy.</span>
+        <span data-testid="maa-max-level">
+          Mức tối đa (<span className="maa-param">autonomy.max_level</span>): {access.max_level ?? NOT_SET}
+          {access.max_level ? null : '. Chưa có tham số này nên chỉ ghi được L0.'}
+        </span>
       </OpenQuestion>
       <AuditOffNotice access={access} />
       <Card>
@@ -257,7 +262,7 @@ function PlaybooksTab() {
   if (!list.data) return null;
   const { rows, clients, access } = list.data;
   const canEdit = access.can_edit_playbooks && access.audit_log_enabled;
-  const levels = ['L0', 'L1'].filter((item) => item <= access.max_level);
+  const levels = writableLevels(access.max_level);
 
   async function apply(clientId: string, playbook: string, on: boolean, max: string, key: string) {
     return write.run(

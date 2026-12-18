@@ -1,6 +1,6 @@
 import { MetaTenantRbacController } from './meta-tenant-rbac.controller';
 import { MetaTenantRbacService } from './meta-tenant-rbac.service';
-import { setMetaTenantSession } from '../meta-alerts/meta-tenant-scope';
+import { runWithMetaTenant } from '../meta-alerts/meta-tenant-scope';
 
 const TENANT_A = '00000000-0000-4000-8000-00000000000a';
 const TENANT_B = '00000000-0000-4000-8000-00000000000b';
@@ -9,7 +9,6 @@ describe('POST /api/v1/meta/tenant-roles', () => {
   const prev = process.env.PTT_META_AGENT_TENANT_RBAC_ENABLED;
 
   afterEach(() => {
-    setMetaTenantSession(null);
     if (prev === undefined) delete process.env.PTT_META_AGENT_TENANT_RBAC_ENABLED;
     else process.env.PTT_META_AGENT_TENANT_RBAC_ENABLED = prev;
   });
@@ -37,24 +36,22 @@ describe('POST /api/v1/meta/tenant-roles', () => {
 
   it('flag off does not write an assignment', async () => {
     process.env.PTT_META_AGENT_TENANT_RBAC_ENABLED = '0';
-    setMetaTenantSession(TENANT_A);
     const { controller, calls } = api();
-    const result = await controller.assign({ user_ref: 'user-1', role_code: 'media_buyer' });
+    const result = await runWithMetaTenant(TENANT_A, () => controller.assign({ user_ref: 'user-1', role_code: 'media_buyer' }));
     expect(result).toEqual({ ok: false, error: 'tenant_rbac_disabled' });
     expect(calls).toEqual([]);
   });
 
   it('flag on assigns and checks only the session tenant', async () => {
     process.env.PTT_META_AGENT_TENANT_RBAC_ENABLED = '1';
-    setMetaTenantSession(TENANT_A);
     const { controller, calls } = api();
-    const assigned = await controller.assign({ user_ref: 'user-1', role_code: 'media_buyer' });
+    const assigned = await runWithMetaTenant(TENANT_A, () => controller.assign({ user_ref: 'user-1', role_code: 'media_buyer' }));
     expect(assigned.ok).toBe(true);
     const insert = calls.find((call) => call.text.includes('INSERT INTO tenant_role_assignments'));
     expect(insert?.values).toContain(TENANT_A);
     expect(insert?.values).not.toContain(TENANT_B);
 
-    const checked = await controller.check({ user_ref: 'user-1', cap: 'meta_campaign_write:approve_high' });
+    const checked = await runWithMetaTenant(TENANT_A, () => controller.check({ user_ref: 'user-1', cap: 'meta_campaign_write:approve_high' }));
     expect(checked).toEqual({ ok: true, allowed: false, error: 'role_denied' });
     const select = calls.find((call) => call.text.includes('FROM tenant_role_assignments'));
     expect(select?.values).toEqual(['user-1', TENANT_A]);

@@ -11,6 +11,7 @@ import { AppConfigService } from '../config/app-config.service';
 import { queryWithMetaTenant, runWithMetaTenant, withMetaTenantTransaction } from '../meta-alerts/meta-tenant-scope';
 import type { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import { MetaPrincipal, MetaPrincipalService } from './meta-principal.service';
+import PARAMS from './policy-params.generated.json';
 
 const FLAG = 'PTT_META_AGENT_RECOMMENDATIONS_ENABLED';
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
@@ -29,6 +30,40 @@ const FROM_ROWS = `FROM meta_recommendations r
        LEFT JOIN clients c ON c.id = r.client_id AND c.tenant_id = r.tenant_id`;
 
 type PolicyView = { decision: string; explanation: string };
+type Param = { key: string; value: unknown };
+
+/** policy_params keys for the feedback form. Neither is in spec v2.6 or policy_params yet (open question). */
+export const FEEDBACK_REASON_CODES_KEY = 'feedback.reason_codes';
+export const FEEDBACK_COMMENT_MAX_KEY = 'feedback.comment_max_chars';
+
+export type FeedbackRules = { reason_codes: string[] | null; comment_max_chars: number | null };
+
+/**
+ * FR-6.5 asks for a reason "from a list", but no list exists yet: null means free text.
+ * No comment length is set either: null means no limit. Neither value is invented here.
+ */
+export function feedbackRules(params: readonly Param[] = PARAMS as Param[]): FeedbackRules {
+  const codes = params.find((row) => row.key === FEEDBACK_REASON_CODES_KEY)?.value;
+  const max = params.find((row) => row.key === FEEDBACK_COMMENT_MAX_KEY)?.value;
+  const list = Array.isArray(codes) ? codes.map((code) => String(code).trim()).filter(Boolean) : [];
+  const limit = Number(max);
+  return {
+    reason_codes: list.length ? list : null,
+    comment_max_chars: max != null && Number.isInteger(limit) && limit > 0 ? limit : null,
+  };
+}
+
+export function checkFeedbackText(
+  decision: string,
+  body: { reason_code?: string; comment?: string },
+  rules: FeedbackRules,
+): string | null {
+  const reason = (body.reason_code ?? '').trim();
+  if (decision === 'reject' && !reason) return 'reason_required';
+  if (reason && rules.reason_codes && !rules.reason_codes.includes(reason)) return 'reason_unknown';
+  if (rules.comment_max_chars != null && [...(body.comment ?? '')].length > rules.comment_max_chars) return 'comment_too_long';
+  return null;
+}
 
 export function recommendationsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return TRUTHY.has((env[FLAG] ?? '').trim().toLowerCase());
@@ -37,6 +72,9 @@ export function recommendationsEnabled(env: NodeJS.ProcessEnv = process.env): bo
 @Injectable()
 export class RecommendationsService implements OnModuleDestroy {
   private pool: Pool | null = null;
+
+  /** policy_params export. A spec may swap it to prove a configured list or limit is enforced. */
+  params: readonly Param[] = PARAMS as Param[];
 
   constructor(
     private readonly config: AppConfigService,
@@ -74,7 +112,13 @@ export class RecommendationsService implements OnModuleDestroy {
   async list(
     staff: StaffJwtPayload | undefined,
     query: { status?: string; client_id?: string } = {},
-  ): Promise<{ ok: boolean; error?: string; rows?: unknown[]; access?: { can_decide: boolean; scope: string } }> {
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    rows?: unknown[];
+    access?: { can_decide: boolean; scope: string };
+    feedback_rules?: FeedbackRules;
+  }> {
     const gate = await this.authorize(staff, REC_VIEW_CAP);
     if ('error' in gate) return { ok: false, error: gate.error };
     const { principal } = gate;
@@ -89,7 +133,8 @@ export class RecommendationsService implements OnModuleDestroy {
 
     return runWithMetaTenant(principal.tenantId, async () => {
       if (clientId) await this.assertClientInScope(principal, clientId);
-      if (!principal.tenantWide && principal.clientIds.length === 0) return { ok: true, rows: [], access };
+      const feedback_rules = feedbackRules(this.params);
+      if (!principal.tenantWide && principal.clientIds.length === 0) return { ok: true, rows: [], access, feedback_rules };
       const values: unknown[] = [principal.tenantId];
       let where = 'r.tenant_id = $1::uuid';
       if (status) {
@@ -118,6 +163,7 @@ export class RecommendationsService implements OnModuleDestroy {
         ok: true,
         rows: rows.map((row) => this.present(row, policy.get(row.id) ?? null, principal)),
         access,
+        feedback_rules,
       };
     });
   }
@@ -227,7 +273,8 @@ export class RecommendationsService implements OnModuleDestroy {
     const { principal } = gate;
     const decision = (body.decision ?? '').trim();
     if (!DECISIONS.includes(decision)) return { ok: false, error: 'decision_unknown' };
-    if (decision === 'reject' && !(body.reason_code ?? '').trim()) return { ok: false, error: 'reason_required' };
+    const textError = checkFeedbackText(decision, body, feedbackRules(this.params));
+    if (textError) return { ok: false, error: textError };
     if (!UUID.test(id)) return { ok: false, error: 'id_invalid' };
 
     const status = decision === 'reject' ? 'từ chối' : decision === 'postpone' ? 'hoãn' : 'accepted_manual';

@@ -2,7 +2,7 @@ import { NotFoundException } from '@nestjs/common';
 import { MetaAlertsController } from './meta-alerts.controller';
 import { MetaAlertsRepository } from './meta-alerts.repository';
 import { MetaAlertsService } from './meta-alerts.service';
-import { setMetaTenantSession } from './meta-tenant-scope';
+import { runWithMetaTenant } from './meta-tenant-scope';
 
 const TENANT_A = '00000000-0000-4000-8000-00000000000a';
 const TENANT_B = '00000000-0000-4000-8000-00000000000b';
@@ -13,7 +13,6 @@ describe('GET/PATCH /api/v1/meta/alerts tenant isolation', () => {
   const prevRls = process.env.PTT_META_AGENT_TENANT_RLS_ENABLED;
 
   afterEach(() => {
-    setMetaTenantSession(null);
     if (prevAlerts === undefined) delete process.env.PTT_META_ALERTS_ENABLED;
     else process.env.PTT_META_ALERTS_ENABLED = prevAlerts;
     if (prevRls === undefined) delete process.env.PTT_META_AGENT_TENANT_RLS_ENABLED;
@@ -44,10 +43,9 @@ describe('GET/PATCH /api/v1/meta/alerts tenant isolation', () => {
   it('flag on: tenant A cannot read or acknowledge tenant B through the controller', async () => {
     process.env.PTT_META_ALERTS_ENABLED = '1';
     process.env.PTT_META_AGENT_TENANT_RLS_ENABLED = '1';
-    setMetaTenantSession(TENANT_A);
     const { api, calls } = controller();
 
-    const listed = await api.list('00000000-0000-4000-8000-0000000000c1');
+    const listed = await runWithMetaTenant(TENANT_A, () => api.list('00000000-0000-4000-8000-0000000000c1'));
     expect(listed.ok).toBe(true);
     expect(listed.alerts).toEqual([]);
     const select = calls.find((call) => call.text.includes('FROM meta_alerts'));
@@ -57,7 +55,7 @@ describe('GET/PATCH /api/v1/meta/alerts tenant isolation', () => {
     const scope = calls.find((call) => call.text.includes("set_config('app.tenant_id'"));
     expect(scope?.values).toEqual([TENANT_A]);
 
-    await expect(api.acknowledge(ALERT_OF_B)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(runWithMetaTenant(TENANT_A, () => api.acknowledge(ALERT_OF_B))).rejects.toBeInstanceOf(NotFoundException);
     const update = calls.find((call) => call.text.includes('UPDATE meta_alerts'));
     expect(update?.text).toContain('ma.tenant_id = $2::uuid');
     expect(update?.values).toEqual([ALERT_OF_B, TENANT_A]);

@@ -81,6 +81,11 @@ function PanelBody() {
             </Button>
           ) : null}
         </div>
+        {!access.audit_log_enabled ? (
+          <p className="maa-sm muted" data-testid="maa-pdf-audit-off">
+            Chưa tải được PDF: mỗi lần xuất phải ghi nhật ký audit, mà nhật ký đang tắt.
+          </p>
+        ) : null}
         {pdfError ? (
           <p className="error" role="alert" data-testid="maa-pdf-error">
             {pdfError}

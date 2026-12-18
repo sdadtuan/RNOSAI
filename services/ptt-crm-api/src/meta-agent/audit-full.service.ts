@@ -1,7 +1,9 @@
-import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
-import { queryWithMetaTenant, runWithMetaTenant } from '../meta-alerts/meta-tenant-scope';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable } from '@nestjs/common';
+import type { PoolClient } from 'pg';
+import { queryWithMetaTenant, runWithMetaTenant, withMetaTenantTransaction } from '../meta-alerts/meta-tenant-scope';
 import type { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import { buildAuditPdf, publicAuditLines } from './audit-pdf';
+import { appendAuditEvent, auditLogEnabled } from './meta-agent-audit-chain';
 import { maskText } from './meta-agent-log-mask';
 import { C20_CAPS, C20_FLAGS, Gate, MetaConsoleBase } from './meta-console.base';
 
@@ -29,7 +31,7 @@ export class AuditFullService {
     return this.base.authorize(staff, C20_FLAGS.audit, 'audit_full_disabled', cap);
   }
 
-  private async load(tenantId: string, filter: { severity?: string; code?: string }) {
+  private async load(tenantId: string, filter: { severity?: string; code?: string }, client?: PoolClient) {
     const values: unknown[] = [tenantId];
     let where = 'tenant_id = $1::uuid';
     if (filter.severity) {
@@ -40,13 +42,10 @@ export class AuditFullService {
       values.push(filter.code);
       where += ` AND code = $${values.length}`;
     }
-    const found = await queryWithMetaTenant(
-      this.base.db,
-      `SELECT id::text AS id, code, severity, object_id, evidence, created_at
+    const sql = `SELECT id::text AS id, code, severity, object_id, evidence, created_at
        FROM meta_audit_findings WHERE ${where}
-       ORDER BY created_at DESC, id LIMIT ${LIMIT}`,
-      values,
-    );
+       ORDER BY created_at DESC, id LIMIT ${LIMIT}`;
+    const found = client ? await client.query(sql, values) : await queryWithMetaTenant(this.base.db, sql, values);
     return found.rows as FindingRow[];
   }
 
@@ -93,28 +92,47 @@ export class AuditFullService {
         }),
         health: health.rows[0] ?? null,
         truncated: rows.length >= LIMIT,
-        access: { scope: 'tenant', can_export: principal.caps.has(C20_CAPS.auditExport) },
+        access: {
+          scope: 'tenant',
+          can_export: principal.caps.has(C20_CAPS.auditExport) && auditLogEnabled(),
+          audit_log_enabled: auditLogEnabled(),
+        },
       };
     });
   }
 
+  /**
+   * An export is recorded like any other write: one hash-chained audit row (who, tenant, when, how many
+   * rows) in the same transaction that reads the findings. Audit log off means no export.
+   */
   async pdf(staff: StaffJwtPayload | undefined, query: { severity?: string; code?: string } = {}) {
     const gate = await this.gate(staff, C20_CAPS.auditExport);
     if ('error' in gate) return { error: gate.error } as const;
     const { principal } = gate;
     this.tenantOnly(principal.tenantWide);
     const filter = this.validate(query);
-    return runWithMetaTenant(principal.tenantId, async () => {
-      const rows = await this.load(principal.tenantId, filter);
-      const lines = publicAuditLines(
-        rows.map((row) => ({
-          code: row.code,
-          severity: row.severity,
-          object_id: row.object_id,
-          evidence: String((row.evidence as { evidence?: unknown } | null)?.evidence ?? ''),
-        })),
-      );
-      return { buffer: await buildAuditPdf(lines), filename: 'meta-audit.pdf' } as const;
-    });
+    if (!auditLogEnabled()) throw new ConflictException({ error: 'audit_log_disabled' });
+    return runWithMetaTenant(principal.tenantId, () =>
+      withMetaTenantTransaction(this.base.db, principal.tenantId, async (client) => {
+        const rows = await this.load(principal.tenantId, filter, client);
+        const lines = publicAuditLines(
+          rows.map((row) => ({
+            code: row.code,
+            severity: row.severity,
+            object_id: row.object_id,
+            evidence: String((row.evidence as { evidence?: unknown } | null)?.evidence ?? ''),
+          })),
+        );
+        const buffer = await buildAuditPdf(lines);
+        await appendAuditEvent(client, principal.tenantId, {
+          actor: principal.userId,
+          action: 'meta_agent.audit.export_pdf',
+          objectRef: 'audit-full:pdf',
+          before: null,
+          after: { rows: rows.length, severity: filter.severity || null, code: filter.code || null },
+        });
+        return { buffer, filename: 'meta-audit.pdf' } as const;
+      }),
+    );
   }
 }
