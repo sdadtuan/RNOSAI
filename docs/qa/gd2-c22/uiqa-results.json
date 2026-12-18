@@ -1,0 +1,457 @@
+[
+  {
+    "page": "/meta/agent/recommendations",
+    "state": "luồng chính",
+    "s1440": "uiqa-recommendations-1440.png",
+    "s390": "uiqa-recommendations-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/recommendations",
+    "state": "không quyền (media_buyer)",
+    "s1440": "uiqa-recommendations-no-permission-1440.png",
+    "s390": "uiqa-recommendations-no-permission-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/recommendations",
+    "state": "rỗng",
+    "s1440": "uiqa-recommendations-empty-1440.png",
+    "s390": "uiqa-recommendations-empty-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/recommendations",
+    "state": "lỗi",
+    "s1440": "uiqa-recommendations-error-1440.png",
+    "s390": "uiqa-recommendations-error-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/recommendations",
+    "state": "cờ máy chủ tắt",
+    "s1440": "uiqa-recommendations-flag-off-1440.png",
+    "s390": "uiqa-recommendations-flag-off-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/approvals",
+    "state": "luồng chính",
+    "s1440": "uiqa-approvals-1440.png",
+    "s390": "uiqa-approvals-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/approvals",
+    "state": "không quyền (media_buyer)",
+    "s1440": "uiqa-approvals-no-permission-1440.png",
+    "s390": "uiqa-approvals-no-permission-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/approvals",
+    "state": "rỗng",
+    "s1440": "uiqa-approvals-empty-1440.png",
+    "s390": "uiqa-approvals-empty-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/approvals",
+    "state": "lỗi",
+    "s1440": "uiqa-approvals-error-1440.png",
+    "s390": "uiqa-approvals-error-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/approvals",
+    "state": "cờ máy chủ tắt",
+    "s1440": "uiqa-approvals-flag-off-1440.png",
+    "s390": "uiqa-approvals-flag-off-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/settings",
+    "state": "luồng chính",
+    "s1440": "uiqa-settings-1440.png",
+    "s390": "uiqa-settings-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/settings",
+    "state": "không quyền (account_manager)",
+    "s1440": "uiqa-settings-no-permission-1440.png",
+    "s390": "uiqa-settings-no-permission-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/settings",
+    "state": "rỗng",
+    "s1440": "uiqa-settings-empty-1440.png",
+    "s390": "uiqa-settings-empty-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/settings",
+    "state": "lỗi",
+    "s1440": "uiqa-settings-error-1440.png",
+    "s390": "uiqa-settings-error-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/settings",
+    "state": "cờ máy chủ tắt",
+    "s1440": "uiqa-settings-flag-off-1440.png",
+    "s390": "uiqa-settings-flag-off-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/preflight",
+    "state": "luồng chính",
+    "s1440": "uiqa-preflight-1440.png",
+    "s390": "uiqa-preflight-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/preflight",
+    "state": "không quyền (media_buyer)",
+    "s1440": "uiqa-preflight-no-permission-1440.png",
+    "s390": "uiqa-preflight-no-permission-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/preflight",
+    "state": "rỗng",
+    "s1440": "uiqa-preflight-empty-1440.png",
+    "s390": "uiqa-preflight-empty-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/preflight",
+    "state": "lỗi",
+    "s1440": "uiqa-preflight-error-1440.png",
+    "s390": "uiqa-preflight-error-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/preflight",
+    "state": "cờ máy chủ tắt",
+    "s1440": "uiqa-preflight-flag-off-1440.png",
+    "s390": "uiqa-preflight-flag-off-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/audit",
+    "state": "luồng chính",
+    "s1440": "uiqa-audit-full-1440.png",
+    "s390": "uiqa-audit-full-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/audit",
+    "state": "không quyền (approver)",
+    "s1440": "uiqa-audit-full-no-permission-1440.png",
+    "s390": "uiqa-audit-full-no-permission-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/audit",
+    "state": "rỗng",
+    "s1440": "uiqa-audit-full-empty-1440.png",
+    "s390": "uiqa-audit-full-empty-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/audit",
+    "state": "lỗi",
+    "s1440": "uiqa-audit-full-error-1440.png",
+    "s390": "uiqa-audit-full-error-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/audit",
+    "state": "cờ máy chủ tắt",
+    "s1440": "uiqa-audit-full-flag-off-1440.png",
+    "s390": "uiqa-audit-full-flag-off-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/trust",
+    "state": "luồng chính",
+    "s1440": "uiqa-trust-1440.png",
+    "s390": "uiqa-trust-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/trust",
+    "state": "không quyền (media_buyer)",
+    "s1440": "uiqa-trust-no-permission-1440.png",
+    "s390": "uiqa-trust-no-permission-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/trust",
+    "state": "rỗng",
+    "s1440": "uiqa-trust-empty-1440.png",
+    "s390": "uiqa-trust-empty-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/trust",
+    "state": "lỗi",
+    "s1440": "uiqa-trust-error-1440.png",
+    "s390": "uiqa-trust-error-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/trust",
+    "state": "cờ máy chủ tắt",
+    "s1440": "uiqa-trust-flag-off-1440.png",
+    "s390": "uiqa-trust-flag-off-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/shadow",
+    "state": "luồng chính",
+    "s1440": "uiqa-shadow-1440.png",
+    "s390": "uiqa-shadow-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/shadow",
+    "state": "không quyền (media_buyer)",
+    "s1440": "uiqa-shadow-no-permission-1440.png",
+    "s390": "uiqa-shadow-no-permission-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/shadow",
+    "state": "rỗng",
+    "s1440": "uiqa-shadow-empty-1440.png",
+    "s390": "uiqa-shadow-empty-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/shadow",
+    "state": "lỗi",
+    "s1440": "uiqa-shadow-error-1440.png",
+    "s390": "uiqa-shadow-error-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/shadow",
+    "state": "cờ máy chủ tắt",
+    "s1440": "uiqa-shadow-flag-off-1440.png",
+    "s390": "uiqa-shadow-flag-off-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/backtest",
+    "state": "luồng chính",
+    "s1440": "uiqa-backtest-1440.png",
+    "s390": "uiqa-backtest-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/backtest",
+    "state": "không quyền (media_buyer)",
+    "s1440": "uiqa-backtest-no-permission-1440.png",
+    "s390": "uiqa-backtest-no-permission-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/backtest",
+    "state": "rỗng",
+    "s1440": "uiqa-backtest-empty-1440.png",
+    "s390": "uiqa-backtest-empty-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/backtest",
+    "state": "lỗi",
+    "s1440": "uiqa-backtest-error-1440.png",
+    "s390": "uiqa-backtest-error-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/backtest",
+    "state": "cờ máy chủ tắt",
+    "s1440": "uiqa-backtest-flag-off-1440.png",
+    "s390": "uiqa-backtest-flag-off-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/agent-health",
+    "state": "luồng chính",
+    "s1440": "uiqa-agent-health-1440.png",
+    "s390": "uiqa-agent-health-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/agent-health",
+    "state": "không quyền (approver)",
+    "s1440": "uiqa-agent-health-no-permission-1440.png",
+    "s390": "uiqa-agent-health-no-permission-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/agent-health",
+    "state": "rỗng",
+    "s1440": "uiqa-agent-health-empty-1440.png",
+    "s390": "uiqa-agent-health-empty-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/agent-health",
+    "state": "lỗi",
+    "s1440": "uiqa-agent-health-error-1440.png",
+    "s390": "uiqa-agent-health-error-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/agent-health",
+    "state": "cờ máy chủ tắt",
+    "s1440": "uiqa-agent-health-flag-off-1440.png",
+    "s390": "uiqa-agent-health-flag-off-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/chat",
+    "state": "luồng chính",
+    "s1440": "uiqa-chat-1440.png",
+    "s390": "uiqa-chat-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/chat",
+    "state": "không quyền (client_viewer)",
+    "s1440": "uiqa-chat-no-permission-1440.png",
+    "s390": "uiqa-chat-no-permission-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/chat",
+    "state": "rỗng",
+    "s1440": "uiqa-chat-empty-1440.png",
+    "s390": "uiqa-chat-empty-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/chat",
+    "state": "lỗi",
+    "s1440": "uiqa-chat-error-1440.png",
+    "s390": "uiqa-chat-error-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/chat",
+    "state": "cờ máy chủ tắt",
+    "s1440": "uiqa-chat-flag-off-1440.png",
+    "s390": "uiqa-chat-flag-off-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/memory",
+    "state": "luồng chính",
+    "s1440": "uiqa-memory-1440.png",
+    "s390": "uiqa-memory-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/memory",
+    "state": "không quyền (client_viewer)",
+    "s1440": "uiqa-memory-no-permission-1440.png",
+    "s390": "uiqa-memory-no-permission-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/memory",
+    "state": "rỗng",
+    "s1440": "uiqa-memory-empty-1440.png",
+    "s390": "uiqa-memory-empty-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/memory",
+    "state": "lỗi",
+    "s1440": "uiqa-memory-error-1440.png",
+    "s390": "uiqa-memory-error-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/memory",
+    "state": "cờ máy chủ tắt",
+    "s1440": "uiqa-memory-flag-off-1440.png",
+    "s390": "uiqa-memory-flag-off-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/reports/client",
+    "state": "luồng chính",
+    "s1440": "uiqa-report-client-1440.png",
+    "s390": "uiqa-report-client-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/reports/client",
+    "state": "không quyền (media_buyer)",
+    "s1440": "uiqa-report-client-no-permission-1440.png",
+    "s390": "uiqa-report-client-no-permission-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/reports/client",
+    "state": "rỗng",
+    "s1440": "uiqa-report-client-empty-1440.png",
+    "s390": "uiqa-report-client-empty-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/reports/client",
+    "state": "lỗi",
+    "s1440": "uiqa-report-client-error-1440.png",
+    "s390": "uiqa-report-client-error-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/reports/client",
+    "state": "cờ máy chủ tắt",
+    "s1440": "uiqa-report-client-flag-off-1440.png",
+    "s390": "uiqa-report-client-flag-off-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/dashboard",
+    "state": "luồng chính",
+    "s1440": "uiqa-dashboard-1440.png",
+    "s390": "uiqa-dashboard-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/dashboard",
+    "state": "không quyền (media_buyer)",
+    "s1440": "uiqa-dashboard-no-permission-1440.png",
+    "s390": "uiqa-dashboard-no-permission-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/dashboard",
+    "state": "rỗng",
+    "s1440": "uiqa-dashboard-empty-1440.png",
+    "s390": "uiqa-dashboard-empty-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/dashboard",
+    "state": "lỗi",
+    "s1440": "uiqa-dashboard-error-1440.png",
+    "s390": "uiqa-dashboard-error-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/meta/agent/dashboard",
+    "state": "cờ máy chủ tắt",
+    "s1440": "uiqa-dashboard-flag-off-1440.png",
+    "s390": "uiqa-dashboard-flag-off-390.png",
+    "result": "đạt"
+  }
+]

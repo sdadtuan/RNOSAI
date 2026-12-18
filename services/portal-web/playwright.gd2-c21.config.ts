@@ -9,7 +9,7 @@ const port = process.env.C21_PORTAL_PORT ?? '3294';
 
 export default defineConfig({
   testDir: './e2e',
-  testMatch: 'meta-agent-summary-c21.spec.ts',
+  testMatch: process.env.C21_MATCH ?? 'meta-agent-summary-c21.spec.ts',
   timeout: 90_000,
   expect: { timeout: 20_000 },
   workers: 1,
@@ -27,6 +27,8 @@ export default defineConfig({
       NEXT_PUBLIC_PTT_API_URL: 'http://127.0.0.1:3000',
       NEXT_PUBLIC_PTT_META_AGENT_PORTAL_SUMMARY_ENABLED: mode === 'on' ? '1' : '0',
       C21_FLAGS: mode,
+      // Khung portal chung đăng ký /sw.js thiếu basePath /client (404 ở mọi trang); không sửa khung chung ở C22.
+      NEXT_PUBLIC_PWA_ENABLED: '0',
     },
   },
 });

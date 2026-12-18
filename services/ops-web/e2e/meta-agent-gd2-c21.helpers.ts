@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Page, Route } from '@playwright/test';
-import { CLIENT_A1, CLIENT_A2, CLIENT_B1, TENANT_A_TOKEN, TENANT_B_TOKEN, login, type Persona } from './meta-agent-gd2-c19.helpers';
+import { CLIENT_A1, CLIENT_A2, CLIENT_B1, TENANT_A_TOKEN, TENANT_B_TOKEN, login, staffUser, type Persona } from './meta-agent-gd2-c19.helpers';
 
 export { CLIENT_A1, CLIENT_A2, CLIENT_B1, TENANT_A_TOKEN, TENANT_B_TOKEN, login };
 export type { Persona };
@@ -367,4 +367,30 @@ export async function shotBoth(page: Page, name: string, dir?: string) {
   await page.screenshot({ path: shotPath(`${name}-390.png`, dir), fullPage: true });
   await hide.evaluate((node) => node.remove());
   await page.setViewportSize({ width: 1440, height: 900 });
+}
+
+/** Trang CRM có sẵn /meta/facebook-ads với dữ liệu giả đầy đủ, dùng làm mốc khi đặt ảnh cạnh nhau. */
+export async function mockCrmHub(page: Page) {
+  const body = {
+    ok: true,
+    summary: { total_spend: 128400000, total_leads: 412, avg_cpl: 311650, meta_clients: 3, unmapped_campaigns: 2, over_target_rows: 1, open_alerts: 1 },
+    clients: [
+      { id: 'a1c10000-0000-4000-8000-0000000019c1', code: 'KH-A1', name: 'Khách mẫu A1', status: 'active', spend: 56000000, leads_crm: 190, cpl: 294700, campaigns: 6, unmapped_campaigns: 1, over_target_rows: 0, meta_has_token: true, token_status: 'ok' },
+      { id: 'a2c20000-0000-4000-8000-0000000019c2', code: 'KH-A2', name: 'Khách mẫu A2', status: 'active', spend: 48400000, leads_crm: 150, cpl: 322700, campaigns: 4, unmapped_campaigns: 1, over_target_rows: 1, meta_has_token: true, token_status: 'ok' },
+      { id: 'a3c30000-0000-4000-8000-0000000019c3', code: 'KH-A3', name: 'Khách mẫu A3', status: 'active', spend: 24000000, leads_crm: 72, cpl: 333300, campaigns: 2, unmapped_campaigns: 0, over_target_rows: 0, meta_has_token: true, token_status: 'ok' },
+    ],
+    alerts: [{ severity: 'warn', message: 'KH-A2: CPL vượt mục tiêu 3 ngày liên tiếp', link: '/meta/facebook-ads', link_label: 'Xem' }],
+    date_from: '2026-11-17',
+    date_to: '2026-12-16',
+    window_days: 30,
+    attribution: { attribution_model: 'last_touch_crm', unmapped_spend_pct: 4.2, spend_source: 'meta_api', data_freshness: { through_date: '2026-12-15', synced_at: '2026-12-16T01:00:00Z' } },
+  };
+  await page.route('**/api/v1/staff/auth/me', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(staffUser('admin_tenant')) }),
+  );
+  await page.route('**/api/v1/facebook-ads/hub', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }));
+  await page.route('**/api/v1/facebook-ads/hub?**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }));
+  await page.route('**/api/v1/clients?**', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ clients: body.clients.map((c) => ({ id: c.id, name: c.name, code: c.code, status: 'active' })) }) }),
+  );
 }
