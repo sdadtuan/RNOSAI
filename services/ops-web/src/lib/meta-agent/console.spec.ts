@@ -20,6 +20,11 @@ import {
   validatePlaybookCode,
   validateUntil,
   verdictView,
+  writableLevels,
+  groupParams,
+  paramGroup,
+  llmStateView,
+  percent,
 } from './console';
 
 const manager = { can_manage_autonomy: true, can_lower_autonomy: true, max_level: 'L1', audit_log_enabled: true };
@@ -68,6 +73,17 @@ describe('nút chỉ hiện khi hợp lệ và có quyền', () => {
     expect(selectableLevels(lowerOnly)).toEqual(['L0']);
     expect(selectableLevels({ can_manage_autonomy: false, can_lower_autonomy: false, max_level: 'L1' })).toEqual([]);
     expect(selectableLevels({ ...manager, max_level: 'L0' })).toEqual(['L0']);
+  });
+  it('autonomy.max_level chưa chốt (null) thì chỉ còn L0, giống máy chủ', () => {
+    expect(writableLevels(null)).toEqual(['L0']);
+    expect(writableLevels('L2')).toEqual(['L0']);
+    expect(writableLevels('L1')).toEqual(['L0', 'L1']);
+    expect(selectableLevels({ ...manager, max_level: null })).toEqual(['L0']);
+    expect(levelChangeOptions('L0', { ...manager, max_level: null })).toEqual([]);
+  });
+  it('mã lỗi sở hữu Ad account và đối tượng có chữ dễ hiểu', () => {
+    expect(consoleErrorText(new ConsoleApiError('forbidden', 'ad_account_scope_denied', 403))).toContain('không gắn với khách');
+    expect(consoleErrorText(new ConsoleApiError('forbidden', 'object_scope_denied', 403))).toContain('không thuộc khách');
   });
   it('nút đổi nhanh bỏ mức hiện tại; nhật ký audit tắt thì không có nút nào', () => {
     expect(levelChangeOptions('L0', manager)).toEqual(['L1']);
@@ -149,5 +165,47 @@ describe('gọi API: chỉ Bearer, không header quyền', () => {
     stub(200, '%PDF-1.4', { 'content-type': 'application/pdf' });
     const blob = await fetchAuditPdf('t');
     expect(blob.size).toBeGreaterThan(0);
+  });
+});
+
+describe('tab Tham số: tìm và nhóm theo tiền tố', () => {
+  const rows = [
+    { key: 'llm.daily_cap_usd', value: '50', source: 'owner', status: 'đã chốt' },
+    { key: 'autonomy.max_level', value: 'L1', source: 'Phụ lục A', status: 'đã chốt' },
+    { key: 'utm.content_holds', value: 'ad_id', source: 'FR-11.3', status: 'đã chốt' },
+    { key: 'llm.cap_warn_ratio', value: '0.70', source: 'owner', status: 'đã chốt' },
+    { key: 'utm.click_param', value: null, source: 'FR-11.3', status: 'null' },
+  ];
+  it('tiền tố là phần trước dấu chấm đầu tiên', () => {
+    expect(paramGroup('llm.daily_cap_usd')).toBe('llm');
+    expect(paramGroup('PB-02.min_hours_since_start')).toBe('PB-02');
+    expect(paramGroup('nodot')).toBe('nodot');
+  });
+  it('gom theo nhóm, giữ thứ tự gốc', () => {
+    expect(groupParams(rows, '').map((g) => [g.group, g.rows.length])).toEqual([
+      ['llm', 2],
+      ['autonomy', 1],
+      ['utm', 2],
+    ]);
+  });
+  it('tìm theo tên, giá trị hoặc nguồn; chọn nhóm thì chỉ còn nhóm đó', () => {
+    expect(groupParams(rows, 'WARN').flatMap((g) => g.rows.map((r) => r.key))).toEqual(['llm.cap_warn_ratio']);
+    expect(groupParams(rows, 'ad_id').flatMap((g) => g.rows.map((r) => r.key))).toEqual(['utm.content_holds']);
+    expect(groupParams(rows, 'chưa chốt').flatMap((g) => g.rows.map((r) => r.key))).toEqual(['utm.click_param']);
+    expect(groupParams(rows, '', 'utm').map((g) => g.group)).toEqual(['utm']);
+    expect(groupParams(rows, 'zzz')).toEqual([]);
+  });
+});
+
+describe('tab LLM: trạng thái hạn mức', () => {
+  it('mỗi trạng thái có chữ riêng; null là Chưa chốt', () => {
+    expect(llmStateView('warn').label).toBe('Cảnh báo');
+    expect(llmStateView('light_only').label).toBe('Chỉ dùng mô hình nhẹ');
+    expect(llmStateView('stopped').tone).toBe('error');
+    expect(llmStateView(null).label).toBe('Chưa chốt');
+  });
+  it('tỷ lệ hiển thị phần trăm, thiếu thì Chưa chốt', () => {
+    expect(percent(0.7)).toBe('70%');
+    expect(percent(null)).toBe('Chưa chốt');
   });
 });

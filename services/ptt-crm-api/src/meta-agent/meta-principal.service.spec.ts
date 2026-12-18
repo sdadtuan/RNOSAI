@@ -21,6 +21,19 @@ function assignments(rows: Array<{ tenant_id: string; role_code: string }>, extr
 }
 
 describe('MetaPrincipalService', () => {
+  it('staffUserInTenant: own tenant only when staff_users has tenant_id, never for a non-uuid', async () => {
+    const { svc, calls } = build((text, values) => {
+      if (text.includes('information_schema.columns')) return { rows: [{ '?column?': 1 }] };
+      if (text.includes('FROM staff_users')) return { rows: values?.[1] === TENANT_A ? [{ '?column?': 1 }] : [] };
+      return undefined;
+    });
+    expect(await svc.staffUserInTenant(USER_A, TENANT_A)).toBe(true);
+    expect(await svc.staffUserInTenant(USER_A, TENANT_B)).toBe(false);
+    const before = calls.length;
+    expect(await svc.staffUserInTenant('not-a-uuid', TENANT_A)).toBe(false);
+    expect(calls.length).toBe(before);
+  });
+
   it('rejects a missing, refresh or chat-scoped token before any query', async () => {
     const { svc, calls } = build(() => undefined);
     await expect(svc.resolve(undefined)).rejects.toBeInstanceOf(UnauthorizedException);

@@ -5,6 +5,7 @@ import { Button, Card, Chip, Input, Table } from '@rnosai/ui';
 import { getStoredUser, type StoredStaffUser } from '@/lib/auth';
 import { canApproveMetaAgent } from '@/lib/meta-agent/caps';
 import { AuditFullPanel } from './AuditFullPanel';
+import { Gd2DashboardCard } from './InsightsScreens';
 import { MetaAgentPageShell } from './MetaAgentPageShell';
 
 type Row = Record<string, unknown> & { id: string; status: string; created_by: string };
@@ -530,6 +531,7 @@ export function HubScreen() {
   ];
   return (
     <Shell title="Trung tâm agent" subtitle="Các màn đã có dữ liệu từ đợt B5 đến B16">
+      <Gd2DashboardCard />
       <div className="maa-grid maa-grid--2">
         {links.map(([href, label]) => (
           <Card key={href}><a href={href}>{label}</a></Card>

@@ -34,14 +34,6 @@ export function runWithMetaTenant<T>(tenantId: string | null, fn: () => T): T {
   return tenantStorage.run({ tenantId: cleanTenant(tenantId) }, fn);
 }
 
-/**
- * Binds the tenant to the CURRENT async context only (not to the process).
- * Kept for older callers and specs. Request code should call runWithMetaTenant.
- */
-export function setMetaTenantSession(tenantId: string | null): void {
-  tenantStorage.enterWith({ tenantId: cleanTenant(tenantId) });
-}
-
 export function getMetaTenantSession(): string | null {
   return tenantStorage.getStore()?.tenantId ?? null;
 }

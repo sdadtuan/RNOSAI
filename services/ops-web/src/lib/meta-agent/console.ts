@@ -21,7 +21,20 @@ export class ConsoleApiError extends Error {
 }
 
 const BASE = '/api/v1/meta-agent';
-const FLAG_OFF_CODES = new Set(['settings_disabled', 'llm_disabled', 'preflight_disabled', 'audit_full_disabled']);
+const FLAG_OFF_CODES = new Set([
+  'settings_disabled',
+  'llm_disabled',
+  'preflight_disabled',
+  'audit_full_disabled',
+  'trust_disabled',
+  'shadow_disabled',
+  'backtest_disabled',
+  'agent_health_disabled',
+  'chat_disabled',
+  'memory_disabled',
+  'client_report_disabled',
+  'dashboard_card_disabled',
+]);
 
 type Envelope = Record<string, unknown> & { ok?: boolean; error?: string; message?: string };
 
@@ -35,7 +48,10 @@ function classify(status: number, code: string): ConsoleFailureKind {
   return 'error';
 }
 
-async function call<T = Envelope>(token: string, path: string, init: RequestInit = {}): Promise<T> {
+const call = <T = Envelope,>(token: string, path: string, init: RequestInit = {}) => consoleCall<T>(token, path, init);
+
+/** Gọi API meta-agent với Bearer. Dùng chung cho C20 và C21. */
+export async function consoleCall<T = Envelope>(token: string, path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`${META_API_BASE}${BASE}${path}`, {
     ...init,
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(init.headers ?? {}) },
@@ -70,7 +86,8 @@ export type SettingsAccess = {
   can_view_roles: boolean;
   can_view_llm: boolean;
   audit_log_enabled: boolean;
-  max_level: string;
+  /** null = `autonomy.max_level` chưa có trong policy_params ("Chưa chốt"); khi đó chỉ ghi được L0. */
+  max_level: string | null;
 };
 export type SettingsOverview = { access: SettingsAccess; llm_flag_enabled: boolean };
 export type AutonomyRow = { id: string; client_id: string; client_name: string | null; ad_account_id: string; level: string; created_at: string | null };
@@ -81,6 +98,10 @@ export type RoleTemplate = { role_code: string; caps: string[] };
 export type RoleAssignment = { role_code: string; display_name: string };
 export type LlmRoleRow = { role_name: string; usage_kind: string; calls: number; cost_usd: string; tokens: number };
 export type LlmCap = { key: string; value: unknown; status: string };
+export type LlmCapState = 'ok' | 'warn' | 'light_only' | 'stopped' | null;
+export type LlmThresholds = { warn: number | null; light_only: number | null; stop: number | null };
+export type LlmTenantUsage = { key: string; spent_usd: string; cap_usd: number | null; ratio: number | null; state: LlmCapState };
+export type LlmRoleQuota = { role: string; cap_usd: number | null; top_user_usd: string; users: number; ratio: number | null; state: LlmCapState };
 export type ListBody<T> = { rows: T[]; clients: ClientOption[]; access: SettingsAccess };
 
 export type PreflightCheck = {
@@ -115,7 +136,7 @@ export type AuditFullBody = {
   findings: AuditFinding[];
   health: { score: string | null; by_group: unknown; rank_label: string | null; created_at: string | null } | null;
   truncated: boolean;
-  access: { scope: string; can_export: boolean };
+  access: { scope: string; can_export: boolean; audit_log_enabled: boolean };
 };
 
 /* ---------- Gọi API ---------- */
@@ -138,6 +159,10 @@ export const fetchLlm = (token: string) =>
     month_total_usd: b.month_total_usd == null ? null : String(b.month_total_usd),
     by_role: arr<LlmRoleRow>(b.by_role),
     caps: arr<LlmCap>(b.caps),
+    thresholds: (b.thresholds ?? { warn: null, light_only: null, stop: null }) as LlmThresholds,
+    tenant: arr<LlmTenantUsage>(b.tenant),
+    state: (b.state ?? null) as LlmCapState,
+    role_quotas: Array.isArray(b.role_quotas) ? (b.role_quotas as LlmRoleQuota[]) : null,
     model_selectable: b.model_selectable === true,
   }));
 
@@ -174,7 +199,11 @@ export function fetchAuditFull(token: string, filter: { severity?: string; code?
     findings: arr<AuditFinding>(b.findings),
     health: (b.health ?? null) as AuditFullBody['health'],
     truncated: b.truncated === true,
-    access: { scope: String((b.access as { scope?: string } | undefined)?.scope ?? 'tenant'), can_export: (b.access as { can_export?: boolean } | undefined)?.can_export === true },
+    access: {
+      scope: String((b.access as { scope?: string } | undefined)?.scope ?? 'tenant'),
+      can_export: (b.access as { can_export?: boolean } | undefined)?.can_export === true,
+      audit_log_enabled: (b.access as { audit_log_enabled?: boolean } | undefined)?.audit_log_enabled !== false,
+    },
   }));
 }
 
@@ -278,6 +307,10 @@ const ERROR_TEXT: Record<string, string> = {
   level_not_allowed: 'Mức tự chủ này chưa có ở GĐ2 (chỉ L0 và L1).',
   audit_log_disabled: 'Nhật ký audit đang tắt nên chưa ghi được thay đổi.',
   client_scope_denied: 'Khách này nằm ngoài phạm vi bạn được phân công.',
+  ad_account_scope_denied: 'Ad account này không gắn với khách đã chọn trong tenant của bạn.',
+  object_scope_denied: 'Đối tượng này không thuộc khách đã chọn (chưa thấy trong dữ liệu đồng bộ của khách).',
+  ad_account_mapping_unavailable: 'Chưa kiểm được Ad account thuộc khách nào nên chưa ghi được.',
+  object_mapping_unavailable: 'Chưa kiểm được đối tượng thuộc khách nào nên chưa ghi được.',
   audit_scope_tenant_only: 'Chỉ vai trò toàn tenant xem được luật AUD đầy đủ, vì bảng phát hiện chưa gắn với từng khách.',
   client_id_invalid: 'Hãy chọn một khách.',
   ad_account_id_invalid: 'Ad account chỉ gồm chữ, số và dấu gạch dưới.',
@@ -307,6 +340,42 @@ export type ConsoleFailure = { kind: ConsoleFailureKind; code: string; text: str
 export function toFailure(error: unknown, fallback?: string): ConsoleFailure {
   if (error instanceof ConsoleApiError) return { kind: error.kind, code: error.code, text: consoleErrorText(error, fallback) };
   return { kind: 'error', code: 'network', text: consoleErrorText(error, fallback) };
+}
+
+/* ---------- Tham số: tìm và nhóm theo tiền tố ---------- */
+
+/** Tiền tố trước dấu chấm đầu tiên: `llm.`, `autonomy.`, `utm.`… Khoá không có dấu chấm thuộc nhóm của chính nó. */
+export function paramGroup(key: string): string {
+  const at = key.indexOf('.');
+  return at > 0 ? key.slice(0, at) : key;
+}
+
+/** Tìm trong tên, giá trị và nguồn (không phân biệt hoa thường), rồi gom theo tiền tố, giữ thứ tự gốc. */
+export function groupParams(rows: ParamRow[], needle: string, group = ''): Array<{ group: string; rows: ParamRow[] }> {
+  const q = needle.trim().toLowerCase();
+  const out = new Map<string, ParamRow[]>();
+  for (const row of rows) {
+    const name = paramGroup(row.key);
+    if (group && name !== group) continue;
+    if (q && ![row.key, showValue(row.value), row.source ?? ''].some((text) => String(text).toLowerCase().includes(q))) continue;
+    out.set(name, [...(out.get(name) ?? []), row]);
+  }
+  return [...out.entries()].map(([name, items]) => ({ group: name, rows: items }));
+}
+
+/* ---------- LLM: trạng thái hạn mức ---------- */
+
+/** Chữ cho trạng thái do máy chủ tính từ ngưỡng `llm.cap_*_ratio`. null là chưa đủ tham số: "Chưa chốt". */
+export function llmStateView(state: LlmCapState): Labelled {
+  if (state === 'ok') return { label: 'Trong hạn mức', tone: 'ok' };
+  if (state === 'warn') return { label: 'Cảnh báo', tone: 'warn' };
+  if (state === 'light_only') return { label: 'Chỉ dùng mô hình nhẹ', tone: 'warn' };
+  if (state === 'stopped') return { label: 'Đã dừng', tone: 'error' };
+  return { label: NOT_SET, tone: 'muted' };
+}
+
+export function percent(ratio: number | null | undefined): string {
+  return ratio == null || !Number.isFinite(ratio) ? NOT_SET : `${Math.round(ratio * 100)}%`;
 }
 
 /* ---------- Kiểm tra form (hiện lỗi dưới ô nhập) ---------- */
@@ -345,8 +414,14 @@ export function validateUntil(value: string, now: Date = new Date()): string {
  * Mức tự chủ được chọn: người chỉ có quyền "hạ" chỉ thấy L0. Máy chủ vẫn kiểm tra; đây chỉ là gợi ý để
  * không hiện nút không dùng được. L2 trở lên không tồn tại ở GĐ2.
  */
+/** Mức cao nhất được ghi. Chưa chốt `autonomy.max_level` thì chỉ L0 (giống máy chủ). */
+export function writableLevels(maxLevel: string | null | undefined): string[] {
+  const max = maxLevel === 'L1' ? 'L1' : 'L0';
+  return ['L0', 'L1'].filter((level) => level <= max);
+}
+
 export function selectableLevels(access: Pick<SettingsAccess, 'can_manage_autonomy' | 'can_lower_autonomy' | 'max_level'>): string[] {
-  const all = ['L0', 'L1'].filter((level) => level <= access.max_level);
+  const all = writableLevels(access.max_level);
   if (access.can_manage_autonomy) return all;
   return access.can_lower_autonomy ? ['L0'] : [];
 }

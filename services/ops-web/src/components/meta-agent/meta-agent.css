@@ -61,6 +61,7 @@
 .maa-callout b:first-child { display: block; margin-bottom: 0.2rem; }
 .maa-callout--info { background: var(--win-info-bg, #eff6ff); border-color: #bfdbfe; color: #1e3a8a; }
 .maa-callout--danger { background: var(--win-sod-bg, #fef2f2); border-color: #fecaca; color: #991b1b; }
+.maa-callout--warn { background: var(--win-warn-bg, #fffbeb); border-color: #fde68a; color: #92400e; }
 .maa-callout--ok { background: var(--win-success-bg, #ecfdf5); border-color: #a7f3d0; color: #065f46; }
 
 /* Thanh tiến độ / SLA */
@@ -165,4 +166,23 @@
   .maa .maa-settings-table { min-width: 34rem; }
   .maa .rn-tabs { overflow-x: auto; flex-wrap: nowrap; }
   .maa .rn-tabs__tab { white-space: nowrap; }
+}
+
+/* C21: nhóm tham số, danh sách ngưỡng */
+.maa .maa-param-group { margin-top: 1rem; }
+.maa .maa-param-group__title { margin: 0 0 0.4rem; font-size: 0.875rem; font-weight: 600; }
+.maa .maa-list { margin: 0 0 0.75rem; padding-left: 1.1rem; font-size: 0.8125rem; display: grid; gap: 0.3rem; }
+
+/* GĐ2 C21: báo cáo khách dạng kể. */
+.maa-report {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0;
+}
+.maa-report dt {
+  font-weight: 600;
+}
+.maa-report dd {
+  margin: 0.25rem 0 0;
+  overflow-wrap: anywhere;
 }

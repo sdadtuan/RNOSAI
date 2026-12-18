@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
+import type { PoolClient } from 'pg';
 import { queryWithMetaTenant, runWithMetaTenant, withMetaTenantTransaction } from '../meta-alerts/meta-tenant-scope';
 import { TENANT_ROLE_TEMPLATES } from '../meta-intelligence/meta-rbac.util';
 import type { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
@@ -16,15 +17,65 @@ const AD_ACCOUNT_RE = /^[A-Za-z0-9_]{1,64}$/;
 const PLAYBOOK_RE = /^PB-\d{2}$/;
 const OBJECT_ID_RE = /^[A-Za-z0-9_.:\-]{1,64}$/;
 
-type Param = { key: string; value: unknown; source: string; status: string };
+export type Param = { key: string; value: unknown; source: string; status: string };
 
-export function maxAutonomyLevel(params: readonly Param[] = PARAMS as Param[]): Level {
+/** The decided ceiling, or null when `autonomy.max_level` is missing or not a known level ("Chưa chốt"). */
+export function maxAutonomyLevel(params: readonly Param[] = PARAMS as Param[]): Level | null {
   const found = params.find((row) => row.key === 'autonomy.max_level')?.value;
-  return found === 'L0' ? 'L0' : 'L1';
+  return (LEVELS as readonly unknown[]).includes(found) ? (found as Level) : null;
+}
+
+/** Fail closed: with no decided ceiling, only L0 (suggest only) may be written. */
+export function writableMaxLevel(params: readonly Param[] = PARAMS as Param[]): Level {
+  return maxAutonomyLevel(params) ?? 'L0';
+}
+
+/** `act_123` and `123` name the same Meta ad account. */
+export function bareAdAccountId(value: string): string {
+  return value.replace(/^act_/i, '');
+}
+
+function numberOrNull(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+export type CapThresholds = { warn: number | null; light_only: number | null; stop: number | null };
+/** null = a cap or a threshold is missing, so the state is "Chưa chốt", never "ok". */
+export type CapState = 'ok' | 'warn' | 'light_only' | 'stopped' | null;
+const STATE_RANK: Record<Exclude<CapState, null>, number> = { ok: 0, warn: 1, light_only: 2, stopped: 3 };
+
+/** Same rule as ptt_meta/llm_gateway.py `cap_decision`: warn, then light model only, then stop. */
+export function capState(spentUsd: number, capUsd: number | null, t: CapThresholds): { ratio: number | null; state: CapState } {
+  if (capUsd == null || capUsd <= 0 || !Number.isFinite(spentUsd)) return { ratio: null, state: null };
+  const ratio = spentUsd / capUsd;
+  if (t.warn == null || t.light_only == null || t.stop == null) return { ratio, state: null };
+  if (ratio >= t.stop) return { ratio, state: 'stopped' };
+  if (ratio >= t.light_only) return { ratio, state: 'light_only' };
+  if (ratio >= t.warn) return { ratio, state: 'warn' };
+  return { ratio, state: 'ok' };
+}
+
+export function worstState(states: CapState[]): CapState {
+  if (states.some((state) => state === null)) {
+    const known = states.filter((state): state is Exclude<CapState, null> => state !== null);
+    return known.some((state) => state === 'stopped') ? 'stopped' : null;
+  }
+  return states.reduce<CapState>((worst, state) => (STATE_RANK[state!] > STATE_RANK[worst ?? 'ok'] ? state : worst), 'ok');
+}
+
+/** Postgres "relation / column does not exist": the mapping cannot be checked, so the write is refused. */
+function mappingMissing(err: unknown): boolean {
+  const code = (err as { code?: string } | null)?.code;
+  return code === '42P01' || code === '42703';
 }
 
 @Injectable()
 export class SettingsService {
+  /** policy_params export. A spec may swap it to prove what happens when a key is missing. */
+  params: readonly Param[] = PARAMS as Param[];
+
   constructor(private readonly base: MetaConsoleBase) {}
 
   private gate(staff: StaffJwtPayload | undefined, cap: string): Promise<Gate> {
@@ -34,6 +85,50 @@ export class SettingsService {
   /** Writes also need the audit log: a change without a trace is refused before it starts. */
   private requireAudit(): void {
     if (!auditLogEnabled()) throw new ConflictException({ error: 'audit_log_disabled' });
+  }
+
+  /**
+   * The ad account must be linked to this client in `client_channel_accounts` (channel meta, active),
+   * and the client must belong to the session tenant. Anything else is 403 and nothing is written.
+   */
+  private async assertAdAccountOwned(client: PoolClient, tenantId: string, clientId: string, adAccountId: string): Promise<void> {
+    let found: { rowCount: number | null };
+    try {
+      found = await client.query(
+        `SELECT 1 FROM client_channel_accounts cca
+         JOIN clients c ON c.id = cca.client_id
+         WHERE c.tenant_id = $1::uuid AND cca.client_id = $2::uuid AND cca.channel = 'meta' AND cca.status = 'active'
+           AND regexp_replace(cca.external_account_id, '^act_', '', 'i') = $3
+         LIMIT 1`,
+        [tenantId, clientId, bareAdAccountId(adAccountId)],
+      );
+    } catch (err) {
+      if (mappingMissing(err)) throw new ForbiddenException({ error: 'ad_account_mapping_unavailable' });
+      throw err;
+    }
+    if ((found.rowCount ?? 0) < 1) throw new ForbiddenException({ error: 'ad_account_scope_denied' });
+  }
+
+  /**
+   * A pinned object must be a campaign, ad set or ad that the synced performance rows tie to this client
+   * (`daily_performance`, channel meta) inside the session tenant. There is no other object-to-client table.
+   */
+  private async assertObjectOwned(client: PoolClient, tenantId: string, clientId: string, objectId: string): Promise<void> {
+    let found: { rowCount: number | null };
+    try {
+      found = await client.query(
+        `SELECT 1 FROM daily_performance dp
+         JOIN clients c ON c.id = dp.client_id
+         WHERE c.tenant_id = $1::uuid AND dp.client_id = $2::uuid AND dp.channel = 'meta'
+           AND (dp.external_campaign_id = $3 OR dp.external_adset_id = $3 OR dp.external_ad_id = $3)
+         LIMIT 1`,
+        [tenantId, clientId, objectId],
+      );
+    } catch (err) {
+      if (mappingMissing(err)) throw new ForbiddenException({ error: 'object_mapping_unavailable' });
+      throw err;
+    }
+    if ((found.rowCount ?? 0) < 1) throw new ForbiddenException({ error: 'object_scope_denied' });
   }
 
   private access(principal: MetaPrincipal) {
@@ -46,7 +141,7 @@ export class SettingsService {
       can_view_roles: principal.caps.has(C20_CAPS.rolesView),
       can_view_llm: principal.caps.has(C20_CAPS.llmView),
       audit_log_enabled: auditLogEnabled(),
-      max_level: maxAutonomyLevel(),
+      max_level: maxAutonomyLevel(this.params),
     };
   }
 
@@ -101,7 +196,7 @@ export class SettingsService {
     if (!UUID_RE.test(clientId)) throw new BadRequestException({ error: 'client_id_invalid' });
     if (!AD_ACCOUNT_RE.test(adAccountId)) throw new BadRequestException({ error: 'ad_account_id_invalid' });
     if (!(LEVELS as readonly string[]).includes(level)) throw new BadRequestException({ error: 'level_not_allowed' });
-    if (LEVEL_RANK[level as Level] > LEVEL_RANK[maxAutonomyLevel()]) {
+    if (LEVEL_RANK[level as Level] > LEVEL_RANK[writableMaxLevel(this.params)]) {
       throw new BadRequestException({ error: 'level_not_allowed' });
     }
     this.requireAudit();
@@ -109,6 +204,7 @@ export class SettingsService {
     return runWithMetaTenant(principal.tenantId, async () => {
       await this.base.assertClientInScope(principal, clientId);
       return withMetaTenantTransaction(this.base.db, principal.tenantId, async (client) => {
+        await this.assertAdAccountOwned(client, principal.tenantId, clientId, adAccountId);
         const current = await client.query(
           `SELECT level FROM meta_autonomy_settings
            WHERE tenant_id = $1::uuid AND client_id = $2::uuid AND ad_account_id = $3
@@ -177,7 +273,7 @@ export class SettingsService {
     if (!UUID_RE.test(clientId)) throw new BadRequestException({ error: 'client_id_invalid' });
     if (!PLAYBOOK_RE.test(code)) throw new BadRequestException({ error: 'playbook_code_invalid' });
     if (typeof body?.enabled !== 'boolean') throw new BadRequestException({ error: 'enabled_required' });
-    if (!(LEVELS as readonly string[]).includes(maxLevel) || LEVEL_RANK[maxLevel as Level] > LEVEL_RANK[maxAutonomyLevel()]) {
+    if (!(LEVELS as readonly string[]).includes(maxLevel) || LEVEL_RANK[maxLevel as Level] > LEVEL_RANK[writableMaxLevel(this.params)]) {
       throw new BadRequestException({ error: 'level_not_allowed' });
     }
     const enabled = body.enabled;
@@ -259,6 +355,7 @@ export class SettingsService {
     return runWithMetaTenant(principal.tenantId, async () => {
       await this.base.assertClientInScope(principal, clientId);
       return withMetaTenantTransaction(this.base.db, principal.tenantId, async (client) => {
+        await this.assertObjectOwned(client, principal.tenantId, clientId, objectId);
         const id = randomUUID();
         await client.query(
           `INSERT INTO meta_object_pins (id, tenant_id, client_id, object_id, actor_id, until_at)
@@ -320,7 +417,7 @@ export class SettingsService {
     const { principal } = gate;
     // LLM caps and prices are not shown to people who cannot open the LLM tab.
     const seeLlm = principal.caps.has(C20_CAPS.llmView);
-    const rows = (PARAMS as Param[]).filter((row) => seeLlm || !row.key.startsWith('llm.'));
+    const rows = this.params.filter((row) => seeLlm || !row.key.startsWith('llm.'));
     return { ok: true, rows, access: this.access(principal) };
   }
 
@@ -361,9 +458,17 @@ export class SettingsService {
     if ('error' in gate) return { ok: false, error: gate.error };
     const { principal } = gate;
     if (!c20FlagEnabled(C20_FLAGS.llm)) return { ok: false, error: 'llm_disabled' };
-    const caps = (PARAMS as Param[])
+    const caps = this.params
       .filter((row) => /^llm\.(daily|monthly|tenant_daily|tenant_monthly|task)_cap_usd$|^llm\.cap_.*_ratio$/.test(row.key))
       .map((row) => ({ key: row.key, value: row.value, status: row.status }));
+    const value = (key: string) => this.params.find((row) => row.key === key)?.value ?? null;
+    const thresholds = {
+      warn: numberOrNull(value('llm.cap_warn_ratio')),
+      light_only: numberOrNull(value('llm.cap_light_only_ratio')),
+      stop: numberOrNull(value('llm.cap_stop_ratio')),
+    };
+    const tz = typeof value('llm.cap_timezone') === 'string' ? String(value('llm.cap_timezone')) : null;
+    const roleCaps = (value('agents.role_monthly_cap_usd') ?? null) as Record<string, unknown> | null;
     return runWithMetaTenant(principal.tenantId, async () => {
       const month = await queryWithMetaTenant(
         this.base.db,
@@ -377,13 +482,60 @@ export class SettingsService {
          ORDER BY role_name, usage_kind`,
         [principal.tenantId],
       );
+      // Same windows and statuses as ptt_meta/llm_gateway.py `_spent`: reserved money counts against the cap.
+      const today = tz ? `(now() AT TIME ZONE $2)::date` : 'current_date';
+      const values: unknown[] = tz ? [principal.tenantId, tz] : [principal.tenantId];
+      const spent = await queryWithMetaTenant(
+        this.base.db,
+        `SELECT COALESCE(sum(cost_usd) FILTER (WHERE period_day = ${today}), 0)::text AS tenant_day,
+                COALESCE(sum(cost_usd) FILTER (WHERE period_month = date_trunc('month', ${today})::date), 0)::text AS tenant_month
+         FROM meta_llm_spend
+         WHERE tenant_id = $1::uuid AND status IN ('reserved', 'posted')`,
+        values,
+      );
+      // Chat quota is per user and role (gateway `_spent`). Only the highest user per role leaves the API, never who.
+      const perUser = await queryWithMetaTenant(
+        this.base.db,
+        `SELECT role_name, max(spent)::text AS top_user_usd, count(*)::int AS users
+         FROM (
+           SELECT role_name, user_id, sum(cost_usd) AS spent
+           FROM meta_llm_spend
+           WHERE tenant_id = $1::uuid AND usage_kind = 'chat' AND status IN ('reserved', 'posted')
+             AND period_month = date_trunc('month', ${today})::date
+           GROUP BY role_name, user_id
+         ) per_user
+         GROUP BY role_name`,
+        values,
+      );
       const rows = month.rows as Array<{ cost_usd: string }>;
       const total = rows.reduce((sum, row) => sum + Number(row.cost_usd), 0);
+      const used = (spent.rows[0] ?? { tenant_day: '0', tenant_month: '0' }) as { tenant_day: string; tenant_month: string };
+      const tenantDayCap = numberOrNull(value('llm.tenant_daily_cap_usd'));
+      const tenantMonthCap = numberOrNull(value('llm.tenant_monthly_cap_usd'));
+      const tenant = [
+        { key: 'tenant_day', spent_usd: used.tenant_day, cap_usd: tenantDayCap },
+        { key: 'tenant_month', spent_usd: used.tenant_month, cap_usd: tenantMonthCap },
+      ].map((row) => ({ ...row, ...capState(Number(row.spent_usd), row.cap_usd, thresholds) }));
+      const top = new Map(
+        (perUser.rows as Array<{ role_name: string; top_user_usd: string; users: number }>).map((row) => [row.role_name, row]),
+      );
+      const roleQuotas = roleCaps
+        ? Object.entries(roleCaps).map(([role, cap]) => {
+            const found = top.get(role);
+            const capUsd = numberOrNull(cap);
+            const topUsd = found ? found.top_user_usd : '0';
+            return { role, cap_usd: capUsd, top_user_usd: topUsd, users: found?.users ?? 0, ...capState(Number(topUsd), capUsd, thresholds) };
+          })
+        : null;
       return {
         ok: true,
         month_total_usd: total.toFixed(4),
         by_role: month.rows,
         caps,
+        thresholds,
+        tenant,
+        state: worstState(tenant.map((row) => row.state)),
+        role_quotas: roleQuotas,
         model_selectable: false,
         access: this.access(principal),
       };

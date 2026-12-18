@@ -2,9 +2,16 @@ import type { StoredStaffUser } from '@/lib/auth';
 import { canOpenRecommendationPages, canViewMetaAgent } from '@/lib/meta-agent/caps';
 import {
   metaAgentApprovalsEnabled,
+  metaAgentBacktestEnabled,
+  metaAgentChatEnabled,
+  metaAgentClientReportEnabled,
+  metaAgentHealthEnabled,
+  metaAgentMemoryEnabled,
   metaAgentPreflightEnabled,
   metaAgentRecommendationsEnabled,
   metaAgentSettingsEnabled,
+  metaAgentShadowEnabled,
+  metaAgentTrustEnabled,
 } from '@/lib/meta-agent/flags';
 import type { NavChild, NavParent } from './ops-nav-tree.types';
 
@@ -29,6 +36,19 @@ export function buildMetaAgentNav(user: StoredStaffUser | null): NavParent | nul
   }
   if (metaAgentPreflightEnabled() && canOpenRecommendationPages(user)) {
     gd2.push(child('maa-preflight', 'Pre-flight', '/meta/agent/preflight'));
+  }
+  // GĐ2 C21: route đề xuất (Q-N10), mỗi trang một cờ. Quyền chi tiết do máy chủ quyết định.
+  const c21: Array<[boolean, string, string, string]> = [
+    [metaAgentTrustEnabled(), 'maa-trust', 'Trust Score', '/meta/agent/trust'],
+    [metaAgentShadowEnabled(), 'maa-shadow', 'Shadow', '/meta/agent/shadow'],
+    [metaAgentBacktestEnabled(), 'maa-backtest', 'Backtest', '/meta/agent/backtest'],
+    [metaAgentHealthEnabled(), 'maa-agent-health', 'Sức khoẻ agent', '/meta/agent/agent-health'],
+    [metaAgentChatEnabled(), 'maa-chat', 'Chat với agent', '/meta/agent/chat'],
+    [metaAgentMemoryEnabled(), 'maa-memory', 'Bộ nhớ khách', '/meta/agent/memory'],
+    [metaAgentClientReportEnabled(), 'maa-client-report', 'Báo cáo khách', '/meta/agent/reports/client'],
+  ];
+  for (const [enabled, id, label, href] of c21) {
+    if (enabled && canOpenRecommendationPages(user)) gd2.push(child(id, label, href));
   }
   return {
     kind: 'parent',

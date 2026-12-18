@@ -31,3 +31,17 @@ export function metaAgentPreflightEnabled(): boolean {
 export function metaAgentAuditFullEnabled(): boolean {
   return TRUTHY.includes((process.env.NEXT_PUBLIC_PTT_META_AGENT_AUDIT_FULL_ENABLED ?? '0').trim().toLowerCase());
 }
+
+function on(value: string | undefined): boolean {
+  return TRUTHY.includes((value ?? '0').trim().toLowerCase());
+}
+
+/* GĐ2 C21: mỗi trang và thẻ có cờ riêng, mặc định tắt. Tên route là đề xuất (Q-N10). */
+export const metaAgentTrustEnabled = () => on(process.env.NEXT_PUBLIC_PTT_META_AGENT_TRUST_ENABLED);
+export const metaAgentShadowEnabled = () => on(process.env.NEXT_PUBLIC_PTT_META_AGENT_SHADOW_ENABLED);
+export const metaAgentBacktestEnabled = () => on(process.env.NEXT_PUBLIC_PTT_META_AGENT_BACKTEST_ENABLED);
+export const metaAgentHealthEnabled = () => on(process.env.NEXT_PUBLIC_PTT_META_AGENT_AGENT_HEALTH_ENABLED);
+export const metaAgentChatEnabled = () => on(process.env.NEXT_PUBLIC_PTT_META_AGENT_CHAT_ENABLED);
+export const metaAgentMemoryEnabled = () => on(process.env.NEXT_PUBLIC_PTT_META_AGENT_MEMORY_ENABLED);
+export const metaAgentClientReportEnabled = () => on(process.env.NEXT_PUBLIC_PTT_META_AGENT_CLIENT_REPORT_ENABLED);
+export const metaAgentDashboardCardEnabled = () => on(process.env.NEXT_PUBLIC_PTT_META_AGENT_DASHBOARD_CARD_ENABLED);

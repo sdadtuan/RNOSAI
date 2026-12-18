@@ -77,7 +77,7 @@ C20 không đặt ngưỡng số mới. Giao diện chỉ hiển thị giá tr�
 |---|---|---|---|
 | `autonomy.max_level` | `L1` (chỉ L0, L1; L2 trở lên bị từ chối) | Phụ lục A, 9.1 (`policy_params`) | Đã chốt |
 | Tham số trên tab Tham số | 132 dòng, 47 dòng `null` hiển thị "Chưa chốt" (không phải 0) | `policy_params.py` → `policy-params.generated.json` | Mỗi dòng giữ nhãn trạng thái gốc: đã chốt (30), mặc định đề xuất cần duyệt (52), nguồn bên thứ ba (3), null (47) |
-| Tham số `llm.*` | Chỉ người có cap `meta_agent:configure` thấy (API lọc) | `policy_params` | Trần tiền LLM theo USD còn null (Q-N9, câu 42) |
+| Tham số `llm.*` | Chỉ người có cap `meta_agent:configure` thấy (API lọc) | `policy_params` | Trần USD LLM đã chốt 15/12/2026 (hệ thống 50/1000, tenant 3/60, tác vụ 0.50), đọc từ `policy_params` |
 | Cap mới `meta_agent_settings:view`, `meta_agent_preflight:view`, `meta_agent_audit:view`, `meta_agent_audit:export` | như tên | `meta-rbac.util.ts` | Đề xuất, chờ chủ duyệt (Q-N10) |
 | Route `/meta/agent/settings`, `/meta/agent/preflight`; API `/api/v1/meta-agent/settings\|preflight\|audit-full` | như tên | Q-N10 | Đề xuất, chờ chủ duyệt |
 | Quyền ghi mức tự chủ, playbook, ghim | `meta_agent_autonomy:manage` (nâng, hạ), `meta_agent_autonomy:lower` (chỉ hạ), `meta_agent:configure` (playbook), `meta_agent_pin:write` (ghim) | Spec 1.4, `TENANT_ROLE_TEMPLATES` có sẵn | Đúng spec |
@@ -97,7 +97,7 @@ C20 không đặt ngưỡng số mới. Giao diện chỉ hiển thị giá tr�
 | Tab Ghim | như trên | như trên | Khách, Đối tượng, Ghim đến, Ghim lúc, Bỏ ghim; form ghim (ngày hết hạn tuỳ chọn, phải ở tương lai) | Xem và ghi: `admin_tenant`, `approver`, `media_buyer` (`meta_agent_pin:write`) | `settings-pins-*` |
 | Tab Tham số (chỉ đọc) | như trên | `StatCard`, `Table`, `Input` lọc | Tham số, Giá trị, Nguồn, Trạng thái; null hiện "Chưa chốt" | Như trên; `llm.*` chỉ `admin_tenant` | `settings-params-*` |
 | Tab Vai trò (chỉ đọc) | như trên | `Table`, `Chip` | Vai trò, quyền Meta Ads Agent; người được gán (tên, không mã người dùng); ghi chú R2/R3/R4 chờ chủ | `admin_tenant` (`tenant_users:manage`) | `settings-roles-*` |
-| Tab LLM (chỉ đọc, KHÔNG có ô chọn model) | như trên | `StatCard`, `Table` | Chi phí tháng này, theo vai trò LLM (lần gọi, token, USD), hạn mức đang áp dụng | `admin_tenant`, và chỉ khi cờ LLM bật. Không hiển thị cho client | `settings-llm-*` |
+| Tab LLM (chỉ đọc, KHÔNG có ô chọn model) | như trên | `StatCard`, `Table` | Chi phí tháng này, theo vai trò LLM (lần gọi, token, USD), hạn mức đang áp dụng; C21: ngưỡng 70%/90%/100% từ `llm.cap_*_ratio`, mức dùng tenant ngày/tháng, hạn mức chat theo vai trò từ `agents.role_monthly_cap_usd` | `admin_tenant`, và chỉ khi cờ LLM bật. Không hiển thị cho client | `settings-llm-*` |
 | Pre-flight | `/meta/agent/preflight` | `MetaAgentPageShell`, `StatCard`, `Card`, `Select`, `Table`, `meta-badge` | Khách, Đối tượng, Bộ luật, Kết quả (PASS/WARN/BLOCK), Luật, Kiểm tra lúc; cấu hình theo khách: Ngành, Trạng thái, Số tên miền, Số địa điểm, Từ điển (số lượng theo mức) | `admin_tenant` (cả tenant); `approver`, `account_manager` (khách được phân công). `media_buyer`, `client_viewer`: "Thiếu quyền xem" | `preflight-data-*`, `-empty-*`, `-error-*`, `-flag-off-*` |
 | Audit: Luật AUD đầy đủ | `/meta/agent/audit` | `AuditFullPanel` trong trang GĐ1: `StatCard`, `Select`, `Table`, `meta-badge`, `Button` | Mã, Mức độ, Đối tượng, Bằng chứng ("Chưa chốt" nếu chưa có ngưỡng), Phát hiện lúc; thẻ Phát hiện, Luật chưa có ngưỡng, Điểm sức khoẻ; nút Tải PDF | `admin_tenant` (xem và xuất). Vai trò chỉ xem khách được phân công nhận 403 `audit_scope_tenant_only` | `audit-full-*`, `audit-full-empty-*` |
 
@@ -160,7 +160,7 @@ Jest Postgres: `PTT_META_TENANT_TEST_DATABASE_URL=postgresql://… npx jest src/
 4. `meta_audit_findings` cần thêm cột `client_id` (migration) để vai trò theo phân công xem được phát hiện của khách mình. Duyệt migration này không?
 5. PDF audit: dùng bản Nest (hiện tại) hay bản Python của C9 (sửa test hỏng sẵn)?
 6. Có mở khai báo cấu hình khách và duyệt từ điển pre-flight qua Nest và giao diện (đợt nào)?
-7. Ngưỡng luật AUD còn "chưa cấu hình" (Q-N8) và trần chi phí LLM theo USD (Q-N9, câu 42): khi nào cho số?
+7. Ngưỡng luật AUD còn "chưa cấu hình" (Q-N8): khi nào cho số? (Trần USD LLM đã chốt ngày 15/12/2026: hệ thống 50/1000, tenant 3/60, mỗi tác vụ 0.50; không còn là câu hỏi mở.)
 8. Có chuyển các màn GĐ1 (header tin cậy) sang cơ chế Bearer như C20 không, và đợt nào?
 9. Tài khoản thuộc hai tenant: có cần chỗ chọn tenant không?
 

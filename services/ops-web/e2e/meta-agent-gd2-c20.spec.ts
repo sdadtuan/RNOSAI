@@ -158,7 +158,7 @@ test.describe('Cài đặt agent', () => {
   test('tham số: 132 dòng từ policy_params, "Chưa chốt" cho null, lọc theo tên, chỉ đọc', async ({ page }) => {
     await open(page, 'admin_tenant', SETTINGS);
     await tab(page, 'Tham số').click();
-    const table = page.getByRole('table', { name: 'Tham số', exact: true });
+    const table = page.getByTestId('maa-param-group');
     await expect(table.locator('tbody tr')).toHaveCount(PARAM_COUNT);
     await expect(table.locator('tbody tr').filter({ hasText: 'risk.budget.max_abs_change_per_day' })).toContainText('Chưa chốt');
     await expect(table.locator('tbody tr').filter({ hasText: 'autonomy.max_level' })).toContainText('L1');
@@ -213,7 +213,7 @@ test.describe('Cài đặt agent', () => {
     await expect(page.getByRole('button', { name: 'Lưu playbook' })).toHaveCount(0);
     await expect(page.getByRole('table', { name: 'Playbook' }).getByText('Chỉ xem').first()).toBeVisible();
     await tab(page, 'Tham số').click();
-    const rows = page.getByRole('table', { name: 'Tham số', exact: true }).locator('tbody tr');
+    const rows = page.getByTestId('maa-param-group').locator('tbody tr');
     await expect(rows).toHaveCount(PARAM_COUNT - PARAM_LLM_COUNT);
     expect(PARAM_LLM_COUNT).toBeGreaterThan(0);
     expect(await bodyText(page)).not.toMatch(/\bllm\./);
@@ -340,8 +340,73 @@ test.describe('Cài đặt agent', () => {
     await expect(page.getByRole('table', { name: 'Mức tự chủ' })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     await tab(page, 'Tham số').click();
-    await expect(page.getByRole('table', { name: 'Tham số', exact: true })).toBeVisible();
+    await expect(page.getByRole('table', { name: 'Tham số nhóm llm' })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await tab(page, 'LLM').click();
+    await expect(page.getByRole('table', { name: 'Hạn mức chat theo vai trò' })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  });
+
+  /* ---- C21: sửa sau review C20 ---- */
+
+  test('C21 tham số: ô tìm (tên, giá trị, nguồn) và nhóm theo tiền tố llm., autonomy., utm.', async ({ page }) => {
+    await open(page, 'admin_tenant', SETTINGS);
+    await tab(page, 'Tham số').click();
+    const groups = page.getByTestId('maa-param-group');
+    for (const prefix of ['llm', 'autonomy', 'utm']) await expect(page.getByRole('table', { name: `Tham số nhóm ${prefix}` })).toBeVisible();
+    expect(await groups.count()).toBeGreaterThan(5);
+    await page.locator('#param-group').selectOption('utm');
+    await expect(groups).toHaveCount(1);
+    await expect(groups.locator('tbody tr').first()).toContainText('utm.');
+    await page.locator('#param-group').selectOption('');
+    await page.locator('#param-filter').fill('ad_id');
+    await expect(groups.locator('tbody tr')).toHaveCount(1);
+    await expect(groups).toContainText('utm.content_holds');
+    await page.locator('#param-filter').fill('khong-co-tham-so-nay');
+    await expect(page.getByTestId('maa-empty')).toBeVisible();
+  });
+
+  test('C21 LLM: ngưỡng 70%/90%/100% đọc từ tham số, hạn mức chat theo vai trò, không có tên mô hình', async ({ page }) => {
+    await open(page, 'admin_tenant', SETTINGS);
+    await tab(page, 'LLM').click();
+    const thresholds = page.getByTestId('maa-llm-thresholds');
+    await expect(thresholds).toContainText('70%');
+    await expect(thresholds).toContainText('90%');
+    await expect(thresholds).toContainText('100%');
+    await expect(thresholds).toContainText('llm.cap_light_only_ratio');
+    const usage = page.getByRole('table', { name: 'Mức dùng của tenant' });
+    await expect(usage.locator('tbody tr')).toHaveCount(2);
+    await expect(usage.locator('tbody tr').first()).toContainText('Trong hạn mức');
+    const quotas = page.getByRole('table', { name: 'Hạn mức chat theo vai trò' });
+    for (const [role, cap] of [['admin_tenant', '15'], ['media_buyer', '25'], ['account_manager', '15'], ['approver', '5'], ['client_viewer', '5']]) {
+      await expect(quotas.locator('tbody tr').filter({ hasText: role }).first()).toContainText(cap);
+    }
+    await expect(quotas.locator('tbody tr').filter({ hasText: 'media_buyer' })).toContainText('Cảnh báo');
+    await expect(page.getByRole('combobox')).toHaveCount(0);
+    expect(await bodyText(page)).not.toMatch(/gpt|claude|gemini|grok|haiku|sonnet|opus/i);
+    await shotBoth(page, 'settings-llm');
+  });
+
+  for (const [state, testId, text] of [
+    ['warn', 'maa-llm-warn', 'Sắp chạm hạn mức'],
+    ['light_only', 'maa-llm-light', 'Chỉ dùng mô hình nhẹ'],
+    ['stopped', 'maa-llm-stopped', 'Đã dừng gọi mô hình'],
+    [null, 'maa-llm-unset', 'Chưa chốt'],
+  ] as const) {
+    test(`C21 LLM trạng thái ${String(state)}: thông báo do máy chủ tính`, async ({ page }) => {
+      await open(page, 'admin_tenant', SETTINGS, { llmState: state });
+      await tab(page, 'LLM').click();
+      await expect(page.getByTestId(testId)).toContainText(text);
+      if (state === 'stopped') await expect(page.getByTestId(testId)).toContainText('Admin');
+      if (state === null) await expect(page.getByTestId('maa-llm-thresholds')).not.toContainText('%');
+      if (state === 'stopped') await shotBoth(page, 'settings-llm-stopped');
+    });
+  }
+
+  test('C21 ảnh: không quyền ở Cài đặt (account_manager)', async ({ page }) => {
+    await open(page, 'account_manager', SETTINGS);
+    await expect(page.getByTestId('maa-forbidden')).toBeVisible();
+    await shotBoth(page, 'settings-no-permission');
   });
 });
 
@@ -406,6 +471,7 @@ test.describe('Pre-flight', () => {
     await open(page, 'media_buyer', PREFLIGHT);
     await expect(page.getByTestId('maa-forbidden')).toContainText('Thiếu quyền xem kết quả pre-flight');
     await expect(page.getByRole('table')).toHaveCount(0);
+    await shotBoth(page, 'preflight-no-permission');
   });
 
   test('tenant B chỉ thấy tenant B', async ({ page }) => {
@@ -540,6 +606,33 @@ test.describe('Audit: luật AUD đầy đủ', () => {
     await mockConsoleApi(off, { flagOff: ['audit'] });
     await off.goto(AUDIT);
     await expect(off.getByTestId('maa-feature-off')).toBeVisible();
+  });
+
+  test('C21 ảnh: không quyền, lỗi, cờ tắt của Luật AUD đầy đủ; nhật ký audit tắt thì không có nút PDF', async ({ page }) => {
+    await open(page, 'approver', AUDIT);
+    await expect(page.getByTestId('maa-audit-full').getByTestId('maa-forbidden')).toBeVisible();
+    await shotBoth(page, 'audit-full-no-permission');
+
+    const err = await page.context().newPage();
+    await login(err, 'admin_tenant');
+    await mockConsoleApi(err, { failFirst: ['/audit-full'] });
+    await err.goto(AUDIT);
+    await expect(err.getByTestId('maa-load-error')).toBeVisible();
+    await shotBoth(err, 'audit-full-error');
+
+    const off = await page.context().newPage();
+    await login(off, 'admin_tenant');
+    await mockConsoleApi(off, { flagOff: ['audit'] });
+    await off.goto(AUDIT);
+    await expect(off.getByTestId('maa-feature-off')).toBeVisible();
+    await shotBoth(off, 'audit-full-flag-off');
+
+    const noLog = await page.context().newPage();
+    await login(noLog, 'admin_tenant');
+    await mockConsoleApi(noLog, { auditLog: false });
+    await noLog.goto(AUDIT);
+    await expect(noLog.getByTestId('maa-pdf-audit-off')).toBeVisible();
+    await expect(noLog.getByRole('button', { name: 'Tải PDF' })).toHaveCount(0);
   });
 
   test('390px không tràn ngang', async ({ page }) => {
