@@ -286,19 +286,43 @@ export async function mockInsightsApi(page: Page, options: C21Options = {}): Pro
       if (!clientId) return json(route, 200, { ok: true, report: null, clients, access });
       const e = effect(pick(d.recs));
       const order = (param('reporting.narrative_sections') as string[]) ?? [];
+      const filled = !options.empty && clientId === CLIENT_A1;
+      const mask = (text: string) => text.replace(/[\w.+-]+@[\w.-]+/g, '[email]').replace(/0\d{9}/g, '[số điện thoại]');
+      const changes = filled
+        ? [
+            { type: 'budget', object_id: 'cmp_000201', old: 5000000, new: 4600000, reason: mask('CPL 3 ngày cao hơn mục tiêu.'), playbook_code: 'FR-6.1', decision: 'accept', roles: ['approver'], weak_label: null },
+            { type: 'PB-02', object_id: 'ads_000208', old: 'active', new: 'pause', reason: mask('chi tiền nhưng chưa có lead, báo lead@example.invalid'), playbook_code: 'PB-02', decision: 'edit_accept', roles: ['admin_tenant'], weak_label: null },
+          ]
+        : [];
+      const next = filled ? [{ type: 'budget', object_id: 'cmp_000203', reason: 'Giảm ngân sách nhóm đang học quá lâu.' }] : [];
       const text: Record<string, string | null> = {
-        what_changed: e.accepted ? `${e.accepted} đề xuất được duyệt và làm thủ công trong kỳ.` : null,
+        what_changed: changes.length ? `${changes.length} đề xuất được duyệt và làm thủ công trong kỳ.` : null,
         why: null,
         result: null,
-        next_step: e.pending ? `${e.pending} đề xuất đang chờ duyệt.` : null,
+        next_step: next.length ? `${next.length} đề xuất đang chờ duyệt.` : null,
       };
+      const metric = (key: string, current: string | number | null, previous: string | number | null, kind: 'money' | 'count') => ({ key, current, previous, kind });
       return json(route, 200, {
         ok: true,
         report: {
           client_id: clientId,
           client_name: CLIENT_NAMES[clientId],
-          period: 'month',
+          period: 'week',
+          week: { from: '2026-12-07', to: '2026-12-13', previous_from: '2026-11-30', previous_to: '2026-12-06' },
           timezone: param('llm.cap_timezone'),
+          brand: filled ? { name: 'Agency Mẫu', color: '#1f6f43' } : { name: null, color: null },
+          summary: {
+            currency: filled ? 'VND' : null,
+            mixed_currency: false,
+            rows: filled
+              ? [metric('spend', '452300000', '417200000', 'money'), metric('leads', 1197, 1120, 'count'), metric('cpl', '377861.32', '372500', 'money'), metric('cpql', null, null, 'money'), metric('revenue', null, null, 'money')]
+              : ['spend', 'leads', 'cpl', 'cpql', 'revenue'].map((key) => metric(key, null, null, key === 'leads' ? 'count' : 'money')),
+          },
+          changes,
+          why: changes.length ? changes.map((c) => c.reason) : null,
+          result: { text: null, weak: true },
+          next_steps: next,
+          verifier: { status: 'not_checked' },
           sections: order.map((key) => ({ key, text: text[key] ?? null })),
           effectiveness: e,
           trust: trustSummary(pick(d.trust)),
@@ -325,7 +349,7 @@ export async function mockInsightsApi(page: Page, options: C21Options = {}): Pro
   return calls;
 }
 
-const OUT = path.resolve(__dirname, '../../../docs/qa/gd2-c21');
+const OUT = path.resolve(__dirname, '../../../docs/qa', process.env.GD2_SHOT_DIR ?? 'gd2-c21');
 
 export function shotPath(name: string): string {
   fs.mkdirSync(OUT, { recursive: true });

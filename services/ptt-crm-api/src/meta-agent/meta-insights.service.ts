@@ -18,6 +18,14 @@ const MEMORY_READ = 'meta_agent_memory:read';
 type Staff = StaffJwtPayload | undefined;
 type Query = { client_id?: string; kind?: string };
 type Row = Record<string, unknown>;
+type ReportWeek = { from: string; to: string; prevFrom: string; prevTo: string };
+
+/** A number or a short word from `action.old` / `action.new`; objects and arrays are never passed on. */
+function primitive(value: unknown): string | number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim()) return maskText(value.trim()).slice(0, 80);
+  return null;
+}
 
 /** A payload's one-line summary, masked. Never the whole JSON. */
 function summaryOf(payload: unknown): string | null {
@@ -413,11 +421,11 @@ export class MetaInsightsService {
     });
   }
 
-  /** Proposal counts and acceptance of one client (or the caller's scope) for the current month. */
-  private async effectiveness(principal: MetaPrincipal, clientId: string) {
+  /** Proposal counts and acceptance of one client (or the caller's scope): current month, or one report week. */
+  private async effectiveness(principal: MetaPrincipal, clientId: string, week?: ReportWeek) {
     const values: unknown[] = [principal.tenantId];
     const where = this.where(principal, 'r', clientId, values);
-    const month = this.monthStart(values);
+    const window = week ? this.inWeek('r.created_at', week, values) : `r.created_at::date >= ${this.monthStart(values)}`;
     const out = await queryWithMetaTenant(
       this.base.db,
       `SELECT count(*)::int AS total,
@@ -427,7 +435,7 @@ export class MetaInsightsService {
               count(*) FILTER (WHERE r.status = 'chờ duyệt')::int AS pending,
               count(*) FILTER (WHERE r.status = 'hết hạn')::int AS expired
        FROM meta_recommendations r
-       WHERE ${where} AND r.created_at::date >= ${month}`,
+       WHERE ${where} AND ${window}`,
       values,
     );
     const row = (out.rows[0] ?? {}) as Record<string, number>;
@@ -474,6 +482,154 @@ export class MetaInsightsService {
     return order.map((key) => ({ key: String(key), text: text[String(key)] ?? null }));
   }
 
+  /** `col` falls inside the report week, counted in `llm.cap_timezone` when it is set. */
+  private inWeek(col: string, week: ReportWeek, values: unknown[]): string {
+    const tz = this.value('llm.cap_timezone');
+    values.push(week.from, week.to);
+    const from = `$${values.length - 1}::date`;
+    const to = `$${values.length}::date`;
+    if (typeof tz !== 'string' || !tz) return `${col}::date BETWEEN ${from} AND ${to}`;
+    values.push(tz);
+    return `(${col} AT TIME ZONE $${values.length})::date BETWEEN ${from} AND ${to}`;
+  }
+
+  /** The last complete Monday–Sunday week, and the week before it, in `llm.cap_timezone`. */
+  private async reportWeek(): Promise<ReportWeek> {
+    const tz = this.value('llm.cap_timezone');
+    const values: unknown[] = [];
+    let today = 'current_date';
+    if (typeof tz === 'string' && tz) {
+      values.push(tz);
+      today = `(now() AT TIME ZONE $1)::date`;
+    }
+    const out = await this.base.db.query(
+      `SELECT (w - 7)::text AS from_d, (w - 1)::text AS to_d, (w - 14)::text AS prev_from, (w - 8)::text AS prev_to
+       FROM (SELECT date_trunc('week', ${today})::date AS w) s`,
+      values,
+    );
+    const row = out.rows[0] as Record<string, string>;
+    return { from: row.from_d, to: row.to_d, prevFrom: row.prev_from, prevTo: row.prev_to };
+  }
+
+  /**
+   * Spend, CRM leads and CPL of this week and the week before, campaign level only (ad set and ad rows
+   * repeat the same money). Money keeps the ad account currency; two currencies are never added up.
+   * CPQL needs a lead quality threshold and deal revenue needs a source; neither exists, so both are null.
+   */
+  private async weekMetrics(principal: MetaPrincipal, clientId: string, week: ReportWeek) {
+    const out = await this.base.db
+      .query(
+      `SELECT dp.currency, dp.performance_date >= $3::date AS current,
+              sum(dp.spend)::text AS spend, sum(dp.leads_crm)::int AS leads
+       FROM daily_performance dp
+       JOIN clients c ON c.id = dp.client_id
+       WHERE c.tenant_id = $1::uuid AND dp.client_id = $2::uuid AND dp.channel = 'meta'
+         AND COALESCE(NULLIF(dp.insight_level, ''), 'campaign') = 'campaign'
+         AND dp.performance_date BETWEEN $4::date AND $5::date
+       GROUP BY dp.currency, current`,
+        [principal.tenantId, clientId, week.from, week.prevFrom, week.to],
+      )
+      .catch((err: { code?: string }) => {
+        if (err.code === '42P01' || err.code === '42703') return { rows: [] };
+        throw err;
+      });
+    const rows = out.rows as Array<{ currency: string; current: boolean; spend: string; leads: number }>;
+    const currencies = [...new Set(rows.map((row) => String(row.currency || '').toUpperCase()).filter(Boolean))];
+    const single = currencies.length === 1;
+    const pick = (current: boolean) => rows.find((row) => row.current === current);
+    const period = (current: boolean) => {
+      const row = pick(current);
+      if (!row) return { spend: null, leads: null, cpl: null };
+      const spend = single ? Number(row.spend) : null;
+      const leads = Number(row.leads);
+      const cpl = spend !== null && leads > 0 ? Math.round((spend / leads) * 100) / 100 : null;
+      return { spend: spend === null ? null : String(spend), leads, cpl: cpl === null ? null : String(cpl) };
+    };
+    const now = period(true);
+    const before = period(false);
+    return {
+      currency: single ? currencies[0] : null,
+      mixed_currency: currencies.length > 1,
+      rows: [
+        { key: 'spend', current: now.spend, previous: before.spend, kind: 'money' },
+        { key: 'leads', current: now.leads, previous: before.leads, kind: 'count' },
+        { key: 'cpl', current: now.cpl, previous: before.cpl, kind: 'money' },
+        { key: 'cpql', current: null, previous: null, kind: 'money' },
+        { key: 'revenue', current: null, previous: null, kind: 'money' },
+      ],
+    };
+  }
+
+  /** Proposals of this client done by hand this week (latest accept), with the roles that decided. */
+  private async weekChanges(principal: MetaPrincipal, clientId: string, week: ReportWeek) {
+    const values: unknown[] = [principal.tenantId, clientId];
+    const window = this.inWeek('f.created_at', week, values);
+    const out = await queryWithMetaTenant(
+      this.base.db,
+      `SELECT r.type, r.object_id, r.playbook_code, r.action, r.reason, r.weak_label, f.decision,
+              (SELECT string_agg(DISTINCT ta.role_code, ',' ORDER BY ta.role_code) FROM tenant_role_assignments ta
+               WHERE ta.tenant_id = r.tenant_id AND ta.user_ref = f.decided_by) AS roles
+       FROM meta_recommendations r
+       JOIN LATERAL (
+         SELECT fb.decision, fb.decided_by, fb.created_at FROM meta_recommendation_feedback fb
+         WHERE fb.tenant_id = r.tenant_id AND fb.recommendation_id = r.id AND fb.decision IN ('accept', 'edit_accept')
+         ORDER BY fb.created_at DESC LIMIT 1
+       ) f ON true
+       WHERE r.tenant_id = $1::uuid AND r.client_id = $2::uuid AND r.status = 'accepted_manual' AND ${window}
+       ORDER BY f.created_at, r.id
+       LIMIT 20`,
+      values,
+    );
+    return (out.rows as Row[]).map((row) => {
+      const action = (row.action ?? {}) as Record<string, unknown>;
+      return {
+        type: String(row.type ?? ''),
+        object_id: maskText(String(row.object_id ?? '')),
+        old: primitive(action.old),
+        new: primitive(action.new),
+        reason: maskText(String(row.reason ?? '')).trim() || null,
+        playbook_code: String(row.playbook_code ?? '') || null,
+        decision: String(row.decision ?? ''),
+        roles: String(row.roles ?? '').split(',').filter(Boolean),
+        weak_label: row.weak_label ? maskText(String(row.weak_label)) : null,
+      };
+    });
+  }
+
+  /** Proposals still waiting for a person (not expired): the next steps, newest first. */
+  private async nextSteps(principal: MetaPrincipal, clientId: string) {
+    const out = await queryWithMetaTenant(
+      this.base.db,
+      `SELECT r.type, r.object_id, r.reason FROM meta_recommendations r
+       WHERE r.tenant_id = $1::uuid AND r.client_id = $2::uuid AND r.status = 'chờ duyệt' AND r.expires_at > now()
+       ORDER BY r.created_at DESC, r.id
+       LIMIT 5`,
+      [principal.tenantId, clientId],
+    );
+    return (out.rows as Row[]).map((row) => ({
+      type: String(row.type ?? ''),
+      object_id: maskText(String(row.object_id ?? '')),
+      reason: maskText(String(row.reason ?? '')).trim() || null,
+    }));
+  }
+
+  /** White-label name and colour the client already sees on its portal. No logo URL is loaded. */
+  private async brand(clientId: string) {
+    try {
+      const out = await this.base.db.query(
+        `SELECT display_name, accent_color FROM portal_client_settings WHERE client_id = $1::uuid LIMIT 1`,
+        [clientId],
+      );
+      const row = (out.rows[0] ?? {}) as Row;
+      const name = typeof row.display_name === 'string' && row.display_name.trim() ? maskText(row.display_name.trim()) : null;
+      const color = typeof row.accent_color === 'string' && /^#[0-9a-f]{6}$/i.test(row.accent_color) ? row.accent_color : null;
+      return { name, color };
+    } catch (err) {
+      if ((err as { code?: string }).code === '42P01' || (err as { code?: string }).code === '42703') return { name: null, color: null };
+      throw err;
+    }
+  }
+
   async clientReport(staff: Staff, query: Query = {}) {
     const gate = await this.open(staff, C21_FLAGS.report, 'client_report_disabled', C21_CAPS.report);
     if ('error' in gate) return { ok: false, error: gate.error };
@@ -483,15 +639,27 @@ export class MetaInsightsService {
       const clients = await this.base.visibleClients(principal);
       if (!clientId) return { ok: true, report: null, clients, access: this.access(principal) };
       await this.base.assertClientInScope(principal, clientId);
-      const effect = await this.effectiveness(principal, clientId);
+      const week = await this.reportWeek();
+      const effect = await this.effectiveness(principal, clientId, week);
+      const changes = await this.weekChanges(principal, clientId, week);
+      const next = await this.nextSteps(principal, clientId);
+      const why = changes.map((item) => item.reason).filter((text): text is string => Boolean(text));
       return {
         ok: true,
         report: {
           client_id: clientId,
           client_name: clients.find((item) => item.id === clientId)?.name ?? null,
-          period: 'month',
+          period: 'week',
+          week: { from: week.from, to: week.to, previous_from: week.prevFrom, previous_to: week.prevTo },
           timezone: this.value('llm.cap_timezone'),
-          sections: this.sections(effect),
+          brand: await this.brand(clientId),
+          summary: await this.weekMetrics(principal, clientId, week),
+          changes,
+          why: why.length ? why : null,
+          result: { text: null, weak: true },
+          next_steps: next,
+          verifier: { status: 'not_checked' },
+          sections: this.sections({ accepted: changes.length, pending: next.length }),
           effectiveness: effect,
           trust: await this.trustSummary(principal, clientId),
           source: 'template',

@@ -34,13 +34,21 @@ import {
   ratioText,
   runStatusLabel,
   scoreView,
-  sectionLabel,
   settingText,
+  upperFirst,
   usd,
+  brandInitials,
+  changeText,
+  metricLabel,
+  metricText,
+  verifierView,
+  weekLabel,
+  whoText,
   type ChatAnswer,
+  type ClientReport,
 } from '@/lib/meta-agent/insights';
 import { formatDateTime, maskPii, NOT_SET } from '@/lib/meta-agent/recommendations';
-import { FailureNotice, FormField, OpenQuestion, useLoader } from './console-parts';
+import { FailureNotice, FormField, OpenQuestion, ScrollFrame, useLoader } from './console-parts';
 import { MetaAgentPageShell } from './MetaAgentPageShell';
 import { ToneBadge } from './recommendation-parts';
 
@@ -94,11 +102,11 @@ function Thresholds({ items, label }: { items: Array<{ key: string; label: strin
 
 function Wrap({ children, label }: { children: ReactNode; label: string }) {
   return (
-    <div className="data-table-wrap data-table-wrap--scroll-only">
+    <ScrollFrame>
       <Table className="data-table maa-settings-table" aria-label={label}>
         {children}
       </Table>
-    </div>
+    </ScrollFrame>
   );
 }
 
@@ -165,7 +173,7 @@ function TrustBody() {
                         <td>{clientName(clients, row.client_id, row.client_name)}</td>
                         <td className="mono">{row.ad_account_id}</td>
                         <td>{row.action_type}</td>
-                        <td>{row.score_date}</td>
+                        <td className="maa-nowrap">{row.score_date}</td>
                         <td><ToneBadge view={scoreView(row.score)} /></td>
                         <td>{ratioText(row.acceptance_rate)} <span className="maa-sm muted">(n = {row.n_acceptance})</span></td>
                         <td>{ratioText(row.improve_72h_rate)} <span className="maa-sm muted">(n = {row.n_improvement})</span></td>
@@ -173,7 +181,7 @@ function TrustBody() {
                         <td>{ratioText(row.shadow_agreement_rate)} <span className="maa-sm muted">(n = {row.n_shadow})</span></td>
                         <td>{row.n_decisions} quyết định{row.weak_indicator ? <span className="maa-sm muted"> · chỉ báo yếu</span> : null}</td>
                         <td>{row.eligible ? 'Có' : 'Chưa'}</td>
-                        <td className="maa-sm">{maskPii(row.reason) || NOT_SET}{row.cb11_marked ? ` · CB-11: ${maskPii(row.cb11_reason)}` : ''}</td>
+                        <td className="maa-sm">{upperFirst(maskPii(row.reason)) || NOT_SET}{row.cb11_marked ? ` · CB-11: ${upperFirst(maskPii(row.cb11_reason))}` : ''}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -244,7 +252,7 @@ function ShadowBody() {
                         <td>{clientName(clients, row.client_id, row.client_name)}</td>
                         <td className="mono">{maskPii(row.object_ref) || NOT_SET}</td>
                         <td>{row.action}</td>
-                        <td>{formatDateTime(row.proposed_at)}</td>
+                        <td className="maa-nowrap">{formatDateTime(row.proposed_at)}</td>
                         <td><ToneBadge view={agreementView(row)} /></td>
                       </tr>
                     ))}
@@ -332,7 +340,7 @@ function BacktestBody() {
                         <td className="maa-sm">{maskPii(metricsText(row.metrics))}</td>
                         <td><ToneBadge view={passedView(row.passed)} /> <span className="maa-sm muted">{maskPii(row.reason)}</span></td>
                         <td>{row.l2_ready ? 'Có (không dùng ở GĐ2)' : 'Chưa'}</td>
-                        <td>{formatDateTime(row.run_at)}</td>
+                        <td className="maa-nowrap">{formatDateTime(row.run_at)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -385,8 +393,8 @@ function HealthBody() {
                         <td className="mono">{row.playbook_code}</td>
                         <td>{runStatusLabel(row.status)}{row.failed ? ' · có lỗi' : ''}</td>
                         <td>{row.decision ?? NOT_SET}</td>
-                        <td>{formatDateTime(row.started_at)}</td>
-                        <td>{formatDateTime(row.finished_at)}</td>
+                        <td className="maa-nowrap">{formatDateTime(row.started_at)}</td>
+                        <td className="maa-nowrap">{formatDateTime(row.finished_at)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -603,8 +611,8 @@ function MemoryBody() {
                         <td>{maskPii(row.summary) || NOT_SET}</td>
                         <td>{row.source === 'human' ? 'Người nhập' : 'Hệ thống'} <span className="maa-sm muted mono">{maskPii(row.source_ref)}</span></td>
                         <td>{row.version}</td>
-                        <td>{row.retention_until ? formatDateTime(row.retention_until) : NOT_SET}</td>
-                        <td>{formatDateTime(row.created_at)}</td>
+                        <td className="maa-nowrap">{row.retention_until ? formatDateTime(row.retention_until) : NOT_SET}</td>
+                        <td className="maa-nowrap">{formatDateTime(row.created_at)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -628,6 +636,118 @@ export function MemoryScreen() {
 
 /* ---------- Báo cáo khách ---------- */
 
+function ReportA4({ report }: { report: ClientReport }) {
+  const currency = report.summary.currency;
+  const effect = report.effectiveness;
+  return (
+    <div className="maa-a4" data-testid="maa-report-a4">
+      <div className="maa-a4__head">
+        <div className="maa-logo" style={{ background: report.brand.color ?? 'var(--forest)', width: 40, height: 40 }} aria-hidden="true">
+          {brandInitials(report.brand.name)}
+        </div>
+        <div className="maa-a4__title">
+          <h1>Báo cáo tuần {weekLabel(report.week)}</h1>
+          <div className="maa-sm muted">
+            {report.brand.name ?? `Tên white-label: ${NOT_SET}`} · gửi {report.client_name ?? NOT_SET}
+          </div>
+        </div>
+        <ToneBadge view={verifierView(report.verifier.status)} />
+      </div>
+
+      <h2>Tóm tắt</h2>
+      {report.summary.mixed_currency ? (
+        <p className="maa-sm muted" data-testid="maa-report-mixed-currency">
+          Khách có ad account ở nhiều tiền tệ; số tiền không được cộng gộp nên để &quot;{NOT_ENOUGH}&quot;.
+        </p>
+      ) : null}
+      <ScrollFrame>
+        <Table className="data-table maa-report-summary" aria-label="Tóm tắt chỉ số">
+          <thead>
+            <tr>
+              <th>Chỉ số</th>
+              <th>Tuần này</th>
+              <th>Tuần trước</th>
+            </tr>
+          </thead>
+          <tbody>
+            {report.summary.rows.map((metric) => (
+              <tr key={metric.key}>
+                <td>{metricLabel(metric.key)}</td>
+                <td className="maa-nowrap">{metricText(metric, 'current', currency)}</td>
+                <td className="maa-nowrap">{metricText(metric, 'previous', currency)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </Table>
+      </ScrollFrame>
+
+      <h2>1. Tuần này đã đổi gì</h2>
+      {report.changes.length === 0 ? (
+        <p data-testid="maa-report-no-changes">Tuần này chưa có thay đổi nào được duyệt và làm.</p>
+      ) : (
+        <ScrollFrame>
+          <Table className="data-table" aria-label="Tuần này đã đổi gì">
+            <thead>
+              <tr>
+                <th>Đối tượng</th>
+                <th>Cũ → mới</th>
+                <th>Lý do</th>
+                <th>Ai làm</th>
+              </tr>
+            </thead>
+            <tbody>
+              {report.changes.map((change, index) => (
+                <tr key={`${change.object_id}-${index}`}>
+                  <td>
+                    <span className="mono">{change.object_id || NOT_SET}</span>
+                    <div className="maa-sm muted">{change.type}</div>
+                  </td>
+                  <td className="maa-nowrap">{changeText(change, currency)}</td>
+                  <td>{upperFirst(maskPii(change.reason)) || NOT_SET}</td>
+                  <td>{whoText(change)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+        </ScrollFrame>
+      )}
+
+      <h2>2. Vì sao</h2>
+      <p data-testid="maa-report-why">{report.why?.length ? report.why.map((text) => upperFirst(maskPii(text))).join(' ') : NOT_ENOUGH}</p>
+
+      <h2>
+        3. Kết quả sau thay đổi <span className="maa-weak">Chỉ báo yếu · mức tin cậy thấp</span>
+      </h2>
+      <p data-testid="maa-report-result">
+        {report.result.text ? upperFirst(maskPii(report.result.text)) : NOT_ENOUGH}. Đây là so sánh trước/sau, <b>không chứng minh nhân quả</b>; chưa có nhóm
+        đối chứng (holdout) nên không có câu &quot;nhờ agent mà…&quot;.
+      </p>
+
+      <h2>4. Bước tiếp theo</h2>
+      {report.next_steps.length === 0 ? (
+        <p data-testid="maa-report-next-empty">Chưa có đề xuất nào đang chờ duyệt.</p>
+      ) : (
+        <ul data-testid="maa-report-next">
+          {report.next_steps.map((step, index) => (
+            <li key={`${step.object_id}-${index}`}>
+              Xem xét đề xuất cho <span className="mono">{step.object_id || NOT_SET}</span>: {upperFirst(maskPii(step.reason)) || NOT_SET}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <h2>Hiệu quả của agent</h2>
+      <p className="maa-sm" data-testid="maa-report-effect">
+        Đề xuất tuần: {effect.total} · chấp nhận: {effect.accepted} ({rateText(effect.acceptance)}) · từ chối: {effect.rejected} · hoãn: {effect.postponed}. Mọi thay đổi do
+        người duyệt và làm thủ công; agent chỉ đề xuất.
+      </p>
+      <p className="maa-sm muted" style={{ marginTop: 24, borderTop: '1px solid var(--surface-border)', paddingTop: 8 }}>
+        Thời gian theo múi giờ {typeof report.timezone === 'string' ? report.timezone : NOT_SET}. Báo cáo không chứa dữ liệu cá nhân.
+      </p>
+    </div>
+  );
+}
+
 function ReportBody() {
   const [client, setClient] = useState('');
   const list = useLoader((token) => fetchClientReport(token, { client_id: client }), true, client);
@@ -635,11 +755,13 @@ function ReportBody() {
     <Loading list={list} subject="báo cáo khách">
       {({ report, clients }) => (
         <>
-          <ReadOnlyNote>
-            Bản xem trước báo cáo gửi khách. Câu chữ theo mẫu, số liệu từ hệ thống; chưa có nhóm đối chứng nên không có câu &quot;nhờ agent mà…&quot;.
-            Trang này không gửi gì cho khách.
-          </ReadOnlyNote>
-          <Card>
+          <div className="maa-no-print">
+            <ReadOnlyNote>
+              Bản xem trước báo cáo gửi khách (white-label, A4). Câu chữ theo mẫu, số liệu từ hệ thống; số nào chưa có hiện &quot;{NOT_ENOUGH}&quot; hoặc
+              &quot;{NOT_SET}&quot;. Trang này không gửi gì cho khách.
+            </ReadOnlyNote>
+          </div>
+          <Card className="maa-no-print">
             <div className="maa-form maa-form--inline">
               <ClientFilter id="report-client" value={client} onChange={setClient} clients={clients} allLabel="Chọn khách" />
             </div>
@@ -647,28 +769,18 @@ function ReportBody() {
           </Card>
           {report ? (
             <>
-              <Card>
-                <h3>Báo cáo tháng này · {report.client_name ?? NOT_SET}</h3>
-                <dl className="maa-report" data-testid="maa-report-sections">
-                  {report.sections.map((section) => (
-                    <div key={section.key}>
-                      <dt>{sectionLabel(section.key)}</dt>
-                      <dd>{section.text ? maskPii(section.text) : NOT_ENOUGH}</dd>
-                    </div>
-                  ))}
-                </dl>
-              </Card>
-              <Card>
-                <h3>Hiệu quả agent</h3>
-                <div className="maa-grid maa-grid--4 maa-summary-grid">
-                  <StatCard value={report.effectiveness.total} label="Đề xuất trong kỳ" accent="sky" />
-                  <StatCard value={report.effectiveness.accepted} label="Đã duyệt (làm tay)" accent="won" />
-                  <StatCard value={report.effectiveness.rejected} label="Từ chối" accent="hot" />
-                  <StatCard value={rateText(report.effectiveness.acceptance)} label="Tỷ lệ chấp nhận" accent="warm" />
-                </div>
+              <div className="maa-row maa-no-print" style={{ margin: '12px 0' }}>
+                <Button size="sm" onClick={() => window.print()}>
+                  In / Lưu PDF (A4)
+                </Button>
+                <span className="maa-sm muted">In từ trình duyệt. Báo cáo dạng kể, white-label; tuần {weekLabel(report.week)}.</span>
+              </div>
+              <ReportA4 report={report} />
+              <Card className="maa-no-print" data-testid="maa-report-internal">
+                <h3>Nội bộ (không in, không gửi khách)</h3>
                 <p className="maa-sm muted">
-                  Đang chờ duyệt: {report.effectiveness.pending} · Hoãn: {report.effectiveness.postponed} · Hết hạn: {report.effectiveness.expired}. Trust Score: {report.trust.rows} dòng,{' '}
-                  {report.trust.scored} dòng đã có điểm (nội bộ, không gửi khách).
+                  Trust Score: {report.trust.rows} dòng, {report.trust.scored} dòng đã có điểm. Đang chờ duyệt: {report.effectiveness.pending} · Hết hạn:{' '}
+                  {report.effectiveness.expired}.
                 </p>
               </Card>
             </>

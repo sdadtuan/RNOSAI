@@ -330,7 +330,7 @@ export function consoleErrorText(error: unknown, fallback = 'Không tải đư�
   if (error instanceof ConsoleApiError) {
     if (error.kind === 'flag_off') return 'Tính năng đang tắt.';
     if (error.kind === 'auth') return 'Phiên đăng nhập đã hết. Đăng nhập lại.';
-    return ERROR_TEXT[error.code] ?? `${fallback} (${error.code})`;
+    return ERROR_TEXT[error.code] ?? fallback;
   }
   return fallback;
 }

@@ -111,6 +111,41 @@ test.describe('portal tóm tắt agent (C21)', () => {
     await expect(page.getByTestId('portal-agent-summary-sections')).toBeVisible();
   });
 
+  test('390: breadcrumb của trang mới so với trang portal có sẵn (/client/products), cùng khung chung', async ({ page }) => {
+    await setup(page, 'ready');
+    await page.route('http://127.0.0.1:3000/**', (route) => {
+      if (/auth\/me|meta\/agent-summary/.test(route.request().url())) return route.fallback();
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, items: [], rows: [], categories: [], products: [] }) });
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    const measure = async () => {
+      const crumb = page.locator('nav[aria-label*="readcrumb" i], .breadcrumb, [class*="readcrumb"]').first();
+      await expect(crumb).toBeVisible();
+      return crumb.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const header = document.querySelector('header, [role="banner"]')?.getBoundingClientRect();
+        return {
+          cutSideways: node.scrollWidth > node.clientWidth + 1 || box.right > window.innerWidth,
+          hiddenUnderHeader: header ? Math.max(0, Math.round(header.bottom - box.top)) : 0,
+          top: Math.round(box.top),
+        };
+      });
+    };
+    await page.goto('/client/products');
+    await page.waitForTimeout(600);
+    const kb = await measure();
+    await page.screenshot({ path: path.join(shotDir, 'portal-breadcrumb-products-390.png') });
+    await page.goto(ROUTE);
+    await expect(page.getByTestId('portal-agent-summary-counts')).toBeVisible();
+    const mine = await measure();
+    await page.screenshot({ path: path.join(shotDir, 'portal-breadcrumb-agent-summary-390.png') });
+    console.log(`breadcrumb 390: products=${JSON.stringify(kb)} agent-summary=${JSON.stringify(mine)}`);
+    expect(mine.cutSideways).toBe(false);
+    // Khung chung (PortalPage + header dính) che breadcrumb như nhau ở mọi trang portal; không sửa khung chung ở C22.
+    expect(mine.top).toBe(kb.top);
+    expect(mine.hiddenUnderHeader).toBe(kb.hiddenUnderHeader);
+  });
+
   test('phiên hết hạn (401): báo đăng nhập lại', async ({ page }) => {
     await setup(page, 'unauthorized');
     await page.goto(ROUTE);
@@ -126,7 +161,7 @@ test.describe('portal tóm tắt agent, cờ trang tắt', () => {
     await page.goto(ROUTE);
     await expect(page.getByTestId('portal-agent-summary-flag-off')).toContainText('Tính năng đang tắt');
     await page.waitForTimeout(500);
-    expect(calls).toEqual([]);
+    expect(calls).toHaveLength(0);
     await shotBoth(page, 'portal-agent-summary-flag-off');
   });
 });

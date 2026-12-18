@@ -8,6 +8,7 @@ import {
   mockInsightsApi,
   param,
   shotBoth,
+  shotPath,
   type C21Options,
   type Persona,
 } from './meta-agent-gd2-c21.helpers';
@@ -186,20 +187,122 @@ test.describe('Bộ nhớ khách', () => {
 });
 
 test.describe('Báo cáo khách', () => {
-  test('chọn khách: bốn phần kể, phần chưa có số liệu là "Chưa đủ dữ liệu", hiệu quả agent kèm cỡ mẫu', async ({ page }) => {
+  test('theo mẫu report-client: A4 white-label, Tóm tắt, 4 phần, Verifier, hiệu quả agent; không bịa số', async ({ page }) => {
     const calls = await open(page, 'approver', '/meta/agent/reports/client');
     await expect(page.getByTestId('maa-empty')).toContainText('Chọn một khách');
     await page.getByLabel('Khách', { exact: true }).selectOption(CLIENT_A1);
-    const sections = page.getByTestId('maa-report-sections');
-    await expect(sections).toContainText('Đã đổi gì');
-    await expect(sections).toContainText('2 đề xuất được duyệt');
-    await expect(sections).toContainText('Chưa đủ dữ liệu');
-    await expect(page.getByText('66.7% (n = 3)').first()).toBeVisible();
+    const a4 = page.getByTestId('maa-report-a4');
+    await expect(a4.getByRole('heading', { level: 1 })).toHaveText('Báo cáo tuần 07/12 – 13/12/2026');
+    await expect(a4).toContainText('Agency Mẫu · gửi Khách mẫu A1');
+    await expect(a4).toContainText('Verifier: chưa kiểm báo cáo này');
+    await expect(a4).not.toContainText('số khớp');
+    const summary = a4.getByRole('table', { name: 'Tóm tắt chỉ số' });
+    await expect(summary.getByRole('row', { name: /Chi tiêu/ })).toContainText('452.300.000 ₫');
+    await expect(summary.getByRole('row', { name: /Chi tiêu/ })).toContainText('417.200.000 ₫');
+    await expect(summary.getByRole('row', { name: /Lead \(CRM\)/ })).toContainText('1.197');
+    await expect(summary.getByRole('row', { name: /^CPL/ })).toContainText('377.861 ₫');
+    await expect(summary.getByRole('row', { name: /CPQL/ })).toContainText('Chưa chốt');
+    await expect(summary.getByRole('row', { name: /Doanh thu/ })).toContainText('Chưa đủ dữ liệu');
+    const changes = a4.getByRole('table', { name: 'Tuần này đã đổi gì' });
+    for (const head of ['Đối tượng', 'Cũ → mới', 'Lý do', 'Ai làm']) await expect(changes.getByRole('columnheader', { name: head })).toBeVisible();
+    await expect(changes).toContainText('5.000.000 ₫ → 4.600.000 ₫');
+    await expect(changes).toContainText('Đang chạy → Tạm dừng');
+    await expect(changes).toContainText('Chi tiền nhưng chưa có lead');
+    await expect(changes).toContainText('làm thủ công');
+    await expect(a4.getByRole('heading', { name: '2. Vì sao' })).toBeVisible();
+    await expect(a4.getByText('Chỉ báo yếu · mức tin cậy thấp')).toBeVisible();
+    await expect(page.getByTestId('maa-report-result')).toContainText('Chưa đủ dữ liệu');
+    await expect(page.getByTestId('maa-report-result')).toContainText('không chứng minh nhân quả');
+    await expect(page.getByTestId('maa-report-next')).toContainText('cmp_000203');
+    await expect(page.getByTestId('maa-report-effect')).toContainText('66.7% (n = 3)');
+    await expect(a4).not.toContainText('Trust Score');
+    await expect(page.getByRole('button', { name: 'In / Lưu PDF (A4)' })).toBeVisible();
     expect(calls.requests.some((r) => r.query.includes(`client_id=${CLIENT_A1}`))).toBe(true);
     expect(calls.requests.every((r) => r.method === 'GET')).toBe(true);
     await expectNoPii(page);
     await shotBoth(page, 'report-client');
     await expectNoOverflow(page);
+  });
+
+  test('khách chưa có số liệu tuần: mọi ô là "Chưa đủ dữ liệu"/"Chưa chốt", không có dòng thay đổi', async ({ page }) => {
+    await open(page, 'admin_tenant', '/meta/agent/reports/client');
+    await page.getByLabel('Khách', { exact: true }).selectOption(CLIENT_A2);
+    const a4 = page.getByTestId('maa-report-a4');
+    await expect(a4.getByRole('table', { name: 'Tóm tắt chỉ số' })).not.toContainText('₫');
+    await expect(page.getByTestId('maa-report-no-changes')).toBeVisible();
+    await expect(page.getByTestId('maa-report-next-empty')).toBeVisible();
+    await expect(page.getByTestId('maa-report-why')).toHaveText('Chưa đủ dữ liệu');
+    await shotBoth(page, 'report-client-no-data');
+  });
+
+  test('bản in: ẩn nút in, bộ lọc, khối nội bộ, menu; chỉ còn trang A4', async ({ page }) => {
+    await open(page, 'admin_tenant', '/meta/agent/reports/client');
+    await page.getByLabel('Khách', { exact: true }).selectOption(CLIENT_A1);
+    await expect(page.getByTestId('maa-report-a4')).toBeVisible();
+    await page.emulateMedia({ media: 'print' });
+    await expect(page.getByRole('button', { name: 'In / Lưu PDF (A4)' })).toBeHidden();
+    await expect(page.getByTestId('maa-report-internal')).toBeHidden();
+    await expect(page.getByLabel('Khách', { exact: true })).toBeHidden();
+    await expect(page.getByTestId('maa-report-a4')).toBeVisible();
+    await page.screenshot({ path: shotPath('report-client-print-1440.png'), fullPage: true });
+    await page.emulateMedia({ media: 'screen' });
+  });
+});
+
+test.describe('Điểm review C21', () => {
+  test('390: bảng rộng có dấu "Vuốt ngang để xem thêm" (Trust, Bộ nhớ, Chat, Backtest)', async ({ page }) => {
+    for (const [route, table, name] of [
+      ['/meta/agent/trust', 'Trust Score', 'trust'],
+      ['/meta/agent/memory', 'Bộ nhớ khách', 'memory'],
+      ['/meta/agent/chat', 'Hạn mức chat của bạn', 'chat'],
+      ['/meta/agent/backtest', 'Lần chạy backtest', 'backtest'],
+    ] as const) {
+      await open(page, 'admin_tenant', route);
+      await expect(page.getByRole('table', { name: table })).toBeVisible();
+      await page.setViewportSize({ width: 390, height: 844 });
+      const frame = page.getByTestId('maa-scroll').filter({ has: page.getByRole('table', { name: table }) });
+      await expect(frame).toHaveAttribute('data-more', '1');
+      await expect(frame.getByText('Vuốt ngang để xem thêm →')).toBeVisible();
+      await frame.evaluate((node) => node.scrollIntoView());
+      await page.screenshot({ path: shotPath(`${name}-scroll-hint-390.png`) });
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await expect(frame).toHaveAttribute('data-more', '0');
+    }
+  });
+
+  test('cột ngày không xuống dòng ở 390', async ({ page }) => {
+    await open(page, 'admin_tenant', '/meta/agent/trust');
+    await page.setViewportSize({ width: 390, height: 844 });
+    const cell = page.getByRole('table', { name: 'Trust Score' }).locator('td.maa-nowrap').first();
+    await expect(cell).toBeVisible();
+    const lines = await cell.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return new Set(Array.from(range.getClientRects()).map((rect) => Math.round(rect.top))).size;
+    });
+    expect(await cell.evaluate((node) => getComputedStyle(node).whiteSpace)).toBe('nowrap');
+    expect(lines).toBe(1);
+  });
+
+  test('lỗi 500 không hiện "(Internal Server Error)"', async ({ page }) => {
+    await open(page, 'admin_tenant', '/meta/agent/trust', { failFirst: ['/trust'] });
+    await expect(page.getByTestId('maa-load-error')).toBeVisible();
+    expect(await bodyText(page)).not.toMatch(/Internal Server Error|\(\w+ \w+ Error\)/);
+  });
+
+  test('ghi chú Trust viết hoa chữ đầu', async ({ page }) => {
+    await open(page, 'admin_tenant', '/meta/agent/trust');
+    const table = page.getByRole('table', { name: 'Trust Score' });
+    await expect(table.getByText('Chưa đủ 30 quyết định')).toBeVisible();
+    await expect(table.getByText('chưa đủ 30 quyết định', { exact: true })).toHaveCount(0);
+  });
+
+  test('Bộ nhớ khách: client_viewer bị chặn ở nhóm Meta Ads Agent', async ({ page }) => {
+    const calls = await open(page, 'client_viewer', '/meta/agent/memory');
+    await expect(page.getByText('Thiếu quyền xem Meta Ads Agent.')).toBeVisible();
+    await expect(page.getByRole('table', { name: 'Bộ nhớ khách' })).toHaveCount(0);
+    expect(calls.requests.filter((r) => r.path === '/memory')).toHaveLength(0);
+    await shotBoth(page, 'memory-no-permission');
   });
 });
 
