@@ -6,7 +6,7 @@ import { AppConfigService } from '../config/app-config.service';
 import { PortalAuthService } from '../portal/portal-auth.service';
 import { StaffAuthService } from '../staff-auth/staff-auth.service';
 import { MetaConsoleBase } from './meta-console.base';
-import { C21_FLAGS, PORTAL_SUMMARY_TENANTS } from './meta-insights.base';
+import { C21_FLAGS } from './meta-insights.base';
 import { MetaInsightsController, PortalAgentSummaryController } from './meta-insights.controllers';
 import { MetaInsightsService } from './meta-insights.service';
 import { MetaPrincipalService } from './meta-principal.service';
@@ -15,7 +15,7 @@ import { StaffOnlyGuard } from './staff-only.guard';
 import { CLIENT_A1, CLIENT_A2, CLIENT_B1, TENANT_A, TENANT_B, USER_A, USER_B, fakePool, principal, staffJwt, type Handler } from './meta-agent-testkit-spec';
 import { TENANT_ROLE_TEMPLATES } from '../meta-intelligence/meta-rbac.util';
 
-const ENV = [...Object.values(C21_FLAGS), PORTAL_SUMMARY_TENANTS, 'PTT_META_AGENT_TENANT_RLS_ENABLED'];
+const ENV = [...Object.values(C21_FLAGS), 'PTT_META_AGENT_TENANT_RLS_ENABLED'];
 const USER_MB = '33333333-0000-4000-8000-00000000000c';
 const USER_AM = '44444444-0000-4000-8000-00000000000d';
 const caps = (role: string) => new Set(TENANT_ROLE_TEMPLATES[role]);
@@ -44,7 +44,6 @@ describe('C21 insights HTTP', () => {
   beforeEach(async () => {
     for (const name of ENV) saved[name] = process.env[name];
     for (const flag of Object.values(C21_FLAGS)) process.env[flag] = '1';
-    process.env[PORTAL_SUMMARY_TENANTS] = TENANT_A;
     process.env.PTT_META_AGENT_TENANT_RLS_ENABLED = '0';
     handlerRef = { current: () => undefined };
     const fake = fakePool((text, values) => handlerRef.current(text, values));
@@ -227,6 +226,7 @@ describe('C21 insights HTTP', () => {
     beforeEach(() => {
       portalHandler.current = (text, values) => {
         if (text.includes('FROM clients')) return { rows: [{ tenant_id: values?.[0] === CLIENT_A1 ? TENANT_A : TENANT_B }] };
+        if (text.includes('meta_tenant_portal_settings')) return { rows: values?.[0] === TENANT_A ? [{ portal_summary_enabled: true }] : [] };
         return { rows: [{ accepted: 3, pending: 1 }] };
       };
     });
@@ -253,6 +253,17 @@ describe('C21 insights HTTP', () => {
 
     it('tenant that did not turn it on: not enabled, no recommendation query', async () => {
       const res = await request(server()).get('/api/v1/portal/meta/agent-summary').set('Authorization', 'Bearer portal-b1').expect(200);
+      expect(res.body).toEqual({ ok: false, error: 'portal_summary_not_enabled' });
+      expect(portalCalls.some((c) => c.text.includes('meta_recommendations'))).toBe(false);
+    });
+
+    it('settings table not migrated yet: not enabled (fail-closed), no recommendation query', async () => {
+      portalHandler.current = (text, values) => {
+        if (text.includes('FROM clients')) return { rows: [{ tenant_id: values?.[0] === CLIENT_A1 ? TENANT_A : TENANT_B }] };
+        if (text.includes('meta_tenant_portal_settings')) throw Object.assign(new Error('relation does not exist'), { code: '42P01' });
+        return { rows: [{ accepted: 3, pending: 1 }] };
+      };
+      const res = await request(server()).get('/api/v1/portal/meta/agent-summary').set('Authorization', 'Bearer portal-a1').expect(200);
       expect(res.body).toEqual({ ok: false, error: 'portal_summary_not_enabled' });
       expect(portalCalls.some((c) => c.text.includes('meta_recommendations'))).toBe(false);
     });

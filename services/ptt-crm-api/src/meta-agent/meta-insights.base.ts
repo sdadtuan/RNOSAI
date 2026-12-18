@@ -14,9 +14,6 @@ export const C21_FLAGS = {
   portal: 'PTT_META_AGENT_PORTAL_SUMMARY_ENABLED',
 } as const;
 
-/** Tenants that turned the portal summary on (comma-separated UUIDs). Empty = no tenant has it. */
-export const PORTAL_SUMMARY_TENANTS = 'PTT_META_AGENT_PORTAL_SUMMARY_TENANTS';
-
 /**
  * Caps for the C21 routes, in ONE place. Names are PROPOSED (Q-N10). Pages that show proposals or what
  * the agent proposed (trust, shadow, backtest, client report, dashboard card) need `meta_agent_rec:view`,
@@ -51,12 +48,4 @@ export function numberOrNull(value: unknown): number | null {
 /** A rate with its sample size. No sample means no rate (null, shown as "Chưa đủ dữ liệu"). */
 export function rate(part: number, whole: number): { value: number | null; n: number } {
   return { value: whole > 0 ? part / whole : null, n: whole };
-}
-
-export function portalTenantEnabled(tenantId: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  const list = (env[PORTAL_SUMMARY_TENANTS] ?? '')
-    .split(',')
-    .map((part) => part.trim().toLowerCase())
-    .filter(Boolean);
-  return list.includes(tenantId.toLowerCase());
 }

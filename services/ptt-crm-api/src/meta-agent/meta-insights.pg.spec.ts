@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Pool } from 'pg';
 import { MetaConsoleBase } from './meta-console.base';
-import { C21_FLAGS, PORTAL_SUMMARY_TENANTS } from './meta-insights.base';
+import { C21_FLAGS } from './meta-insights.base';
 import { MetaInsightsService } from './meta-insights.service';
 import { MetaPrincipalService } from './meta-principal.service';
 import { PortalAgentSummaryService } from './portal-agent-summary.service';
@@ -47,14 +47,14 @@ describeDb('C21 insights APIs against real Postgres', () => {
   let base: MetaConsoleBase;
   let principals: MetaPrincipalService;
   const saved: Record<string, string | undefined> = {};
-  const ENV = [...Object.values(C21_FLAGS), PORTAL_SUMMARY_TENANTS, 'PTT_META_AGENT_TENANT_RLS_ENABLED'];
+  const ENV = [...Object.values(C21_FLAGS), 'PTT_META_AGENT_TENANT_RLS_ENABLED'];
   const as = (sub: string) => staffJwt(sub);
 
   async function seed() {
     for (const table of [
       'meta_trust_scores', 'meta_shadow_actions', 'meta_backtest_runs', 'meta_agent_runs', 'meta_agent_role_runs',
       'meta_verifier_results', 'meta_llm_spend', 'meta_client_memory', 'meta_recommendation_feedback', 'meta_recommendations',
-      'daily_performance', 'portal_client_settings', 'staff_user_clients', 'tenant_role_assignments', 'staff_users', 'clients',
+      'meta_tenant_portal_settings', 'daily_performance', 'portal_client_settings', 'staff_user_clients', 'tenant_role_assignments', 'staff_users', 'clients',
     ]) {
       await admin.query(`DELETE FROM ${table}`);
     }
@@ -171,7 +171,6 @@ describeDb('C21 insights APIs against real Postgres', () => {
   beforeAll(async () => {
     for (const name of ENV) saved[name] = process.env[name];
     for (const flag of Object.values(C21_FLAGS)) process.env[flag] = '1';
-    process.env[PORTAL_SUMMARY_TENANTS] = TENANT_A;
     process.env.PTT_META_AGENT_TENANT_RLS_ENABLED = '0';
     const root = new Pool({ connectionString: DB_URL });
     await root.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE; CREATE SCHEMA ${SCHEMA};`);
@@ -203,6 +202,7 @@ describeDb('C21 insights APIs against real Postgres', () => {
       '2026-12-15-meta-agent-gd2-memory-version.sql',
       '2026-12-15-meta-agent-gd2-roles.sql',
       '2026-12-15-meta-agent-gd2-llm.sql',
+      '2026-12-18-meta-agent-gd2-tenant-portal-settings.sql',
     ]) {
       // agent-run-durability.sql inspects the public schema; only its shadow column matters here.
       if (file.endsWith('shadow-account.sql')) await admin.query('ALTER TABLE meta_shadow_actions ADD COLUMN IF NOT EXISTS playbook_code TEXT');
@@ -228,6 +228,7 @@ describeDb('C21 insights APIs against real Postgres', () => {
     await admin?.end();
     const root = new Pool({ connectionString: DB_URL });
     await root.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
+    await root.query('DROP ROLE IF EXISTS c22_rls_probe');
     await root.end();
   });
 
@@ -404,11 +405,59 @@ describeDb('C21 insights APIs against real Postgres', () => {
     expect(approverCard.proposals.total).toBe(4);
   });
 
-  it('portal: only the signed-in client of an enabled tenant, no trust or LLM data', async () => {
+  it('portal: enabled row shows only the signed-in client, no trust or LLM data; other tenants unaffected', async () => {
+    await admin.query(`INSERT INTO meta_tenant_portal_settings (tenant_id, portal_summary_enabled, updated_by) VALUES ($1, true, 'test')`, [TENANT_A]);
     const a1 = (await portal.summary({ client_id: CLIENT_A1 } as never)) as Record<string, any>;
     expect(a1).toMatchObject({ ok: true, counts: { accepted: 2, pending: 1 } });
     expect(JSON.stringify(a1)).not.toMatch(/trust|llm|cost/i);
-    const b1 = await portal.summary({ client_id: CLIENT_B1 } as never);
-    expect(b1).toEqual({ ok: false, error: 'portal_summary_not_enabled' });
+    expect(await portal.summary({ client_id: CLIENT_B1 } as never)).toEqual({ ok: false, error: 'portal_summary_not_enabled' });
+  });
+
+  it('portal: FALSE row and no row both mean not enabled', async () => {
+    expect(await portal.summary({ client_id: CLIENT_A1 } as never)).toEqual({ ok: false, error: 'portal_summary_not_enabled' });
+    await admin.query(`INSERT INTO meta_tenant_portal_settings (tenant_id) VALUES ($1)`, [TENANT_A]);
+    expect((await admin.query('SELECT portal_summary_enabled FROM meta_tenant_portal_settings WHERE tenant_id = $1', [TENANT_A])).rows[0].portal_summary_enabled).toBe(false);
+    expect(await portal.summary({ client_id: CLIENT_A1 } as never)).toEqual({ ok: false, error: 'portal_summary_not_enabled' });
+    await admin.query(`INSERT INTO meta_tenant_portal_settings (tenant_id, portal_summary_enabled) VALUES ($1, true)`, [TENANT_B]);
+    expect(await portal.summary({ client_id: CLIENT_A1 } as never)).toEqual({ ok: false, error: 'portal_summary_not_enabled' });
+    expect(await portal.summary({ client_id: CLIENT_B1 } as never)).toMatchObject({ ok: true });
+  });
+
+  it('portal: table or column missing (migration not run) means not enabled, never an error', async () => {
+    await admin.query(`INSERT INTO meta_tenant_portal_settings (tenant_id, portal_summary_enabled) VALUES ($1, true)`, [TENANT_A]);
+    await admin.query('ALTER TABLE meta_tenant_portal_settings RENAME COLUMN portal_summary_enabled TO portal_summary_on');
+    try {
+      expect(await portal.summary({ client_id: CLIENT_A1 } as never)).toEqual({ ok: false, error: 'portal_summary_not_enabled' });
+    } finally {
+      await admin.query('ALTER TABLE meta_tenant_portal_settings RENAME COLUMN portal_summary_on TO portal_summary_enabled');
+    }
+    await admin.query('ALTER TABLE meta_tenant_portal_settings RENAME TO meta_tenant_portal_settings_off');
+    try {
+      expect(await portal.summary({ client_id: CLIENT_A1 } as never)).toEqual({ ok: false, error: 'portal_summary_not_enabled' });
+    } finally {
+      await admin.query('ALTER TABLE meta_tenant_portal_settings_off RENAME TO meta_tenant_portal_settings');
+    }
+  });
+
+  it('portal settings: RLS on means a tenant reads only its own row; the down file drops the table', async () => {
+    await admin.query(`INSERT INTO meta_tenant_portal_settings (tenant_id, portal_summary_enabled) VALUES ($1, true), ($2, true)`, [TENANT_A, TENANT_B]);
+    await admin.query(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'c22_rls_probe') THEN CREATE ROLE c22_rls_probe; END IF; END $$`);
+    await admin.query(`GRANT USAGE ON SCHEMA ${SCHEMA} TO c22_rls_probe; GRANT SELECT ON meta_tenant_portal_settings TO c22_rls_probe`);
+    const client = await admin.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL ROLE c22_rls_probe');
+      await client.query(`SELECT set_config('app.meta_tenant_rls', 'on', true), set_config('app.tenant_id', $1, true)`, [TENANT_A]);
+      const rows = (await client.query('SELECT tenant_id::text AS tenant_id FROM meta_tenant_portal_settings')).rows;
+      expect(rows).toEqual([{ tenant_id: TENANT_A }]);
+      await client.query('ROLLBACK');
+    } finally {
+      client.release();
+    }
+    await admin.query(`REVOKE ALL ON meta_tenant_portal_settings FROM c22_rls_probe; REVOKE USAGE ON SCHEMA ${SCHEMA} FROM c22_rls_probe`);
+    await admin.query(ddl('2026-12-18-meta-agent-gd2-tenant-portal-settings.down.sql'));
+    expect((await admin.query(`SELECT to_regclass('meta_tenant_portal_settings') AS t`)).rows[0].t).toBeNull();
+    expect(await portal.summary({ client_id: CLIENT_A1 } as never)).toEqual({ ok: false, error: 'portal_summary_not_enabled' });
+    await admin.query(ddl('2026-12-18-meta-agent-gd2-tenant-portal-settings.sql'));
   });
 });
