@@ -36,7 +36,7 @@ import {
 } from '@/lib/meta-agent/console';
 import { metaAgentSettingsEnabled } from '@/lib/meta-agent/flags';
 import { formatDateTime, NOT_SET } from '@/lib/meta-agent/recommendations';
-import { FailureNotice, FormField, OpenQuestion, useLoader } from './console-parts';
+import { FailureNotice, FormField, OpenQuestion, ScrollFrame, useLoader } from './console-parts';
 import { MetaAgentPageShell } from './MetaAgentPageShell';
 import { ToneBadge } from './recommendation-parts';
 
@@ -151,7 +151,7 @@ function AutonomyTab() {
     <>
       <OpenQuestion>
         <b>Mức tự chủ ở GĐ2</b>
-        <span>Chỉ có L0 (chỉ đề xuất) và L1 (cần người duyệt). L2 trở lên chưa tồn tại; không có mức tự động chạy.</span>
+        <span>Chỉ có L0 (chỉ đề xuất) và L1 (cần người duyệt). L2 trở lên chưa tồn tại; không có mức tự động chạy. </span>
         <span data-testid="maa-max-level">
           Mức tối đa (<span className="maa-param">autonomy.max_level</span>): {access.max_level ?? NOT_SET}
           {access.max_level ? null : '. Chưa có tham số này nên chỉ ghi được L0.'}
@@ -163,7 +163,7 @@ function AutonomyTab() {
         {rows.length === 0 ? (
           <p data-testid="maa-empty">Chưa có mức nào được đặt. Mặc định mỗi Ad account là L0.</p>
         ) : (
-          <div className="data-table-wrap data-table-wrap--scroll-only">
+          <ScrollFrame>
             <Table className="data-table maa-settings-table" aria-label="Mức tự chủ">
               <thead>
                 <tr>
@@ -209,7 +209,7 @@ function AutonomyTab() {
                 })}
               </tbody>
             </Table>
-          </div>
+          </ScrollFrame>
         )}
         <WriteResult error={write.error} done={write.done} />
       </Card>
@@ -293,7 +293,7 @@ function PlaybooksTab() {
         {rows.length === 0 ? (
           <p data-testid="maa-empty">Chưa có playbook nào được cấu hình.</p>
         ) : (
-          <div className="data-table-wrap data-table-wrap--scroll-only">
+          <ScrollFrame>
             <Table className="data-table maa-settings-table" aria-label="Playbook">
               <thead>
                 <tr>
@@ -333,7 +333,7 @@ function PlaybooksTab() {
                 ))}
               </tbody>
             </Table>
-          </div>
+          </ScrollFrame>
         )}
         <WriteResult error={write.error} done={write.done} />
       </Card>
@@ -416,7 +416,7 @@ function PinsTab() {
         {rows.length === 0 ? (
           <p data-testid="maa-empty">Chưa có đối tượng nào đang được ghim.</p>
         ) : (
-          <div className="data-table-wrap data-table-wrap--scroll-only">
+          <ScrollFrame>
             <Table className="data-table maa-settings-table" aria-label="Đối tượng đang ghim">
               <thead>
                 <tr>
@@ -452,7 +452,7 @@ function PinsTab() {
                 ))}
               </tbody>
             </Table>
-          </div>
+          </ScrollFrame>
         )}
         <WriteResult error={write.error} done={write.done} />
       </Card>
@@ -534,7 +534,7 @@ function ParamsTab() {
             <h4 className="maa-param-group__title">
               <span className="maa-param">{item.group}.</span> <span className="maa-sm muted">{item.rows.length} tham số</span>
             </h4>
-            <div className="data-table-wrap data-table-wrap--scroll-only">
+            <ScrollFrame>
               <Table className="data-table maa-settings-table" aria-label={`Tham số nhóm ${item.group}`}>
                 <thead>
                   <tr>
@@ -557,7 +557,7 @@ function ParamsTab() {
                   ))}
                 </tbody>
               </Table>
-            </div>
+            </ScrollFrame>
           </section>
         ))
       )}
@@ -587,7 +587,7 @@ function RolesTab() {
         {templates.length === 0 ? (
           <p data-testid="maa-empty">Chưa có vai trò nào.</p>
         ) : (
-          <div className="data-table-wrap data-table-wrap--scroll-only">
+          <ScrollFrame>
             <Table className="data-table maa-settings-table" aria-label="Quyền theo vai trò">
               <thead>
                 <tr>
@@ -613,7 +613,7 @@ function RolesTab() {
                 ))}
               </tbody>
             </Table>
-          </div>
+          </ScrollFrame>
         )}
       </Card>
       <Card>
@@ -621,7 +621,7 @@ function RolesTab() {
         {assignments.length === 0 ? (
           <p data-testid="maa-empty-assign">Chưa có ai được gán vai trò.</p>
         ) : (
-          <div className="data-table-wrap data-table-wrap--scroll-only">
+          <ScrollFrame>
             <Table className="data-table maa-settings-table" aria-label="Người được gán vai trò">
               <thead>
                 <tr>
@@ -638,7 +638,7 @@ function RolesTab() {
                 ))}
               </tbody>
             </Table>
-          </div>
+          </ScrollFrame>
         )}
       </Card>
     </>
@@ -712,7 +712,7 @@ function LlmTab() {
           </li>
         </ul>
         {tenant.length === 0 ? null : (
-          <div className="data-table-wrap data-table-wrap--scroll-only">
+          <ScrollFrame>
             <Table className="data-table maa-settings-table" aria-label="Mức dùng của tenant">
               <thead>
                 <tr>
@@ -737,7 +737,7 @@ function LlmTab() {
                 ))}
               </tbody>
             </Table>
-          </div>
+          </ScrollFrame>
         )}
       </Card>
       <Card>
@@ -747,7 +747,7 @@ function LlmTab() {
             {NOT_SET} (<span className="maa-param">agents.role_monthly_cap_usd</span> chưa có).
           </p>
         ) : (
-          <div className="data-table-wrap data-table-wrap--scroll-only">
+          <ScrollFrame>
             <Table className="data-table maa-settings-table" aria-label="Hạn mức chat theo vai trò">
               <thead>
                 <tr>
@@ -772,7 +772,7 @@ function LlmTab() {
                 ))}
               </tbody>
             </Table>
-          </div>
+          </ScrollFrame>
         )}
       </Card>
       <div className="maa-grid maa-grid--3 maa-summary-grid">
@@ -785,7 +785,7 @@ function LlmTab() {
         {byRole.length === 0 ? (
           <p data-testid="maa-empty">Tháng này chưa có chi phí LLM nào được ghi.</p>
         ) : (
-          <div className="data-table-wrap data-table-wrap--scroll-only">
+          <ScrollFrame>
             <Table className="data-table maa-settings-table" aria-label="Chi phí LLM theo vai trò">
               <thead>
                 <tr>
@@ -808,7 +808,7 @@ function LlmTab() {
                 ))}
               </tbody>
             </Table>
-          </div>
+          </ScrollFrame>
         )}
       </Card>
       <Card>
@@ -816,7 +816,7 @@ function LlmTab() {
         {caps.length === 0 ? (
           <p>{NOT_SET}</p>
         ) : (
-          <div className="data-table-wrap data-table-wrap--scroll-only">
+          <ScrollFrame>
             <Table className="data-table maa-settings-table" aria-label="Hạn mức LLM">
               <thead>
                 <tr>
@@ -837,7 +837,7 @@ function LlmTab() {
                 ))}
               </tbody>
             </Table>
-          </div>
+          </ScrollFrame>
         )}
       </Card>
     </>

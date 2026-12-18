@@ -1,0 +1,51 @@
+[
+  {
+    "page": "/client/meta/agent-summary",
+    "state": "luồng chính",
+    "s1440": "uiqa-portal-agent-summary-1440.png",
+    "s390": "uiqa-portal-agent-summary-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/client/meta/agent-summary",
+    "state": "rỗng",
+    "s1440": "uiqa-portal-agent-summary-empty-1440.png",
+    "s390": "uiqa-portal-agent-summary-empty-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/client/meta/agent-summary",
+    "state": "tenant chưa bật",
+    "s1440": "uiqa-portal-agent-summary-not-enabled-1440.png",
+    "s390": "uiqa-portal-agent-summary-not-enabled-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/client/meta/agent-summary",
+    "state": "cờ máy chủ tắt",
+    "s1440": "uiqa-portal-agent-summary-server-off-1440.png",
+    "s390": "uiqa-portal-agent-summary-server-off-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/client/meta/agent-summary",
+    "state": "lỗi",
+    "s1440": "uiqa-portal-agent-summary-error-1440.png",
+    "s390": "uiqa-portal-agent-summary-error-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/client/meta/agent-summary",
+    "state": "phiên hết hạn (không quyền)",
+    "s1440": "uiqa-portal-agent-summary-unauthorized-1440.png",
+    "s390": "uiqa-portal-agent-summary-unauthorized-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/client/meta/agent-summary",
+    "state": "cờ trang tắt",
+    "s1440": "uiqa-portal-agent-summary-flag-off-1440.png",
+    "s390": "uiqa-portal-agent-summary-flag-off-390.png",
+    "result": "đạt"
+  }
+]

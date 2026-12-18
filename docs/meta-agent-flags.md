@@ -91,9 +91,9 @@ Các trang C21 (chỉ đọc, route đề xuất theo Q-N10). Mỗi trang một 
 | `/meta/agent/chat` | `NEXT_PUBLIC_PTT_META_AGENT_CHAT_ENABLED` | `PTT_META_AGENT_CHAT_UI_ENABLED` | `chat_disabled` |
 | `/meta/agent/memory` | `NEXT_PUBLIC_PTT_META_AGENT_MEMORY_ENABLED` | `PTT_META_AGENT_MEMORY_UI_ENABLED` | `memory_disabled` |
 | `/meta/agent/reports/client` | `NEXT_PUBLIC_PTT_META_AGENT_CLIENT_REPORT_ENABLED` | `PTT_META_AGENT_CLIENT_REPORT_UI_ENABLED` | `client_report_disabled` |
-| Thẻ GĐ2 trên `/meta/agent` (và `/meta/agent/dashboard`) | `NEXT_PUBLIC_PTT_META_AGENT_DASHBOARD_CARD_ENABLED` | `PTT_META_AGENT_DASHBOARD_CARD_ENABLED` | `dashboard_card_disabled` |
-| Portal `/client/meta/agent-summary` | `NEXT_PUBLIC_PTT_META_AGENT_PORTAL_SUMMARY_ENABLED` (portal-web) | `PTT_META_AGENT_PORTAL_SUMMARY_ENABLED` và danh sách tenant `PTT_META_AGENT_PORTAL_SUMMARY_TENANTS` | `portal_summary_disabled`, `portal_summary_not_enabled` |
+| `/meta/agent/dashboard` (tóm tắt GĐ2, trang riêng; `/meta/agent` không còn thẻ GĐ2) | `NEXT_PUBLIC_PTT_META_AGENT_GD2_DASHBOARD_ENABLED` | `PTT_META_AGENT_GD2_DASHBOARD_ENABLED` | `gd2_dashboard_disabled` |
+| Portal `/client/meta/agent-summary` | `NEXT_PUBLIC_PTT_META_AGENT_PORTAL_SUMMARY_ENABLED` (portal-web) | `PTT_META_AGENT_PORTAL_SUMMARY_ENABLED` và bảng `meta_tenant_portal_settings` | `portal_summary_disabled`, `portal_summary_not_enabled` |
 
-`PTT_META_AGENT_PORTAL_SUMMARY_TENANTS` là danh sách UUID tenant cách nhau bằng dấu phẩy; rỗng nghĩa là chưa tenant nào bật. Đây là cơ chế tạm, chờ chủ dự án chốt cách bật theo tenant.
+Bật theo tenant nằm ở bảng `meta_tenant_portal_settings.portal_summary_enabled` (migration `docs/specs/2026-12-18-meta-agent-gd2-tenant-portal-settings.sql`, mặc định FALSE). Không có dòng, FALSE, hoặc chưa chạy migration đều là chưa bật. Chưa có API hay giao diện để bật; vai trò nào được bật là câu hỏi mở cho chủ dự án.
 
 Ngưỡng số (phần trăm, số phút, số lần) không nằm trong module cờ. Khi một đợt sau cần ngưỡng, ngưỡng là cấu hình, giá trị mặc định lấy theo spec và ghi "mặc định đề xuất, cần duyệt". Trần tự áp dụng 10% (quyết định D2) là trần nền tảng, không đặt ở B0. C0 nạp tham số policy ở `ptt_meta/policy_params.py`; giá trị spec để trống giữ `null`.

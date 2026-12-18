@@ -110,11 +110,31 @@ export type MemoryBody = { rows: MemoryRow[]; kinds: string[]; settings: Setting
 
 export type Effectiveness = { total: number; accepted: number; rejected: number; postponed: number; pending: number; expired: number; acceptance: Rate };
 export type TrustSummary = { rows: number; scored: number; eligible: number; weak: number };
+export type ReportMetric = { key: string; current: string | number | null; previous: string | number | null; kind: 'money' | 'count' };
+export type ReportChange = {
+  type: string;
+  object_id: string;
+  old: string | number | null;
+  new: string | number | null;
+  reason: string | null;
+  playbook_code: string | null;
+  decision: string;
+  roles: string[];
+  weak_label: string | null;
+};
 export type ClientReport = {
   client_id: string;
   client_name: string | null;
   period: string;
+  week: { from: string; to: string; previous_from: string; previous_to: string };
   timezone: unknown;
+  brand: { name: string | null; color: string | null };
+  summary: { currency: string | null; mixed_currency: boolean; rows: ReportMetric[] };
+  changes: ReportChange[];
+  why: string[] | null;
+  result: { text: string | null; weak: boolean };
+  next_steps: Array<{ type: string; object_id: string; reason: string | null }>;
+  verifier: { status: string };
   sections: Array<{ key: string; text: string | null }>;
   effectiveness: Effectiveness;
   trust: TrustSummary;
@@ -223,6 +243,103 @@ export function chatStateView(state: ChatQuotaState): Labelled {
   if (state === 'light_only') return { label: 'Chỉ dùng mô hình nhẹ', tone: 'warn' };
   if (state === 'stopped') return { label: 'Đã hết hạn mức', tone: 'error' };
   return { label: NOT_SET, tone: 'muted' };
+}
+
+/**
+ * Số tiền kiểu Việt Nam theo tiền tệ của ad account: VND là "130.000 ₫", tiền khác dùng ký hiệu của nó
+ * ("1.234,50 US$"). Thiếu số hoặc thiếu tiền tệ thì "Chưa đủ dữ liệu", không đoán tiền tệ.
+ */
+export function money(value: string | number | null | undefined, currency: string | null | undefined): string {
+  if (value === null || value === undefined || value === '') return NOT_ENOUGH;
+  const n = Number(value);
+  const code = (currency ?? '').trim().toUpperCase();
+  if (!Number.isFinite(n) || !/^[A-Z]{3}$/.test(code)) return NOT_ENOUGH;
+  if (code === 'VND') return `${new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 0 }).format(Math.round(n))} ₫`;
+  return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: code }).format(n);
+}
+
+export function countText(value: string | number | null | undefined): string {
+  if (value === null || value === undefined || value === '') return NOT_ENOUGH;
+  const n = Number(value);
+  return Number.isFinite(n) ? new Intl.NumberFormat('vi-VN').format(n) : NOT_ENOUGH;
+}
+
+const METRIC_LABEL: Record<string, string> = {
+  spend: 'Chi tiêu',
+  leads: 'Lead (CRM)',
+  cpl: 'CPL',
+  cpql: 'CPQL (lead đạt ngưỡng điểm)',
+  revenue: 'Doanh thu deal',
+};
+export const metricLabel = (key: string) => METRIC_LABEL[key] ?? key;
+
+/** Một ô của bảng Tóm tắt. CPQL cần ngưỡng điểm lead chưa chốt nên luôn "Chưa chốt". */
+export function metricText(metric: ReportMetric, which: 'current' | 'previous', currency: string | null): string {
+  if (metric.key === 'cpql') return NOT_SET;
+  const value = metric[which];
+  return metric.kind === 'money' ? money(value, currency) : countText(value);
+}
+
+function dayMonth(iso: string): string {
+  const [, m, d] = iso.split('-');
+  return `${d}/${m}`;
+}
+
+/** "Báo cáo tuần 08/12 – 14/12/2026". */
+export function weekLabel(week: { from: string; to: string } | null | undefined): string {
+  if (!week?.from || !week?.to) return NOT_SET;
+  return `${dayMonth(week.from)} – ${dayMonth(week.to)}/${week.to.slice(0, 4)}`;
+}
+
+const OBJECT_STATE: Record<string, string> = { active: 'Đang chạy', pause: 'Tạm dừng', paused: 'Tạm dừng' };
+
+/** "5.000.000 ₫ → 4.600.000 ₫" hoặc "Đang chạy → Tạm dừng". Thiếu một đầu thì "Chưa chốt". */
+export function changeText(change: Pick<ReportChange, 'old' | 'new'>, currency: string | null): string {
+  const show = (value: string | number | null) => {
+    if (value === null || value === '') return null;
+    if (typeof value === 'number') return currency ? money(value, currency) : countText(value);
+    return OBJECT_STATE[value.toLowerCase()] ?? value;
+  };
+  const from = show(change.old);
+  const to = show(change.new);
+  return from && to ? `${from} → ${to}` : NOT_SET;
+}
+
+const ROLE_LABEL: Record<string, string> = {
+  admin_tenant: 'Admin',
+  approver: 'Approver',
+  media_buyer: 'Media buyer',
+  account_manager: 'Account manager',
+};
+
+/** "Agent (PB-04) đề xuất · Approver duyệt, làm thủ công". Chỉ vai trò, không tên hay mã người. */
+export function whoText(change: Pick<ReportChange, 'playbook_code' | 'roles'>): string {
+  const agent = change.playbook_code ? `Agent (${change.playbook_code}) đề xuất` : 'Agent đề xuất';
+  const roles = change.roles.map((role) => ROLE_LABEL[role] ?? role);
+  return `${agent} · ${roles.length ? roles.join(', ') : 'Người duyệt'} duyệt, làm thủ công`;
+}
+
+/** Huy hiệu Verifier của báo cáo. Chưa có lần kiểm theo khách thì không bao giờ hiện "số khớp". */
+export function verifierView(status: string | null | undefined): Labelled {
+  if (status === 'ok') return { label: 'Verifier: số khớp DB ✓', tone: 'ok' };
+  if (status === 'mismatch') return { label: 'Verifier: số không khớp', tone: 'error' };
+  return { label: 'Verifier: chưa kiểm báo cáo này', tone: 'muted' };
+}
+
+/** Chữ viết tắt của tên white-label cho ô logo. Không tải ảnh logo từ ngoài. */
+export function brandInitials(name: string | null | undefined): string {
+  const words = (name ?? '').trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return '—';
+  return words
+    .slice(0, 2)
+    .map((word) => word.charAt(0).toLocaleUpperCase('vi-VN'))
+    .join('');
+}
+
+/** Viết hoa chữ đầu để hiển thị; dữ liệu gốc giữ nguyên. */
+export function upperFirst(text: string | null | undefined): string {
+  const value = (text ?? '').trim();
+  return value ? value.charAt(0).toLocaleUpperCase('vi-VN') + value.slice(1) : '';
 }
 
 export function usd(value: string | number | null | undefined): string {

@@ -6,7 +6,7 @@ import { getAccessToken } from '@/lib/auth';
 import { consoleErrorText, fetchAuditFull, fetchAuditPdf, severityView, showValue } from '@/lib/meta-agent/console';
 import { metaAgentAuditFullEnabled } from '@/lib/meta-agent/flags';
 import { formatDateTime, maskPii, NOT_SET } from '@/lib/meta-agent/recommendations';
-import { FailureNotice, FormField, useLoader } from './console-parts';
+import { FailureNotice, FormField, ScrollFrame, useLoader } from './console-parts';
 import { ToneBadge } from './recommendation-parts';
 
 const SEVERITIES: Array<[string, string]> = [
@@ -94,7 +94,7 @@ function PanelBody() {
         {list.failure ? <FailureNotice failure={list.failure} onRetry={() => void list.reload()} subject="luật AUD đầy đủ" /> : null}
         {findings.length === 0 && !list.failure ? <p data-testid="maa-empty">Chưa có phát hiện AUD nào{severity ? ' ở mức này' : ''}.</p> : null}
         {findings.length > 0 ? (
-          <div className="data-table-wrap data-table-wrap--scroll-only">
+          <ScrollFrame>
             <Table className="data-table maa-settings-table" aria-label="Phát hiện AUD đầy đủ">
               <thead>
                 <tr>
@@ -125,7 +125,7 @@ function PanelBody() {
                 ))}
               </tbody>
             </Table>
-          </div>
+          </ScrollFrame>
         ) : null}
         {truncated ? <p className="maa-sm muted">Chỉ hiện 500 phát hiện mới nhất. Lọc theo mức độ để xem ít hơn.</p> : null}
       </Card>

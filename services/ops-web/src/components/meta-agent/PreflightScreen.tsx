@@ -5,7 +5,7 @@ import { Card, Select, StatCard, Table } from '@rnosai/ui';
 import { dictionarySummary, fetchPreflight, ruleResults, showValue, verdictView } from '@/lib/meta-agent/console';
 import { metaAgentPreflightEnabled } from '@/lib/meta-agent/flags';
 import { formatDateTime, maskPii, NOT_SET } from '@/lib/meta-agent/recommendations';
-import { FailureNotice, FormField, OpenQuestion, useLoader } from './console-parts';
+import { FailureNotice, FormField, OpenQuestion, ScrollFrame, useLoader } from './console-parts';
 import { MetaAgentPageShell } from './MetaAgentPageShell';
 import { ToneBadge } from './recommendation-parts';
 
@@ -74,7 +74,7 @@ function Body() {
           <p data-testid="maa-empty">Chưa có kết quả pre-flight nào{client || verdict ? ' khớp bộ lọc' : ''}.</p>
         ) : null}
         {checks.length > 0 ? (
-          <div className="data-table-wrap data-table-wrap--scroll-only">
+          <ScrollFrame>
             <Table className="data-table maa-settings-table" aria-label="Kết quả pre-flight">
               <thead>
                 <tr>
@@ -110,7 +110,7 @@ function Body() {
                 ))}
               </tbody>
             </Table>
-          </div>
+          </ScrollFrame>
         ) : null}
       </Card>
       <Card>
@@ -122,7 +122,7 @@ function Body() {
         {config.length === 0 ? (
           <p data-testid="maa-empty-config">Chưa có khách nào khai báo cấu hình pre-flight.</p>
         ) : (
-          <div className="data-table-wrap data-table-wrap--scroll-only">
+          <ScrollFrame>
             <Table className="data-table maa-settings-table" aria-label="Cấu hình pre-flight">
               <thead>
                 <tr>
@@ -147,7 +147,7 @@ function Body() {
                 ))}
               </tbody>
             </Table>
-          </div>
+          </ScrollFrame>
         )}
       </Card>
     </>

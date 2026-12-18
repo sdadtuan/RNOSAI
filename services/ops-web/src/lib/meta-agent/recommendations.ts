@@ -302,7 +302,7 @@ export function failureMessage(error: unknown): { kind: LoadFailure; text: strin
     }
     if (error.kind === 'auth') return { kind: 'auth', text: 'Phiên đăng nhập đã hết. Đăng nhập lại.' };
     if (error.kind === 'tenant') return { kind: 'tenant', text: 'Tài khoản chưa được gắn một tenant duy nhất. Liên hệ quản trị.' };
-    return { kind: 'error', text: `Không tải được đề xuất (${error.code}).` };
+    return { kind: 'error', text: 'Không tải được đề xuất. Thử lại sau.' };
   }
   return { kind: 'error', text: 'Không tải được đề xuất. Kiểm tra kết nối rồi thử lại.' };
 }
@@ -320,7 +320,7 @@ export function feedbackErrorText(error: unknown): string {
     if (error.code === 'recommendation_expired') return 'Đề xuất đã hết hạn, không thể quyết định.';
     if (error.code === 'rejected_by_policy') return 'Đề xuất bị policy chặn (DENY). Chỉ có thể từ chối.';
     if (error.code === 'decision_unknown') return 'Quyết định không hợp lệ.';
-    return `Không lưu được quyết định (${error.code}).`;
+    return 'Không lưu được quyết định. Thử lại.';
   }
   return 'Không lưu được quyết định. Thử lại.';
 }

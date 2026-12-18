@@ -10,12 +10,9 @@ export const C21_FLAGS = {
   chat: 'PTT_META_AGENT_CHAT_UI_ENABLED',
   memory: 'PTT_META_AGENT_MEMORY_UI_ENABLED',
   report: 'PTT_META_AGENT_CLIENT_REPORT_UI_ENABLED',
-  card: 'PTT_META_AGENT_DASHBOARD_CARD_ENABLED',
+  card: 'PTT_META_AGENT_GD2_DASHBOARD_ENABLED',
   portal: 'PTT_META_AGENT_PORTAL_SUMMARY_ENABLED',
 } as const;
-
-/** Tenants that turned the portal summary on (comma-separated UUIDs). Empty = no tenant has it. */
-export const PORTAL_SUMMARY_TENANTS = 'PTT_META_AGENT_PORTAL_SUMMARY_TENANTS';
 
 /**
  * Caps for the C21 routes, in ONE place. Names are PROPOSED (Q-N10). Pages that show proposals or what
@@ -51,12 +48,4 @@ export function numberOrNull(value: unknown): number | null {
 /** A rate with its sample size. No sample means no rate (null, shown as "Chưa đủ dữ liệu"). */
 export function rate(part: number, whole: number): { value: number | null; n: number } {
   return { value: whole > 0 ? part / whole : null, n: whole };
-}
-
-export function portalTenantEnabled(tenantId: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  const list = (env[PORTAL_SUMMARY_TENANTS] ?? '')
-    .split(',')
-    .map((part) => part.trim().toLowerCase())
-    .filter(Boolean);
-  return list.includes(tenantId.toLowerCase());
 }

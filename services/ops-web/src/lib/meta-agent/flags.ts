@@ -44,4 +44,4 @@ export const metaAgentHealthEnabled = () => on(process.env.NEXT_PUBLIC_PTT_META_
 export const metaAgentChatEnabled = () => on(process.env.NEXT_PUBLIC_PTT_META_AGENT_CHAT_ENABLED);
 export const metaAgentMemoryEnabled = () => on(process.env.NEXT_PUBLIC_PTT_META_AGENT_MEMORY_ENABLED);
 export const metaAgentClientReportEnabled = () => on(process.env.NEXT_PUBLIC_PTT_META_AGENT_CLIENT_REPORT_ENABLED);
-export const metaAgentDashboardCardEnabled = () => on(process.env.NEXT_PUBLIC_PTT_META_AGENT_DASHBOARD_CARD_ENABLED);
+export const metaAgentGd2DashboardEnabled = () => on(process.env.NEXT_PUBLIC_PTT_META_AGENT_GD2_DASHBOARD_ENABLED);

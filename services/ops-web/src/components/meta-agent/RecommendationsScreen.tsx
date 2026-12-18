@@ -23,6 +23,7 @@ import {
   type StatusFilter,
 } from '@/lib/meta-agent/recommendations';
 import { MetaAgentPageShell } from './MetaAgentPageShell';
+import { ScrollFrame } from './console-parts';
 import { PendingNotice, ToneBadge, useRecommendationData } from './recommendation-parts';
 
 const FILTERS: Array<{ id: StatusFilter; label: string }> = [
@@ -105,7 +106,7 @@ function Body() {
             ) : null}
             {!data.loading && data.rows.length > 0 && shown.length === 0 ? <p>Không có đề xuất ở trạng thái này.</p> : null}
             {shown.length > 0 ? (
-              <div className="data-table-wrap data-table-wrap--scroll-only" style={{ marginTop: '12px' }}>
+              <div style={{ marginTop: '12px' }}><ScrollFrame>
                 <Table className="data-table maa-rec-table" aria-label="Đề xuất của agent">
                   <thead>
                     <tr>
@@ -178,7 +179,7 @@ function Body() {
                     })}
                   </tbody>
                 </Table>
-              </div>
+              </ScrollFrame></div>
             ) : null}
             <p className="maa-sm muted" style={{ marginTop: '10px' }}>
               Mức rủi ro hoặc số liệu chưa có nguồn hiển thị là “{NOT_SET}”. Kết quả trước/sau chỉ là chỉ báo yếu.

@@ -25,6 +25,7 @@ import {
 } from '@/lib/meta-agent/recommendations';
 import { getAccessToken } from '@/lib/auth';
 import { MetaAgentPageShell } from './MetaAgentPageShell';
+import { ScrollFrame } from './console-parts';
 import { PendingNotice, ToneBadge, useRecommendationData } from './recommendation-parts';
 
 type TabId = 'rec' | 'ca' | 'cr';
@@ -157,7 +158,7 @@ function Body() {
                   <p data-testid="maa-empty">Không có đề xuất nào chờ duyệt.</p>
                 ) : null}
                 {pending.length > 0 ? (
-                  <div className="data-table-wrap data-table-wrap--scroll-only">
+                  <ScrollFrame>
                     <Table className="data-table maa-approval-table" aria-label="Đề xuất chờ duyệt">
                       <thead>
                         <tr>
@@ -285,7 +286,7 @@ function Body() {
                         })}
                       </tbody>
                     </Table>
-                  </div>
+                  </ScrollFrame>
                 ) : null}
                 <p className="maa-sm muted" style={{ marginTop: '10px' }}>
                   Người tạo đề xuất là agent, không phải người duyệt. Chấp nhận chỉ tạo việc làm tay; không có yêu cầu
@@ -295,7 +296,7 @@ function Body() {
               {recent.length > 0 ? (
                 <Card>
                   <h3>Đã xử lý hoặc hết hạn</h3>
-                  <div className="data-table-wrap data-table-wrap--scroll-only">
+                  <ScrollFrame>
                     <Table className="data-table maa-decided-table" aria-label="Đề xuất đã xử lý">
                       <thead>
                         <tr>
@@ -321,7 +322,7 @@ function Body() {
                         ))}
                       </tbody>
                     </Table>
-                  </div>
+                  </ScrollFrame>
                 </Card>
               ) : null}
             </>

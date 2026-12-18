@@ -1,7 +1,7 @@
 'use client';
 
-import { HubScreen } from '@/components/meta-agent/AgentScreens';
+import { Gd2DashboardScreen } from '@/components/meta-agent/InsightsScreens';
 
 export default function Page() {
-  return <HubScreen />;
+  return <Gd2DashboardScreen />;
 }

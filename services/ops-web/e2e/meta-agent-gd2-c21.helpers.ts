@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Page, Route } from '@playwright/test';
-import { CLIENT_A1, CLIENT_A2, CLIENT_B1, TENANT_A_TOKEN, TENANT_B_TOKEN, login, type Persona } from './meta-agent-gd2-c19.helpers';
+import { CLIENT_A1, CLIENT_A2, CLIENT_B1, TENANT_A_TOKEN, TENANT_B_TOKEN, login, staffUser, type Persona } from './meta-agent-gd2-c19.helpers';
 
 export { CLIENT_A1, CLIENT_A2, CLIENT_B1, TENANT_A_TOKEN, TENANT_B_TOKEN, login };
 export type { Persona };
@@ -49,7 +49,7 @@ export const FLAG_CODE: Record<string, string> = {
   '/chat': 'chat_disabled',
   '/memory': 'memory_disabled',
   '/reports/client': 'client_report_disabled',
-  '/dashboard-card': 'dashboard_card_disabled',
+  '/dashboard-card': 'gd2_dashboard_disabled',
 };
 
 const NOW = '2026-12-15T02:00:00Z';
@@ -286,19 +286,43 @@ export async function mockInsightsApi(page: Page, options: C21Options = {}): Pro
       if (!clientId) return json(route, 200, { ok: true, report: null, clients, access });
       const e = effect(pick(d.recs));
       const order = (param('reporting.narrative_sections') as string[]) ?? [];
+      const filled = !options.empty && clientId === CLIENT_A1;
+      const mask = (text: string) => text.replace(/[\w.+-]+@[\w.-]+/g, '[email]').replace(/0\d{9}/g, '[số điện thoại]');
+      const changes = filled
+        ? [
+            { type: 'budget', object_id: 'cmp_000201', old: 5000000, new: 4600000, reason: mask('CPL 3 ngày cao hơn mục tiêu.'), playbook_code: 'FR-6.1', decision: 'accept', roles: ['approver'], weak_label: null },
+            { type: 'PB-02', object_id: 'ads_000208', old: 'active', new: 'pause', reason: mask('chi tiền nhưng chưa có lead, báo lead@example.invalid'), playbook_code: 'PB-02', decision: 'edit_accept', roles: ['admin_tenant'], weak_label: null },
+          ]
+        : [];
+      const next = filled ? [{ type: 'budget', object_id: 'cmp_000203', reason: 'Giảm ngân sách nhóm đang học quá lâu.' }] : [];
       const text: Record<string, string | null> = {
-        what_changed: e.accepted ? `${e.accepted} đề xuất được duyệt và làm thủ công trong kỳ.` : null,
+        what_changed: changes.length ? `${changes.length} đề xuất được duyệt và làm thủ công trong kỳ.` : null,
         why: null,
         result: null,
-        next_step: e.pending ? `${e.pending} đề xuất đang chờ duyệt.` : null,
+        next_step: next.length ? `${next.length} đề xuất đang chờ duyệt.` : null,
       };
+      const metric = (key: string, current: string | number | null, previous: string | number | null, kind: 'money' | 'count') => ({ key, current, previous, kind });
       return json(route, 200, {
         ok: true,
         report: {
           client_id: clientId,
           client_name: CLIENT_NAMES[clientId],
-          period: 'month',
+          period: 'week',
+          week: { from: '2026-12-07', to: '2026-12-13', previous_from: '2026-11-30', previous_to: '2026-12-06' },
           timezone: param('llm.cap_timezone'),
+          brand: filled ? { name: 'Agency Mẫu', color: '#1f6f43' } : { name: null, color: null },
+          summary: {
+            currency: filled ? 'VND' : null,
+            mixed_currency: false,
+            rows: filled
+              ? [metric('spend', '452300000', '417200000', 'money'), metric('leads', 1197, 1120, 'count'), metric('cpl', '377861.32', '372500', 'money'), metric('cpql', null, null, 'money'), metric('revenue', null, null, 'money')]
+              : ['spend', 'leads', 'cpl', 'cpql', 'revenue'].map((key) => metric(key, null, null, key === 'leads' ? 'count' : 'money')),
+          },
+          changes,
+          why: changes.length ? changes.map((c) => c.reason) : null,
+          result: { text: null, weak: true },
+          next_steps: next,
+          verifier: { status: 'not_checked' },
           sections: order.map((key) => ({ key, text: text[key] ?? null })),
           effectiveness: e,
           trust: trustSummary(pick(d.trust)),
@@ -325,21 +349,48 @@ export async function mockInsightsApi(page: Page, options: C21Options = {}): Pro
   return calls;
 }
 
-const OUT = path.resolve(__dirname, '../../../docs/qa/gd2-c21');
+const OUT = path.resolve(__dirname, '../../../docs/qa', process.env.GD2_SHOT_DIR ?? 'gd2-c21');
 
-export function shotPath(name: string): string {
-  fs.mkdirSync(OUT, { recursive: true });
-  return path.join(OUT, name);
+export function shotPath(name: string, dir?: string): string {
+  const out = dir ? path.resolve(__dirname, '../../../docs/qa', dir) : OUT;
+  fs.mkdirSync(out, { recursive: true });
+  return path.join(out, name);
 }
 
-export async function shotBoth(page: Page, name: string) {
+export async function shotBoth(page: Page, name: string, dir?: string) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.waitForTimeout(300);
-  await page.screenshot({ path: shotPath(`${name}-1440.png`), fullPage: true });
+  await page.screenshot({ path: shotPath(`${name}-1440.png`, dir), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(400);
   const hide = await page.addStyleTag({ content: '.rs-mobile-tabbar{display:none !important}' });
-  await page.screenshot({ path: shotPath(`${name}-390.png`), fullPage: true });
+  await page.screenshot({ path: shotPath(`${name}-390.png`, dir), fullPage: true });
   await hide.evaluate((node) => node.remove());
   await page.setViewportSize({ width: 1440, height: 900 });
+}
+
+/** Trang CRM có sẵn /meta/facebook-ads với dữ liệu giả đầy đủ, dùng làm mốc khi đặt ảnh cạnh nhau. */
+export async function mockCrmHub(page: Page) {
+  const body = {
+    ok: true,
+    summary: { total_spend: 128400000, total_leads: 412, avg_cpl: 311650, meta_clients: 3, unmapped_campaigns: 2, over_target_rows: 1, open_alerts: 1 },
+    clients: [
+      { id: 'a1c10000-0000-4000-8000-0000000019c1', code: 'KH-A1', name: 'Khách mẫu A1', status: 'active', spend: 56000000, leads_crm: 190, cpl: 294700, campaigns: 6, unmapped_campaigns: 1, over_target_rows: 0, meta_has_token: true, token_status: 'ok' },
+      { id: 'a2c20000-0000-4000-8000-0000000019c2', code: 'KH-A2', name: 'Khách mẫu A2', status: 'active', spend: 48400000, leads_crm: 150, cpl: 322700, campaigns: 4, unmapped_campaigns: 1, over_target_rows: 1, meta_has_token: true, token_status: 'ok' },
+      { id: 'a3c30000-0000-4000-8000-0000000019c3', code: 'KH-A3', name: 'Khách mẫu A3', status: 'active', spend: 24000000, leads_crm: 72, cpl: 333300, campaigns: 2, unmapped_campaigns: 0, over_target_rows: 0, meta_has_token: true, token_status: 'ok' },
+    ],
+    alerts: [{ severity: 'warn', message: 'KH-A2: CPL vượt mục tiêu 3 ngày liên tiếp', link: '/meta/facebook-ads', link_label: 'Xem' }],
+    date_from: '2026-11-17',
+    date_to: '2026-12-16',
+    window_days: 30,
+    attribution: { attribution_model: 'last_touch_crm', unmapped_spend_pct: 4.2, spend_source: 'meta_api', data_freshness: { through_date: '2026-12-15', synced_at: '2026-12-16T01:00:00Z' } },
+  };
+  await page.route('**/api/v1/staff/auth/me', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(staffUser('admin_tenant')) }),
+  );
+  await page.route('**/api/v1/facebook-ads/hub', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }));
+  await page.route('**/api/v1/facebook-ads/hub?**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }));
+  await page.route('**/api/v1/clients?**', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ clients: body.clients.map((c) => ({ id: c.id, name: c.name, code: c.code, status: 'active' })) }) }),
+  );
 }

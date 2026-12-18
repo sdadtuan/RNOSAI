@@ -117,7 +117,7 @@ describe('lỗi', () => {
   it('mã lỗi của máy chủ thành câu tiếng Việt, không lộ mã lạ như một lời hứa', () => {
     expect(consoleErrorText(new ConsoleApiError('forbidden', 'lower_only', 403))).toContain('hạ mức');
     expect(consoleErrorText(new ConsoleApiError('flag_off', 'settings_disabled', 200))).toBe('Tính năng đang tắt.');
-    expect(consoleErrorText(new ConsoleApiError('error', 'weird', 500))).toContain('weird');
+    expect(consoleErrorText(new ConsoleApiError('error', 'Internal Server Error', 500))).toBe('Không tải được dữ liệu. Kiểm tra kết nối rồi thử lại.');
     expect(consoleErrorText(new Error('x'))).toContain('Không tải được');
     expect(toFailure(new ConsoleApiError('auth', 'x', 401)).kind).toBe('auth');
   });
