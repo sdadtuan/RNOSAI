@@ -15,6 +15,7 @@ import {
   type AiOrchSettingsView,
   type AiProvider,
   type AiStage,
+  type AiStaffMember,
 } from '@/lib/crm/ai-orchestrator-api';
 
 const DEFAULT_FAILOVER: Array<{ provider: AiProvider; enabled: boolean }> = [
@@ -34,11 +35,28 @@ export default function AiAgentSettingsPage() {
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [aiStaff, setAiStaff] = useState<AiStaffMember[]>([]);
+  const [staffBusyId, setStaffBusyId] = useState<number | null>(null);
 
   useEffect(() => {
     if (!token) return;
     aiOrchApi.getSettings(token).then(setS).catch((e) => setErr(String(e?.message ?? e)));
+    aiOrchApi.listAiStaff(token).then((r) => setAiStaff(r.items ?? [])).catch(() => undefined);
   }, [token]);
+
+  async function onToggleAiStaff(member: AiStaffMember) {
+    if (!token) return;
+    setStaffBusyId(member.id);
+    setErr('');
+    try {
+      const updated = await aiOrchApi.toggleAiStaff(token, member.id, !member.ai_enabled);
+      setAiStaff((prev) => prev.map((x) => (x.id === member.id ? { ...x, ai_enabled: updated.ai_enabled } : x)));
+    } catch (e: unknown) {
+      setErr(String((e as { message?: string })?.message ?? e));
+    } finally {
+      setStaffBusyId(null);
+    }
+  }
 
   function setStage(stage: AiStage, mode: AiMode | '') {
     if (!s) return;
@@ -459,6 +477,52 @@ export default function AiAgentSettingsPage() {
               />
             </label>
           </section>
+
+          {aiStaff.length > 0 ? (
+            <section>
+              <h3>Nhân sự AI theo vai trò ({aiStaff.filter((x) => x.ai_enabled).length}/{aiStaff.length} đang bật)</h3>
+              <p className="muted" style={{ fontSize: '0.85rem', marginBottom: 8 }}>
+                Bật/tắt từng nhân sự AI tham gia nhận việc Triển khai theo vai trò. Khi tắt, hệ thống sẽ không tự động giao việc mới cho nhân sự AI đó. Nhân sự AI không bao giờ duyệt — sản phẩm nộp lên CEO nghiệm thu.
+              </p>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: 8 }}>
+                {aiStaff.map((m) => (
+                  <div
+                    key={m.id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      padding: '8px 10px',
+                      border: '1px solid #e2e8f0',
+                      borderRadius: 8,
+                      background: m.ai_enabled ? '#f8fafc' : '#fff',
+                      opacity: m.ai_enabled ? 1 : 0.72,
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 600, fontSize: '0.88rem', display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span>{m.name}</span>
+                        <span style={{ fontSize: '0.7rem', padding: '1px 5px', borderRadius: 4, background: '#e0f2fe', color: '#0369a1' }}>AI</span>
+                      </div>
+                      <div className="muted" style={{ fontSize: '0.76rem' }}>
+                        Vai trò: <strong>{m.quote_role_id || '—'}</strong> · {m.agent_persona || 'default'}
+                      </div>
+                    </div>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', whiteSpace: 'nowrap', fontSize: '0.82rem' }}>
+                      <input
+                        type="checkbox"
+                        checked={m.ai_enabled}
+                        disabled={staffBusyId === m.id}
+                        onChange={() => void onToggleAiStaff(m)}
+                      />
+                      {m.ai_enabled ? 'Bật' : 'Tắt'}
+                    </label>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
 
           <div style={{ display: 'flex', gap: 8 }}>
             <button type="button" className="btn btn-primary" disabled={busy || !token} onClick={() => void save()}>

@@ -204,7 +204,16 @@ export function ImplTaskCard({
                     <tr key={t.id}>
                       <td>
                         <div>{t.title}</div>
-                        {t.assignee_name ? <small className="text-muted">{t.assignee_name}</small> : null}
+                        {t.assignee_name ? (
+                          <small className="text-muted">
+                            {t.assignee_name}
+                            {t.assignee_is_ai ? (
+                              <span className="crm-badge" style={{ marginLeft: 6, background: '#e0f2fe', color: '#0369a1' }}>
+                                AI
+                              </span>
+                            ) : null}
+                          </small>
+                        ) : null}
                         {t.accept_overdue ? <div className="text-warning">⚠ Quá hạn nhận việc</div> : null}
                         {t.review_overdue ? <div className="text-warning">⚠ Quá hạn duyệt nghiệm thu</div> : null}
                       </td>

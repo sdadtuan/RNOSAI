@@ -208,6 +208,16 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Settings + masked Gemini key status. Never includes the key. */
+  listAiStaff() {
+    return this.repo.listAiStaff();
+  }
+
+  async toggleAiStaff(staffId: number, enabled: boolean) {
+    const updated = await this.repo.setAiStaffEnabled(staffId, enabled);
+    if (!updated) throw new NotFoundException({ error: 'ai_staff_not_found', message: 'Không tìm thấy nhân sự AI.' });
+    return updated;
+  }
+
   async getSettingsView(): Promise<AiOrchSettingsView> {
     const [settings, meta, gk, cmeta] = await Promise.all([
       this.repo.getSettings(),

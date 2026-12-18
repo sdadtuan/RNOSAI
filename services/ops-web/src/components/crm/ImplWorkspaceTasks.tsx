@@ -204,6 +204,7 @@ function TaskRow({
           <span className="impl-name-chip">
             <span className="impl-name-chip__avatar">{implInitials(task.assignee_name)}</span>
             <span className="impl-ellipsis">{task.assignee_name}</span>
+            {task.assignee_is_ai ? <span className="impl-pill impl-pill--blue" style={{ marginLeft: 4, fontSize: '0.7rem' }}>AI</span> : null}
           </span>
         ) : null}
         <span className="impl-subtle">Giao {implSlotLabel(task.activated_at)}</span>

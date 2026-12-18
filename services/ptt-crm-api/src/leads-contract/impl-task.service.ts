@@ -291,6 +291,7 @@ export class ImplTaskService {
           can_log: myTask && mayLogProgress(t.status),
           can_submit: myTask && maySubmitDeliverable(t.status),
           can_review: (leaderIsAi ? isCeo : isLeader || isCeo) && mayReviewTask(t.status),
+          can_reassign: (isCeo || (!leaderIsAi && isLeader)) && !['HOAN_THANH', 'HUY'].includes(t.status),
         },
       };
     });
@@ -906,6 +907,75 @@ export class ImplTaskService {
       );
       await shiftDependentsOf(client, taskId, now);
       return { decision: 'accept' };
+    });
+  }
+
+  /** Human-only reassign for a Triển khai task (blocked for AI actors). Clears AI handoff blocker. */
+  async reassign(
+    taskId: number,
+    newAssigneeStaffId: number,
+    reason: string | undefined,
+    staffUser?: StaffJwtPayload,
+    viaInternal = false,
+  ) {
+    if (!Number.isFinite(newAssigneeStaffId) || newAssigneeStaffId <= 0) {
+      throw new BadRequestException('Chọn nhân sự nhận việc hợp lệ.');
+    }
+    const staffId = await this.actorStaffId(staffUser);
+    const isCeo = await this.isCeoOrSuperAdmin(staffUser, viaInternal);
+    return this.taskPg.withTransaction(async (client) => {
+      if (await this.isStaffAiAgent(client, staffId)) {
+        throw new ForbiddenException({
+          error: 'ai_cannot_reassign',
+          message: 'Nhân sự AI không được chuyển giao người thực hiện công việc.',
+        });
+      }
+      const task = await this.taskPg.loadTask(client, taskId);
+      if (!task) throw new NotFoundException({ error: 'task_not_found' });
+      if (['HOAN_THANH', 'HUY'].includes(task.status)) {
+        throw new BadRequestException('Không thể chuyển giao công việc đã hoàn thành hoặc đã hủy.');
+      }
+      const proj = await client.query(
+        `SELECT lead_id, marketing_leader_id FROM crm_impl_projects WHERE id = $1`,
+        [task.project_id],
+      );
+      const leadId = Number(proj.rows[0]?.lead_id ?? 0);
+      const leaderId = proj.rows[0]?.marketing_leader_id != null ? Number(proj.rows[0].marketing_leader_id) : null;
+      const leaderIsAi = await this.isStaffAiAgent(client, leaderId);
+      if (!isCeo && (leaderIsAi || staffId !== leaderId)) {
+        throw new ForbiddenException({ error: 'missing_cap', message: 'Chỉ CEO hoặc Marketing Leader (người) được chuyển giao việc.' });
+      }
+      const target = await client.query(
+        `SELECT id, name, COALESCE(is_ai_agent, FALSE) AS is_ai_agent FROM crm_staff WHERE id = $1 AND active IS TRUE LIMIT 1`,
+        [newAssigneeStaffId],
+      );
+      if (!target.rows[0]) throw new BadRequestException('Nhân sự được giao không tồn tại hoặc đã nghỉ.');
+      const nextStatus = ['DANG_THUC_HIEN', 'CAN_SUA'].includes(task.status) ? 'CHO_NHAN' : task.status;
+      await client.query(
+        `UPDATE crm_impl_tasks
+            SET assignee_staff_id = $2,
+                status = $3,
+                blocker = NULL,
+                accepted_at = CASE WHEN $3 = 'CHO_NHAN' THEN NULL ELSE accepted_at END,
+                updated_at = NOW()
+          WHERE id = $1`,
+        [taskId, newAssigneeStaffId, nextStatus],
+      );
+      const note = `Chuyển giao việc cho ${String(target.rows[0].name ?? '#' + newAssigneeStaffId)}${reason?.trim() ? ': ' + reason.trim().slice(0, 500) : ''}`;
+      await client.query(
+        `INSERT INTO crm_impl_task_logs (task_id, staff_id, log_type, note) VALUES ($1, $2, 'note', $3)`,
+        [taskId, staffId, note],
+      );
+      if (target.rows[0].is_ai_agent !== true && leadId > 0) {
+        await this.notifyStaff(newAssigneeStaffId, 'Được chuyển giao công việc Triển khai', `Lead #${leadId} — ${task.title}`, leadId);
+      }
+      return {
+        task_id: taskId,
+        assignee_staff_id: newAssigneeStaffId,
+        assignee_name: String(target.rows[0].name ?? ''),
+        assignee_is_ai: target.rows[0].is_ai_agent === true,
+        status: nextStatus,
+      };
     });
   }
 

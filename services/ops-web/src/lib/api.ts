@@ -6895,6 +6895,7 @@ export type LeadImplTaskRow = {
   item_code: string | null;
   assignee_staff_id: number | null;
   assignee_name?: string;
+  assignee_is_ai?: boolean;
   deadline: string | null;
   activated_at?: string | null;
   scheduled_start_at?: string | null;
@@ -6917,6 +6918,7 @@ export type LeadImplTaskRow = {
     can_log?: boolean;
     can_submit?: boolean;
     can_review?: boolean;
+    can_reassign?: boolean;
   };
 };
 
@@ -6924,6 +6926,8 @@ export type LeadImplTasksSnapshot = {
   project: {
     id: number;
     status: string;
+    leader_is_ai?: boolean;
+    reviewer_role?: string;
     tasks_activated_at: string | null;
     activation_due_at: string | null;
   } | null;

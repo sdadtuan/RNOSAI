@@ -6,6 +6,7 @@ import {
   Get,
   Param,
   ParseIntPipe,
+  Patch,
   Post,
   Put,
   Query,
@@ -154,6 +155,23 @@ export class AiOrchestratorController {
     const result = await this.service.fromSalesBrief(leadId, body ?? {}, this.actor(req));
     const state = await this.service.getDealState(leadId);
     return { ...result, state };
+  }
+
+  @Get('ai-staff')
+  async listAiStaff() {
+    return { items: await this.service.listAiStaff() };
+  }
+
+  @Patch('ai-staff/:id')
+  async toggleAiStaff(
+    @Req() req: StaffReq,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: { ai_enabled?: boolean },
+  ) {
+    if (!(await this.isCeo(req))) {
+      throw new ForbiddenException({ error: 'forbidden', message: 'Chỉ CEO/Admin được bật/tắt nhân sự AI.' });
+    }
+    return this.service.toggleAiStaff(id, Boolean(body?.ai_enabled));
   }
 
   @Get('runs')

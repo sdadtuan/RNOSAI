@@ -13,6 +13,7 @@ import { AiOrchestratorLlmClient } from './ai-orchestrator-llm.client';
 import { AiOrchestratorController } from './ai-orchestrator.controller';
 import { AiOrchestratorRepository } from './ai-orchestrator.repository';
 import { AiOrchestratorService } from './ai-orchestrator.service';
+import { AiImplTaskWorker } from './ai-impl-task.worker';
 import { AiOrchestratorWorker } from './ai-orchestrator.worker';
 
 /**
@@ -37,6 +38,7 @@ import { AiOrchestratorWorker } from './ai-orchestrator.worker';
     AiOrchestratorRepository,
     AiOrchestratorService,
     AiOrchestratorWorker,
+    AiImplTaskWorker,
     StaffContractCeoApproveGuard,
   ],
   exports: [AiOrchestratorService],

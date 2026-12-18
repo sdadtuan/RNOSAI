@@ -107,4 +107,20 @@ export class ImplTaskController {
       this.fail(err);
     }
   }
+
+  @Post(':taskId/reassign')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(StaffLeadsViewGuard)
+  async reassign(
+    @Param('taskId', ParseIntPipe) taskId: number,
+    @Body() body: { assignee_staff_id?: number; reason?: string },
+    @Req() req: Request & { staffUser?: StaffJwtPayload; staffAuthVia?: 'internal' | 'jwt' },
+  ) {
+    try {
+      const targetId = Number(body?.assignee_staff_id ?? 0);
+      return await this.tasks.reassign(taskId, targetId, body?.reason, req.staffUser, req.staffAuthVia === 'internal');
+    } catch (err) {
+      this.fail(err);
+    }
+  }
 }

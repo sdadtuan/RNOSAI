@@ -1013,4 +1013,153 @@ export class AiOrchestratorRepository implements OnModuleDestroy {
     }
     return map;
   }
+
+  /** List all AI staff (crm_staff.is_ai_agent = TRUE) with their per-AI on/off toggle. */
+  async listAiStaff(): Promise<
+    Array<{
+      id: number;
+      name: string;
+      email: string;
+      quote_role_id: string;
+      agent_persona: string;
+      ai_enabled: boolean;
+      active: boolean;
+    }>
+  > {
+    try {
+      const r = await this.db.query(
+        `SELECT id, name, email, COALESCE(quote_role_id, '') AS quote_role_id,
+                COALESCE(agent_persona, '') AS agent_persona,
+                COALESCE(ai_enabled, TRUE) AS ai_enabled,
+                COALESCE(active, TRUE) AS active
+           FROM crm_staff
+          WHERE COALESCE(is_ai_agent, FALSE) IS TRUE
+          ORDER BY quote_role_id, id`,
+      );
+      return (r.rows as Array<Record<string, unknown>>).map((x) => ({
+        id: Number(x.id),
+        name: String(x.name ?? ''),
+        email: String(x.email ?? ''),
+        quote_role_id: String(x.quote_role_id ?? ''),
+        agent_persona: String(x.agent_persona ?? ''),
+        ai_enabled: x.ai_enabled === true,
+        active: x.active === true,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  /** Toggle ai_enabled for a single AI staff member. */
+  async setAiStaffEnabled(
+    staffId: number,
+    enabled: boolean,
+  ): Promise<{ id: number; name: string; quote_role_id: string; ai_enabled: boolean } | null> {
+    const r = await this.db.query(
+      `UPDATE crm_staff
+          SET ai_enabled = $2, updated_at = NOW()
+        WHERE id = $1 AND COALESCE(is_ai_agent, FALSE) IS TRUE
+        RETURNING id, name, COALESCE(quote_role_id, '') AS quote_role_id, ai_enabled`,
+      [staffId, enabled],
+    );
+    const x = r.rows[0] as Record<string, unknown> | undefined;
+    if (!x) return null;
+    return {
+      id: Number(x.id),
+      name: String(x.name ?? ''),
+      quote_role_id: String(x.quote_role_id ?? ''),
+      ai_enabled: x.ai_enabled === true,
+    };
+  }
+
+  /**
+   * Pick ONE next open crm_impl_task assigned to an active, ai_enabled AI staff member
+   * (without an unresolved blocker and with all predecessor tasks HOAN_THANH).
+   */
+  async pickNextAiImplTask(): Promise<{
+    id: number;
+    project_id: number;
+    lead_id: number;
+    title: string;
+    group_code: string | null;
+    item_code: string | null;
+    role_id: string | null;
+    status: string;
+    planned_hours: number;
+    acceptance_criteria: string;
+    notes: string;
+    staff_id: number;
+    staff_name: string;
+    staff_email: string;
+    position_id: number;
+    user_id: string;
+    agent_persona: string;
+    return_reason: string | null;
+  } | null> {
+    try {
+      const r = await this.db.query(
+        `SELECT t.id, t.project_id, p.lead_id, t.title, t.group_code, t.item_code, t.role_id,
+                t.status, COALESCE(t.planned_hours, 1)::float8 AS planned_hours,
+                COALESCE(t.acceptance_criteria, '') AS acceptance_criteria,
+                COALESCE(t.notes, '') AS notes,
+                s.id AS staff_id, s.name AS staff_name, s.email AS staff_email,
+                COALESCE(u.position_id, s.position_id) AS position_id,
+                u.id AS user_id, COALESCE(s.agent_persona, '') AS agent_persona,
+                (SELECT sub.return_reason
+                   FROM crm_impl_task_submissions sub
+                  WHERE sub.task_id = t.id AND sub.review_status = 'returned'
+                  ORDER BY sub.version_no DESC LIMIT 1) AS return_reason
+           FROM crm_impl_tasks t
+           JOIN crm_impl_projects p ON p.id = t.project_id
+           JOIN crm_staff s ON s.id = t.assignee_staff_id
+           JOIN staff_users u ON lower(trim(u.email)) = lower(trim(s.email)) AND u.active IS TRUE
+          WHERE s.active IS TRUE
+            AND COALESCE(s.is_ai_agent, FALSE) IS TRUE
+            AND COALESCE(s.ai_enabled, TRUE) IS TRUE
+            AND t.status IN ('CHO_NHAN', 'DANG_THUC_HIEN', 'CAN_SUA')
+            AND COALESCE(trim(t.blocker), '') = ''
+            AND NOT EXISTS (
+              SELECT 1
+                FROM jsonb_array_elements_text(COALESCE(t.predecessor_task_ids, '[]'::jsonb)) pred(pid)
+                JOIN crm_impl_tasks pt ON pt.id = pred.pid::bigint
+               WHERE pt.status <> 'HOAN_THANH'
+            )
+          ORDER BY CASE t.status WHEN 'CAN_SUA' THEN 0 WHEN 'DANG_THUC_HIEN' THEN 1 ELSE 2 END,
+                   t.updated_at ASC, t.id ASC
+          LIMIT 1`,
+      );
+      const x = r.rows[0] as Record<string, unknown> | undefined;
+      if (!x) return null;
+      return {
+        id: Number(x.id),
+        project_id: Number(x.project_id),
+        lead_id: Number(x.lead_id),
+        title: String(x.title ?? ''),
+        group_code: x.group_code != null ? String(x.group_code) : null,
+        item_code: x.item_code != null ? String(x.item_code) : null,
+        role_id: x.role_id != null ? String(x.role_id) : null,
+        status: String(x.status ?? ''),
+        planned_hours: Number(x.planned_hours ?? 1) || 1,
+        acceptance_criteria: String(x.acceptance_criteria ?? ''),
+        notes: String(x.notes ?? ''),
+        staff_id: Number(x.staff_id),
+        staff_name: String(x.staff_name ?? ''),
+        staff_email: String(x.staff_email ?? ''),
+        position_id: Number(x.position_id ?? 0),
+        user_id: String(x.user_id ?? ''),
+        agent_persona: String(x.agent_persona ?? ''),
+        return_reason: x.return_reason != null ? String(x.return_reason) : null,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Record a Vietnamese blocker on a crm_impl_task when AI hands off (e.g. media key missing). */
+  async markImplTaskBlocker(taskId: number, blocker: string): Promise<void> {
+    await this.db.query(
+      `UPDATE crm_impl_tasks SET blocker = $2, updated_at = NOW() WHERE id = $1`,
+      [taskId, blocker.slice(0, 1000)],
+    );
+  }
 }

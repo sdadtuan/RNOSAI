@@ -25,6 +25,9 @@ function buildService(opts: { actorStaffId: number; actorIsAi: boolean; leaderId
       if (sql.includes('INSERT INTO crm_impl_task_submissions')) {
         return { rows: [{ id: 11, task_id: 5, version_no: 1, submitted_at: new Date().toISOString(), review_status: 'pending', evidence_links: [], attachments: [] }] };
       }
+      if (sql.includes('SELECT id, name, COALESCE(is_ai_agent, FALSE) AS is_ai_agent FROM crm_staff')) {
+        return { rows: [{ id: 55, name: 'Designer Người', is_ai_agent: false }] };
+      }
       return { rows: [] };
     }),
   };
@@ -85,5 +88,28 @@ describe('ImplTaskService — CEO nghiệm thu task khi Leader là AI', () => {
     });
     await svc.submit(5, { hours: 1, evidence_note: 'Đã hoàn thành bản nháp đầy đủ', evidence_links: ['https://example.com/deliverable'] }, dummyUser);
     expect(notified.some((n) => n.user_id === 'ceo-user-1' && n.title.includes('CEO nghiệm thu'))).toBe(true);
+  });
+
+  it('blocks an AI actor from reassigning a task', async () => {
+    const { svc } = buildService({ actorStaffId: 129, actorIsAi: true, leaderId: 129, leaderIsAi: true, isCeo: false });
+    await expect(svc.reassign(5, 55, 'Đổi sang người', dummyUser)).rejects.toThrow(ForbiddenException);
+  });
+
+  it('allows CEO to reassign a task to a human and clears AI blocker', async () => {
+    const { svc, taskPg, notified } = buildService({ actorStaffId: 1, actorIsAi: false, leaderId: 129, leaderIsAi: true, isCeo: true });
+    taskPg.loadTask.mockResolvedValueOnce({
+      id: 5,
+      project_id: 7,
+      title: 'Thiết kế banner',
+      status: 'DANG_THUC_HIEN',
+      assignee_staff_id: 139,
+      deadline: null,
+      scheduled_due_at: null,
+    });
+    const res = await svc.reassign(5, 55, 'Giao designer người làm', dummyUser);
+    expect(res.assignee_staff_id).toBe(55);
+    expect(res.assignee_is_ai).toBe(false);
+    expect(res.status).toBe('CHO_NHAN');
+    expect(notified.some((n) => n.user_id === 'staff-55')).toBe(true);
   });
 });

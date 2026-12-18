@@ -169,6 +169,16 @@ export interface AiRunListItem {
   quote_total_vnd: number | null;
 }
 
+export interface AiStaffMember {
+  id: number;
+  name: string;
+  email: string;
+  quote_role_id: string;
+  agent_persona: string;
+  ai_enabled: boolean;
+  active: boolean;
+}
+
 const BASE = `${API_BASE}/api/v1/ai-orchestrator`;
 
 async function call<T>(token: string, path: string, init?: { method?: string; body?: unknown }): Promise<T> {
@@ -205,6 +215,9 @@ export const aiOrchApi = {
   resume: (t: string, id: number, note?: string) => call<{ run: AiRun }>(t, `/runs/${id}/resume`, { method: 'POST', body: { note } }),
   retry: (t: string, id: number, fromStep?: string) => call<{ run: AiRun }>(t, `/runs/${id}/retry`, { method: 'POST', body: { from_step: fromStep } }),
   cancel: (t: string, id: number, reason?: string) => call<{ run: AiRun }>(t, `/runs/${id}/cancel`, { method: 'POST', body: { reason } }),
+  listAiStaff: (t: string) => call<{ items: AiStaffMember[] }>(t, '/ai-staff'),
+  toggleAiStaff: (t: string, id: number, ai_enabled: boolean) =>
+    call<AiStaffMember>(t, `/ai-staff/${id}`, { method: 'PATCH', body: { ai_enabled } }),
 };
 
 export function formatVnd(n: unknown): string {

@@ -18,6 +18,7 @@ const MIGRATIONS = [
   '20261217170000_ai_orch_provider_failover.sql',
   '20261218090000_ai_staff_agents.sql',
   '20261218100000_ai_marketing_leader.sql',
+  '20261218110000_ai_role_staff_and_toggle.sql',
 ];
 
 async function main() {
