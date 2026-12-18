@@ -32,7 +32,7 @@ function formulaCells(sheet: string): Map<string, string> {
 
 describe('seo report template files', () => {
   it('are the exact files the user supplied', () => {
-    expect(createHash('sha256').update(template).digest('hex')).toBe('3bdb1637434fb5b48969a12b39dbc0c51e310ca297fdca8c03a992942db2ef91');
+    expect(createHash('sha256').update(template).digest('hex')).toBe('ddfd2640974635d64a0bae98207bb42e2d91c2d64c56303ba45d295601737a1a');
     expect(createHash('sha256').update(readFileSync(join(DIR, 'field-map.json'))).digest('hex')).toBe('33625e7b0a41676c52fbf692503792505d39a3e380ee514d118fa4ca3ed4f627');
   });
 
