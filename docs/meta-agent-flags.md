@@ -94,6 +94,16 @@ Các trang C21 (chỉ đọc, route đề xuất theo Q-N10). Mỗi trang một 
 | `/meta/agent/dashboard` (tóm tắt GĐ2, trang riêng; `/meta/agent` không còn thẻ GĐ2) | `NEXT_PUBLIC_PTT_META_AGENT_GD2_DASHBOARD_ENABLED` | `PTT_META_AGENT_GD2_DASHBOARD_ENABLED` | `gd2_dashboard_disabled` |
 | Portal `/client/meta/agent-summary` | `NEXT_PUBLIC_PTT_META_AGENT_PORTAL_SUMMARY_ENABLED` (portal-web) | `PTT_META_AGENT_PORTAL_SUMMARY_ENABLED` và bảng `meta_tenant_portal_settings` | `portal_summary_disabled`, `portal_summary_not_enabled` |
 
+### C23: màn GĐ1 qua Nest chính, không header tin cậy
+
+| Phần | Cờ / biến | Mặc định | Ghi chú |
+|---|---|---|---|
+| Route `/api/v1/meta-studio/*` trên Nest chính (màn GĐ1 và portal `/client/kb`) | `PTT_META_AGENT_STUDIO_ROUTES_ENABLED` | OFF (module không nạp, route 404) | Màn GĐ1 trên ops-web và `/client/kb` vẫn theo `NEXT_PUBLIC_PTT_META_AGENT_ENABLED` (OFF) |
+| Khoá ký nội bộ Nest → Flask | `PTT_META_STUDIO_SIGNING_KEY` | trống | Chỉ ở máy chủ (Nest và Flask cùng giá trị), không bao giờ là `NEXT_PUBLIC_*`. Trống: Nest trả 503, Flask không khởi động và từ chối mọi yêu cầu |
+| Địa chỉ Flask nội bộ | `PTT_META_STUDIO_INTERNAL_URL` | `http://127.0.0.1:5055` | |
+| Cửa sổ thời gian chữ ký (Flask) | `PTT_META_STUDIO_MAX_SKEW_SECONDS` | 60 | Mặc định đề xuất, cần chủ dự án duyệt |
+| Địa chỉ nghe của Flask | `PTT_META_STUDIO_HOST` | `127.0.0.1` | Chỉ nhận IP loopback hoặc mạng nội bộ |
+
 Bật theo tenant nằm ở bảng `meta_tenant_portal_settings.portal_summary_enabled` (migration `docs/specs/2026-12-18-meta-agent-gd2-tenant-portal-settings.sql`, mặc định FALSE). Không có dòng, FALSE, hoặc chưa chạy migration đều là chưa bật. Chưa có API hay giao diện để bật; vai trò nào được bật là câu hỏi mở cho chủ dự án.
 
 Ngưỡng số (phần trăm, số phút, số lần) không nằm trong module cờ. Khi một đợt sau cần ngưỡng, ngưỡng là cấu hình, giá trị mặc định lấy theo spec và ghi "mặc định đề xuất, cần duyệt". Trần tự áp dụng 10% (quyết định D2) là trần nền tảng, không đặt ở B0. C0 nạp tham số policy ở `ptt_meta/policy_params.py`; giá trị spec để trống giữ `null`.
