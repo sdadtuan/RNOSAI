@@ -5,12 +5,14 @@ import { Button, Card, Select, StatCard, Table } from '@rnosai/ui';
 import { getAccessToken } from '@/lib/auth';
 import { toFailure, type ClientOption, type ConsoleFailure } from '@/lib/meta-agent/console';
 import {
+  metaAgentApprovalsEnabled,
   metaAgentBacktestEnabled,
   metaAgentChatEnabled,
   metaAgentClientReportEnabled,
-  metaAgentDashboardCardEnabled,
+  metaAgentGd2DashboardEnabled,
   metaAgentHealthEnabled,
   metaAgentMemoryEnabled,
+  metaAgentRecommendationsEnabled,
   metaAgentShadowEnabled,
   metaAgentTrustEnabled,
 } from '@/lib/meta-agent/flags';
@@ -799,32 +801,65 @@ export function ClientReportScreen() {
   );
 }
 
-/* ---------- Thẻ GĐ2 trên Trung tâm agent ---------- */
+/* ---------- Dashboard GĐ2 (/meta/agent/dashboard) ---------- */
 
-function CardBody() {
+function DashboardBody() {
   const list = useLoader((token) => fetchDashboardCard(token), true, 'card');
-  if (list.loading && !list.data) return <p>Đang tải…</p>;
-  if (list.failure && !list.data) return <FailureNotice failure={list.failure} onRetry={() => void list.reload()} subject="thẻ GĐ2" />;
-  if (!list.data) return null;
-  const { proposals, trust, llm_month_usd, access } = list.data;
+  const pages: Array<[boolean, string, string]> = [
+    [metaAgentRecommendationsEnabled(), '/meta/agent/recommendations', 'Đề xuất & hành động'],
+    [metaAgentApprovalsEnabled(), '/meta/agent/approvals', 'Hàng duyệt'],
+    [metaAgentTrustEnabled(), '/meta/agent/trust', 'Trust Score'],
+    [metaAgentShadowEnabled(), '/meta/agent/shadow', 'Shadow'],
+    [metaAgentBacktestEnabled(), '/meta/agent/backtest', 'Backtest'],
+    [metaAgentHealthEnabled(), '/meta/agent/agent-health', 'Sức khoẻ agent'],
+    [metaAgentClientReportEnabled(), '/meta/agent/reports/client', 'Báo cáo khách'],
+  ];
+  const links = pages.filter(([enabled]) => enabled);
   return (
-    <div className="maa-grid maa-grid--4 maa-summary-grid">
-      <StatCard value={proposals.total} label={`Đề xuất tháng này (${proposals.pending} chờ duyệt)`} accent="sky" />
-      <StatCard value={rateText(proposals.acceptance)} label="Tỷ lệ chấp nhận" accent="won" />
-      <StatCard value={trust.scored > 0 ? `${trust.scored}/${trust.rows}` : NOT_SET} label="Trust Score đã có điểm" accent="warm" />
-      {access.can_view_llm ? <StatCard value={usd(llm_month_usd)} label="Chi phí LLM tháng" accent="hot" /> : null}
-    </div>
+    <Loading list={list} subject="dashboard GĐ2">
+      {({ proposals, trust, llm_month_usd, access }) => (
+        <>
+          <ReadOnlyNote>Tóm tắt GĐ2 của tenant trong tháng này. Đề xuất chưa thực thi; Trust Score không tự nâng mức tự chủ (tối đa L1).</ReadOnlyNote>
+          <Card data-testid="maa-gd2-card">
+            <h3>Agent GĐ2 · tháng này</h3>
+            <div className="maa-grid maa-grid--4 maa-summary-grid">
+              <StatCard value={proposals.total} label={`Đề xuất tháng này (${proposals.pending} chờ duyệt)`} accent="sky" />
+              <StatCard
+                value={proposals.acceptance ? `${ratioText(proposals.acceptance.value, NOT_SET)} (n = ${proposals.acceptance.n})` : NOT_SET}
+                label="Tỷ lệ chấp nhận"
+                accent="won"
+              />
+              <StatCard value={trust.scored > 0 ? `${trust.scored}/${trust.rows}` : NOT_SET} label="Trust Score đã có điểm" accent="warm" />
+              {access.can_view_llm ? <StatCard value={usd(llm_month_usd)} label="Chi phí LLM tháng" accent="hot" /> : null}
+            </div>
+          </Card>
+          {links.length ? (
+            <Card>
+              <h3>Trang GĐ2 đang bật</h3>
+              <ul className="maa-sm" data-testid="maa-gd2-links">
+                {links.map(([, href, label]) => (
+                  <li key={href}>
+                    <a href={href}>{label}</a>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          ) : null}
+        </>
+      )}
+    </Loading>
   );
 }
 
-export function Gd2DashboardCard() {
-  if (!metaAgentDashboardCardEnabled()) return null;
+export function Gd2DashboardScreen() {
   return (
-    <Card data-testid="maa-gd2-card">
-      <h3>Agent GĐ2 · tháng này</h3>
-      <CardBody />
-      <p className="maa-sm muted">Đề xuất chưa thực thi. Trust Score không tự nâng mức tự chủ (tối đa L1).</p>
-    </Card>
+    <MetaAgentPageShell
+      title="Dashboard agent"
+      subtitle="Tóm tắt GĐ2 tháng này"
+      featureEnabled={metaAgentGd2DashboardEnabled()}
+      featureFlagName="NEXT_PUBLIC_PTT_META_AGENT_GD2_DASHBOARD_ENABLED"
+    >
+      <DashboardBody />
+    </MetaAgentPageShell>
   );
 }
-

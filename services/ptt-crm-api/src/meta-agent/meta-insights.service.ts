@@ -672,7 +672,7 @@ export class MetaInsightsService {
   }
 
   async dashboardCard(staff: Staff) {
-    const gate = await this.open(staff, C21_FLAGS.card, 'dashboard_card_disabled', C21_CAPS.card);
+    const gate = await this.open(staff, C21_FLAGS.card, 'gd2_dashboard_disabled', C21_CAPS.card);
     if ('error' in gate) return { ok: false, error: gate.error };
     const { principal } = gate;
     const canLlm = principal.caps.has(C21_CAPS.llmCost);

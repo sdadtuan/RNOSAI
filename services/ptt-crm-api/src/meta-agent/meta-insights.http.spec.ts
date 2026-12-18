@@ -124,7 +124,7 @@ describe('C21 insights HTTP', () => {
     ['chat', 'chat_disabled'],
     ['memory', 'memory_disabled'],
     ['reports/client', 'client_report_disabled'],
-    ['dashboard-card', 'dashboard_card_disabled'],
+    ['dashboard-card', 'gd2_dashboard_disabled'],
   ])('flag off: %s answers %s without resolving anyone or touching the database', async (route, code) => {
     for (const flag of Object.values(C21_FLAGS)) process.env[flag] = '0';
     const res = await request(server()).get(`/api/v1/meta-agent/${route}`).set('Authorization', 'Bearer admin-a').expect(200);

@@ -49,7 +49,7 @@ export const FLAG_CODE: Record<string, string> = {
   '/chat': 'chat_disabled',
   '/memory': 'memory_disabled',
   '/reports/client': 'client_report_disabled',
-  '/dashboard-card': 'dashboard_card_disabled',
+  '/dashboard-card': 'gd2_dashboard_disabled',
 };
 
 const NOW = '2026-12-15T02:00:00Z';
@@ -351,19 +351,20 @@ export async function mockInsightsApi(page: Page, options: C21Options = {}): Pro
 
 const OUT = path.resolve(__dirname, '../../../docs/qa', process.env.GD2_SHOT_DIR ?? 'gd2-c21');
 
-export function shotPath(name: string): string {
-  fs.mkdirSync(OUT, { recursive: true });
-  return path.join(OUT, name);
+export function shotPath(name: string, dir?: string): string {
+  const out = dir ? path.resolve(__dirname, '../../../docs/qa', dir) : OUT;
+  fs.mkdirSync(out, { recursive: true });
+  return path.join(out, name);
 }
 
-export async function shotBoth(page: Page, name: string) {
+export async function shotBoth(page: Page, name: string, dir?: string) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.waitForTimeout(300);
-  await page.screenshot({ path: shotPath(`${name}-1440.png`), fullPage: true });
+  await page.screenshot({ path: shotPath(`${name}-1440.png`, dir), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(400);
   const hide = await page.addStyleTag({ content: '.rs-mobile-tabbar{display:none !important}' });
-  await page.screenshot({ path: shotPath(`${name}-390.png`), fullPage: true });
+  await page.screenshot({ path: shotPath(`${name}-390.png`, dir), fullPage: true });
   await hide.evaluate((node) => node.remove());
   await page.setViewportSize({ width: 1440, height: 900 });
 }

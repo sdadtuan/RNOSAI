@@ -353,8 +353,9 @@ describeDb('C21 insights APIs against real Postgres', () => {
     expect(row('revenue')).toMatchObject({ current: null, previous: null });
     expect(report.effectiveness).toMatchObject({ total: 3, accepted: 2, rejected: 1, acceptance: { value: 2 / 3, n: 3 } });
     expect(report.changes).toHaveLength(2);
-    expect(report.changes[0]).toMatchObject({ old: 5000000, new: 4600000, playbook_code: 'PB-04', decision: 'accept', roles: ['approver'] });
-    expect(report.changes[1]).toMatchObject({ old: 'active', new: 'pause', decision: 'edit_accept', roles: ['admin_tenant'] });
+    const change = (decision: string) => report.changes.find((c: { decision: string }) => c.decision === decision);
+    expect(change('accept')).toMatchObject({ old: 5000000, new: 4600000, playbook_code: 'PB-04', decision: 'accept', roles: ['approver'] });
+    expect(change('edit_accept')).toMatchObject({ old: 'active', new: 'pause', decision: 'edit_accept', roles: ['admin_tenant'] });
     expect(JSON.stringify(report)).not.toContain('lead@example.invalid');
     expect(report.why).toHaveLength(2);
     expect(report.result).toEqual({ text: null, weak: true });

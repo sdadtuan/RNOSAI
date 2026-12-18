@@ -33,7 +33,7 @@ const FLAG_OFF_CODES = new Set([
   'chat_disabled',
   'memory_disabled',
   'client_report_disabled',
-  'dashboard_card_disabled',
+  'gd2_dashboard_disabled',
 ]);
 
 type Envelope = Record<string, unknown> & { ok?: boolean; error?: string; message?: string };

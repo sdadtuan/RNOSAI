@@ -306,28 +306,54 @@ test.describe('Điểm review C21', () => {
   });
 });
 
-test.describe('Thẻ GĐ2 trên Trung tâm agent', () => {
-  test('admin thấy số đề xuất, tỷ lệ chấp nhận, Trust Score và chi phí LLM tháng', async ({ page }) => {
-    await open(page, 'admin_tenant', '/meta/agent');
+test.describe('Dashboard GĐ2 ở trang riêng /meta/agent/dashboard', () => {
+  test('/meta/agent không còn thẻ GĐ2; dashboard riêng có số đề xuất, tỷ lệ chấp nhận, Trust Score, chi phí LLM (admin)', async ({ page }) => {
+    const calls = await open(page, 'admin_tenant', '/meta/agent');
+    await expect(page.getByRole('link', { name: 'Mục tiêu KPI' })).toBeVisible();
+    await expect(page.getByTestId('maa-gd2-card')).toHaveCount(0);
+    expect(calls.requests.filter((r) => r.path === '/dashboard-card')).toHaveLength(0);
+    await shotBoth(page, 'hub-after', 'gd2-c22');
+    await page.goto('/meta/agent/dashboard');
     const card = page.getByTestId('maa-gd2-card');
     await expect(card).toContainText('Đề xuất tháng này (2 chờ duyệt)');
     await expect(card).toContainText('66.7% (n = 3)');
     await expect(card).toContainText('Chi phí LLM tháng');
-    await shotBoth(page, 'dashboard-gd2-card');
-    await page.goto('/meta/agent/dashboard');
-    await expect(page.getByTestId('maa-gd2-card')).toBeVisible();
+    await expect(page.getByTestId('maa-gd2-links')).toContainText('Trust Score');
+    await expect(page.getByRole('button', { name: /duyệt|áp dụng|gửi|chạy/i })).toHaveCount(0);
+    expect(calls.requests.every((r) => r.method === 'GET' && r.forged.length === 0)).toBe(true);
+    await expectNoPii(page);
+    await shotBoth(page, 'dashboard', 'gd2-c22');
+    await expectNoOverflow(page);
   });
 
-  test('approver: không có chi phí LLM; media_buyer: thiếu quyền, không lộ số đề xuất', async ({ page }) => {
-    await open(page, 'approver', '/meta/agent');
+  test('dữ liệu rỗng: tỷ lệ và Trust Score là "Chưa chốt"', async ({ page }) => {
+    await open(page, 'admin_tenant', '/meta/agent/dashboard', { empty: true });
+    const card = page.getByTestId('maa-gd2-card');
+    await expect(card).toContainText('Chưa chốt (n = 0)');
+    await expect(card).toContainText('Trust Score đã có điểm');
+    await shotBoth(page, 'dashboard-empty', 'gd2-c22');
+  });
+
+  test('approver: không có chi phí LLM', async ({ page }) => {
+    await open(page, 'approver', '/meta/agent/dashboard');
     await expect(page.getByTestId('maa-gd2-card')).toContainText('Tỷ lệ chấp nhận');
     await expect(page.getByTestId('maa-gd2-card')).not.toContainText('Chi phí LLM');
   });
 
-  test('media_buyer: thẻ báo thiếu quyền', async ({ page }) => {
-    await open(page, 'media_buyer', '/meta/agent');
-    await expect(page.getByTestId('maa-gd2-card').getByTestId('maa-forbidden')).toBeVisible();
-    await shotBoth(page, 'dashboard-gd2-card-no-permission');
+  test('media_buyer: thiếu quyền, không lộ số đề xuất; lỗi, thử lại; cờ máy chủ tắt', async ({ page }) => {
+    await open(page, 'media_buyer', '/meta/agent/dashboard');
+    await expect(page.getByTestId('maa-forbidden')).toBeVisible();
+    await expect(page.getByTestId('maa-gd2-card')).toHaveCount(0);
+    await shotBoth(page, 'dashboard-no-permission', 'gd2-c22');
+    const calls = await open(page, 'admin_tenant', '/meta/agent/dashboard', { failFirst: ['/dashboard-card'] });
+    await expect(page.getByTestId('maa-load-error')).toBeVisible();
+    await shotBoth(page, 'dashboard-error', 'gd2-c22');
+    calls.heal();
+    await page.getByRole('button', { name: 'Thử lại' }).click();
+    await expect(page.getByTestId('maa-gd2-card')).toBeVisible();
+    await open(page, 'admin_tenant', '/meta/agent/dashboard', { flagOff: ['/dashboard-card'] });
+    await expect(page.getByTestId('maa-feature-off')).toBeVisible();
+    await shotBoth(page, 'dashboard-flag-off', 'gd2-c22');
   });
 });
 
@@ -373,7 +399,7 @@ test.describe('Trạng thái chung mọi trang', () => {
   test('menu có các mục C21', async ({ page }) => {
     await open(page, 'admin_tenant', '/meta/agent/trust');
     await page.getByRole('button', { name: 'Meta Ads Agent', exact: true }).click();
-    for (const label of ['Trust Score', 'Shadow', 'Backtest', 'Sức khoẻ agent', 'Chat với agent', 'Bộ nhớ khách', 'Báo cáo khách']) {
+    for (const label of ['Trust Score', 'Shadow', 'Backtest', 'Sức khoẻ agent', 'Chat với agent', 'Bộ nhớ khách', 'Báo cáo khách', 'Dashboard agent']) {
       await expect(page.locator('.ops-nav-drawer-link', { hasText: label }).first()).toBeVisible();
     }
     await page.locator('.ops-nav-drawer-link', { hasText: 'Chat với agent' }).first().click();

@@ -91,7 +91,7 @@ Các trang C21 (chỉ đọc, route đề xuất theo Q-N10). Mỗi trang một 
 | `/meta/agent/chat` | `NEXT_PUBLIC_PTT_META_AGENT_CHAT_ENABLED` | `PTT_META_AGENT_CHAT_UI_ENABLED` | `chat_disabled` |
 | `/meta/agent/memory` | `NEXT_PUBLIC_PTT_META_AGENT_MEMORY_ENABLED` | `PTT_META_AGENT_MEMORY_UI_ENABLED` | `memory_disabled` |
 | `/meta/agent/reports/client` | `NEXT_PUBLIC_PTT_META_AGENT_CLIENT_REPORT_ENABLED` | `PTT_META_AGENT_CLIENT_REPORT_UI_ENABLED` | `client_report_disabled` |
-| Thẻ GĐ2 trên `/meta/agent` (và `/meta/agent/dashboard`) | `NEXT_PUBLIC_PTT_META_AGENT_DASHBOARD_CARD_ENABLED` | `PTT_META_AGENT_DASHBOARD_CARD_ENABLED` | `dashboard_card_disabled` |
+| `/meta/agent/dashboard` (tóm tắt GĐ2, trang riêng; `/meta/agent` không còn thẻ GĐ2) | `NEXT_PUBLIC_PTT_META_AGENT_GD2_DASHBOARD_ENABLED` | `PTT_META_AGENT_GD2_DASHBOARD_ENABLED` | `gd2_dashboard_disabled` |
 | Portal `/client/meta/agent-summary` | `NEXT_PUBLIC_PTT_META_AGENT_PORTAL_SUMMARY_ENABLED` (portal-web) | `PTT_META_AGENT_PORTAL_SUMMARY_ENABLED` và danh sách tenant `PTT_META_AGENT_PORTAL_SUMMARY_TENANTS` | `portal_summary_disabled`, `portal_summary_not_enabled` |
 
 `PTT_META_AGENT_PORTAL_SUMMARY_TENANTS` là danh sách UUID tenant cách nhau bằng dấu phẩy; rỗng nghĩa là chưa tenant nào bật. Đây là cơ chế tạm, chờ chủ dự án chốt cách bật theo tenant.

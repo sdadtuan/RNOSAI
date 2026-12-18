@@ -5,6 +5,7 @@ import {
   metaAgentBacktestEnabled,
   metaAgentChatEnabled,
   metaAgentClientReportEnabled,
+  metaAgentGd2DashboardEnabled,
   metaAgentHealthEnabled,
   metaAgentMemoryEnabled,
   metaAgentPreflightEnabled,
@@ -39,6 +40,7 @@ export function buildMetaAgentNav(user: StoredStaffUser | null): NavParent | nul
   }
   // GĐ2 C21: route đề xuất (Q-N10), mỗi trang một cờ. Quyền chi tiết do máy chủ quyết định.
   const c21: Array<[boolean, string, string, string]> = [
+    [metaAgentGd2DashboardEnabled(), 'maa-gd2-dashboard', 'Dashboard agent', '/meta/agent/dashboard'],
     [metaAgentTrustEnabled(), 'maa-trust', 'Trust Score', '/meta/agent/trust'],
     [metaAgentShadowEnabled(), 'maa-shadow', 'Shadow', '/meta/agent/shadow'],
     [metaAgentBacktestEnabled(), 'maa-backtest', 'Backtest', '/meta/agent/backtest'],
