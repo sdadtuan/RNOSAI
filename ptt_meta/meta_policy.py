@@ -4,14 +4,21 @@ The live autonomy level is L1, so a change that would auto-apply at L2 is
 stored as REQUIRE_APPROVAL. `shadow_if_l2` is only a preview for later shadow
 runs. Kill switch, the write breaker, and the write quota are GĐ3 steps behind
 their own flags; while a flag is off its step warns exactly as in GĐ2.
+evaluate_policy (GĐ3 D5) is simulate_policy while PTT_META_AGENT_POLICY_LIVE_ENABLED is off.
 """
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Mapping
 
 from ptt_meta.agent_flags import flag_enabled
-from ptt_meta.policy_params import PLATFORM_AUTO_CAP_PCT, basis_points, exceeds_platform_auto_cap, policy_param
+from ptt_meta.policy_params import (
+    PLATFORM_AUTO_CAP_PCT,
+    basis_points,
+    exceeds_platform_auto_cap,
+    policy_live_enabled,
+    policy_param,
+)
 from ptt_meta.rec_allocation import score_budget_changes
 from ptt_meta.spend_guard import assess_spend_increase
 
@@ -156,6 +163,32 @@ def simulate_policy(action: dict[str, Any], context: dict[str, Any] | None = Non
         "applied_level": policy_param("autonomy.max_level").value,
         "action": code,
     }
+
+
+def evaluate_policy(
+    action: dict[str, Any],
+    context: dict[str, Any] | None = None,
+    *,
+    stage: str = "create",
+    params: Any = None,
+    environ: Mapping[str, str] | None = None,
+    now: Any = None,
+) -> dict[str, Any]:
+    """GĐ3 D5 entry point. PTT_META_AGENT_POLICY_LIVE_ENABLED off: exactly simulate_policy(action, context).
+    On: the live pipeline of meta_policy_live (blocking rules, parameters per level, next CR state)."""
+    env = environ if environ is not None else (context or {}).get("environ")
+    if not policy_live_enabled(env):
+        return simulate_policy(action, context)
+    from ptt_meta.meta_policy_live import evaluate_live
+
+    return evaluate_live(action, context, stage=stage, params=params, environ=env, now=now)
+
+
+def record_live_evaluation(cur: Any, **kwargs: Any) -> str | None:
+    """Write a live evaluation to meta_policy_evaluations (flag on, stage create/approve/pre_execute only)."""
+    from ptt_meta.meta_policy_live import record_live_evaluation as record
+
+    return record(cur, **kwargs)
 
 
 def publish_simulation(
