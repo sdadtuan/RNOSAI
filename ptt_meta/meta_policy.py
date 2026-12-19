@@ -215,6 +215,7 @@ def _step_kill_switch(
         "object_id": context.get("object_id") or act.get("object_id"),
         "object_ids": context.get("object_ids") or (),
         "source": source,
+        "campaign_id": context.get("campaign_id") or act.get("campaign_id"),
     }
     decision = evaluate_kill_switches(
         ks_ctx,

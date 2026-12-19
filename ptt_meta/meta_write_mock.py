@@ -23,6 +23,11 @@ Order of checks in write():
 
 Error codes are the ones Meta documents for these cases as far as the plan knows them;
 the write gateway (D4) must confirm them against the Graph version in use.
+
+Spec Appendix D maps 613/4841018 to E_EDIT_TOO_SOON (same object edited within 30s), while the
+default mock uses that pair for its 4-budget-changes-per-hour limit. `edit_gap_seconds` (default
+None, off) opts into the spec behaviour: a second successful write to the same object inside the
+gap returns E_EDIT_TOO_SOON with 613/4841018, checked before the hourly budget limit.
 """
 from __future__ import annotations
 
@@ -56,12 +61,14 @@ E_AUTH = "E_AUTH"
 E_TIMEOUT = "E_TIMEOUT"
 E_APP_RATE_LIMIT = "E_APP_RATE_LIMIT"
 E_IDEMPOTENCY_CONFLICT = "E_IDEMPOTENCY_CONFLICT"
+E_EDIT_TOO_SOON = "E_EDIT_TOO_SOON"
 
 # (error, Meta code, Meta subcode)
 _LIMIT_CODES = {
     E_RATE_LIMIT: (80004, None),
     E_BUDGET_CHANGE_LIMIT: (613, 4841018),
     E_SPEND_CAP_CHANGE_LIMIT: (613, None),
+    E_EDIT_TOO_SOON: (613, 4841018),
 }
 
 # Names accepted by inject_fault().
@@ -132,6 +139,7 @@ class MetaWriteMock:
     qps_limit: int = QPS_LIMIT
     budget_changes_per_hour: int = BUDGET_CHANGES_PER_HOUR
     spend_cap_changes_per_day: int = SPEND_CAP_CHANGES_PER_DAY
+    edit_gap_seconds: int | None = None
     objects: dict[str, dict[str, Any]] = field(default_factory=dict)
     owners: dict[str, str] = field(default_factory=dict)
     calls: list[tuple[datetime, MetaWriteRequest, MetaWriteResult]] = field(default_factory=list)
@@ -141,6 +149,7 @@ class MetaWriteMock:
     _budget: dict[str, deque[datetime]] = field(default_factory=lambda: defaultdict(deque))
     _spend_cap: dict[str, list[datetime]] = field(default_factory=lambda: defaultdict(list))
     _faults: list[_Fault] = field(default_factory=list)
+    _last_edit: dict[str, datetime] = field(default_factory=dict)
 
     def seed(self, object_id: str, ad_account_id: str, **fields: Any) -> None:
         """Create an ad set, campaign, ad or (object_id == ad_account_id) the ad account itself."""
@@ -193,6 +202,12 @@ class MetaWriteMock:
         current = self.objects[req.object_id].get(req.field)
         if req.check_expected and current != req.expected:
             return MetaWriteResult(False, E_CONFLICT, False, before=current)
+
+        if self.edit_gap_seconds is not None:
+            last = self._last_edit.get(req.object_id)
+            gap = timedelta(seconds=self.edit_gap_seconds)
+            if last is not None and now < last + gap:
+                return self._limited(E_EDIT_TOO_SOON, last + gap)
 
         if req.field in BUDGET_FIELDS:
             changes = self._budget[req.object_id]
@@ -252,6 +267,7 @@ class MetaWriteMock:
             self._budget[req.object_id].append(now)
         if req.field == "spend_cap":
             self._spend_cap[req.object_id].append(now)
+        self._last_edit[req.object_id] = now
         return MetaWriteResult(True, E_OK, True, before=before, after=req.value)
 
 

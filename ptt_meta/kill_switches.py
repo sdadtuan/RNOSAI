@@ -21,6 +21,14 @@ Design invariants:
 - Resuming ON_HOLD CRs expires holds >= 24h (spec 4.9.8 default) to EXPIRED (releasing object locks)
   and re-evaluates Policy Engine at stage='pre_execute' before allowing ON_HOLD -> SCHEDULED.
 - Zero Meta writes, zero network calls, zero LLM paths (AC-29).
+
+D4 follow-ups:
+- public.ptt_meta_k0_active() only sees K0 rows under FORCE RLS when its owner has rolsuper or
+  rolbypassrls; verify_k0_function_owner() reports that and never changes ownership.
+- Re-activating an already active switch re-sweeps CRs a previous partial run missed.
+- Clearing a switch removes the kill_switch_halt marker of EXECUTING/PARTIAL CRs that no other
+  switch still blocks.
+- K5 on a parent campaign also blocks agent/playbook CRs on its ad sets and ads.
 """
 from __future__ import annotations
 
@@ -192,6 +200,7 @@ class KillSwitchContext:
     object_id: str | None = None
     object_ids: tuple[str, ...] = ()
     source: str = "agent"
+    campaign_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -251,6 +260,17 @@ class ResumeResult:
     expired_cr_ids: tuple[str, ...] = ()
     still_held: tuple[ResumeHoldStay, ...] = ()
     tenant_errors: tuple[tuple[str, str], ...] = ()
+    cleared_halt_cr_ids: tuple[str, ...] = ()
+    kept_halt_cr_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class K0FunctionOwnerCheck:
+    ok: bool
+    owner: str | None
+    rolsuper: bool
+    rolbypassrls: bool
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -325,6 +345,13 @@ class KillSwitchStore(Protocol):
         tenant_id: str,
         cr_id: str,
     ) -> Mapping[str, Any] | None: ...
+    def clear_cr_halt(
+        self,
+        cr_repo: ChangeRequestRepository | None,
+        *,
+        tenant_id: str,
+        cr_id: str,
+    ) -> bool: ...
 
 
 def _coerce_context(ctx: KillSwitchContext | Mapping[str, Any]) -> KillSwitchContext:
@@ -340,6 +367,7 @@ def _coerce_context(ctx: KillSwitchContext | Mapping[str, Any]) -> KillSwitchCon
         object_id=str(ctx["object_id"]).strip() if ctx.get("object_id") is not None else None,
         object_ids=extra_ids,
         source=str(ctx.get("source") or "agent").strip(),
+        campaign_id=str(ctx["campaign_id"]).strip() if ctx.get("campaign_id") else None,
     )
 
 
@@ -392,6 +420,8 @@ def evaluate_kill_switches(
     tenant = parsed.tenant_id.lower()
     source = parsed.source if parsed.source in SOURCES else "agent"
     object_ids = _all_object_ids(parsed)
+    if parsed.campaign_id and parsed.campaign_id not in object_ids:
+        object_ids = (*object_ids, parsed.campaign_id)
     check_pins = source in K5_BLOCKED_SOURCES and bool(object_ids)
 
     try:
@@ -480,6 +510,30 @@ def evaluate_kill_switches(
     return KillSwitchDecision(blocked=False, level=None, reason_code=None, detail={})
 
 
+def parent_campaign_of(cr: CandidateCR) -> str | None:
+    """external_campaign_id of an ad set/ad CR when it names a parent campaign (D2 falls back to the
+    object id itself when no parent is known, which is not a parent)."""
+    if cr.object_level not in ("adset", "ad"):
+        return None
+    parent = (cr.external_campaign_id or "").strip()
+    if not parent or parent == cr.external_object_id or parent in cr.object_ids:
+        return None
+    return parent
+
+
+def _kill_context_for_cr(cr: CandidateCR) -> KillSwitchContext:
+    return KillSwitchContext(
+        tenant_id=cr.tenant_id,
+        client_id=cr.client_id,
+        ad_account_id=cr.ad_account_id,
+        playbook_code=cr.playbook_code,
+        object_id=cr.external_object_id,
+        object_ids=cr.object_ids,
+        source=cr.source or "agent",
+        campaign_id=parent_campaign_of(cr),
+    )
+
+
 def _cr_matches_scope(
     cr: CandidateCR,
     *,
@@ -512,6 +566,9 @@ def _cr_matches_scope(
             all_objs.add(cr.external_object_id)
         if cr.external_campaign_id and cr.object_level == "campaign":
             all_objs.add(cr.external_campaign_id)
+        parent = parent_campaign_of(cr)
+        if parent:
+            all_objs.add(parent)
         return scope_id in all_objs
     return False
 
@@ -619,85 +676,114 @@ def activate_kill_switch(
         reason=reason_clean,
         client_id=norm_client,
     )
-    if already_active:
-        return ActivateResult(switch=switch, already_active=True)
 
     held_ids: list[str] = []
     executing_ids: list[str] = []
     errors: list[tuple[str, str]] = []
-
     if cr_repo is not None:
-        cr_env = {**(os.environ if environ is None else environ), CR_CORE_FLAG: "1"}
-        target_tenants = (
-            list(tenants)
-            if tenants is not None
-            else (store.active_tenants(cr_repo) if level == LEVEL_K0 else [tenant])
-        )
-        halt_info = {
-            "level": level,
-            "switch_id": switch.id,
-            "scope_id": norm_scope,
-            "actor": actor_clean,
-            "reason": reason_clean,
-            "at": store.now().isoformat(),
-        }
-        for target_tenant in target_tenants:
-            try:
-                candidates = store.list_crs_in_states(
-                    cr_repo,
-                    target_tenant,
-                    (*HOLDABLE_STATES, "EXECUTING"),
-                )
-                for cr in candidates:
-                    if not _cr_matches_scope(cr, level=level, scope_id=norm_scope, client_id=norm_client):
-                        continue
-                    if cr.status == "EXECUTING":
-                        if store.flag_executing_cr(
-                            cr_repo,
-                            tenant_id=target_tenant,
-                            cr_id=cr.id,
-                            halt_info=halt_info,
-                        ):
-                            executing_ids.append(cr.id)
-                    elif _hold_single_cr(
-                        cr_repo,
-                        cr=cr,
-                        switch_id=switch.id,
-                        level=level,
-                        actor=actor_clean,
-                        cr_environ=cr_env,
-                    ):
-                        held_ids.append(cr.id)
-            except Exception as exc:
-                if level == LEVEL_K0:
-                    errors.append((target_tenant, f"{type(exc).__name__}: {exc}"[:500]))
-                else:
-                    raise
-
-    record_audit(
-        AuditEvent(
-            action="kill_switch.activated",
+        held_ids, executing_ids, errors = _sweep_crs_for_switch(
+            store,
+            cr_repo,
+            switch=switch,
+            tenant=tenant,
+            level=level,
+            scope_id=norm_scope,
+            client_id=norm_client,
             actor=actor_clean,
-            object_ref=switch.id,
-            tenant_id=tenant,
-            after={
-                "level": level,
-                "scope_id": norm_scope,
-                "active": True,
-                "reason": reason_clean,
-                "held_cr_ids": held_ids,
-                "flagged_executing_cr_ids": executing_ids,
-            },
-        ),
-        audit_sink,
-    )
+            reason=reason_clean,
+            tenants=tenants,
+            environ=environ,
+        )
+
+    # Proposal: a repeat call on an active switch is audited only when its sweep moved something.
+    if not already_active or held_ids or executing_ids:
+        record_audit(
+            AuditEvent(
+                action="kill_switch.activated",
+                actor=actor_clean,
+                object_ref=switch.id,
+                tenant_id=tenant,
+                after={
+                    "level": level,
+                    "scope_id": norm_scope,
+                    "active": True,
+                    "reason": reason_clean,
+                    "already_active": already_active,
+                    "held_cr_ids": held_ids,
+                    "flagged_executing_cr_ids": executing_ids,
+                },
+            ),
+            audit_sink,
+        )
     return ActivateResult(
         switch=switch,
-        already_active=False,
+        already_active=already_active,
         held_cr_ids=tuple(held_ids),
         flagged_executing_cr_ids=tuple(executing_ids),
         tenant_errors=tuple(errors),
     )
+
+
+def _sweep_crs_for_switch(
+    store: KillSwitchStore,
+    cr_repo: ChangeRequestRepository,
+    *,
+    switch: KillSwitchRow,
+    tenant: str,
+    level: str,
+    scope_id: str | None,
+    client_id: str | None,
+    actor: str,
+    reason: str,
+    tenants: Iterable[str] | None,
+    environ: Mapping[str, str] | None,
+) -> tuple[list[str], list[str], list[tuple[str, str]]]:
+    """Hold APPROVED/SCHEDULED/QUEUED CRs in scope and latch EXECUTING ones. CRs already ON_HOLD are
+    never listed and EXECUTING CRs that already carry a halt marker are skipped, so a repeat sweep
+    only picks up what an earlier run missed."""
+    cr_env = {**(os.environ if environ is None else environ), CR_CORE_FLAG: "1"}
+    target_tenants = (
+        list(tenants)
+        if tenants is not None
+        else (store.active_tenants(cr_repo) if level == LEVEL_K0 else [tenant])
+    )
+    halt_info = {
+        "level": level,
+        "switch_id": switch.id,
+        "scope_id": scope_id,
+        "actor": actor,
+        "reason": reason,
+        "at": store.now().isoformat(),
+    }
+    held_ids: list[str] = []
+    executing_ids: list[str] = []
+    errors: list[tuple[str, str]] = []
+    for target_tenant in target_tenants:
+        try:
+            candidates = store.list_crs_in_states(cr_repo, target_tenant, (*HOLDABLE_STATES, "EXECUTING"))
+            for cr in candidates:
+                if not _cr_matches_scope(cr, level=level, scope_id=scope_id, client_id=client_id):
+                    continue
+                if cr.status == "EXECUTING":
+                    if cr.halted:
+                        continue
+                    if store.flag_executing_cr(cr_repo, tenant_id=target_tenant, cr_id=cr.id, halt_info=halt_info):
+                        executing_ids.append(cr.id)
+                elif _hold_single_cr(
+                    cr_repo,
+                    cr=cr,
+                    switch_id=switch.id,
+                    level=level,
+                    actor=actor,
+                    cr_environ=cr_env,
+                ):
+                    held_ids.append(cr.id)
+        except Exception as exc:
+            if level == LEVEL_K0:
+                errors.append((target_tenant, f"{type(exc).__name__}: {exc}"[:500]))
+            else:
+                raise
+    return held_ids, executing_ids, errors
 
 
 PolicyInputProvider = Callable[[CandidateCR], Union[tuple[dict[str, Any], dict[str, Any]], dict[str, Any]]]
@@ -784,23 +870,40 @@ def resume_held_crs(
     expired: list[str] = []
     still_held: list[ResumeHoldStay] = []
     errors: list[tuple[str, str]] = []
+    cleared_halts: list[str] = []
+    kept_halts: list[str] = []
 
     for target_tenant in target_tenants:
         try:
+            halted_crs = store.list_crs_in_states(cr_repo, target_tenant, ("EXECUTING", "PARTIAL"))
+            for cr in halted_crs:
+                if not cr.halted or not _halt_belongs_to_scope(
+                    cr, level=level, scope_id=norm_scope, client_id=norm_client
+                ):
+                    continue
+                blocking = evaluate_kill_switches(_kill_context_for_cr(cr), store=store, environ=environ)
+                if blocking.blocked:
+                    kept_halts.append(cr.id)
+                    continue
+                if store.clear_cr_halt(cr_repo, tenant_id=cr.tenant_id, cr_id=cr.id):
+                    cleared_halts.append(cr.id)
+                    record_audit(
+                        AuditEvent(
+                            action="kill_switch.halt_cleared",
+                            actor=actor_clean,
+                            object_ref=cr.id,
+                            tenant_id=cr.tenant_id,
+                            before={"kill_switch_halt": dict(cr.halted)},
+                            after={"status": cr.status, "cleared_by_level": level, "scope_id": norm_scope},
+                        ),
+                        audit_sink,
+                    )
+
             held_crs = store.list_crs_in_states(cr_repo, target_tenant, ("ON_HOLD",))
             for cr in held_crs:
                 if not _cr_matches_scope(cr, level=level, scope_id=norm_scope, client_id=norm_client):
                     continue
-                ks_ctx = KillSwitchContext(
-                    tenant_id=cr.tenant_id,
-                    client_id=cr.client_id,
-                    ad_account_id=cr.ad_account_id,
-                    playbook_code=cr.playbook_code,
-                    object_id=cr.external_object_id,
-                    object_ids=cr.object_ids,
-                    source=cr.source or "agent",
-                )
-                still_blocked = evaluate_kill_switches(ks_ctx, store=store, environ=environ)
+                still_blocked = evaluate_kill_switches(_kill_context_for_cr(cr), store=store, environ=environ)
                 if still_blocked.blocked:
                     reason = f"kill_switch:{still_blocked.level or still_blocked.reason_code}"
                     still_held.append(ResumeHoldStay(cr.id, cr.tenant_id, reason, still_blocked.reason_code))
@@ -836,6 +939,7 @@ def resume_held_crs(
                         "playbook_code": cr.playbook_code,
                         "object_id": cr.external_object_id,
                         "object_ids": cr.object_ids,
+                        "campaign_id": parent_campaign_of(cr),
                         "source": cr.source or "agent",
                         "kill_switch_store": store,
                         "environ": environ,
@@ -887,7 +991,22 @@ def resume_held_crs(
         expired_cr_ids=tuple(expired),
         still_held=tuple(still_held),
         tenant_errors=tuple(errors),
+        cleared_halt_cr_ids=tuple(cleared_halts),
+        kept_halt_cr_ids=tuple(kept_halts),
     )
+
+
+def _halt_belongs_to_scope(
+    cr: CandidateCR,
+    *,
+    level: str,
+    scope_id: str | None,
+    client_id: str | None,
+) -> bool:
+    halt = cr.halted or {}
+    if halt.get("level") == level and (halt.get("scope_id") or None) == scope_id:
+        return True
+    return _cr_matches_scope(cr, level=level, scope_id=scope_id, client_id=client_id)
 
 
 def deactivate_kill_switch(
@@ -1309,6 +1428,23 @@ class InMemoryKillSwitchStore:
                 return meta["kill_switch_halt"]
         return None
 
+    def clear_cr_halt(
+        self,
+        cr_repo: ChangeRequestRepository | None,
+        *,
+        tenant_id: str,
+        cr_id: str,
+    ) -> bool:
+        t = tenant_id.lower()
+        cleared = self.halted_crs.pop((t, cr_id), None) is not None
+        if isinstance(cr_repo, InMemoryChangeRequestRepository):
+            row = cr_repo.store.rows.get((t, cr_id))
+            meta = row.get("meta_response") if row else None
+            if isinstance(meta, Mapping) and "kill_switch_halt" in meta:
+                row["meta_response"] = {k: v for k, v in meta.items() if k != "kill_switch_halt"}
+                cleared = True
+        return cleared
+
 
 # ---------------------------------------------------------------------------
 # Postgres store (strict tenant RLS, ptt_meta_k0_active() for K0 reads, never BYPASSRLS)
@@ -1410,6 +1546,45 @@ SELECT meta_response->'kill_switch_halt'
 FROM campaign_write_requests
 WHERE tenant_id = %(tenant_id)s AND id = %(cr_id)s
 """
+
+CLEAR_CR_HALT_SQL = """
+UPDATE campaign_write_requests
+SET meta_response = meta_response - 'kill_switch_halt',
+    updated_at = NOW()
+WHERE tenant_id = %(tenant_id)s AND id = %(cr_id)s AND meta_response ? 'kill_switch_halt'
+RETURNING id::text
+"""
+
+K0_FUNCTION_OWNER_SQL = """
+SELECT r.rolname, r.rolsuper, r.rolbypassrls
+FROM pg_proc p
+JOIN pg_roles r ON r.oid = p.proowner
+WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'ptt_meta_k0_active'
+"""
+
+
+def verify_k0_function_owner(conn: Any) -> K0FunctionOwnerCheck:
+    """Report whether public.ptt_meta_k0_active() can see K0 rows of every tenant.
+
+    meta_kill_switches uses FORCE ROW LEVEL SECURITY, which also binds a table owner that is not a
+    superuser, so the SECURITY DEFINER function only works when its owner has rolsuper or
+    rolbypassrls. Read-only: never changes ownership or grants."""
+    with conn.cursor() as cur:
+        cur.execute(K0_FUNCTION_OWNER_SQL)
+        rows = cur.fetchall()
+    if not rows:
+        return K0FunctionOwnerCheck(False, None, False, False, "function_missing")
+    if len(rows) > 1:
+        return K0FunctionOwnerCheck(False, None, False, False, "function_overloaded")
+    owner, rolsuper, rolbypassrls = rows[0]
+    ok = bool(rolsuper) or bool(rolbypassrls)
+    return K0FunctionOwnerCheck(
+        ok=ok,
+        owner=str(owner),
+        rolsuper=bool(rolsuper),
+        rolbypassrls=bool(rolbypassrls),
+        reason=None if ok else "owner_bound_by_force_rls",
+    )
 
 LATEST_ON_HOLD_STEP_SQL = """
 SELECT created_at, id::text
@@ -1646,3 +1821,15 @@ class PostgresKillSwitchStore:
         if not row or not isinstance(row[0], Mapping):
             return None
         return row[0]
+
+    def clear_cr_halt(
+        self,
+        cr_repo: ChangeRequestRepository | None,
+        *,
+        tenant_id: str,
+        cr_id: str,
+    ) -> bool:
+        del cr_repo
+        with tenant_transaction(self._connect, tenant_id) as cur:
+            cur.execute(CLEAR_CR_HALT_SQL, {"tenant_id": tenant_id, "cr_id": cr_id})
+            return cur.fetchone() is not None
