@@ -30,9 +30,11 @@ PY_PATTERNS = (
     "preflight*.py",
     "policy_params*.py",
     "meta_policy*.py",
+    "cr_approvals*.py",
+    "*approval*.py",
 )
-TS_PATTERN = re.compile(r"(executor|workflow|meta-write|write-gateway|change-request)", re.I)
-TS_DIRS = (TS_DIR, ROOT / "services/ptt-crm-api/src/campaign-writes")
+TS_PATTERN = re.compile(r"(executor|workflow|meta-write|write-gateway|change-request|approval)", re.I)
+TS_DIRS = (TS_DIR, ROOT / "services/ptt-crm-api/src/campaign-writes", ROOT / "services/ptt-crm-api/src/meta-intelligence")
 
 FORBIDDEN_MODULES = re.compile(
     r"^(openai|anthropic|xai|xai_sdk|groq|cohere|mistralai|google\.generativeai|litellm|langchain\w*"
@@ -145,11 +147,13 @@ class TestNoLlmOnWritePath(unittest.TestCase):
         self.assertIn("ptt_meta.policy_params", modules)
         self.assertIn("ptt_meta.meta_policy", modules)
         self.assertIn("ptt_meta.meta_policy_live", modules)
+        self.assertIn("ptt_meta.cr_approvals", modules)
 
     def test_no_python_write_path_module_reaches_an_llm(self) -> None:
         for module in write_path_modules():
             self.assertEqual(llm_paths(module), [], module)
         self.assertEqual(llm_paths("ptt_meta.meta_policy"), [])
+        self.assertEqual(llm_paths("ptt_meta.cr_approvals"), [])
         self.assertEqual(llm_paths("ptt_meta.gateway"), [])
 
     def test_no_ts_write_path_file_imports_an_llm(self) -> None:
@@ -161,6 +165,7 @@ class TestNoLlmOnWritePath(unittest.TestCase):
                     self.assertIsNone(TS_FORBIDDEN.search(path.read_text(encoding="utf-8")), str(path))
         self.assertIn("change-requests.ts", scanned)
         self.assertIn("change-requests.repository.ts", scanned)
+        self.assertIn("meta-cr-approval.util.ts", scanned)
 
     def test_checker_catches_direct_relative_and_transitive_imports(self) -> None:
         fake = {
