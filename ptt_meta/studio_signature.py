@@ -6,14 +6,17 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import threading
 import time
 from collections import OrderedDict
 from typing import Mapping
 
-VERSION = "ptt-meta-studio-v1"
+VERSION = "ptt-meta-studio-v2"
+TENANT_WIDE_SCOPE = "*"
 HEADERS = {
     "tenant": "X-Studio-Tenant",
     "client": "X-Studio-Client",
+    "client_scope": "X-Studio-Client-Scope",
     "actor": "X-Studio-Actor",
     "caps": "X-Studio-Caps",
     "kind": "X-Studio-Kind",
@@ -29,11 +32,40 @@ class SignatureError(Exception):
         self.code = code
 
 
+def signing_key(raw: str | None) -> str:
+    """The key as both sides read it: trimmed; empty means unset."""
+    return (raw or "").strip()
+
+
+def _canonical_list(value: str) -> str:
+    return ",".join(sorted({part.strip() for part in value.split(",") if part.strip()}))
+
+
 def canonical_caps(caps: str) -> str:
-    return ",".join(sorted({part.strip() for part in caps.split(",") if part.strip()}))
+    return _canonical_list(caps)
 
 
-def canonical(method: str, path: str, body: bytes, tenant: str, client: str, actor: str, caps: str, kind: str, timestamp: str, nonce: str) -> str:
+def canonical_client_scope(scope: str) -> str:
+    if scope.strip() == TENANT_WIDE_SCOPE:
+        return TENANT_WIDE_SCOPE
+    if TENANT_WIDE_SCOPE in {part.strip() for part in scope.split(",")}:
+        raise SignatureError("signature_invalid")
+    return _canonical_list(scope)
+
+
+def canonical(
+    method: str,
+    path: str,
+    body: bytes,
+    tenant: str,
+    client: str,
+    client_scope: str,
+    actor: str,
+    caps: str,
+    kind: str,
+    timestamp: str,
+    nonce: str,
+) -> str:
     return "\n".join(
         [
             VERSION,
@@ -42,6 +74,7 @@ def canonical(method: str, path: str, body: bytes, tenant: str, client: str, act
             hashlib.sha256(body).hexdigest(),
             tenant,
             client,
+            canonical_client_scope(client_scope),
             actor,
             canonical_caps(caps),
             kind,
@@ -51,28 +84,43 @@ def canonical(method: str, path: str, body: bytes, tenant: str, client: str, act
     )
 
 
-def sign(key: str, method: str, path: str, body: bytes, tenant: str, client: str, actor: str, caps: str, kind: str, timestamp: str, nonce: str) -> str:
-    text = canonical(method, path, body, tenant, client, actor, caps, kind, timestamp, nonce)
-    return hmac.new(key.encode("utf-8"), text.encode("utf-8"), hashlib.sha256).hexdigest()
+def sign(
+    key: str,
+    method: str,
+    path: str,
+    body: bytes,
+    tenant: str,
+    client: str,
+    client_scope: str,
+    actor: str,
+    caps: str,
+    kind: str,
+    timestamp: str,
+    nonce: str,
+) -> str:
+    text = canonical(method, path, body, tenant, client, client_scope, actor, caps, kind, timestamp, nonce)
+    return hmac.new(signing_key(key).encode("utf-8"), text.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 class ReplayGuard:
-    """Nonces already used inside the time window. One process, in memory."""
+    """Nonces already used inside the time window. One process, in memory, shared by its threads."""
 
     def __init__(self, limit: int = 100000):
         self._seen: OrderedDict[str, float] = OrderedDict()
         self._limit = limit
+        self._lock = threading.Lock()
 
     def check_and_add(self, nonce: str, now: float, window: int) -> bool:
-        while self._seen:
-            first, at = next(iter(self._seen.items()))
-            if now - at <= window * 2 and len(self._seen) < self._limit:
-                break
-            self._seen.pop(first)
-        if nonce in self._seen:
-            return False
-        self._seen[nonce] = now
-        return True
+        with self._lock:
+            while self._seen:
+                first, at = next(iter(self._seen.items()))
+                if now - at <= window * 2 and len(self._seen) < self._limit:
+                    break
+                self._seen.pop(first)
+            if nonce in self._seen:
+                return False
+            self._seen[nonce] = now
+            return True
 
 
 def verify(
@@ -85,8 +133,12 @@ def verify(
     replay: ReplayGuard,
     now: float | None = None,
 ) -> dict[str, object]:
-    """Return the signed identity or raise SignatureError. No key configured means nothing is accepted."""
-    if not key:
+    """Return the signed identity or raise SignatureError. No key configured means nothing is accepted.
+
+    client_scope is "*" (every client of the tenant) or a frozenset of client ids, possibly empty.
+    """
+    secret = signing_key(key)
+    if not secret:
         raise SignatureError("studio_key_unset")
     values = {name: (headers.get(header) or "") for name, header in HEADERS.items()}
     if not values["signature"] or not values["timestamp"] or not values["nonce"]:
@@ -101,12 +153,13 @@ def verify(
     if abs(current - stamp) > window:
         raise SignatureError("signature_expired")
     expected = sign(
-        key,
+        secret,
         method,
         path,
         body,
         values["tenant"],
         values["client"],
+        values["client_scope"],
         values["actor"],
         values["caps"],
         values["kind"],
@@ -119,9 +172,12 @@ def verify(
         raise SignatureError("signature_replayed")
     if values["kind"] not in {"staff", "client"} or not values["tenant"]:
         raise SignatureError("signature_invalid")
+    scope_text = canonical_client_scope(values["client_scope"])
+    client_scope: object = TENANT_WIDE_SCOPE if scope_text == TENANT_WIDE_SCOPE else frozenset(part for part in scope_text.split(",") if part)
     return {
         "tenant": values["tenant"],
         "client": values["client"],
+        "client_scope": client_scope,
         "actor": values["actor"],
         "caps": {part for part in values["caps"].split(",") if part},
         "kind": values["kind"],

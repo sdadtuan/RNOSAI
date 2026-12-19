@@ -120,7 +120,8 @@ export class MetaPrincipalService implements OnModuleDestroy {
          FROM staff_user_clients suc
          JOIN clients c ON c.id = suc.client_id
          ${staffTenant ? 'JOIN staff_users su ON su.id = suc.user_id AND su.tenant_id = $2::uuid' : ''}
-         WHERE suc.user_id = $1::uuid AND c.tenant_id = $2::uuid`,
+         WHERE suc.user_id = $1::uuid AND c.tenant_id = $2::uuid
+         ORDER BY 1`,
         [userId, tenantId],
       );
       clientIds = (scope.rows as Array<{ client_id: string }>).map((row) => row.client_id);

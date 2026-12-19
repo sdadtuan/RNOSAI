@@ -17,6 +17,8 @@ import { StaffOnlyGuard } from './staff-only.guard';
 
 const KEY = 'test-only-signing-key';
 const USER_NOVIEW = '33333333-0000-4000-8000-00000000000c';
+const USER_MULTI = '55555555-0000-4000-8000-00000000000e';
+const USER_NONE = '66666666-0000-4000-8000-00000000000f';
 const ENV = ['PTT_META_STUDIO_SIGNING_KEY', 'PTT_META_STUDIO_INTERNAL_URL'] as const;
 
 type Seen = { method: string; path: string; headers: http.IncomingHttpHeaders; body: string; validSignature: boolean };
@@ -37,6 +39,7 @@ function fakeFlask(answer: (seen: Seen) => { status: number; body: unknown }) {
         {
           tenant: h(STUDIO_HEADERS.tenant),
           client: h(STUDIO_HEADERS.client),
+          clientScope: h(STUDIO_HEADERS.clientScope) === '*' ? '*' : h(STUDIO_HEADERS.clientScope).split(','),
           actor: h(STUDIO_HEADERS.actor),
           caps: h(STUDIO_HEADERS.caps).split(','),
           kind: h(STUDIO_HEADERS.kind) as 'staff' | 'client',
@@ -82,6 +85,8 @@ describe('/api/v1/meta-studio on the main Nest app', () => {
       if (token === 'staff-a') return staffJwt(USER_A);
       if (token === 'staff-b') return staffJwt(USER_B);
       if (token === 'staff-noview') return staffJwt(USER_NOVIEW);
+      if (token === 'staff-a-multi') return staffJwt(USER_MULTI);
+      if (token === 'staff-a-none') return staffJwt(USER_NONE);
       if (token === 'staff-notenant') return staffJwt('44444444-0000-4000-8000-00000000000d');
       if (token === 'chat') return staffJwt(USER_A, { scope: 'chat' });
       throw new UnauthorizedException({ error: 'Invalid or expired token' });
@@ -99,6 +104,8 @@ describe('/api/v1/meta-studio on the main Nest app', () => {
       if (staff.sub === USER_A) return principal({ userId: USER_A, tenantId: TENANT_A, roles: ['approver'], clientIds: [CLIENT_A1] });
       if (staff.sub === USER_B) return principal({ userId: USER_B, tenantId: TENANT_B, roles: ['admin_tenant'], tenantWide: true, clientIds: [] });
       if (staff.sub === USER_NOVIEW) return principal({ userId: USER_NOVIEW });
+      if (staff.sub === USER_MULTI) return principal({ userId: USER_MULTI, tenantId: TENANT_A, roles: ['approver'], clientIds: [CLIENT_A2, CLIENT_A1] });
+      if (staff.sub === USER_NONE) return principal({ userId: USER_NONE, tenantId: TENANT_A, roles: ['approver'], clientIds: [] });
       const { ForbiddenException } = await import('@nestjs/common');
       throw new ForbiddenException({ error: 'tenant_scope_denied' });
     });
@@ -179,7 +186,8 @@ describe('/api/v1/meta-studio on the main Nest app', () => {
     expect(call.path).toBe('/api/v1/meta-studio/kpi');
     expect(call.headers[STUDIO_HEADERS.tenant]).toBe(TENANT_A);
     expect(call.headers[STUDIO_HEADERS.actor]).toBe(USER_A);
-    expect(call.headers[STUDIO_HEADERS.client]).toBe(CLIENT_A1);
+    expect(call.headers[STUDIO_HEADERS.client]).toBe('');
+    expect(call.headers[STUDIO_HEADERS.clientScope]).toBe(CLIENT_A1);
     expect(call.headers[STUDIO_HEADERS.kind]).toBe('staff');
     expect(call.headers[STUDIO_HEADERS.caps]).toBe('crm_facebook_ads:view,meta_agent:approve');
     for (const name of ['x-tenant-id', 'x-client-id', 'x-actor', 'x-caps', 'x-kind', 'x-empty', 'x-fail', 'authorization']) {
@@ -187,11 +195,26 @@ describe('/api/v1/meta-studio on the main Nest app', () => {
     }
   });
 
-  it('a tenant-wide user of tenant B sends tenant B and no client; caps without approve stay without approve', async () => {
+  it('a staff member with several clients signs all of them, sorted, whatever order the database returns', async () => {
+    await request(server()).get('/api/v1/meta-studio/audit').set('Authorization', 'Bearer staff-a-multi').set(forged).expect(200);
+    const [call] = flask.seen;
+    expect(call.validSignature).toBe(true);
+    expect(call.headers[STUDIO_HEADERS.clientScope]).toBe([CLIENT_A1, CLIENT_A2].sort().join(','));
+  });
+
+  it('a staff member assigned to no client signs an empty scope, not the whole tenant', async () => {
+    await request(server()).get('/api/v1/meta-studio/audit').set('Authorization', 'Bearer staff-a-none').expect(200);
+    const [call] = flask.seen;
+    expect(call.validSignature).toBe(true);
+    expect(call.headers[STUDIO_HEADERS.clientScope]).toBe('');
+  });
+
+  it('a tenant-wide user of tenant B sends tenant B, scope "*" and no client; caps without approve stay without approve', async () => {
     await request(server()).post('/api/v1/meta-studio/sac/item-1').set('Authorization', 'Bearer staff-b').set(forged).send({ decision: 'approve' });
     const [call] = flask.seen;
     expect(call.headers[STUDIO_HEADERS.tenant]).toBe(TENANT_B);
     expect(call.headers[STUDIO_HEADERS.client]).toBe('');
+    expect(call.headers[STUDIO_HEADERS.clientScope]).toBe('*');
     expect(call.headers[STUDIO_HEADERS.caps]).toBe('crm_facebook_ads:view');
     expect(JSON.parse(call.body)).toEqual({ decision: 'approve' });
     expect(call.path).toBe('/api/v1/meta-studio/sac/item-1');
@@ -231,6 +254,7 @@ describe('/api/v1/meta-studio on the main Nest app', () => {
     expect(call.path).toBe('/api/v1/meta-studio/portal-kb');
     expect(call.headers[STUDIO_HEADERS.tenant]).toBe(TENANT_A);
     expect(call.headers[STUDIO_HEADERS.client]).toBe(CLIENT_A1);
+    expect(call.headers[STUDIO_HEADERS.clientScope]).toBe(CLIENT_A1);
     expect(call.headers[STUDIO_HEADERS.kind]).toBe('client');
     expect(call.headers[STUDIO_HEADERS.actor]).toBe('portal-user-a1');
     expect(call.headers[STUDIO_HEADERS.caps]).toBe('kb_source:approve,meta_agent:approve');
@@ -248,6 +272,7 @@ describe('/api/v1/meta-studio on the main Nest app', () => {
     expect(flask.seen[0].headers[STUDIO_HEADERS.client]).toBe(CLIENT_A2);
     const write = await request(server()).post('/api/v1/meta-studio/portal-kb/item-1').set('Authorization', 'Bearer portal-a2-viewer').send({ decision: 'approve' });
     expect(write.status).toBe(403);
+    expect(write.body.message).toBe('Tài khoản Chỉ xem không được thay đổi dữ liệu.');
     expect(flask.seen).toHaveLength(1);
   });
 

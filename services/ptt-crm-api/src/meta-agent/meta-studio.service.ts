@@ -6,7 +6,7 @@ import { StaffAuthService } from '../staff-auth/staff-auth.service';
 import type { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import { c20FlagEnabled, UUID_RE } from './meta-console.base';
 import { MetaPrincipalService } from './meta-principal.service';
-import { signStudioRequest, type StudioIdentity } from './meta-studio-signature';
+import { signStudioRequest, studioSigningKey, TENANT_WIDE_SCOPE, type StudioIdentity } from './meta-studio-signature';
 
 export const META_STUDIO_FLAG = 'PTT_META_AGENT_STUDIO_ROUTES_ENABLED';
 export const DEFAULT_STUDIO_INTERNAL_URL = 'http://127.0.0.1:5055';
@@ -80,7 +80,8 @@ export class MetaStudioService implements OnModuleDestroy {
     }
     return this.forward(method, screen, itemId, body, {
       tenant: principal.tenantId,
-      client: principal.tenantWide ? '' : (principal.clientIds[0] ?? ''),
+      client: '',
+      clientScope: principal.tenantWide ? TENANT_WIDE_SCOPE : [...principal.clientIds].sort(),
       actor: principal.userId,
       caps,
       kind: 'staff',
@@ -96,6 +97,7 @@ export class MetaStudioService implements OnModuleDestroy {
     return this.forward(method, 'portal-kb', itemId, body, {
       tenant: tenantId,
       client: clientId,
+      clientScope: [clientId],
       actor: String(user.sub ?? ''),
       caps: user.role === 'approver' ? ['kb_source:approve', 'meta_agent:approve'] : [],
       kind: 'client',
@@ -103,7 +105,7 @@ export class MetaStudioService implements OnModuleDestroy {
   }
 
   private async forward(method: 'GET' | 'POST', screen: string, itemId: string | null, body: unknown, who: StudioIdentity): Promise<StudioReply> {
-    const key = (process.env.PTT_META_STUDIO_SIGNING_KEY ?? '').trim();
+    const key = studioSigningKey(process.env.PTT_META_STUDIO_SIGNING_KEY);
     if (!key) return { status: 503, body: { error: 'studio_key_unset' } };
     const base = (process.env.PTT_META_STUDIO_INTERNAL_URL ?? DEFAULT_STUDIO_INTERNAL_URL).trim().replace(/\/$/, '');
     const path = `/api/v1/meta-studio/${encodeURIComponent(screen)}${itemId ? `/${encodeURIComponent(itemId)}` : ''}`;
