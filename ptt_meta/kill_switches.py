@@ -582,7 +582,27 @@ def _hold_single_cr(
     actor: str,
     cr_environ: Mapping[str, str],
 ) -> bool:
-    reason = f"kill_switch:{level}"
+    return hold_candidate_cr(
+        cr_repo,
+        cr=cr,
+        key_prefix=f"ks:{switch_id}",
+        reason=f"kill_switch:{level}",
+        actor=actor,
+        cr_environ=cr_environ,
+    )
+
+
+def hold_candidate_cr(
+    cr_repo: ChangeRequestRepository,
+    *,
+    cr: CandidateCR,
+    key_prefix: str,
+    reason: str,
+    actor: str,
+    cr_environ: Mapping[str, str],
+) -> bool:
+    """Move an APPROVED/SCHEDULED/QUEUED CR to ON_HOLD. Returns False when it is no longer in that
+    state (lost a race) instead of raising."""
     try:
         if cr.status == "APPROVED":
             # Spec 4.9.8 requires APPROVED -> ON_HOLD; D2 ALLOWED_TRANSITIONS only has
@@ -593,7 +613,7 @@ def _hold_single_cr(
                     cr_id=cr.id,
                     from_state="APPROVED",
                     to_state="SCHEDULED",
-                    idempotency_key=f"ks:{switch_id}:schedule:{cr.id}",
+                    idempotency_key=f"{key_prefix}:schedule:{cr.id}",
                     actor_id=actor,
                     reason=reason,
                 )
@@ -602,7 +622,7 @@ def _hold_single_cr(
                     cr_id=cr.id,
                     from_state="SCHEDULED",
                     to_state="ON_HOLD",
-                    idempotency_key=f"ks:{switch_id}:hold:{cr.id}",
+                    idempotency_key=f"{key_prefix}:hold:{cr.id}",
                     actor_id=actor,
                     reason=reason,
                 )
@@ -614,7 +634,7 @@ def _hold_single_cr(
                 cr_id=cr.id,
                 from_state=cr.status,
                 to_state="ON_HOLD",
-                idempotency_key=f"ks:{switch_id}:hold:{cr.id}",
+                idempotency_key=f"{key_prefix}:hold:{cr.id}",
                 actor_id=actor,
                 reason=reason,
                 environ=cr_environ,
