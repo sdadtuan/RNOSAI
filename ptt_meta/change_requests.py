@@ -268,6 +268,11 @@ class ChangeRequestUnit(Protocol):
     def workflow_transition(self, workflow_id: str, from_state: str, to_state: str, key: str,
                             actor_id: str | None, reason: str | None) -> WorkflowStep: ...
     def find_step(self, workflow_id: str, key: str) -> WorkflowStep | None: ...
+    # GĐ3 D5 (policy check). Used only by run_policy_check.
+    def active_policies(self) -> Sequence[Any]: ...
+    def record_policy_evaluation(self, row: Mapping[str, Any]) -> str: ...
+    def attach_policy(self, cr_id: str, evaluation_id: str, risk_level: str | None, policy_version: int | None) -> None: ...
+    def policy_state(self, cr_id: str) -> Mapping[str, Any] | None: ...
 
 
 class ChangeRequestRepository(Protocol):
@@ -464,6 +469,102 @@ def transition_change_request(
         )
 
 
+class PolicyLiveDisabled(ChangeRequestError):
+    def __init__(self) -> None:
+        super().__init__("policy_live_disabled", "PTT_META_AGENT_CR_CORE_ENABLED and PTT_META_AGENT_POLICY_LIVE_ENABLED must both be on")
+
+
+@dataclass(frozen=True)
+class PolicyCheckResult:
+    change_request: ChangeRequest
+    evaluation_id: str | None
+    decision_code: str | None
+    states: tuple[str, ...]
+    replayed: bool
+    result: Mapping[str, Any] | None = None
+
+
+def policy_check_key(stage: str, cr_id: str) -> str:
+    return f"policy:{stage}:{cr_id}"
+
+
+def run_policy_check(
+    repo: ChangeRequestRepository,
+    *,
+    tenant_id: str,
+    cr_id: str,
+    action: Mapping[str, Any],
+    context: Mapping[str, Any] | None = None,
+    stage: str = "create",
+    actor_id: str | None = None,
+    params: Any = None,
+    environ: Mapping[str, str] | None = None,
+    now: Any = None,
+) -> PolicyCheckResult:
+    """GĐ3 D5: DRAFT -> POLICY_CHECK -> live evaluation -> meta_policy_evaluations row -> policy_evaluation_id,
+    risk_level, policy_version on the CR -> REJECTED_BY_POLICY / PENDING_APPROVAL / SCHEDULED (-> ON_HOLD),
+    all in one tenant transaction. Needs both the CR-core and the live-policy flag; otherwise it raises and
+    nothing changes. Replaying the same (stage, cr_id) returns the stored outcome without a second evaluation.
+    Only the create stage drives transitions here; approve (D6) and pre_execute (D7) call evaluate_policy and
+    record_live_evaluation from their own flows (proposal)."""
+    from ptt_meta.meta_policy import evaluate_policy
+    from ptt_meta.meta_policy_live import evaluation_row
+    from ptt_meta.policy_params import policy_live_enabled, resolve_policy_params
+
+    if not cr_core_enabled(environ) or not policy_live_enabled(environ):
+        raise PolicyLiveDisabled()
+    if stage != "create":
+        raise ChangeRequestError("policy_stage_unsupported", f"run_policy_check drives the create stage only, not {stage!r}")
+    tenant = _require_uuid("tenant_id", tenant_id)
+    cr = _require_uuid("cr_id", cr_id)
+    assert tenant is not None and cr is not None
+    key = policy_check_key(stage, cr)
+    with repo.unit(tenant) as unit:
+        if unit.find_step(workflow_id_for(cr), key) is not None:
+            row = unit.find(cr)
+            state = unit.policy_state(cr) or {}
+            assert row is not None
+            return PolicyCheckResult(row, state.get("policy_evaluation_id"), None, (str(state.get("status")),), True)
+        row = unit.find(cr)
+        if row is None:
+            raise ChangeRequestError("not_found")
+        if row.status != "DRAFT":
+            raise ChangeRequestError("status_conflict", f"CR {cr} is {row.status}, not DRAFT")
+        ctx = dict(context or {})
+        ctx.setdefault("tenant_id", tenant)
+        ctx.setdefault("client_id", row.client_id)
+        ctx.setdefault("source", row.source or "agent")
+        if environ is not None:
+            ctx["environ"] = environ
+        if params is None:
+            params = resolve_policy_params(
+                tenant_id=tenant,
+                client_id=ctx.get("client_id"),
+                ad_account_id=ctx.get("ad_account_id"),
+                playbook_code=ctx.get("playbook_code") or action.get("playbook_code"),
+                documents=list(unit.active_policies()),
+                environ=environ,
+            )
+        transition_in_unit(unit, cr_id=cr, from_state="DRAFT", to_state="POLICY_CHECK", idempotency_key=key,
+                           actor_id=actor_id, reason="policy_check")
+        result = evaluate_policy(dict(action), ctx, stage=stage, params=params, environ=environ, now=now)
+        evaluation = evaluation_row(tenant_id=tenant, cr_id=cr, recommendation_id=row.recommendation_id, result=result)
+        evaluation_id = unit.record_policy_evaluation(evaluation)
+        risk = result.get("risk_level")
+        unit.attach_policy(cr, evaluation_id, risk if risk in RISK_LEVELS else None, result.get("policy_version"))
+        states = ["POLICY_CHECK"]
+        current = "POLICY_CHECK"
+        last = None
+        for target in result["cr_path"]:
+            last = transition_in_unit(unit, cr_id=cr, from_state=current, to_state=target,
+                                      idempotency_key=f"{key}:{target.lower()}", actor_id=actor_id,
+                                      reason=str(result["decision_code"]))
+            states.append(target)
+            current = target
+        final = last.change_request if last is not None else (unit.find(cr) or row)
+        return PolicyCheckResult(final, evaluation_id, str(result["decision_code"]), tuple(states), False, result)
+
+
 # In-memory repository (unit tests). Rolls the whole store back when an operation raises.
 
 
@@ -475,6 +576,8 @@ class InMemoryChangeRequestStore:
     legacy: list[dict[str, Any]] = field(default_factory=list)  # pre-GĐ3 campaign_write_requests rows
     workflow: InMemoryWorkflowStore = field(default_factory=InMemoryWorkflowStore)
     clock: Clock = utc_now
+    evaluations: list[dict[str, Any]] = field(default_factory=list)  # meta_policy_evaluations rows (D5)
+    policies: list[tuple[str, Any]] = field(default_factory=list)  # (tenant, PolicyDocument) (D5)
 
 
 def _cr_from(row: Mapping[str, Any]) -> ChangeRequest:
@@ -549,6 +652,29 @@ class _InMemoryUnit:
     def find_step(self, workflow_id: str, key: str) -> WorkflowStep | None:
         return self.port.find_step(workflow_id, key, tenant_id=self.tenant)
 
+    def active_policies(self) -> list[Any]:
+        return [doc for tenant, doc in self.store.policies if tenant == self.tenant and doc.active]
+
+    def record_policy_evaluation(self, row: Mapping[str, Any]) -> str:
+        if row["tenant_id"] != self.tenant:
+            raise ChangeRequestError("tenant_mismatch")
+        self.store.evaluations.append(dict(row))
+        return str(row["id"])
+
+    def attach_policy(self, cr_id: str, evaluation_id: str, risk_level: str | None, policy_version: int | None) -> None:
+        row = self.store.rows[(self.tenant, cr_id)]
+        row["policy_evaluation_id"] = evaluation_id
+        if risk_level is not None:
+            row["risk_level"] = risk_level
+        if policy_version is not None:
+            row["policy_version"] = policy_version
+
+    def policy_state(self, cr_id: str) -> dict[str, Any] | None:
+        row = self.store.rows.get((self.tenant, cr_id))
+        if row is None:
+            return None
+        return {key: row.get(key) for key in ("status", "policy_evaluation_id", "risk_level", "policy_version")}
+
 
 class InMemoryChangeRequestRepository:
     def __init__(self, store: InMemoryChangeRequestStore | None = None) -> None:
@@ -558,11 +684,12 @@ class InMemoryChangeRequestRepository:
     def unit(self, tenant_id: str) -> Iterator[_InMemoryUnit]:
         wf = self.store.workflow
         saved = (copy.deepcopy(self.store.rows), list(self.store.items), dict(self.store.locks),
-                 dict(wf.states), list(wf.steps), dict(wf.step_keys))
+                 dict(wf.states), list(wf.steps), dict(wf.step_keys), list(self.store.evaluations))
         try:
             yield _InMemoryUnit(self.store, tenant_id)
         except BaseException:
-            (self.store.rows, self.store.items, self.store.locks, wf.states, wf.steps, wf.step_keys) = saved
+            (self.store.rows, self.store.items, self.store.locks, wf.states, wf.steps, wf.step_keys,
+             self.store.evaluations) = saved
             raise
 
 
@@ -616,6 +743,17 @@ WHERE tenant_id = %(tenant_id)s AND id = %(cr_id)s AND status = %(from_state)s
 RETURNING id
 """
 RELEASE_LOCKS_SQL = "DELETE FROM meta_cr_object_locks WHERE tenant_id = %(tenant_id)s AND cr_id = %(cr_id)s"
+ATTACH_POLICY_SQL = """
+UPDATE campaign_write_requests
+SET policy_evaluation_id = %(evaluation_id)s, risk_level = COALESCE(%(risk_level)s, risk_level),
+    policy_version = COALESCE(%(policy_version)s, policy_version), updated_at = NOW()
+WHERE tenant_id = %(tenant_id)s AND id = %(cr_id)s
+RETURNING id
+"""
+POLICY_STATE_SQL = """
+SELECT status, policy_evaluation_id::text, risk_level, policy_version FROM campaign_write_requests
+WHERE tenant_id = %(tenant_id)s AND id = %(cr_id)s
+"""
 
 
 def _jsonb(value: Any) -> str | None:
@@ -699,6 +837,36 @@ class _PgUnit:
 
     def find_step(self, workflow_id: str, key: str) -> WorkflowStep | None:
         return self.state.find_step(workflow_id, key)
+
+    # meta_policies / meta_policy_evaluations / campaign_write_requests use the C4 policy: the D5 methods set
+    # app.meta_tenant_rls = 'on' (transaction-local) besides app.tenant_id, and filter tenant_id in SQL.
+    def active_policies(self) -> list[Any]:
+        from ptt_meta.policy_params import list_active_policies_cur
+
+        return list_active_policies_cur(self.cur, self.tenant)
+
+    def record_policy_evaluation(self, row: Mapping[str, Any]) -> str:
+        from ptt_meta.meta_policy_live import insert_evaluation_cur
+
+        if row["tenant_id"] != self.tenant:
+            raise ChangeRequestError("tenant_mismatch")
+        return insert_evaluation_cur(self.cur, row)
+
+    def attach_policy(self, cr_id: str, evaluation_id: str, risk_level: str | None, policy_version: int | None) -> None:
+        from ptt_meta.policy_params import STRICT_LEGACY_RLS_SQL
+
+        self.cur.execute(STRICT_LEGACY_RLS_SQL, {"tenant_id": self.tenant})
+        self.cur.execute(ATTACH_POLICY_SQL, {"tenant_id": self.tenant, "cr_id": cr_id, "evaluation_id": evaluation_id,
+                                             "risk_level": risk_level, "policy_version": policy_version})
+        if self.cur.fetchone() is None:
+            raise ChangeRequestError("not_found")
+
+    def policy_state(self, cr_id: str) -> dict[str, Any] | None:
+        self.cur.execute(POLICY_STATE_SQL, {"tenant_id": self.tenant, "cr_id": cr_id})
+        row = self.cur.fetchone()
+        if row is None:
+            return None
+        return {"status": row[0], "policy_evaluation_id": row[1], "risk_level": row[2], "policy_version": row[3]}
 
 
 class PostgresChangeRequestRepository:

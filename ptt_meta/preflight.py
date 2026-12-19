@@ -11,7 +11,7 @@ import logging
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Mapping
 from urllib.parse import urlparse
 from uuid import uuid4
 import ipaddress
@@ -81,6 +81,41 @@ def run_preflight(
     if conn is not None:
         save_check(conn, draft, result)
     return result
+
+
+def preflight_gate(result: Mapping[str, Any] | None, *, required: bool = True) -> dict[str, Any]:
+    """Step 12 of the live policy (GĐ3 D5, AC-19). Reads a run_preflight result; runs nothing itself.
+
+    BLOCK -> FAIL (no CR / DENY). WARN -> WARN + require_approval. PASS -> PASS. Not run while the action
+    needs pre-flight -> not a pass: WARN + require_approval (proposal). Audit metadata keeps the ruleset
+    version and rule_id / verdict per check, not the reasons (same as save_check)."""
+    if not result or not result.get("ran"):
+        if not required:
+            return _gate("PASS", "Hành động không cần pre-flight nội dung.")
+        return _gate("WARN", "Pre-flight chưa chạy nên không coi là đạt; cần người duyệt (đề xuất).",
+                     require_approval=True, reason_code="E_PREFLIGHT_NOT_RUN")
+    audit = {
+        "ruleset_version": result.get("ruleset_version"),
+        "verdict": result.get("verdict"),
+        "checks": [{"rule_id": row.get("rule_id"), "verdict": row.get("verdict")}
+                   for row in result.get("checks") or [] if isinstance(row, Mapping)],
+    }
+    verdict = result.get("verdict")
+    if verdict == "BLOCK":
+        return _gate("FAIL", "Pre-flight BLOCK: không tạo CR.", reason_code="E_PREFLIGHT_BLOCK", preflight=audit)
+    if verdict == "WARN":
+        return _gate("WARN", "Pre-flight WARN: cần người duyệt.", require_approval=True,
+                     reason_code="E_PREFLIGHT_WARN", preflight=audit)
+    if verdict == "PASS":
+        return _gate("PASS", "Pre-flight PASS.", preflight=audit)
+    return _gate("FAIL", "Kết quả pre-flight không đọc được; không coi là đạt.", reason_code="E_PREFLIGHT_BLOCK",
+                 preflight=audit)
+
+
+def _gate(result: str, explanation: str, **extra: Any) -> dict[str, Any]:
+    row = {"step": 12, "rule_id": "PREFLIGHT", "result": result, "explanation": explanation}
+    row.update(extra)
+    return row
 
 
 def load_trusted(conn: Any | None, draft: dict[str, Any]) -> TrustedConfig:

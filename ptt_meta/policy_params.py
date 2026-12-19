@@ -6,9 +6,11 @@ spec marked the value MĐ and an owner still has to approve it.
 """
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import dataclass
-from decimal import Decimal, ROUND_HALF_UP
-from typing import Any
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
 
 # D2. A tenant may set a lower cap. Nothing may raise this.
 PLATFORM_AUTO_CAP_PCT = 10
@@ -247,12 +249,33 @@ POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
 )
 
 
+# GĐ3 D5 keys (Phụ lục A). Kept out of POLICY_DEFAULTS on purpose: load_policy_defaults() is exported
+# to services/ptt-crm-api/src/meta-agent/policy-params.generated.json and shown by the GĐ2 settings
+# page, so adding rows there would change GĐ2. policy_param() reads both tuples.
+GD3_POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
+    _row("ad_rejection.max_resubmits_per_ad", 2, "Phụ lục A, PB-05", STATUS_MD),
+    _row("ad_rejection.min_hours_between_resubmits", 24, "Phụ lục A, PB-05", STATUS_MD),
+    # Spec shape is {"value": null, "currency": null}; null as a whole means "not set by the tenant".
+    _row("new_campaign.daily_budget_r4_threshold", None, "Phụ lục A, FR-9.29", STATUS_UNSET),
+    _row("warmup.account_age_days", None, "Phụ lục A, FR-15.7", STATUS_UNSET),
+    _row("warmup.daily_cap_schedule", None, "Phụ lục A, FR-15.7", STATUS_UNSET),
+    _row("warmup.increase_requires_approval", True, "Phụ lục A, FR-15.7", STATUS_MD),
+)
+
+
 def load_policy_defaults() -> tuple[PolicyParam, ...]:
     return POLICY_DEFAULTS
 
 
+def load_all_policy_defaults() -> tuple[PolicyParam, ...]:
+    return POLICY_DEFAULTS + GD3_POLICY_DEFAULTS
+
+
 def policy_param(key: str) -> PolicyParam:
     for row in POLICY_DEFAULTS:
+        if row.key == key:
+            return row
+    for row in GD3_POLICY_DEFAULTS:
         if row.key == key:
             return row
     raise KeyError(key)
@@ -261,3 +284,286 @@ def policy_param(key: str) -> PolicyParam:
 def exceeds_platform_auto_cap(requested_pct: float) -> bool:
     """True when a tenant asks to auto-apply more than the D2 ceiling."""
     return requested_pct > PLATFORM_AUTO_CAP_PCT
+
+
+# ---------------------------------------------------------------------------
+# GĐ3 D5: per-level resolution from meta_policies (platform -> tenant -> client -> account -> playbook)
+# ---------------------------------------------------------------------------
+
+POLICY_LIVE_FLAG = "PTT_META_AGENT_POLICY_LIVE_ENABLED"
+SCOPE_ORDER = ("platform", "tenant", "client", "account", "playbook")
+SOURCE_CODE_DEFAULT = "platform"
+# FR-7.31 / D2: no level may raise these above PLATFORM_AUTO_CAP_PCT.
+CAPPED_KEYS = (
+    "risk.budget.auto_max_increase_pct",
+    "risk.budget.auto_max_decrease_pct",
+    "scaling.max_step_pct",
+    "allocation.max_step_pct",
+)
+# Proposal: a document may list keys it deliberately sets back to null.
+CLEAR_DIRECTIVE = "_clear"
+
+_UUID_TEXT = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+@dataclass(frozen=True)
+class PolicyDocument:
+    id: str
+    scope: str
+    scope_id: str | None
+    version: int
+    document: Mapping[str, Any]
+    active: bool = True
+    created_at: Any = None
+
+
+@dataclass(frozen=True)
+class ParamSource:
+    scope: str
+    policy_id: str | None = None
+    version: int | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"scope": self.scope, "policy_id": self.policy_id, "version": self.version}
+
+
+@dataclass(frozen=True)
+class ResolvedPolicy:
+    values: Mapping[str, Any]
+    sources: Mapping[str, ParamSource]
+    applied: tuple[ParamSource, ...] = ()
+    cap_violations: tuple[dict[str, Any], ...] = ()
+    ignored_keys: tuple[str, ...] = ()
+    null_ignored: tuple[str, ...] = ()
+    from_store: bool = False
+
+    def get(self, key: str) -> Any:
+        if key in self.values:
+            return self.values[key]
+        return policy_param(key).value
+
+    def source(self, key: str) -> ParamSource:
+        return self.sources.get(key, ParamSource(SOURCE_CODE_DEFAULT))
+
+    @property
+    def policy_version(self) -> int | None:
+        """Version of the most specific applied policy row (proposal); None with code defaults only."""
+        return self.applied[-1].version if self.applied else None
+
+    def sources_for(self, keys: Iterable[str]) -> dict[str, dict[str, Any]]:
+        return {key: self.source(key).as_dict() for key in keys}
+
+
+class PolicyDocumentStore(Protocol):
+    def list_active_policies(self, tenant_id: str) -> Sequence[PolicyDocument]: ...
+
+
+def policy_live_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    from ptt_meta.agent_flags import flag_enabled
+
+    return flag_enabled(POLICY_LIVE_FLAG, environ)
+
+
+def default_resolved_policy() -> ResolvedPolicy:
+    rows = load_all_policy_defaults()
+    return ResolvedPolicy(
+        values={row.key: row.value for row in rows},
+        sources={row.key: ParamSource(SOURCE_CODE_DEFAULT) for row in rows},
+    )
+
+
+def _known_keys() -> frozenset[str]:
+    return frozenset(row.key for row in load_all_policy_defaults())
+
+
+def flatten_policy_document(document: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Read both "a.b.c" keys and nested objects. A known key takes its value whole (a dict value such
+    as velocity.min_hours_between_edits is not split further). Unknown keys are returned, not applied."""
+    known = _known_keys()
+    found: dict[str, Any] = {}
+    unknown: list[str] = []
+
+    def walk(prefix: str, node: Any) -> None:
+        if prefix in known:
+            found[prefix] = node
+            return
+        if isinstance(node, Mapping) and node:
+            for k, v in node.items():
+                name = str(k)
+                if name.startswith("_"):
+                    continue
+                walk(f"{prefix}.{name}" if prefix else name, v)
+            return
+        if prefix:
+            unknown.append(prefix)
+
+    for key, value in (document or {}).items():
+        name = str(key)
+        if name.startswith("_"):
+            continue
+        walk(name, value)
+    return found, sorted(set(unknown))
+
+
+def _scope_matches(doc: PolicyDocument, *, tenant_id: str, client_id: str | None, ad_account_id: str | None,
+                   playbook_code: str | None) -> bool:
+    sid = (doc.scope_id or "").strip()
+    if doc.scope == "platform":
+        return True
+    if doc.scope == "tenant":
+        return sid in ("", tenant_id)
+    if doc.scope == "client":
+        return bool(client_id) and sid.lower() == str(client_id).lower()
+    if doc.scope == "account":
+        return bool(ad_account_id) and sid == str(ad_account_id)
+    if doc.scope == "playbook":
+        if not playbook_code:
+            return False
+        return sid == playbook_code or (bool(client_id) and sid.lower() == f"{client_id}:{playbook_code}".lower())
+    return False
+
+
+def _playbook_rank(doc: PolicyDocument) -> int:
+    # Proposal: "<client_id>:<playbook_code>" overrides a bare "<playbook_code>" row.
+    return 1 if doc.scope == "playbook" and ":" in (doc.scope_id or "") else 0
+
+
+def _clamp_cap(key: str, value: Any, source: ParamSource) -> tuple[Any, dict[str, Any] | None]:
+    if key not in CAPPED_KEYS or value is None:
+        return value, None
+    try:
+        bp = basis_points(value)
+    except (InvalidOperation, ValueError, TypeError):
+        return None, {"key": key, "value": value, "reason": "not_a_number", **source.as_dict()}
+    if bp > basis_points(PLATFORM_AUTO_CAP_PCT):
+        return PLATFORM_AUTO_CAP_PCT, {"key": key, "value": value, "clamped_to": PLATFORM_AUTO_CAP_PCT,
+                                       "reason": "above_platform_cap", **source.as_dict()}
+    return value, None
+
+
+def resolve_policy_params(
+    *,
+    tenant_id: str,
+    client_id: str | None = None,
+    ad_account_id: str | None = None,
+    playbook_code: str | None = None,
+    store: PolicyDocumentStore | None = None,
+    documents: Sequence[PolicyDocument] | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> ResolvedPolicy:
+    """Merge active meta_policies rows over the code defaults, lowest level first.
+    Flag OFF, no store and no documents: code defaults only, without reading anything.
+    Per scope (and scope_id) only the highest active version counts (proposal). A null at a lower level
+    keeps the upper value unless the document lists the key under "_clear" (proposal). Capped keys
+    above 10% are clamped to 10 and reported (FR-7.31)."""
+    base = default_resolved_policy()
+    if not policy_live_enabled(environ):
+        return base
+    if documents is None:
+        if store is None:
+            return base
+        tenant = str(tenant_id or "").strip().lower()
+        if not _UUID_TEXT.fullmatch(tenant):
+            raise ValueError("tenant_id_invalid")
+        documents = list(store.list_active_policies(tenant))
+    tenant = str(tenant_id or "").strip().lower()
+
+    latest: dict[tuple[str, str], PolicyDocument] = {}
+    for doc in documents:
+        if not doc.active or doc.scope not in SCOPE_ORDER:
+            continue
+        if not _scope_matches(doc, tenant_id=tenant, client_id=client_id, ad_account_id=ad_account_id,
+                              playbook_code=playbook_code):
+            continue
+        slot = (doc.scope, (doc.scope_id or "").lower())
+        current = latest.get(slot)
+        if current is None or (doc.version, str(doc.created_at or "")) > (current.version, str(current.created_at or "")):
+            latest[slot] = doc
+    ordered = sorted(latest.values(), key=lambda d: (SCOPE_ORDER.index(d.scope), _playbook_rank(d), d.version))
+
+    values = dict(base.values)
+    sources = dict(base.sources)
+    applied: list[ParamSource] = []
+    violations: list[dict[str, Any]] = []
+    ignored: set[str] = set()
+    nulls: set[str] = set()
+    for doc in ordered:
+        src = ParamSource(doc.scope, doc.id, doc.version)
+        applied.append(src)
+        found, unknown = flatten_policy_document(doc.document or {})
+        ignored.update(unknown)
+        clear = doc.document.get(CLEAR_DIRECTIVE) if isinstance(doc.document, Mapping) else None
+        for key in clear if isinstance(clear, (list, tuple)) else ():
+            if key in values:
+                values[key] = None
+                sources[key] = src
+        for key, value in found.items():
+            if value is None:
+                nulls.add(key)
+                continue
+            value, violation = _clamp_cap(key, value, src)
+            if violation is not None:
+                violations.append(violation)
+                if value is None:
+                    continue
+            values[key] = value
+            sources[key] = src
+    return ResolvedPolicy(
+        values=values,
+        sources=sources,
+        applied=tuple(applied),
+        cap_violations=tuple(violations),
+        ignored_keys=tuple(sorted(ignored)),
+        null_ignored=tuple(sorted(nulls)),
+        from_store=True,
+    )
+
+
+class InMemoryPolicyDocumentStore:
+    def __init__(self, rows: Iterable[tuple[str, PolicyDocument]] = ()) -> None:
+        self.rows: list[tuple[str, PolicyDocument]] = list(rows)
+
+    def add(self, tenant_id: str, doc: PolicyDocument) -> None:
+        self.rows.append((tenant_id.lower(), doc))
+
+    def list_active_policies(self, tenant_id: str) -> list[PolicyDocument]:
+        tenant = tenant_id.lower()
+        return [doc for t, doc in self.rows if t == tenant and doc.active]
+
+
+# meta_policies uses the C4 policy that only isolates tenants when app.meta_tenant_rls = 'on'. Setting
+# app.tenant_id alone does not isolate it, so every read/write of meta_policies / meta_policy_evaluations
+# sets both (transaction-local) and also filters tenant_id in SQL (proposal; no migration).
+STRICT_LEGACY_RLS_SQL = (
+    "SELECT set_config('app.meta_tenant_rls', 'on', true), set_config('app.tenant_id', %(tenant_id)s, true)"
+)
+LIST_ACTIVE_POLICIES_SQL = """
+SELECT id::text, scope, scope_id, version, document, active, created_at
+FROM meta_policies
+WHERE tenant_id = %(tenant_id)s AND active = TRUE
+ORDER BY scope, scope_id, version
+"""
+
+
+def list_active_policies_cur(cur: Any, tenant_id: str) -> list[PolicyDocument]:
+    cur.execute(STRICT_LEGACY_RLS_SQL, {"tenant_id": tenant_id})
+    cur.execute(LIST_ACTIVE_POLICIES_SQL, {"tenant_id": tenant_id})
+    out: list[PolicyDocument] = []
+    for row in cur.fetchall():
+        document = row[4]
+        if isinstance(document, str):
+            document = json.loads(document or "{}")
+        out.append(PolicyDocument(id=row[0], scope=row[1], scope_id=row[2], version=int(row[3]),
+                                  document=document or {}, active=bool(row[5]), created_at=row[6]))
+    return out
+
+
+class PostgresPolicyDocumentStore:
+    def __init__(self, connect: Callable[[], Any]) -> None:
+        self._connect = connect
+
+    def list_active_policies(self, tenant_id: str) -> list[PolicyDocument]:
+        from ptt_meta.workflow_port import tenant_transaction
+
+        with tenant_transaction(self._connect, tenant_id) as cur:
+            return list_active_policies_cur(cur, tenant_id)
