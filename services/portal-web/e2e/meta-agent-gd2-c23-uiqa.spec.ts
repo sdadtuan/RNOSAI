@@ -82,7 +82,7 @@ test('no permission: a viewer reads but cannot approve, the server refuses the w
     data: { decision: 'approve' },
   });
   expect(denied.status()).toBe(403);
-  expect((await denied.json()).message).toBe('Bạn chưa có quyền xem Meta Ads Agent.');
+  expect((await denied.json()).message).toBe('Tài khoản Chỉ xem không được thay đổi dữ liệu.');
 });
 
 test('not logged in: kb sends you to the login page and the API answers 401', async ({ page, request }) => {

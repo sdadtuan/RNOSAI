@@ -61,7 +61,7 @@ test('portal kb stays behind login and uses the session client', async ({ page }
   await page.getByRole('main').getByRole('button', { name: 'Duyệt', exact: true }).click();
   await page.reload();
   await expect(page.getByText('đã duyệt')).toBeVisible();
-  expect(db("SELECT status FROM meta_studio_items WHERE screen='portal-kb' AND client_id='client-a1' AND title='Bảng giá'")).toBe('đã duyệt');
+  expect(db("SELECT status FROM meta_studio_items WHERE screen='portal-kb' AND client_id='a1c10000-0000-4000-8000-0000000000a1' AND title='Bảng giá'")).toBe('đã duyệt');
   fs.mkdirSync(shotDir, { recursive: true });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.screenshot({ path: path.join(shotDir, 'portal-kb-data-desktop.png'), fullPage: true });

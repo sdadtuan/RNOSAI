@@ -5,7 +5,8 @@ import path from 'node:path';
  * Backends for the GĐ1 e2e runs: the studio Flask on 127.0.0.1:5055 (signed requests only) and the
  * test-only studio-main.js on :3000 that resolves the session and signs. The signing key is generated
  * per run unless PTT_META_STUDIO_SIGNING_KEY is set; it only lives in these two server processes.
- * Flask reseeds meta_studio_items on start, so the database must be a throwaway test database.
+ * Before Flask starts, ptt_meta.studio_seed_test applies the migration and reseeds meta_studio_items as the
+ * admin user (it refuses non-test databases); Flask itself never seeds and connects as the RLS-bound app role.
  */
 export type WebServer = {
   command: string;
@@ -22,6 +23,14 @@ export function inheritEnv(extra: Record<string, string>): Record<string, string
   return { ...base, ...extra };
 }
 
+/** Same as ptt_meta.studio_seed_test.app_database_url: the test database as the role without BYPASSRLS. */
+export function studioAppDatabaseUrl(adminUrl: string): string {
+  const url = new URL(adminUrl);
+  url.username = 'meta_studio_app_test';
+  url.password = '';
+  return url.toString();
+}
+
 export function gd1BackendServers(routesOn: boolean): WebServer[] {
   const db = process.env.PTT_META_TENANT_TEST_DATABASE_URL ?? '';
   if (!/test/i.test(db) || /:(5432|5433)\//.test(db)) {
@@ -31,12 +40,19 @@ export function gd1BackendServers(routesOn: boolean): WebServer[] {
   const root = path.resolve(__dirname, '../../..');
   return [
     {
-      command: 'python3 -m ptt_meta.studio_api',
+      command: 'python3 -m ptt_meta.studio_seed_test && PTT_META_TENANT_TEST_DATABASE_URL="$STUDIO_APP_DATABASE_URL" python3 -m ptt_meta.studio_api',
       cwd: root,
       url: 'http://127.0.0.1:5055/health',
       reuseExistingServer: false,
       timeout: 60_000,
-      env: { PATH: process.env.PATH ?? '', PTT_META_TENANT_TEST_DATABASE_URL: db, PTT_META_STUDIO_SIGNING_KEY: key, STUDIO_PORT: '5055' },
+      env: {
+        PATH: process.env.PATH ?? '',
+        PTT_META_TENANT_TEST_DATABASE_URL: db,
+        STUDIO_APP_DATABASE_URL: studioAppDatabaseUrl(db),
+        PTT_META_STUDIO_TEST_MODE: '1',
+        PTT_META_STUDIO_SIGNING_KEY: key,
+        STUDIO_PORT: '5055',
+      },
     },
     {
       command: 'node src/studio-main.js',

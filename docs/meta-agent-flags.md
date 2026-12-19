@@ -102,7 +102,9 @@ Các trang C21 (chỉ đọc, route đề xuất theo Q-N10). Mỗi trang một 
 | Khoá ký nội bộ Nest → Flask | `PTT_META_STUDIO_SIGNING_KEY` | trống | Chỉ ở máy chủ (Nest và Flask cùng giá trị), không bao giờ là `NEXT_PUBLIC_*`. Trống: Nest trả 503, Flask không khởi động và từ chối mọi yêu cầu |
 | Địa chỉ Flask nội bộ | `PTT_META_STUDIO_INTERNAL_URL` | `http://127.0.0.1:5055` | |
 | Cửa sổ thời gian chữ ký (Flask) | `PTT_META_STUDIO_MAX_SKEW_SECONDS` | 60 | Mặc định đề xuất, cần chủ dự án duyệt |
-| Địa chỉ nghe của Flask | `PTT_META_STUDIO_HOST` | `127.0.0.1` | Chỉ nhận IP loopback hoặc mạng nội bộ |
+| Địa chỉ nghe của Flask | `PTT_META_STUDIO_HOST` | `127.0.0.1` | Chỉ nhận IP loopback hoặc mạng nội bộ; từ chối link-local (169.254.x, fe80::) từ C24 |
+| DB của Flask (C24) | `PTT_META_STUDIO_DATABASE_URL` | trống, dùng `DATABASE_URL` | Role không superuser, không BYPASSRLS. Chạy migration `docs/specs/2026-12-19-meta-agent-gd2-studio-items.sql` trước; Flask không seed, không tạo bảng |
+| Chế độ test của Flask (C24) | `PTT_META_STUDIO_TEST_MODE` | trống (tắt) | `1` chỉ dùng khi test: Flask chỉ đọc `PTT_META_TENANT_TEST_DATABASE_URL` (tên có "test", không cổng 5432/5433), không lùi về `DATABASE_URL`. Không đặt trên production |
 
 Bật theo tenant nằm ở bảng `meta_tenant_portal_settings.portal_summary_enabled` (migration `docs/specs/2026-12-18-meta-agent-gd2-tenant-portal-settings.sql`, mặc định FALSE). Không có dòng, FALSE, hoặc chưa chạy migration đều là chưa bật. Chưa có API hay giao diện để bật; vai trò nào được bật là câu hỏi mở cho chủ dự án.
 

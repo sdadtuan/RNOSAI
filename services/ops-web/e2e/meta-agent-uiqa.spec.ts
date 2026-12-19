@@ -104,7 +104,7 @@ test.describe('flags on', () => {
     await expect(page.getByText('130.000 VND')).toBeVisible();
     await page.reload();
     await expect(page.getByText('130.000 VND')).toBeVisible();
-    expect(db("SELECT payload->>'target' FROM meta_studio_items WHERE screen='kpi' AND tenant_id='tenant-a' AND payload->>'client'='Khách A1'")).toBe('130000');
+    expect(db("SELECT payload->>'target' FROM meta_studio_items WHERE screen='kpi' AND tenant_id='00000000-0000-4000-8000-00000000000a' AND payload->>'client'='Khách A1'")).toBe('130000');
     await shot(page, 'kpi-data');
     expectOnlyBearer(page);
   });
@@ -117,7 +117,7 @@ test.describe('flags on', () => {
     await expect(page.getByRole('cell', { name: 'tắt', exact: true })).toBeVisible();
     await page.reload();
     await expect(page.getByRole('cell', { name: 'tắt', exact: true })).toBeVisible();
-    expect(db("SELECT payload->>'zalo_consent' FROM meta_studio_items WHERE screen='notify' AND tenant_id='tenant-a'")).toBe('tắt');
+    expect(db("SELECT payload->>'zalo_consent' FROM meta_studio_items WHERE screen='notify' AND tenant_id='00000000-0000-4000-8000-00000000000a'")).toBe('tắt');
     await shot(page, 'notify-data');
     expectOnlyBearer(page);
   });
@@ -130,7 +130,7 @@ test.describe('flags on', () => {
     await expect(page.getByRole('button', { name: 'Xác nhận', exact: true })).toHaveCount(0);
     await page.reload();
     await expect(page.getByText('đã xác nhận')).toBeVisible();
-    expect(db("SELECT status FROM meta_studio_items WHERE screen='health' AND tenant_id='tenant-a'")).toBe('đã xác nhận');
+    expect(db("SELECT status FROM meta_studio_items WHERE screen='health' AND tenant_id='00000000-0000-4000-8000-00000000000a'")).toBe('đã xác nhận');
     await shot(page, 'health-data');
     expectOnlyBearer(page);
   });
@@ -150,7 +150,7 @@ test.describe('flags on', () => {
     await page.getByRole('button', { name: 'Mở', exact: true }).click();
     await expect(page.getByText('đang mở')).toBeVisible();
     expect(Number(db("SELECT COUNT(*) FROM meta_studio_items WHERE screen='season' AND payload->>'name'='Đợt Tết'"))).toBeGreaterThan(0);
-    expect(db("SELECT status FROM meta_studio_items WHERE screen='handoff' AND tenant_id='tenant-a'")).toBe('đang mở');
+    expect(db("SELECT status FROM meta_studio_items WHERE screen='handoff' AND tenant_id='00000000-0000-4000-8000-00000000000a'")).toBe('đang mở');
     await shot(page, 'season-data');
     expectOnlyBearer(page);
   });
@@ -210,7 +210,7 @@ test.describe('flags on', () => {
     await expect(checker.getByRole('button', { name: 'Duyệt', exact: true })).toHaveCount(0);
     await checker.reload();
     await expect(checker.getByText('đã duyệt')).toBeVisible();
-    expect(db("SELECT status FROM meta_studio_items WHERE screen='sac' AND tenant_id='tenant-a'")).toBe('đã duyệt');
+    expect(db("SELECT status FROM meta_studio_items WHERE screen='sac' AND tenant_id='00000000-0000-4000-8000-00000000000a'")).toBe('đã duyệt');
     await shot(checker, 'sac-data');
     expectOnlyBearer(checker);
   });
@@ -247,6 +247,29 @@ test.describe('flags on', () => {
     await expect(page.getByText('Khách B1')).toBeVisible();
     await expect(page.getByText('Khách A1')).toHaveCount(0);
     expectOnlyBearer(page);
+  });
+
+  test('client scope: tenant-wide staff see A1 and A2, A1-only staff see A1 and cannot touch A2, staff without clients see nothing', async ({ request }) => {
+    const descriptions = async (persona: string) => {
+      const res = await request.get(`${STUDIO}/audit`, { headers: bearer(persona) });
+      expect(res.status()).toBe(200);
+      return ((await res.json()).rows as { id: string; description: string }[]).sort((a, b) => a.description.localeCompare(b.description));
+    };
+    const wide = await descriptions('ops-a');
+    expect(wide.map((row) => row.description)).toEqual(['Không gắn pixel', 'Thiếu UTM']);
+    expect((await descriptions('am-a1')).map((row) => row.description)).toEqual(['Không gắn pixel']);
+    expect((await descriptions('am-a1-a2')).map((row) => row.description)).toEqual(['Không gắn pixel', 'Thiếu UTM']);
+    expect(await descriptions('am-none')).toEqual([]);
+    const a2 = wide.find((row) => row.description === 'Thiếu UTM')!;
+    const approveA2 = await request.post(`${STUDIO}/audit/${a2.id}`, { headers: { 'Content-Type': 'application/json', ...bearer('am-a1') }, data: { decision: 'approve' } });
+    expect(approveA2.status()).toBe(403);
+    expect((await approveA2.json()).error).toBe('client_scope_denied');
+    const noneCreates = await request.post(`${STUDIO}/season`, {
+      headers: { 'Content-Type': 'application/json', ...bearer('am-none') },
+      data: { action: 'create', fields: { name: 'x', start: '2026-01-01', end: '2026-01-02' } },
+    });
+    expect(noneCreates.status()).toBe(403);
+    expect(db(`SELECT status FROM meta_studio_items WHERE id='${a2.id}'`)).toBe('nháp');
   });
 
   test('server session wins over forged headers, no session is 401, no permission is 403 without data', async ({ request }) => {
