@@ -6,7 +6,7 @@ Nhánh `feat/meta-agent-gd3-d8`, tách từ `feat/meta-agent-gd3-d7` (`891cb511`
 |---|---|
 | `b2636222` | Phần A: các điểm chốt sau review D7 + test |
 | `3baa02c0` | Phần B: `ptt_meta/cr_verify.py` (verify, checkpoint, drift, CB-11) + test đơn vị |
-| (commit 3) | Phần C: `ptt_meta/cr_rollback.py`, AC-29, test Postgres tạm, sửa 1 spec Jest, báo cáo này |
+| `89d8cefa` | Phần C: `ptt_meta/cr_rollback.py`, AC-29, test Postgres tạm, sửa 1 spec Jest, báo cáo này |
 
 Không có migration mới, route mới hay cờ mới. Mọi cờ vẫn TẮT.
 
