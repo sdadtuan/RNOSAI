@@ -18,7 +18,7 @@ backoff + dead-letter, hàng ưu tiên 5 bậc) chỉ chạy với transport ti�
 | `60219422` | Phần A — chốt điểm review D3 + test |
 | `529b7967` | Phần B — `circuit_breakers.py` + test đơn vị |
 | `930dcea0` | Phần C — `write_gateway.py` + test đơn vị |
-| commit 4 | Phần D — `_step_breaker`/`_step_quota`, AC-29, test policy, test Postgres tạm, báo cáo này |
+| `da95f320` | Phần D — `_step_breaker`/`_step_quota`, AC-29, test policy, test Postgres tạm, báo cáo này |
 
 ---
 
@@ -203,7 +203,7 @@ backoff + dead-letter; 5 bậc ưu tiên và FIFO; `E_AUTH` mở CB-01; đồng 
 
 ---
 
-## Phần D — Policy Engine bước 2 & 10, AC-29, test (Commit 4)
+## Phần D — Policy Engine bước 2 & 10, AC-29, test (Commit 4: `da95f320`)
 
 ### D1. `_step_breaker` (bước 2) và `_step_quota` (bước 10) — `ptt_meta/meta_policy.py`
 
