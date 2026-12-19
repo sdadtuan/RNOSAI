@@ -2,8 +2,8 @@
 
 The live autonomy level is L1, so a change that would auto-apply at L2 is
 stored as REQUIRE_APPROVAL. `shadow_if_l2` is only a preview for later shadow
-runs. Kill switch, the write breaker, and the write quota are not installed;
-those steps warn that they belong to GĐ3 instead of passing.
+runs. Kill switch, the write breaker, and the write quota are GĐ3 steps behind
+their own flags; while a flag is off its step warns exactly as in GĐ2.
 """
 from __future__ import annotations
 
@@ -108,7 +108,7 @@ def simulate_policy(action: dict[str, Any], context: dict[str, Any] | None = Non
     code = str(action.get("code") or "")
     checks = [
         _step_kill_switch(action, ctx, stage=stage),
-        _step_breaker(),
+        _step_breaker(action, ctx, stage=stage),
         _step_permission(ctx),
         _step_freshness(ctx),
         _step_matrix(action),
@@ -116,7 +116,7 @@ def simulate_policy(action: dict[str, Any], context: dict[str, Any] | None = Non
         _step_velocity(action, ctx),
         _step_blackout(action, ctx),
         _step_conflict(ctx),
-        _step_quota(),
+        _step_quota(action, ctx, stage=stage),
         _step_learning(action, ctx),
         _step_guards(action, ctx),
         _step_risk(action, ctx),
@@ -250,8 +250,72 @@ def _step_kill_switch(
     )
 
 
-def _step_breaker() -> dict[str, Any]:
-    return _check(2, "WRITE_BREAKER", "WARN", "Circuit breaker ghi chưa triển khai (GĐ3).")
+def _step_breaker(
+    action: dict[str, Any] | None = None,
+    ctx: dict[str, Any] | None = None,
+    *,
+    stage: str = "simulate",
+) -> dict[str, Any]:
+    from ptt_meta.circuit_breakers import E_BREAKER_OPEN, breakers_enabled, evaluate_breakers
+
+    act = action or {}
+    context = ctx or {}
+    environ = context.get("environ")
+    if not breakers_enabled(environ):
+        return _check(2, "WRITE_BREAKER", "WARN", "Circuit breaker ghi chưa triển khai (GĐ3).")
+
+    source = str(context.get("source") or "agent")
+    decision = evaluate_breakers(
+        {
+            "tenant_id": context.get("tenant_id"),
+            "ad_account_id": context.get("ad_account_id"),
+            "object_id": context.get("object_id") or act.get("object_id"),
+            "object_ids": context.get("object_ids") or (),
+            "campaign_id": context.get("campaign_id") or act.get("campaign_id"),
+            "action": act.get("code"),
+            "source": source,
+            "is_protective": bool(context.get("is_protective") or act.get("is_protective")),
+        },
+        store=context.get("breaker_store"),
+        environ=environ,
+    )
+    codes = list(decision.breaker_codes)
+    if decision.blocked:
+        if stage == "create" and source == "human" and decision.reason_code == E_BREAKER_OPEN:
+            return _check(
+                2,
+                "WRITE_BREAKER",
+                "WARN",
+                f"Circuit breaker {', '.join(codes)} đang mở ({decision.reason_code}); CR của người được tạo nhưng chuyển sang ON_HOLD, chưa thực thi.",
+                breaker_codes=codes,
+                reason_code=decision.reason_code,
+                effect=decision.effect,
+                on_hold=True,
+            )
+        label = ", ".join(codes) or "UNKNOWN"
+        extra: dict[str, Any] = {"breaker_codes": codes, "reason_code": decision.reason_code, "effect": decision.effect}
+        if decision.reason_code == E_BREAKER_OPEN:
+            extra["on_hold"] = True
+        return _check(
+            2,
+            "WRITE_BREAKER",
+            "FAIL",
+            f"Circuit breaker {label} đang chặn ghi ({decision.reason_code}). CR chuyển ON_HOLD, không thực thi ghi Meta.",
+            **extra,
+        )
+    if decision.require_approval:
+        approval = list(decision.approval_codes)
+        return _check(
+            2,
+            "WRITE_BREAKER",
+            "WARN",
+            f"Circuit breaker {', '.join(approval)} đang mở: thay đổi này cần người duyệt kèm lý do, không tự áp dụng.",
+            breaker_codes=approval,
+            reason_code=decision.reason_code,
+            effect=decision.effect,
+            require_approval=True,
+        )
+    return _check(2, "WRITE_BREAKER", "PASS", "Không có circuit breaker nào đang chặn ghi.")
 
 
 def _step_permission(ctx: dict[str, Any]) -> dict[str, Any]:
@@ -426,8 +490,58 @@ def _step_conflict(ctx: dict[str, Any]) -> dict[str, Any]:
     return _check(9, "CONFLICT", "PASS", "Không ghim, không đụng chỉnh tay, không có đề xuất khác.")
 
 
-def _step_quota() -> dict[str, Any]:
-    return _check(10, "WRITE_QUOTA", "WARN", "Quota ghi Meta chưa triển khai (GĐ3).")
+def _step_quota(
+    action: dict[str, Any] | None = None,
+    ctx: dict[str, Any] | None = None,
+    *,
+    stage: str = "simulate",
+) -> dict[str, Any]:
+    from ptt_meta.write_gateway import write_gateway_enabled
+
+    del stage
+    act = action or {}
+    context = ctx or {}
+    environ = context.get("environ")
+    if not write_gateway_enabled(environ):
+        return _check(10, "WRITE_QUOTA", "WARN", "Quota ghi Meta chưa triển khai (GĐ3).")
+
+    gate = context.get("write_gate")
+    tenant_id = context.get("tenant_id")
+    ad_account_id = context.get("ad_account_id")
+    if gate is None or not tenant_id or not ad_account_id:
+        return _check(
+            10,
+            "WRITE_QUOTA",
+            "WARN",
+            "Không đọc được bộ đếm quota ghi; CR chờ xếp hàng, chưa gửi.",
+            on_hold=True,
+        )
+    error, retry_at, used, limit = gate.precheck_slot(
+        str(tenant_id),
+        str(ad_account_id),
+        context.get("object_id") or act.get("object_id"),
+        access_tier=context.get("access_tier"),
+    )
+    if error is not None:
+        return _check(
+            10,
+            "WRITE_QUOTA",
+            "WARN",
+            f"Chưa gửi được lệnh ghi ({error}); CR xếp hàng theo ưu tiên và thử lại sau.",
+            reason_code=error,
+            retry_at=retry_at.isoformat() if retry_at else None,
+            quota_used=used,
+            quota_limit=limit,
+            on_hold=True,
+        )
+    return _check(
+        10,
+        "WRITE_QUOTA",
+        "PASS",
+        f"Còn đủ điểm quota ghi ({used}/{limit} trong cửa sổ 300 giây).",
+        quota_used=used,
+        quota_limit=limit,
+    )
 
 
 def _step_learning(action: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
