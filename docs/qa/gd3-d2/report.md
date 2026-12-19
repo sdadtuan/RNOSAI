@@ -283,7 +283,7 @@ Ghi chú Jest: lần chạy đầy đủ cuối cùng của D2, `meta-insights.h
 33 test). Chạy riêng suite đó thì đạt 28/28; lần chạy đầy đủ trước đó của D2 cũng đạt. Đây là lỗi chập chờn đã biết từ
 D1. Hai file `tsconfig.tsbuildinfo` bị tsc ghi đè đã được revert.
 
-6. **Dừng Postgres tạm:** xem phần cuối.
+6. **Dừng Postgres tạm.** Đã dừng (`pg_ctl stop -m fast`); cổng 55447 không còn tiến trình nghe; `/tmp/pgd2` đã xoá.
 
 ## Đề xuất cần anh duyệt
 
