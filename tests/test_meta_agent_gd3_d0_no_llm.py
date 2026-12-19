@@ -26,6 +26,7 @@ PY_PATTERNS = (
     "write_gateway*.py",
     "change_request*.py",
     "kill_switch*.py",
+    "circuit_breaker*.py",
 )
 TS_PATTERN = re.compile(r"(executor|workflow|meta-write|write-gateway|change-request)", re.I)
 TS_DIRS = (TS_DIR, ROOT / "services/ptt-crm-api/src/campaign-writes")
@@ -135,11 +136,14 @@ class TestNoLlmOnWritePath(unittest.TestCase):
         self.assertIn("ptt_meta.workflow_worker", modules)
         self.assertIn("ptt_meta.change_requests", modules)
         self.assertIn("ptt_meta.kill_switches", modules)
+        self.assertIn("ptt_meta.circuit_breakers", modules)
+        self.assertIn("ptt_meta.write_gateway", modules)
 
     def test_no_python_write_path_module_reaches_an_llm(self) -> None:
         for module in write_path_modules():
             self.assertEqual(llm_paths(module), [], module)
         self.assertEqual(llm_paths("ptt_meta.meta_policy"), [])
+        self.assertEqual(llm_paths("ptt_meta.gateway"), [])
 
     def test_no_ts_write_path_file_imports_an_llm(self) -> None:
         scanned = []

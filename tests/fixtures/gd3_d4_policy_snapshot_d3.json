@@ -1,0 +1,969 @@
+[
+ {
+  "action": {
+   "code": "budget_increase",
+   "currency": "VND",
+   "pct": 10
+  },
+  "context": {
+   "caps": [
+    "meta_agent_rec:decide"
+   ],
+   "data_age_minutes": 10,
+   "environ": {},
+   "hours_since_edit": 48,
+   "in_client_scope": true,
+   "learning_status": "SUCCESS",
+   "local_time": "14:00",
+   "seconds_since_edit": 3600
+  },
+  "result": {
+   "action": "budget_increase",
+   "applied_level": "L1",
+   "checks": [
+    {
+     "explanation": "Kill switch chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "KILL_SWITCH",
+     "step": 1
+    },
+    {
+     "explanation": "Circuit breaker ghi chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "WRITE_BREAKER",
+     "step": 2
+    },
+    {
+     "explanation": "Đủ quyền và đúng phạm vi khách.",
+     "result": "PASS",
+     "rule_id": "CAP",
+     "step": 3
+    },
+    {
+     "explanation": "Dữ liệu còn trong hạn độ tươi.",
+     "result": "PASS",
+     "rule_id": "E_STALE_DATA",
+     "step": 4
+    },
+    {
+     "explanation": "Hành động có trong ma trận.",
+     "result": "PASS",
+     "rule_id": "MATRIX",
+     "step": 5
+    },
+    {
+     "evidence": {
+      "action_delta": null,
+      "configured_sum": null,
+      "month_spend": null,
+      "pending_budget": null,
+      "running_budget": null
+     },
+     "explanation": "Chưa kiểm trần, thiếu cấu hình.",
+     "result": "WARN",
+     "rule_id": "HARD_CAP",
+     "step": 6
+    },
+    {
+     "explanation": "Chưa kiểm số tiền tuyệt đối trong ngày vì tham số đang null.",
+     "result": "WARN",
+     "rule_id": "VELOCITY",
+     "step": 7
+    },
+    {
+     "explanation": "Ngoài giờ cấm.",
+     "on_hold": false,
+     "result": "PASS",
+     "rule_id": "BLACKOUT",
+     "step": 8
+    },
+    {
+     "explanation": "Không ghim, không đụng chỉnh tay, không có đề xuất khác.",
+     "result": "PASS",
+     "rule_id": "CONFLICT",
+     "step": 9
+    },
+    {
+     "explanation": "Quota ghi Meta chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "WRITE_QUOTA",
+     "step": 10
+    },
+    {
+     "explanation": "Đối tượng không trong giai đoạn học và đã hết cooldown.",
+     "result": "PASS",
+     "rule_id": "LEARNING",
+     "step": 11
+    },
+    {
+     "explanation": "Sức khoẻ tài khoản chưa kiểm (GĐ3). Mô hình độc lập chưa cấu hình. C6 sẽ siết tự áp dụng tăng chi. Ngưỡng cỡ mẫu đang null nên độ tin cậy thấp. Không dùng để tự áp dụng ở mức đang chạy.",
+     "result": "WARN",
+     "rule_id": "GUARD",
+     "step": 12
+    },
+    {
+     "explanation": "Mức tự chủ hiệu lực là L1, không tự áp dụng. Thay đổi vượt trần tự áp dụng hoặc thuộc mức phải có người duyệt.",
+     "result": "PASS",
+     "risk_level": "R2",
+     "rule_id": "RISK",
+     "shadow_if_l2": "REQUIRE_APPROVAL",
+     "step": 13
+    }
+   ],
+   "decision": "REQUIRE_APPROVAL",
+   "decision_code": "REQUIRE_APPROVAL(R2)",
+   "explanation": "Mức tự chủ hiệu lực là L1, không tự áp dụng. Thay đổi vượt trần tự áp dụng hoặc thuộc mức phải có người duyệt.",
+   "on_hold": false,
+   "recommendation_id": null,
+   "risk_level": "R2",
+   "shadow_if_l2": "REQUIRE_APPROVAL",
+   "stage": "simulate"
+  }
+ },
+ {
+  "action": {
+   "code": "budget_increase",
+   "currency": "VND",
+   "pct": 25
+  },
+  "context": {
+   "caps": [
+    "meta_agent_rec:decide"
+   ],
+   "data_age_minutes": 10,
+   "environ": {
+    "PTT_META_AGENT_BREAKERS_ENABLED": "0",
+    "PTT_META_AGENT_KILL_SWITCH_ENABLED": "0",
+    "PTT_META_AGENT_WRITE_GATEWAY_ENABLED": "0"
+   },
+   "hours_since_edit": 48,
+   "in_client_scope": true,
+   "learning_status": "SUCCESS",
+   "local_time": "14:00",
+   "seconds_since_edit": 3600
+  },
+  "result": {
+   "action": "budget_increase",
+   "applied_level": "L1",
+   "checks": [
+    {
+     "explanation": "Kill switch chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "KILL_SWITCH",
+     "step": 1
+    },
+    {
+     "explanation": "Circuit breaker ghi chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "WRITE_BREAKER",
+     "step": 2
+    },
+    {
+     "explanation": "Đủ quyền và đúng phạm vi khách.",
+     "result": "PASS",
+     "rule_id": "CAP",
+     "step": 3
+    },
+    {
+     "explanation": "Dữ liệu còn trong hạn độ tươi.",
+     "result": "PASS",
+     "rule_id": "E_STALE_DATA",
+     "step": 4
+    },
+    {
+     "explanation": "Hành động có trong ma trận.",
+     "result": "PASS",
+     "rule_id": "MATRIX",
+     "step": 5
+    },
+    {
+     "evidence": {
+      "action_delta": null,
+      "configured_sum": null,
+      "month_spend": null,
+      "pending_budget": null,
+      "running_budget": null
+     },
+     "explanation": "Chưa kiểm trần, thiếu cấu hình.",
+     "result": "WARN",
+     "rule_id": "HARD_CAP",
+     "step": 6
+    },
+    {
+     "explanation": "Chưa kiểm số tiền tuyệt đối trong ngày vì tham số đang null.",
+     "result": "WARN",
+     "rule_id": "VELOCITY",
+     "step": 7
+    },
+    {
+     "explanation": "Ngoài giờ cấm.",
+     "on_hold": false,
+     "result": "PASS",
+     "rule_id": "BLACKOUT",
+     "step": 8
+    },
+    {
+     "explanation": "Không ghim, không đụng chỉnh tay, không có đề xuất khác.",
+     "result": "PASS",
+     "rule_id": "CONFLICT",
+     "step": 9
+    },
+    {
+     "explanation": "Quota ghi Meta chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "WRITE_QUOTA",
+     "step": 10
+    },
+    {
+     "explanation": "Đối tượng không trong giai đoạn học và đã hết cooldown.",
+     "result": "PASS",
+     "rule_id": "LEARNING",
+     "step": 11
+    },
+    {
+     "explanation": "Sức khoẻ tài khoản chưa kiểm (GĐ3). Mô hình độc lập chưa cấu hình. C6 sẽ siết tự áp dụng tăng chi. Ngưỡng cỡ mẫu đang null nên độ tin cậy thấp. Không dùng để tự áp dụng ở mức đang chạy.",
+     "result": "WARN",
+     "rule_id": "GUARD",
+     "step": 12
+    },
+    {
+     "explanation": "Mức tự chủ hiệu lực là L1, không tự áp dụng. Thay đổi vượt trần tự áp dụng hoặc thuộc mức phải có người duyệt.",
+     "result": "PASS",
+     "risk_level": "R3",
+     "rule_id": "RISK",
+     "shadow_if_l2": "REQUIRE_APPROVAL",
+     "step": 13
+    }
+   ],
+   "decision": "REQUIRE_APPROVAL",
+   "decision_code": "REQUIRE_APPROVAL(R3)",
+   "explanation": "Mức tự chủ hiệu lực là L1, không tự áp dụng. Thay đổi vượt trần tự áp dụng hoặc thuộc mức phải có người duyệt.",
+   "on_hold": false,
+   "recommendation_id": null,
+   "risk_level": "R3",
+   "shadow_if_l2": "REQUIRE_APPROVAL",
+   "stage": "simulate"
+  }
+ },
+ {
+  "action": {
+   "code": "budget_decrease",
+   "currency": "VND",
+   "pct": 10
+  },
+  "context": {
+   "caps": [
+    "meta_agent_rec:decide"
+   ],
+   "data_age_minutes": 10,
+   "environ": {},
+   "hours_since_edit": 48,
+   "in_client_scope": true,
+   "learning_status": "SUCCESS",
+   "local_time": "14:00",
+   "seconds_since_edit": 3600,
+   "stage": "pre_execute"
+  },
+  "result": {
+   "action": "budget_decrease",
+   "applied_level": "L1",
+   "checks": [
+    {
+     "explanation": "Kill switch chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "KILL_SWITCH",
+     "step": 1
+    },
+    {
+     "explanation": "Circuit breaker ghi chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "WRITE_BREAKER",
+     "step": 2
+    },
+    {
+     "explanation": "Đủ quyền và đúng phạm vi khách.",
+     "result": "PASS",
+     "rule_id": "CAP",
+     "step": 3
+    },
+    {
+     "explanation": "Dữ liệu còn trong hạn độ tươi.",
+     "result": "PASS",
+     "rule_id": "E_STALE_DATA",
+     "step": 4
+    },
+    {
+     "explanation": "Hành động có trong ma trận.",
+     "result": "PASS",
+     "rule_id": "MATRIX",
+     "step": 5
+    },
+    {
+     "evidence": {
+      "action_delta": null,
+      "configured_sum": null,
+      "month_spend": null,
+      "pending_budget": null,
+      "running_budget": null
+     },
+     "explanation": "Chưa kiểm trần, thiếu cấu hình.",
+     "result": "WARN",
+     "rule_id": "HARD_CAP",
+     "step": 6
+    },
+    {
+     "explanation": "Chưa kiểm số tiền tuyệt đối trong ngày vì tham số đang null.",
+     "result": "WARN",
+     "rule_id": "VELOCITY",
+     "step": 7
+    },
+    {
+     "explanation": "Ngoài giờ cấm.",
+     "on_hold": false,
+     "result": "PASS",
+     "rule_id": "BLACKOUT",
+     "step": 8
+    },
+    {
+     "explanation": "Không ghim, không đụng chỉnh tay, không có đề xuất khác.",
+     "result": "PASS",
+     "rule_id": "CONFLICT",
+     "step": 9
+    },
+    {
+     "explanation": "Quota ghi Meta chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "WRITE_QUOTA",
+     "step": 10
+    },
+    {
+     "explanation": "Đối tượng không trong giai đoạn học và đã hết cooldown.",
+     "result": "PASS",
+     "rule_id": "LEARNING",
+     "step": 11
+    },
+    {
+     "explanation": "Sức khoẻ tài khoản chưa kiểm (GĐ3). Ngưỡng cỡ mẫu đang null nên độ tin cậy thấp. Không dùng để tự áp dụng ở mức đang chạy.",
+     "result": "WARN",
+     "rule_id": "GUARD",
+     "step": 12
+    },
+    {
+     "explanation": "Mức tự chủ hiệu lực là L1, không tự áp dụng. Nếu mức tự chủ là L2 thì thay đổi này nằm trong trần 10%.",
+     "result": "PASS",
+     "risk_level": "R2",
+     "rule_id": "RISK",
+     "shadow_if_l2": "ALLOW_AUTO",
+     "step": 13
+    }
+   ],
+   "decision": "REQUIRE_APPROVAL",
+   "decision_code": "REQUIRE_APPROVAL(R2)",
+   "explanation": "Mức tự chủ hiệu lực là L1, không tự áp dụng. Nếu mức tự chủ là L2 thì thay đổi này nằm trong trần 10%.",
+   "on_hold": false,
+   "recommendation_id": null,
+   "risk_level": "R2",
+   "shadow_if_l2": "ALLOW_AUTO",
+   "stage": "pre_execute"
+  }
+ },
+ {
+  "action": {
+   "code": "pause_adset"
+  },
+  "context": {
+   "caps": [
+    "meta_agent_rec:decide"
+   ],
+   "data_age_minutes": 10,
+   "environ": {
+    "PTT_META_AGENT_BREAKERS_ENABLED": "0",
+    "PTT_META_AGENT_KILL_SWITCH_ENABLED": "0",
+    "PTT_META_AGENT_WRITE_GATEWAY_ENABLED": "0"
+   },
+   "hours_since_edit": 48,
+   "in_client_scope": true,
+   "learning_status": "SUCCESS",
+   "local_time": "14:00",
+   "seconds_since_edit": 3600,
+   "source": "human",
+   "stage": "create"
+  },
+  "result": {
+   "action": "pause_adset",
+   "applied_level": "L1",
+   "checks": [
+    {
+     "explanation": "Kill switch chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "KILL_SWITCH",
+     "step": 1
+    },
+    {
+     "explanation": "Circuit breaker ghi chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "WRITE_BREAKER",
+     "step": 2
+    },
+    {
+     "explanation": "Đủ quyền và đúng phạm vi khách.",
+     "result": "PASS",
+     "rule_id": "CAP",
+     "step": 3
+    },
+    {
+     "explanation": "Dữ liệu còn trong hạn độ tươi.",
+     "result": "PASS",
+     "rule_id": "E_STALE_DATA",
+     "step": 4
+    },
+    {
+     "explanation": "Hành động có trong ma trận.",
+     "result": "PASS",
+     "rule_id": "MATRIX",
+     "step": 5
+    },
+    {
+     "evidence": {
+      "action_delta": null,
+      "configured_sum": null,
+      "month_spend": null,
+      "pending_budget": null,
+      "running_budget": null
+     },
+     "explanation": "Chưa kiểm trần, thiếu cấu hình.",
+     "result": "WARN",
+     "rule_id": "HARD_CAP",
+     "step": 6
+    },
+    {
+     "explanation": "Chưa kiểm số tiền tuyệt đối trong ngày vì tham số đang null.",
+     "result": "WARN",
+     "rule_id": "VELOCITY",
+     "step": 7
+    },
+    {
+     "explanation": "Ngoài giờ cấm.",
+     "on_hold": false,
+     "result": "PASS",
+     "rule_id": "BLACKOUT",
+     "step": 8
+    },
+    {
+     "explanation": "Không ghim, không đụng chỉnh tay, không có đề xuất khác.",
+     "result": "PASS",
+     "rule_id": "CONFLICT",
+     "step": 9
+    },
+    {
+     "explanation": "Quota ghi Meta chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "WRITE_QUOTA",
+     "step": 10
+    },
+    {
+     "explanation": "Hành động này không bị chặn bởi giai đoạn học.",
+     "result": "PASS",
+     "rule_id": "LEARNING",
+     "step": 11
+    },
+    {
+     "explanation": "Sức khoẻ tài khoản chưa kiểm (GĐ3). Ngưỡng cỡ mẫu đang null nên độ tin cậy thấp. Không dùng để tự áp dụng ở mức đang chạy.",
+     "result": "WARN",
+     "rule_id": "GUARD",
+     "step": 12
+    },
+    {
+     "explanation": "Mức tự chủ hiệu lực là L1, không tự áp dụng. Câu 22 chưa chốt: tạm dừng luôn cần người duyệt.",
+     "result": "PASS",
+     "risk_level": "R2",
+     "rule_id": "RISK",
+     "shadow_if_l2": "REQUIRE_APPROVAL",
+     "step": 13
+    }
+   ],
+   "decision": "REQUIRE_APPROVAL",
+   "decision_code": "REQUIRE_APPROVAL(R2)",
+   "explanation": "Mức tự chủ hiệu lực là L1, không tự áp dụng. Câu 22 chưa chốt: tạm dừng luôn cần người duyệt.",
+   "on_hold": false,
+   "recommendation_id": null,
+   "risk_level": "R2",
+   "shadow_if_l2": "REQUIRE_APPROVAL",
+   "stage": "create"
+  }
+ },
+ {
+  "action": {
+   "code": "rename"
+  },
+  "context": {
+   "ad_account_id": "act_1",
+   "caps": [
+    "meta_agent_rec:decide"
+   ],
+   "data_age_minutes": 10,
+   "environ": {},
+   "hours_since_edit": 48,
+   "in_client_scope": true,
+   "learning_status": "SUCCESS",
+   "local_time": "14:00",
+   "object_id": "adset_1",
+   "seconds_since_edit": 3600,
+   "tenant_id": "d1000000-0000-4000-8000-00000000000a"
+  },
+  "result": {
+   "action": "rename",
+   "applied_level": "L1",
+   "checks": [
+    {
+     "explanation": "Kill switch chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "KILL_SWITCH",
+     "step": 1
+    },
+    {
+     "explanation": "Circuit breaker ghi chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "WRITE_BREAKER",
+     "step": 2
+    },
+    {
+     "explanation": "Đủ quyền và đúng phạm vi khách.",
+     "result": "PASS",
+     "rule_id": "CAP",
+     "step": 3
+    },
+    {
+     "explanation": "Dữ liệu còn trong hạn độ tươi.",
+     "result": "PASS",
+     "rule_id": "E_STALE_DATA",
+     "step": 4
+    },
+    {
+     "explanation": "Hành động có trong ma trận.",
+     "result": "PASS",
+     "rule_id": "MATRIX",
+     "step": 5
+    },
+    {
+     "evidence": {
+      "action_delta": null,
+      "configured_sum": null,
+      "month_spend": null,
+      "pending_budget": null,
+      "running_budget": null
+     },
+     "explanation": "Chưa kiểm trần, thiếu cấu hình.",
+     "result": "WARN",
+     "rule_id": "HARD_CAP",
+     "step": 6
+    },
+    {
+     "explanation": "Chưa kiểm số tiền tuyệt đối trong ngày vì tham số đang null.",
+     "result": "WARN",
+     "rule_id": "VELOCITY",
+     "step": 7
+    },
+    {
+     "explanation": "Ngoài giờ cấm.",
+     "on_hold": false,
+     "result": "PASS",
+     "rule_id": "BLACKOUT",
+     "step": 8
+    },
+    {
+     "explanation": "Không ghim, không đụng chỉnh tay, không có đề xuất khác.",
+     "result": "PASS",
+     "rule_id": "CONFLICT",
+     "step": 9
+    },
+    {
+     "explanation": "Quota ghi Meta chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "WRITE_QUOTA",
+     "step": 10
+    },
+    {
+     "explanation": "Hành động này không bị chặn bởi giai đoạn học.",
+     "result": "PASS",
+     "rule_id": "LEARNING",
+     "step": 11
+    },
+    {
+     "explanation": "Sức khoẻ tài khoản chưa kiểm (GĐ3). Ngưỡng cỡ mẫu đang null nên độ tin cậy thấp. Không dùng để tự áp dụng ở mức đang chạy.",
+     "result": "WARN",
+     "rule_id": "GUARD",
+     "step": 12
+    },
+    {
+     "explanation": "Mức tự chủ hiệu lực là L1, không tự áp dụng. Nếu mức tự chủ là L2 thì thay đổi này nằm trong trần 10%.",
+     "result": "PASS",
+     "risk_level": "R1",
+     "rule_id": "RISK",
+     "shadow_if_l2": "ALLOW_AUTO",
+     "step": 13
+    }
+   ],
+   "decision": "REQUIRE_APPROVAL",
+   "decision_code": "REQUIRE_APPROVAL(R1)",
+   "explanation": "Mức tự chủ hiệu lực là L1, không tự áp dụng. Nếu mức tự chủ là L2 thì thay đổi này nằm trong trần 10%.",
+   "on_hold": false,
+   "recommendation_id": null,
+   "risk_level": "R1",
+   "shadow_if_l2": "ALLOW_AUTO",
+   "stage": "simulate"
+  }
+ },
+ {
+  "action": {
+   "code": "activate"
+  },
+  "context": {
+   "caps": [
+    "meta_agent_rec:decide"
+   ],
+   "data_age_minutes": 10,
+   "environ": {},
+   "hours_since_edit": 48,
+   "in_client_scope": true,
+   "learning_status": "SUCCESS",
+   "local_time": "14:00",
+   "seconds_since_edit": 3600
+  },
+  "result": {
+   "action": "activate",
+   "applied_level": "L1",
+   "checks": [
+    {
+     "explanation": "Kill switch chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "KILL_SWITCH",
+     "step": 1
+    },
+    {
+     "explanation": "Circuit breaker ghi chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "WRITE_BREAKER",
+     "step": 2
+    },
+    {
+     "explanation": "Đủ quyền và đúng phạm vi khách.",
+     "result": "PASS",
+     "rule_id": "CAP",
+     "step": 3
+    },
+    {
+     "explanation": "Dữ liệu còn trong hạn độ tươi.",
+     "result": "PASS",
+     "rule_id": "E_STALE_DATA",
+     "step": 4
+    },
+    {
+     "explanation": "Hành động có trong ma trận.",
+     "result": "PASS",
+     "rule_id": "MATRIX",
+     "step": 5
+    },
+    {
+     "evidence": {
+      "action_delta": null,
+      "configured_sum": null,
+      "month_spend": null,
+      "pending_budget": null,
+      "running_budget": null
+     },
+     "explanation": "Chưa kiểm trần, thiếu cấu hình.",
+     "result": "WARN",
+     "rule_id": "HARD_CAP",
+     "step": 6
+    },
+    {
+     "explanation": "Chưa kiểm số tiền tuyệt đối trong ngày vì tham số đang null.",
+     "result": "WARN",
+     "rule_id": "VELOCITY",
+     "step": 7
+    },
+    {
+     "explanation": "Ngoài giờ cấm.",
+     "on_hold": false,
+     "result": "PASS",
+     "rule_id": "BLACKOUT",
+     "step": 8
+    },
+    {
+     "explanation": "Không ghim, không đụng chỉnh tay, không có đề xuất khác.",
+     "result": "PASS",
+     "rule_id": "CONFLICT",
+     "step": 9
+    },
+    {
+     "explanation": "Quota ghi Meta chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "WRITE_QUOTA",
+     "step": 10
+    },
+    {
+     "explanation": "Hành động này không bị chặn bởi giai đoạn học.",
+     "result": "PASS",
+     "rule_id": "LEARNING",
+     "step": 11
+    },
+    {
+     "explanation": "Sức khoẻ tài khoản chưa kiểm (GĐ3). Pre-flight nội dung chưa chạy (C8). Ngưỡng cỡ mẫu đang null nên độ tin cậy thấp. Không dùng để tự áp dụng ở mức đang chạy.",
+     "result": "WARN",
+     "rule_id": "GUARD",
+     "step": 12
+    },
+    {
+     "explanation": "Mức tự chủ hiệu lực là L1, không tự áp dụng. Hành động nằm trong danh sách không bao giờ tự áp dụng.",
+     "result": "PASS",
+     "risk_level": "R3",
+     "rule_id": "RISK",
+     "shadow_if_l2": "REQUIRE_APPROVAL",
+     "step": 13
+    }
+   ],
+   "decision": "REQUIRE_APPROVAL",
+   "decision_code": "REQUIRE_APPROVAL(R3)",
+   "explanation": "Mức tự chủ hiệu lực là L1, không tự áp dụng. Hành động nằm trong danh sách không bao giờ tự áp dụng.",
+   "on_hold": false,
+   "recommendation_id": null,
+   "risk_level": "R3",
+   "shadow_if_l2": "REQUIRE_APPROVAL",
+   "stage": "simulate"
+  }
+ },
+ {
+  "action": {
+   "code": "budget_increase",
+   "currency": "VND",
+   "pct": 10
+  },
+  "context": {
+   "environ": {}
+  },
+  "result": {
+   "action": "budget_increase",
+   "applied_level": "L1",
+   "checks": [
+    {
+     "explanation": "Kill switch chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "KILL_SWITCH",
+     "step": 1
+    },
+    {
+     "explanation": "Circuit breaker ghi chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "WRITE_BREAKER",
+     "step": 2
+    },
+    {
+     "explanation": "Thiếu quyền meta_agent_rec:decide.",
+     "result": "FAIL",
+     "rule_id": "CAP",
+     "step": 3
+    },
+    {
+     "explanation": "Không có tuổi dữ liệu nên không chứng minh được dữ liệu còn tươi. E_STALE_DATA.",
+     "result": "FAIL",
+     "rule_id": "E_STALE_DATA",
+     "step": 4
+    },
+    {
+     "explanation": "Hành động có trong ma trận.",
+     "result": "PASS",
+     "rule_id": "MATRIX",
+     "step": 5
+    },
+    {
+     "evidence": {
+      "action_delta": null,
+      "configured_sum": null,
+      "month_spend": null,
+      "pending_budget": null,
+      "running_budget": null
+     },
+     "explanation": "Chưa kiểm trần, thiếu cấu hình.",
+     "result": "WARN",
+     "rule_id": "HARD_CAP",
+     "step": 6
+    },
+    {
+     "explanation": "Chưa đủ 24 giờ kể từ lần sửa budget trước.",
+     "result": "FAIL",
+     "rule_id": "MIN_HOURS",
+     "step": 7
+    },
+    {
+     "explanation": "Ngoài giờ cấm.",
+     "on_hold": false,
+     "result": "PASS",
+     "rule_id": "BLACKOUT",
+     "step": 8
+    },
+    {
+     "explanation": "Không ghim, không đụng chỉnh tay, không có đề xuất khác.",
+     "result": "PASS",
+     "rule_id": "CONFLICT",
+     "step": 9
+    },
+    {
+     "explanation": "Quota ghi Meta chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "WRITE_QUOTA",
+     "step": 10
+    },
+    {
+     "explanation": "Đối tượng đang học hoặc chưa rõ giai đoạn. Không đề xuất tối ưu.",
+     "result": "FAIL",
+     "rule_id": "LEARNING",
+     "step": 11
+    },
+    {
+     "explanation": "Sức khoẻ tài khoản chưa kiểm (GĐ3). Mô hình độc lập chưa cấu hình. C6 sẽ siết tự áp dụng tăng chi. Ngưỡng cỡ mẫu đang null nên độ tin cậy thấp. Không dùng để tự áp dụng ở mức đang chạy.",
+     "result": "WARN",
+     "rule_id": "GUARD",
+     "step": 12
+    },
+    {
+     "explanation": "Mức tự chủ hiệu lực là L1, không tự áp dụng. Thay đổi vượt trần tự áp dụng hoặc thuộc mức phải có người duyệt.",
+     "result": "PASS",
+     "risk_level": "R2",
+     "rule_id": "RISK",
+     "shadow_if_l2": "REQUIRE_APPROVAL",
+     "step": 13
+    }
+   ],
+   "decision": "DENY",
+   "decision_code": "DENY(CAP)",
+   "explanation": "Thiếu quyền meta_agent_rec:decide. Không có tuổi dữ liệu nên không chứng minh được dữ liệu còn tươi. E_STALE_DATA. Chưa đủ 24 giờ kể từ lần sửa budget trước. Đối tượng đang học hoặc chưa rõ giai đoạn. Không đề xuất tối ưu.",
+   "on_hold": false,
+   "recommendation_id": null,
+   "risk_level": "R2",
+   "shadow_if_l2": "DENY",
+   "stage": "simulate"
+  }
+ },
+ {
+  "action": {
+   "code": "budget_increase",
+   "currency": "VND",
+   "pct": 10
+  },
+  "context": {
+   "caps": [
+    "meta_agent_rec:decide"
+   ],
+   "data_age_minutes": 999,
+   "environ": {},
+   "hours_since_edit": 48,
+   "in_client_scope": true,
+   "learning_status": "SUCCESS",
+   "local_time": "14:00",
+   "seconds_since_edit": 3600
+  },
+  "result": {
+   "action": "budget_increase",
+   "applied_level": "L1",
+   "checks": [
+    {
+     "explanation": "Kill switch chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "KILL_SWITCH",
+     "step": 1
+    },
+    {
+     "explanation": "Circuit breaker ghi chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "WRITE_BREAKER",
+     "step": 2
+    },
+    {
+     "explanation": "Đủ quyền và đúng phạm vi khách.",
+     "result": "PASS",
+     "rule_id": "CAP",
+     "step": 3
+    },
+    {
+     "explanation": "Dữ liệu cũ hơn 30 phút. E_STALE_DATA.",
+     "result": "FAIL",
+     "rule_id": "E_STALE_DATA",
+     "step": 4
+    },
+    {
+     "explanation": "Hành động có trong ma trận.",
+     "result": "PASS",
+     "rule_id": "MATRIX",
+     "step": 5
+    },
+    {
+     "evidence": {
+      "action_delta": null,
+      "configured_sum": null,
+      "month_spend": null,
+      "pending_budget": null,
+      "running_budget": null
+     },
+     "explanation": "Chưa kiểm trần, thiếu cấu hình.",
+     "result": "WARN",
+     "rule_id": "HARD_CAP",
+     "step": 6
+    },
+    {
+     "explanation": "Chưa kiểm số tiền tuyệt đối trong ngày vì tham số đang null.",
+     "result": "WARN",
+     "rule_id": "VELOCITY",
+     "step": 7
+    },
+    {
+     "explanation": "Ngoài giờ cấm.",
+     "on_hold": false,
+     "result": "PASS",
+     "rule_id": "BLACKOUT",
+     "step": 8
+    },
+    {
+     "explanation": "Không ghim, không đụng chỉnh tay, không có đề xuất khác.",
+     "result": "PASS",
+     "rule_id": "CONFLICT",
+     "step": 9
+    },
+    {
+     "explanation": "Quota ghi Meta chưa triển khai (GĐ3).",
+     "result": "WARN",
+     "rule_id": "WRITE_QUOTA",
+     "step": 10
+    },
+    {
+     "explanation": "Đối tượng không trong giai đoạn học và đã hết cooldown.",
+     "result": "PASS",
+     "rule_id": "LEARNING",
+     "step": 11
+    },
+    {
+     "explanation": "Sức khoẻ tài khoản chưa kiểm (GĐ3). Mô hình độc lập chưa cấu hình. C6 sẽ siết tự áp dụng tăng chi. Ngưỡng cỡ mẫu đang null nên độ tin cậy thấp. Không dùng để tự áp dụng ở mức đang chạy.",
+     "result": "WARN",
+     "rule_id": "GUARD",
+     "step": 12
+    },
+    {
+     "explanation": "Mức tự chủ hiệu lực là L1, không tự áp dụng. Thay đổi vượt trần tự áp dụng hoặc thuộc mức phải có người duyệt.",
+     "result": "PASS",
+     "risk_level": "R2",
+     "rule_id": "RISK",
+     "shadow_if_l2": "REQUIRE_APPROVAL",
+     "step": 13
+    }
+   ],
+   "decision": "DENY",
+   "decision_code": "DENY(E_STALE_DATA)",
+   "explanation": "Dữ liệu cũ hơn 30 phút. E_STALE_DATA.",
+   "on_hold": false,
+   "recommendation_id": null,
+   "risk_level": "R2",
+   "shadow_if_l2": "DENY",
+   "stage": "simulate"
+  }
+ }
+]

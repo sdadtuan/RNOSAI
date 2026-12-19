@@ -242,3 +242,5 @@ trình nào nghe trên cổng `55448`, và đã xoá sạch thư mục `/tmp/pgd
 - Không ghi Meta, không gọi Meta API thật, không gọi LLM thật, không mở route/API mới, không bật worker nền trên
   `ptt-worker`, không tạo hay cấp `BYPASSRLS`.
 - Không đọc, in, log hay commit secret, `.env*`, `database.db`, `html-templates*` hay tài liệu khách hàng.
+
+> Ghi chú (thêm ở D4): đề xuất #4 về chủ hàm `ptt_meta_k0_active()` đã được đính chính, xem mục "Quyết định đã chốt sau review D3" trong `docs/qa/gd3-d4/report.md`.
