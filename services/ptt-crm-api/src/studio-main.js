@@ -2,14 +2,44 @@ const { randomUUID } = require('crypto');
 const http = require('http');
 const { Controller, Get, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
+const { signStudioRequest } = require('./studio-signature');
 
 const STUDIO_PASSWORD = 'studio-test';
 const USERS = {
   'client-a1@example.test': { id: 'user-a1', email: 'client-a1@example.test', client_id: 'client-a1', tenant: 'tenant-a', role: 'approver' },
   'client-a2@example.test': { id: 'user-a2', email: 'client-a2@example.test', client_id: 'client-a2', tenant: 'tenant-a', role: 'approver' },
   'client-b1@example.test': { id: 'user-b1', email: 'client-b1@example.test', client_id: 'client-b1', tenant: 'tenant-b', role: 'approver' },
+  'viewer-a1@example.test': { id: 'user-v1', email: 'viewer-a1@example.test', client_id: 'client-a1', tenant: 'tenant-a', role: 'viewer' },
 };
 const sessions = new Map();
+
+/**
+ * Test-only staff sessions, resolved on the server like MetaPrincipalService + StaffAuthService.me on the
+ * main Nest app. The browser only sends the opaque token; X-Tenant-Id / X-Caps / X-Actor are ignored.
+ */
+const VIEW = 'crm_facebook_ads:view';
+const APPROVE = 'meta_agent:approve';
+const STAFF_SESSIONS = {
+  'studio-staff:ops-a': { tenant: 'tenant-a', actor: 'staff-ops', client: 'client-a1', caps: [VIEW, APPROVE] },
+  'studio-staff:ops-a-view': { tenant: 'tenant-a', actor: 'staff-ops', client: 'client-a1', caps: [VIEW] },
+  'studio-staff:ops-b': { tenant: 'tenant-b', actor: 'staff-ops', client: 'client-b1', caps: [VIEW, APPROVE] },
+  'studio-staff:maker-ui': { tenant: 'tenant-a', actor: 'maker-ui', client: 'client-a1', caps: [VIEW] },
+  'studio-staff:checker-ui': { tenant: 'tenant-a', actor: 'checker-ui', client: 'client-a1', caps: [VIEW, APPROVE] },
+  'studio-staff:am-a': { tenant: 'tenant-a', actor: 'am-a', client: 'client-a1', caps: [VIEW, APPROVE] },
+  'studio-staff:checker-sac': { tenant: 'tenant-a', actor: 'checker-sac', client: 'client-a1', caps: [VIEW, APPROVE] },
+  'studio-staff:no-access': { tenant: 'tenant-a', actor: 'staff-x', client: 'client-a1', caps: [] },
+  'studio-staff:no-tenant': { tenant: '', actor: 'staff-y', client: '', caps: [VIEW] },
+};
+const SESSION_MESSAGE = 'Phiên đăng nhập đã hết hạn hoặc chưa đăng nhập. Vui lòng đăng nhập lại.';
+const DENIED = {
+  meta_studio_forbidden: 'Bạn chưa có quyền xem Meta Ads Agent.',
+  tenant_scope_denied: 'Tài khoản chưa được gán tenant nên không xem được dữ liệu này.',
+  portal_only: 'Trang này chỉ dành cho tài khoản khách trên portal.',
+};
+
+function bearer(header) {
+  return String(header || '').replace(/^Bearer\s+/i, '').trim();
+}
 
 function readBody(req) {
   return new Promise((resolve) => {
@@ -20,22 +50,49 @@ function readBody(req) {
 }
 
 function userFromAuth(header) {
-  const token = String(header || '').replace(/^Bearer\s+/i, '').trim();
-  return sessions.get(token) || null;
+  return sessions.get(bearer(header)) || null;
 }
 
-function proxyStudio(req, res, body, extraHeaders) {
-  const target = new URL(req.originalUrl || req.url, 'http://127.0.0.1:5055');
-  const headers = { ...extraHeaders, 'content-type': req.headers['content-type'] || 'application/json' };
-  const upstream = http.request(
-    { hostname: '127.0.0.1', port: 5055, path: target.pathname + target.search, method: req.method, headers },
-    (up) => {
-      res.status(up.statusCode || 502);
-      up.pipe(res);
-    },
-  );
+/** Who is calling, decided here from the session only. Returns { who } or { status, error }. */
+function studioIdentity(path, method, authorization) {
+  const token = bearer(authorization);
+  if (path === '/api/v1/meta-studio/portal-kb' || path.startsWith('/api/v1/meta-studio/portal-kb/')) {
+    const user = sessions.get(token);
+    if (!user) return { status: 401, error: 'unauthorized' };
+    const approver = user.role === 'approver';
+    if (method !== 'GET' && !approver) return { status: 403, error: 'meta_studio_forbidden' };
+    return {
+      who: { tenant: user.tenant, client: user.client_id, actor: user.id, caps: approver ? ['kb_source:approve', APPROVE] : [], kind: 'client' },
+    };
+  }
+  if (sessions.has(token)) return { status: 403, error: 'portal_only' };
+  const staff = STAFF_SESSIONS[token];
+  if (!staff) return { status: 401, error: 'unauthorized' };
+  if (!staff.tenant) return { status: 403, error: 'tenant_scope_denied' };
+  if (!staff.caps.includes(VIEW)) return { status: 403, error: 'meta_studio_forbidden' };
+  return { who: { tenant: staff.tenant, client: staff.client, actor: staff.actor, caps: staff.caps, kind: 'staff' } };
+}
+
+function proxyStudio(req, res, path, body, who) {
+  const key = process.env.PTT_META_STUDIO_SIGNING_KEY || '';
+  if (!key) {
+    res.status(503).json({ error: 'studio_key_unset', message: 'Máy chủ chưa cấu hình khoá nội bộ cho Meta Ads Agent.' });
+    return;
+  }
+  const signed = signStudioRequest(key, req.method, path, body.toString('utf8'), who);
+  const headers = { ...signed, 'content-type': 'application/json' };
+  const upstream = http.request({ hostname: '127.0.0.1', port: 5055, path, method: req.method, headers }, (up) => {
+    if (up.statusCode === 401) {
+      up.resume();
+      res.status(502).json({ error: 'studio_rejected', message: 'Dịch vụ nội bộ từ chối yêu cầu. Vui lòng thử lại sau.' });
+      return;
+    }
+    res.status(up.statusCode || 502);
+    res.setHeader('content-type', up.headers['content-type'] || 'application/json');
+    up.pipe(res);
+  });
   upstream.on('error', () => {
-    if (!res.headersSent) res.status(502).json({ error: 'studio_down' });
+    if (!res.headersSent) res.status(502).json({ error: 'studio_unavailable', message: 'Không kết nối được dịch vụ Meta Ads Agent.' });
   });
   if (body && body.length) upstream.write(body);
   upstream.end();
@@ -75,7 +132,7 @@ class StudioRootModule {}
 Module({ controllers: [StudioHealthController, PublicBrandController] })(StudioRootModule);
 
 NestFactory.create(StudioRootModule).then((app) => {
-  app.enableCors({ origin: true, allowedHeaders: '*' });
+  app.enableCors({ origin: true, allowedHeaders: ['Authorization', 'Content-Type'] });
   const server = app.getHttpAdapter().getInstance();
   server.use(async (req, res, next) => {
     const path = (req.originalUrl || req.url || '').split('?')[0];
@@ -112,25 +169,17 @@ NestFactory.create(StudioRootModule).then((app) => {
         res.status(404).json({ error: 'not_found' });
         return;
       }
-      const raw = req.method === 'GET' || req.method === 'HEAD' ? Buffer.alloc(0) : await readBody(req);
-      const portalUser = userFromAuth(req.headers.authorization);
-      const headers = {
-        'x-tenant-id': req.headers['x-tenant-id'] || '',
-        'x-client-id': req.headers['x-client-id'] || '',
-        'x-actor': req.headers['x-actor'] || '',
-        'x-caps': req.headers['x-caps'] || '',
-        'x-kind': req.headers['x-kind'] || 'staff',
-        'x-empty': req.headers['x-empty'] || '',
-        'x-fail': req.headers['x-fail'] || '',
-      };
-      if (portalUser) {
-        headers['x-tenant-id'] = portalUser.tenant;
-        headers['x-client-id'] = portalUser.client_id;
-        headers['x-actor'] = portalUser.id;
-        headers['x-kind'] = 'client';
-        headers['x-caps'] = portalUser.role === 'approver' ? 'kb_source:approve,meta_agent:approve' : '';
+      if (req.method === 'OPTIONS') {
+        next();
+        return;
       }
-      proxyStudio(req, res, raw, headers);
+      const raw = req.method === 'GET' || req.method === 'HEAD' ? Buffer.alloc(0) : await readBody(req);
+      const found = studioIdentity(path, req.method, req.headers.authorization);
+      if (!found.who) {
+        res.status(found.status).json({ error: found.error, message: found.status === 401 ? SESSION_MESSAGE : DENIED[found.error] });
+        return;
+      }
+      proxyStudio(req, res, path, raw, found.who);
       return;
     }
     if (path.startsWith('/api/v1/portal') || path.startsWith('/api/portal/crm') || path.startsWith('/api/v1/creatives')) {

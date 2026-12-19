@@ -3,8 +3,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 
-const shotDir = '/opt/cursor/artifacts/uiqa';
+const shotDir = process.env.GD1_SHOT_DIR ?? path.resolve(process.cwd(), '../../docs/qa/gd2-c23/gd1');
 const flagsOn = process.env.OPS_UIQA_FLAGS !== '0';
+const STUDIO = 'http://127.0.0.1:3000/api/v1/meta-studio';
+const FORGED = ['x-tenant-id', 'x-client-id', 'x-actor', 'x-caps', 'x-kind', 'x-empty', 'x-fail'];
+
+async function apiLogin(request: import('@playwright/test').APIRequestContext, email: string): Promise<string> {
+  const response = await request.post('http://127.0.0.1:3000/api/v1/portal/auth/login', { data: { email, password: 'studio-test' } });
+  expect(response.status()).toBe(200);
+  return (await response.json()).access_token as string;
+}
 
 function db(sql: string): string {
   return execFileSync(
@@ -30,6 +38,10 @@ test('portal kb stays behind login and uses the session client', async ({ page }
   });
   page.on('response', (response) => {
     if (response.url().includes('/sw.js') && response.status() === 404) sw404.push(response.url());
+  });
+  const studioHeaders: Record<string, string>[] = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/api/v1/meta-studio')) studioHeaders.push(request.headers());
   });
   await page.goto('/client/kb');
   await expect(page).toHaveURL(/\/client\/login/);
@@ -95,6 +107,35 @@ test('portal kb stays behind login and uses the session client', async ({ page }
   if (sw404.length > loginSw) {
     expect(loginSw).toBeGreaterThan(0);
   }
+  expect(studioHeaders.length).toBeGreaterThan(0);
+  for (const headers of studioHeaders) {
+    expect(Object.keys(headers).filter((name) => FORGED.includes(name))).toEqual([]);
+    expect(headers.authorization).toMatch(/^Bearer studio\./);
+  }
+});
+
+test('portal kb API follows the portal session, not forged headers', async ({ request }) => {
+  test.skip(!flagsOn, 'off run');
+  const anonymous = await request.get(`${STUDIO}/portal-kb`, { headers: { 'X-Tenant-Id': 'tenant-a', 'X-Client-Id': 'client-a2', 'X-Kind': 'client' } });
+  expect(anonymous.status()).toBe(401);
+  expect((await anonymous.json()).rows).toBeUndefined();
+  const tokenB = await apiLogin(request, 'client-b1@example.test');
+  const forged = await request.get(`${STUDIO}/portal-kb`, {
+    headers: { Authorization: `Bearer ${tokenB}`, 'X-Tenant-Id': 'tenant-a', 'X-Client-Id': 'client-a1', 'X-Caps': 'kb_source:approve' },
+  });
+  expect(forged.status()).toBe(200);
+  const sources = ((await forged.json()).rows as { source?: string }[]).map((row) => row.source);
+  expect(sources).not.toContain('Bảng giá');
+  expect(sources).not.toContain('Nguồn A2');
+  const tokenA2 = await apiLogin(request, 'client-a2@example.test');
+  const a2 = await request.get(`${STUDIO}/portal-kb`, { headers: { Authorization: `Bearer ${tokenA2}`, 'X-Client-Id': 'client-a1' } });
+  const a2Sources = ((await a2.json()).rows as { source?: string }[]).map((row) => row.source);
+  expect(a2Sources).toContain('Nguồn A2');
+  expect(a2Sources).not.toContain('Bảng giá');
+  const staffOnPortal = await request.get(`${STUDIO}/portal-kb`, { headers: { Authorization: 'Bearer studio-staff:ops-a' } });
+  expect(staffOnPortal.status()).toBe(401);
+  const portalOnStaff = await request.get(`${STUDIO}/kpi`, { headers: { Authorization: `Bearer ${tokenA2}` } });
+  expect(portalOnStaff.status()).toBe(403);
 });
 
 test('portal flag off has no kb menu', async ({ page }) => {

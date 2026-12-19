@@ -20,10 +20,17 @@ function KbBody({ token, actor, role }: { token: string; actor: string; role: st
   const [error, setError] = useState('');
 
   async function load() {
-    const response = await fetch(`${API}/api/v1/meta-studio/portal-kb`, { headers: { Authorization: `Bearer ${token}` } });
-    const body = await response.json();
+    let response: Response;
+    try {
+      response = await fetch(`${API}/api/v1/meta-studio/portal-kb`, { headers: { Authorization: `Bearer ${token}` } });
+    } catch {
+      setError('Không kết nối được máy chủ.');
+      setRows([]);
+      return;
+    }
+    const body = (await response.json().catch(() => ({}))) as { message?: string; error?: string; rows?: Row[] };
     if (!response.ok) {
-      setError(body.error || 'Lỗi API.');
+      setError(body.message || body.error || 'Lỗi API.');
       setRows([]);
       return;
     }
