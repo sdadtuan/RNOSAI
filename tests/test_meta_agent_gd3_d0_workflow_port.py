@@ -22,6 +22,7 @@ from ptt_meta.workflow_port import (
     PostgresWorkflowAdapter,
     WorkflowConflict,
     WorkflowError,
+    WorkflowIdempotencyConflict,
     WorkflowNotFound,
     WorkflowPort,
     approval_deadline,
@@ -77,19 +78,27 @@ class TestStateMachine(Base):
 
 class TestJobs(Base):
     def test_enqueue_dedupes_and_meta_writes_need_meta_call_key(self) -> None:
-        a = self.port.enqueue(job_type="cr_evaluate", tenant_id=T, payload={"cr": 1}, idempotency_key="k1")
-        b = self.port.enqueue(job_type="cr_evaluate", tenant_id=T, payload={"cr": 2}, idempotency_key="k1")
+        a = self.port.enqueue(
+            job_type="cr_evaluate", tenant_id=T, workflow_id="cr-1", payload={"cr": 1}, idempotency_key="k1"
+        )
+        b = self.port.enqueue(
+            job_type="cr_evaluate", tenant_id=T, workflow_id="cr-1", payload={"cr": 1}, idempotency_key="k1"
+        )
         self.assertEqual(a.job_id, b.job_id)
+        with self.assertRaises(WorkflowIdempotencyConflict):
+            self.port.enqueue(
+                job_type="cr_evaluate", tenant_id=T, workflow_id="cr-1", payload={"cr": 2}, idempotency_key="k1"
+            )
         self.assertEqual(len(self.store.jobs), 1)
         with self.assertRaises(MissingIdempotencyKey):
-            self.port.enqueue(job_type="meta_write_budget", tenant_id=T, payload={}, idempotency_key="k2",
-                              writes_meta=True)
-        job = self.port.enqueue(job_type="meta_write_budget", tenant_id=T, payload={}, idempotency_key="k2",
-                                meta_call_key="cr-1:1", writes_meta=True)
+            self.port.enqueue(job_type="meta_write_budget", tenant_id=T, workflow_id="cr-1", payload={},
+                              idempotency_key="k2", writes_meta=True)
+        job = self.port.enqueue(job_type="meta_write_budget", tenant_id=T, workflow_id="cr-1", payload={},
+                                idempotency_key="k2", meta_call_key="cr-1:1", writes_meta=True)
         self.assertEqual(job.meta_call_key, "cr-1:1")
 
     def test_one_job_is_never_held_by_two_workers(self) -> None:
-        self.port.enqueue(job_type="cr_evaluate", tenant_id=T, payload={}, idempotency_key="k1")
+        self.port.enqueue(job_type="cr_evaluate", tenant_id=T, workflow_id="cr-1", payload={}, idempotency_key="k1")
         first = self.port.claim(worker_id="w1")
         self.assertIsNotNone(first)
         self.assertIsNone(self.port.claim(worker_id="w2"))
@@ -99,7 +108,7 @@ class TestJobs(Base):
         self.assertIsNone(self.port.claim(worker_id="w2"))
 
     def test_abandoned_lease_can_be_reclaimed(self) -> None:
-        self.port.enqueue(job_type="cr_evaluate", tenant_id=T, payload={}, idempotency_key="k1")
+        self.port.enqueue(job_type="cr_evaluate", tenant_id=T, workflow_id="cr-1", payload={}, idempotency_key="k1")
         held = self.port.claim(worker_id="w1", lease=timedelta(minutes=5))
         self.clock.advance(minutes=5)
         taken = self.port.claim(worker_id="w2")
@@ -108,9 +117,10 @@ class TestJobs(Base):
             self.port.complete(held.job_id, worker_id="w1")
 
     def test_run_at_type_filter_retry_and_dead(self) -> None:
-        self.port.enqueue(job_type="later", tenant_id=T, payload={}, idempotency_key="k1",
+        self.port.enqueue(job_type="later", tenant_id=T, workflow_id="cr-1", payload={}, idempotency_key="k1",
                           run_at=START + timedelta(hours=1))
-        self.port.enqueue(job_type="now", tenant_id=T, payload={}, idempotency_key="k2", max_attempts=2)
+        self.port.enqueue(job_type="now", tenant_id=T, workflow_id="cr-1", payload={}, idempotency_key="k2",
+                          max_attempts=2)
         self.assertIsNone(self.port.claim(worker_id="w", job_types=["later"]))
         job = self.port.claim(worker_id="w", job_types=["now"])
         failed = self.port.fail(job.job_id, worker_id="w", error="E_RATE_LIMIT", retry_at=START + timedelta(minutes=1))

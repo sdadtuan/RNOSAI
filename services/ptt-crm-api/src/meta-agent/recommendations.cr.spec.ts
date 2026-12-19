@@ -1,5 +1,5 @@
 import { ConflictException } from '@nestjs/common';
-import { RecommendationsService, recommendationObjectLevel } from './recommendations.service';
+import { RecommendationsService, recommendationCampaignId, recommendationObjectLevel } from './recommendations.service';
 import { REC_ID, TENANT_A, USER_A, CLIENT_A1, fakePool, principal, staffJwt, type Handler } from './meta-agent-testkit-spec';
 
 /** GĐ3 D2: accepting a recommendation also drafts a ChangeRequest, only with PTT_META_AGENT_CR_CORE_ENABLED. */
@@ -11,15 +11,16 @@ const FLAGS = [
 ] as const;
 const OTHER_CR = '00000000-0000-4000-8000-0000000000d9';
 
-type Rec = { type: string; playbook_code: string; risk_level: string; action: unknown };
+type Rec = { type: string; playbook_code: string; risk_level: string; action: unknown; evidence?: unknown };
 const BUDGET: Rec = {
   type: 'increase_budget',
   playbook_code: 'FR-6.1',
   risk_level: 'chua_cau_hinh',
   action: { old: 100000, new: 120000, children: [] },
+  evidence: {},
 };
 
-function handler(over: { rec?: Partial<Rec>; lockHolder?: string } = {}): Handler {
+function handler(over: { rec?: Partial<Rec>; lockHolder?: string; legacyHolder?: string } = {}): Handler {
   const rec = { ...BUDGET, ...over.rec };
   return (text, values) => {
     if (text.includes('FOR UPDATE')) return { rows: [{ status: 'chờ duyệt', expired: false }] };
@@ -29,6 +30,9 @@ function handler(over: { rec?: Partial<Rec>; lockHolder?: string } = {}): Handle
       return { rows: [{ client_id: CLIENT_A1, ad_account_id: 'act_1', object_id: 'obj-1', ...rec }] };
     }
     if (text.startsWith('INSERT INTO campaign_write_requests')) return { rows: [{ id: values?.[0], status: 'DRAFT' }] };
+    if (text.includes("status IN ('pending_approval', 'approved')")) {
+      return { rows: over.legacyHolder ? [{ id: over.legacyHolder }] : [] };
+    }
     if (text.startsWith('INSERT INTO meta_cr_object_locks')) return { rows: over.lockHolder ? [] : [{ cr_id: values?.[3] }] };
     if (text.includes('FROM meta_cr_object_locks')) return { rows: [{ cr_id: over.lockHolder }] };
     if (text.startsWith('INSERT INTO meta_workflow_state')) return { rows: [{ workflow_id: values?.[1] }] };
@@ -168,10 +172,71 @@ describe('recommendation feedback -> DRAFT ChangeRequest (GĐ3 D2)', () => {
 
   it('object level mapping (proposal)', () => {
     expect(recommendationObjectLevel('pause_adset', 'PB-02')).toBe('adset');
+    expect(recommendationObjectLevel('pause_review', 'PB-13')).toBe('adset');
+    expect(recommendationObjectLevel('other', 'PB-13')).toBe('adset');
     expect(recommendationObjectLevel('pause_ad', 'PB-03')).toBe('ad');
     expect(recommendationObjectLevel('budget', 'FR-6.1')).toBe('campaign');
     expect(recommendationObjectLevel('decrease_budget', 'FR-6.1')).toBe('campaign');
     expect(recommendationObjectLevel('allocate_budget', 'PB-04')).toBeNull();
     expect(recommendationObjectLevel('something', 'PB-99')).toBeNull();
+  });
+
+  it('PB-13 pause_review: flag ON drafts adset status CR for accept and edit_accept; flag OFF stays accepted_manual', async () => {
+    const pb13: Partial<Rec> = {
+      type: 'pause_review',
+      playbook_code: 'PB-13',
+      risk_level: 'R2',
+      action: { code: 'pause_adset', playbook_code: 'PB-13' },
+    };
+    delete process.env.PTT_META_AGENT_CR_CORE_ENABLED;
+    const off = build(handler({ rec: pb13 }));
+    expect(await off.api.feedback(staff, REC_ID, { decision: 'accept' })).toEqual({ ok: true, status: 'accepted_manual' });
+    expect(lines(off.calls)).toEqual(LEGACY_ACCEPT);
+
+    process.env.PTT_META_AGENT_CR_CORE_ENABLED = '1';
+    for (const decision of ['accept', 'edit_accept'] as const) {
+      const { api, calls } = build(handler({ rec: pb13 }));
+      const out = await api.feedback(staff, REC_ID, { decision });
+      expect(out).toMatchObject({ ok: true, status: 'accepted_manual', created: true });
+      const insert = calls.find((c) => c.text.startsWith('INSERT INTO campaign_write_requests'))!;
+      const v = insert.values!;
+      expect(v[5]).toBe('status'); // change_type
+      expect(v[9]).toBe('adset'); // object_level
+      expect(v[11]).toBe('pause_review'); // action
+      expect(v[14]).toBe('R2'); // risk_level
+      expect(v[17]).toBe(`rec:${REC_ID}`); // idempotency_key
+    }
+  });
+
+  it('adset recommendation with parent campaign in action or evidence saves external_campaign_id and checks legacy rows', async () => {
+    process.env.PTT_META_AGENT_CR_CORE_ENABLED = '1';
+    expect(recommendationCampaignId({ campaign_id: ' cmp-a ' }, {})).toBe('cmp-a');
+    expect(recommendationCampaignId({}, { external_campaign_id: 'cmp-e' })).toBe('cmp-e');
+    expect(recommendationCampaignId({ campaign_id: '   ' }, { campaign_id: 123 })).toBeNull();
+
+    for (const rec of [
+      { type: 'pause_adset', playbook_code: 'PB-02', action: { old: 'ACTIVE', new: 'PAUSED', campaign_id: 'cmp-parent-1' } },
+      { type: 'pause_review', playbook_code: 'PB-13', action: { code: 'pause_adset' }, evidence: { external_campaign_id: 'cmp-parent-2' } },
+    ]) {
+      const { api, calls } = build(handler({ rec }));
+      const out = await api.feedback(staff, REC_ID, { decision: 'accept' });
+      expect(out.created).toBe(true);
+      const insert = calls.find((c) => c.text.startsWith('INSERT INTO campaign_write_requests'))!;
+      const expected = rec.action && 'campaign_id' in rec.action ? 'cmp-parent-1' : 'cmp-parent-2';
+      expect(insert.values?.[4]).toBe(expected); // external_campaign_id
+      const legacy = calls.filter((c) => c.text.includes("status IN ('pending_approval', 'approved')"));
+      expect(legacy.map((c) => c.values?.[1])).toEqual([expected]);
+    }
+
+    const blocked = build(
+      handler({
+        rec: { type: 'pause_adset', playbook_code: 'PB-02', action: { campaign_id: 'cmp-legacy' } },
+        legacyHolder: OTHER_CR,
+      }),
+    );
+    const err = await blocked.api.feedback(staff, REC_ID, { decision: 'accept' }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ConflictException);
+    expect((err as ConflictException).getResponse()).toEqual({ error: 'object_locked', cr_id: OTHER_CR });
+    expect(lines(blocked.calls).at(-1)).toBe('ROLLBACK');
   });
 });

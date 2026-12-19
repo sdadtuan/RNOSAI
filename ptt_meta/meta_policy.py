@@ -16,6 +16,7 @@ from ptt_meta.rec_allocation import score_budget_changes
 from ptt_meta.spend_guard import assess_spend_increase
 
 FLAG = "PTT_META_AGENT_POLICY_SIM_ENABLED"
+VALID_STAGES = frozenset({"simulate", "create", "approve", "pre_execute"})
 
 # Phụ lục A. These codes are never auto-applied.
 NEVER_AUTO = frozenset(
@@ -102,9 +103,11 @@ class PolicyStore:
 def simulate_policy(action: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
     """Score one action. Does not write to Meta and does not open a change request."""
     ctx = dict(context or {})
+    raw_stage = ctx.get("stage")
+    stage = str(raw_stage) if raw_stage in VALID_STAGES else "simulate"
     code = str(action.get("code") or "")
     checks = [
-        _step_kill_switch(),
+        _step_kill_switch(action, ctx, stage=stage),
         _step_breaker(),
         _step_permission(ctx),
         _step_freshness(ctx),
@@ -146,7 +149,7 @@ def simulate_policy(action: dict[str, Any], context: dict[str, Any] | None = Non
         "risk_level": risk,
         "shadow_if_l2": shadow,
         "on_hold": on_hold,
-        "stage": "simulate",
+        "stage": stage,
         "recommendation_id": None,
         "checks": checks,
         "explanation": explanation,
@@ -184,8 +187,66 @@ def _check(step: int, rule_id: str, result: str, explanation: str, **extra: Any)
     return row
 
 
-def _step_kill_switch() -> dict[str, Any]:
-    return _check(1, "KILL_SWITCH", "WARN", "Kill switch chưa triển khai (GĐ3).")
+def _step_kill_switch(
+    action: dict[str, Any] | None = None,
+    ctx: dict[str, Any] | None = None,
+    *,
+    stage: str = "simulate",
+) -> dict[str, Any]:
+    from ptt_meta.kill_switches import (
+        E_KILL_SWITCH,
+        evaluate_kill_switches,
+        k0_env_engaged,
+        kill_switch_enabled,
+    )
+
+    act = action or {}
+    context = ctx or {}
+    environ = context.get("environ")
+    if not k0_env_engaged(environ) and not kill_switch_enabled(environ):
+        return _check(1, "KILL_SWITCH", "WARN", "Kill switch chưa triển khai (GĐ3).")
+
+    source = str(context.get("source") or "agent")
+    ks_ctx = {
+        "tenant_id": context.get("tenant_id"),
+        "client_id": context.get("client_id"),
+        "ad_account_id": context.get("ad_account_id"),
+        "playbook_code": context.get("playbook_code") or act.get("playbook_code"),
+        "object_id": context.get("object_id") or act.get("object_id"),
+        "object_ids": context.get("object_ids") or (),
+        "source": source,
+    }
+    decision = evaluate_kill_switches(
+        ks_ctx,
+        store=context.get("kill_switch_store"),
+        environ=environ,
+    )
+    if not decision.blocked:
+        return _check(1, "KILL_SWITCH", "PASS", "Không có kill switch K0–K5 nào đang chặn.")
+    if (
+        stage == "create"
+        and source == "human"
+        and decision.reason_code == E_KILL_SWITCH
+        and decision.level in {"K0", "K1", "K2", "K3", "K4"}
+    ):
+        return _check(
+            1,
+            "KILL_SWITCH",
+            "WARN",
+            f"Kill switch {decision.level} đang bật ({decision.reason_code}); CR của người được tạo nhưng chuyển sang ON_HOLD, chưa thực thi.",
+            level=decision.level,
+            reason_code=decision.reason_code,
+            on_hold=True,
+        )
+    label = decision.level or "UNKNOWN"
+    return _check(
+        1,
+        "KILL_SWITCH",
+        "FAIL",
+        f"Kill switch {label} đang bật ({decision.reason_code}). Không thực thi ghi Meta.",
+        level=decision.level,
+        reason_code=decision.reason_code,
+    )
 
 
 def _step_breaker() -> dict[str, Any]:

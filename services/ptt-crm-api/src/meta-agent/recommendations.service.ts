@@ -361,7 +361,7 @@ export class RecommendationsService implements OnModuleDestroy {
     id: string,
   ): Promise<{ change_request_id?: string; created?: boolean; change_request_skipped?: string }> {
     const found = await client.query(
-      `SELECT client_id::text AS client_id, ad_account_id, type, object_id, action, risk_level, playbook_code
+      `SELECT client_id::text AS client_id, ad_account_id, type, object_id, action, evidence, risk_level, playbook_code
        FROM meta_recommendations WHERE id = $1::uuid AND tenant_id = $2::uuid`,
       [id, principal.tenantId],
     );
@@ -370,6 +370,7 @@ export class RecommendationsService implements OnModuleDestroy {
     const objectLevel = recommendationObjectLevel(rec.type, rec.playbook_code);
     if (!objectLevel) return { change_request_skipped: 'object_level_unknown' };
     const action = (rec.action ?? {}) as { old?: unknown; new?: unknown };
+    const campaignId = objectLevel === 'campaign' ? null : recommendationCampaignId(rec.action, rec.evidence);
     try {
       const result = await createChangeRequestInTx(client, {
         tenant_id: principal.tenantId,
@@ -384,6 +385,7 @@ export class RecommendationsService implements OnModuleDestroy {
         precondition: action.old ?? null,
         diff: rec.action,
         ad_account_id: rec.ad_account_id,
+        campaign_id: campaignId,
       });
       return { change_request_id: result.change_request.id, created: result.created };
     } catch (err) {
@@ -402,6 +404,7 @@ type RecommendationForCr = {
   type: string;
   object_id: string;
   action: unknown;
+  evidence?: unknown;
   risk_level: string;
   playbook_code: string;
 };
@@ -416,6 +419,8 @@ const CR_RISK_LEVELS = new Set(['R2', 'R3', 'R4']);
 export const RECOMMENDATION_OBJECT_LEVEL: Readonly<Record<string, ObjectLevel>> = {
   pause_adset: 'adset',
   'PB-02': 'adset',
+  pause_review: 'adset',
+  'PB-13': 'adset',
   pause_ad: 'ad',
   'PB-03': 'ad',
   increase_budget: 'campaign',
@@ -426,4 +431,20 @@ export const RECOMMENDATION_OBJECT_LEVEL: Readonly<Record<string, ObjectLevel>> 
 
 export function recommendationObjectLevel(type: string, playbookCode: string): ObjectLevel | null {
   return RECOMMENDATION_OBJECT_LEVEL[type] ?? RECOMMENDATION_OBJECT_LEVEL[playbookCode] ?? null;
+}
+
+/**
+ * Parent campaign id stored on a recommendation (action or evidence JSONB), if present as a non-empty string.
+ * Never queries Meta or guesses from object_id.
+ */
+export function recommendationCampaignId(action: unknown, evidence: unknown): string | null {
+  for (const bag of [action, evidence]) {
+    if (!bag || typeof bag !== 'object' || Array.isArray(bag)) continue;
+    const record = bag as Record<string, unknown>;
+    for (const key of ['campaign_id', 'external_campaign_id']) {
+      const value = record[key];
+      if (typeof value === 'string' && value.trim().length > 0) return value.trim();
+    }
+  }
+  return null;
 }

@@ -15,6 +15,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import re
 import uuid
 from contextlib import contextmanager
@@ -24,11 +25,13 @@ from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence
 from ptt_meta.agent_flags import flag_enabled
 from ptt_meta.audit_stub import AuditEvent, AuditSink, record_audit
 from ptt_meta.workflow_port import (
+    Clock,
     InMemoryWorkflowAdapter,
     InMemoryWorkflowStore,
     PgWorkflowState,
     WorkflowStep,
     tenant_transaction,
+    utc_now,
 )
 
 FLAG = "PTT_META_AGENT_CR_CORE_ENABLED"
@@ -95,6 +98,7 @@ CHANGE_TYPE_BY_ACTION: Mapping[str, str] = {
     "pause_campaign": "status",
     "pause_adset": "status",
     "pause_ad": "status",
+    "pause_review": "status",
     "status": "status",
     "rename": "name",
     "name": "name",
@@ -192,9 +196,30 @@ class TransitionResult:
     replayed: bool
 
 
+def _normalize_json_numbers(value: Any) -> Any:
+    """Normalize integer-valued floats (1.0 -> 1, -0.0 -> 0) recursively without touching bools,
+    so Python and TypeScript canonical JSON produce identical text."""
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        if value == 0.0:
+            return 0
+        return int(value) if value.is_integer() else value
+    if isinstance(value, Mapping):
+        return {str(k): _normalize_json_numbers(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_normalize_json_numbers(v) for v in value]
+    return value
+
+
 def canonical_json(value: Any) -> str:
-    """Same text as the TypeScript canonicalJson: sorted keys, no spaces, UTF-8 kept as is."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    """Same text as the TypeScript canonicalJson: sorted keys, no spaces, UTF-8 kept as is,
+    integer-valued floats normalized to integers."""
+    return json.dumps(_normalize_json_numbers(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
 
 
 def fingerprint(
@@ -318,11 +343,14 @@ def create_change_request(
     if header_level not in OBJECT_LEVELS:
         raise ChangeRequestError("object_level_invalid")
     # external_campaign_id is NOT NULL: the campaign itself, the parent campaign if given, else the object id.
-    external_campaign_id = header_object if header_level == "campaign" else (campaign_id or header_object)
+    parent_campaign = (campaign_id or "").strip() or None
+    external_campaign_id = header_object if header_level == "campaign" else (parent_campaign or header_object)
     fp = fingerprint(client_id=client, source=source, action=action, items=items, recommendation_id=recommendation,
                      parent_cr_id=parent, precondition=precondition, diff=diff)
     objects = sorted({(header_level, header_object)} | {(i.object_level, i.object_id) for i in items})
-    legacy_campaigns = sorted({oid for level, oid in objects if level == "campaign"} | ({campaign_id} if campaign_id else set()))
+    legacy_campaigns = sorted(
+        {oid for level, oid in objects if level == "campaign"} | ({parent_campaign} if parent_campaign else set())
+    )
     cr_id = str(uuid.uuid4())
     row = {
         "id": cr_id, "tenant_id": tenant, "client_id": client, "channel": "meta",
@@ -375,6 +403,35 @@ def _replay_create(unit: ChangeRequestUnit, existing: ChangeRequest, key: str, f
     return CreateResult(existing, False)
 
 
+def transition_in_unit(
+    unit: ChangeRequestUnit,
+    *,
+    cr_id: str,
+    from_state: str,
+    to_state: str,
+    idempotency_key: str,
+    actor_id: str | None = None,
+    reason: str | None = None,
+) -> TransitionResult:
+    """Run one validated CAS transition inside an already-opened tenant ChangeRequestUnit."""
+    cr = _require_uuid("cr_id", cr_id)
+    assert cr is not None
+    check_transition(from_state, to_state)
+    row = unit.find(cr)
+    if row is None:
+        raise ChangeRequestError("not_found")
+    replayed = unit.find_step(workflow_id_for(cr), idempotency_key) is not None
+    step = unit.workflow_transition(workflow_id_for(cr), from_state, to_state, idempotency_key, actor_id, reason)
+    if replayed:
+        return TransitionResult(row, step, True)
+    if not unit.set_status(cr, from_state, to_state):
+        raise ChangeRequestError("status_conflict", f"CR {cr} is {row.status}, not {from_state}")
+    if to_state in TERMINAL_STATES:
+        unit.release(cr)
+    updated = unit.find(cr)
+    return TransitionResult(updated or row, step, False)
+
+
 def transition_change_request(
     repo: ChangeRequestRepository,
     *,
@@ -393,21 +450,18 @@ def transition_change_request(
         raise ChangeRequestCoreDisabled()
     tenant = _require_uuid("tenant_id", tenant_id)
     cr = _require_uuid("cr_id", cr_id)
+    assert tenant is not None and cr is not None
     check_transition(from_state, to_state)
     with repo.unit(tenant) as unit:
-        row = unit.find(cr)
-        if row is None:
-            raise ChangeRequestError("not_found")
-        replayed = unit.find_step(workflow_id_for(cr), idempotency_key) is not None
-        step = unit.workflow_transition(workflow_id_for(cr), from_state, to_state, idempotency_key, actor_id, reason)
-        if replayed:
-            return TransitionResult(row, step, True)
-        if not unit.set_status(cr, from_state, to_state):
-            raise ChangeRequestError("status_conflict", f"CR {cr} is {row.status}, not {from_state}")
-        if to_state in TERMINAL_STATES:
-            unit.release(cr)
-        updated = unit.find(cr)
-    return TransitionResult(updated or row, step, False)
+        return transition_in_unit(
+            unit,
+            cr_id=cr,
+            from_state=from_state,
+            to_state=to_state,
+            idempotency_key=idempotency_key,
+            actor_id=actor_id,
+            reason=reason,
+        )
 
 
 # In-memory repository (unit tests). Rolls the whole store back when an operation raises.
@@ -420,6 +474,7 @@ class InMemoryChangeRequestStore:
     locks: dict[tuple[str, str, str], str] = field(default_factory=dict)  # (tenant, level, object) -> cr_id
     legacy: list[dict[str, Any]] = field(default_factory=list)  # pre-GĐ3 campaign_write_requests rows
     workflow: InMemoryWorkflowStore = field(default_factory=InMemoryWorkflowStore)
+    clock: Clock = utc_now
 
 
 def _cr_from(row: Mapping[str, Any]) -> ChangeRequest:
@@ -436,7 +491,7 @@ class _InMemoryUnit:
     def __init__(self, store: InMemoryChangeRequestStore, tenant: str) -> None:
         self.store = store
         self.tenant = tenant
-        self.port = InMemoryWorkflowAdapter(store.workflow)
+        self.port = InMemoryWorkflowAdapter(store.workflow, clock=store.clock)
 
     def find_by_key(self, key: str) -> ChangeRequest | None:
         for (tenant, _), row in self.store.rows.items():

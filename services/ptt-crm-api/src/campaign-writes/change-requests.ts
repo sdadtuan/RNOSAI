@@ -73,6 +73,7 @@ export const CHANGE_TYPE_BY_ACTION: Readonly<Record<string, CampaignChangeType>>
   pause_campaign: 'status',
   pause_adset: 'status',
   pause_ad: 'status',
+  pause_review: 'status',
   status: 'status',
   rename: 'name',
   name: 'name',
@@ -119,11 +120,17 @@ export function changeTypeFor(action: string): CampaignChangeType {
 }
 
 /**
- * Same text as Python json.dumps(sort_keys=True, separators=(",", ":"), ensure_ascii=False) for strings,
- * integers, booleans, null, arrays and objects. Known gap: Python prints 1.0 where JS prints 1.
+ * Same text as Python canonical_json: sorted keys, no spaces, UTF-8 kept as is, and integer-valued
+ * numbers printed as integers (1.0 -> 1, -0 -> 0) recursively without touching booleans.
  */
 export function canonicalJson(value: unknown): string {
   if (value === null || value === undefined) return 'null';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return 'null';
+    const normalized = Object.is(value, -0) || value === 0 ? 0 : value;
+    return Number.isInteger(normalized) ? BigInt(normalized).toString() : JSON.stringify(normalized);
+  }
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   if (typeof value === 'object') {
     const obj = value as Record<string, unknown>;

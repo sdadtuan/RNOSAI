@@ -93,10 +93,13 @@ class Base(unittest.TestCase):
 
 class TestTenantScopedKeys(Base):
     def test_job_key_is_per_tenant(self) -> None:
-        a = self.port.enqueue(job_type="x", tenant_id=TA, payload={}, idempotency_key="k")
-        b = self.port.enqueue(job_type="x", tenant_id=TB, payload={}, idempotency_key="k")
+        a = self.port.enqueue(job_type="x", tenant_id=TA, workflow_id="w1", payload={}, idempotency_key="k")
+        b = self.port.enqueue(job_type="x", tenant_id=TB, workflow_id="w1", payload={}, idempotency_key="k")
         self.assertNotEqual(a.job_id, b.job_id)
-        self.assertEqual(self.port.enqueue(job_type="x", tenant_id=TA, payload={}, idempotency_key="k").job_id, a.job_id)
+        self.assertEqual(
+            self.port.enqueue(job_type="x", tenant_id=TA, workflow_id="w1", payload={}, idempotency_key="k").job_id,
+            a.job_id,
+        )
 
     def test_timer_key_is_per_tenant(self) -> None:
         run = START + timedelta(hours=4)
@@ -127,11 +130,15 @@ class TestTenantScopedKeys(Base):
 class TestWritesMeta(Base):
     def test_writes_meta_needs_meta_call_key_whatever_the_job_type(self) -> None:
         with self.assertRaises(MissingIdempotencyKey):
-            self.port.enqueue(job_type="cr_execute", tenant_id=TA, payload={}, idempotency_key="k1", writes_meta=True)
-        job = self.port.enqueue(job_type="cr_execute", tenant_id=TA, payload={}, idempotency_key="k1",
+            self.port.enqueue(
+                job_type="cr_execute", tenant_id=TA, workflow_id="w1", payload={}, idempotency_key="k1", writes_meta=True
+            )
+        job = self.port.enqueue(job_type="cr_execute", tenant_id=TA, workflow_id="w1", payload={}, idempotency_key="k1",
                                 writes_meta=True, meta_call_key="cr-1:1")
         self.assertTrue(job.writes_meta)
-        plain = self.port.enqueue(job_type="meta_write_budget", tenant_id=TA, payload={}, idempotency_key="k2")
+        plain = self.port.enqueue(
+            job_type="meta_write_budget", tenant_id=TA, workflow_id="w1", payload={}, idempotency_key="k2"
+        )
         self.assertFalse(plain.writes_meta)
         self.assertIsNone(plain.meta_call_key)
         self.assertIn("writes_meta", ENQUEUE_JOB_SQL)
@@ -139,7 +146,9 @@ class TestWritesMeta(Base):
 
 class TestDeadOnLastAttempt(Base):
     def test_worker_dying_on_the_last_attempt_does_not_leave_the_job_running(self) -> None:
-        job = self.port.enqueue(job_type="x", tenant_id=TA, payload={}, idempotency_key="k", max_attempts=2)
+        job = self.port.enqueue(
+            job_type="x", tenant_id=TA, workflow_id="w1", payload={}, idempotency_key="k", max_attempts=2
+        )
         self.port.claim(worker_id="w1", lease=timedelta(minutes=1))
         self.clock.advance(minutes=1)
         second = self.port.claim(worker_id="w2", lease=timedelta(minutes=1))
@@ -152,7 +161,9 @@ class TestDeadOnLastAttempt(Base):
         self.assertIsNone(dead.locked_by)
 
     def test_live_lease_on_the_last_attempt_is_left_alone(self) -> None:
-        job = self.port.enqueue(job_type="x", tenant_id=TA, payload={}, idempotency_key="k", max_attempts=1)
+        job = self.port.enqueue(
+            job_type="x", tenant_id=TA, workflow_id="w1", payload={}, idempotency_key="k", max_attempts=1
+        )
         self.port.claim(worker_id="w1", lease=timedelta(minutes=5))
         self.clock.advance(minutes=4)
         self.assertIsNone(self.port.claim(worker_id="w2"))
@@ -169,14 +180,16 @@ class TestUtc(Base):
     def test_naive_datetimes_are_refused(self) -> None:
         naive = datetime(2026, 12, 19, 12, 0)
         with self.assertRaises(ValueError):
-            self.port.enqueue(job_type="x", tenant_id=TA, payload={}, idempotency_key="k", run_at=naive)
+            self.port.enqueue(
+                job_type="x", tenant_id=TA, workflow_id="w1", payload={}, idempotency_key="k", run_at=naive
+            )
         with self.assertRaises(ValueError):
             self.port.schedule_timer(workflow_id="w", tenant_id=TA, kind="sla", run_at=naive,
                                      deadline_at=START, idempotency_key="t")
         with self.assertRaises(ValueError):
             self.port.schedule_timer(workflow_id="w", tenant_id=TA, kind="sla", run_at=START,
                                      deadline_at=naive, idempotency_key="t")
-        self.port.enqueue(job_type="x", tenant_id=TA, payload={}, idempotency_key="k2")
+        self.port.enqueue(job_type="x", tenant_id=TA, workflow_id="w1", payload={}, idempotency_key="k2")
         job = self.port.claim(worker_id="w")
         with self.assertRaises(ValueError):
             self.port.fail(job.job_id, worker_id="w", error="e", retry_at=naive)
@@ -185,7 +198,9 @@ class TestUtc(Base):
     def test_aware_datetimes_are_stored_in_utc(self) -> None:
         ict = timezone(timedelta(hours=7))
         local = datetime(2026, 12, 19, 17, 0, tzinfo=ict)
-        job = self.port.enqueue(job_type="x", tenant_id=TA, payload={}, idempotency_key="k", run_at=local)
+        job = self.port.enqueue(
+            job_type="x", tenant_id=TA, workflow_id="w1", payload={}, idempotency_key="k", run_at=local
+        )
         self.assertEqual(job.run_at.utcoffset(), timedelta(0))
         self.assertEqual(job.run_at, START)
         timer = self.port.schedule_timer(workflow_id="w", tenant_id=TA, kind="sla", run_at=local,
