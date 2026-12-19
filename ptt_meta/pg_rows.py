@@ -87,6 +87,33 @@ def load_snapshot_status(conn: Any, tenant_id: str, external_id: str) -> str | N
     return None if not row else str(row[0])
 
 
+def load_snapshot_daily_budget(conn: Any, tenant_id: str, external_id: str) -> int | None:
+    """daily_budget of the latest structure snapshot of one object in this tenant, or None when the snapshot has
+    no positive whole-number budget (the snapshot body is whatever the sync stored; nothing is guessed)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT body->>'daily_budget' FROM meta_entity_snapshots
+            WHERE tenant_id = %s::uuid AND external_id = %s
+            ORDER BY captured_at DESC
+            LIMIT 1
+            """,
+            (tenant_id, external_id),
+        )
+        row = cur.fetchone()
+    return budget_value(None if not row else row[0])
+
+
+def budget_value(raw: Any) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    text = str(raw).strip()
+    if not text.isdigit():
+        return None
+    value = int(text)
+    return value if value > 0 else None
+
+
 def save_finding(conn: Any, tenant_id: str, finding: dict[str, Any]) -> str:
     row_id = _id()
     evidence = {"evidence": str(finding.get("evidence") or finding.get("note") or "")[:180]}

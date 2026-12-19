@@ -1,5 +1,10 @@
 import { ConflictException } from '@nestjs/common';
-import { RecommendationsService, recommendationCampaignId, recommendationObjectLevel } from './recommendations.service';
+import {
+  RecommendationsService,
+  recommendationCampaignId,
+  recommendationObjectLevel,
+  recommendationPrecondition,
+} from './recommendations.service';
 import { REC_ID, TENANT_A, USER_A, CLIENT_A1, fakePool, principal, staffJwt, type Handler } from './meta-agent-testkit-spec';
 
 /** GĐ3 D2: accepting a recommendation also drafts a ChangeRequest, only with PTT_META_AGENT_CR_CORE_ENABLED. */
@@ -118,7 +123,7 @@ describe('recommendation feedback -> DRAFT ChangeRequest (GĐ3 D2)', () => {
     expect(v[13]).toBe(REC_ID.toLowerCase()); // recommendation_id
     expect(v[14]).toBeNull(); // risk chua_cau_hinh -> null
     expect(v[17]).toBe(`rec:${REC_ID}`);
-    expect(v[18]).toBe('100000'); // precondition = old
+    expect(v[18]).toBe('{"daily_budget":100000}'); // precondition = {field: old} (GĐ3 D8)
     const items = calls.filter((c) => c.text.startsWith('INSERT INTO change_request_items'));
     expect(items).toHaveLength(1);
     expect(items[0].values?.slice(2)).toEqual(['obj-1', '100000', '120000']);
@@ -136,6 +141,15 @@ describe('recommendation feedback -> DRAFT ChangeRequest (GĐ3 D2)', () => {
     expect(v[14]).toBe('R2');
     expect(JSON.stringify(v)).not.toContain('hacked');
     expect(v[19]).toBe('{"new":"pause","old":"active"}'); // diff = stored action
+    expect(v[18]).toBe('{"status":"active"}'); // precondition = {field: old} (GĐ3 D8)
+  });
+
+  it('GĐ3 D8: precondition is {field: old}, null without an old value or a known action', () => {
+    expect(recommendationPrecondition('increase_budget', 100000)).toEqual({ daily_budget: 100000 });
+    expect(recommendationPrecondition('pause_adset', 'active')).toEqual({ status: 'active' });
+    expect(recommendationPrecondition('increase_budget', null)).toBeNull();
+    expect(recommendationPrecondition('increase_budget', undefined)).toBeNull();
+    expect(recommendationPrecondition('allocate_budget', 5)).toBeNull();
   });
 
   it('flag ON: reject and postpone never draft a CR', async () => {

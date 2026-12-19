@@ -154,7 +154,8 @@ describeDb('GĐ3 D2 ChangeRequest repository against real Postgres', () => {
         [out.change_request_id],
       );
       expect(cr.rows[0]).toEqual({
-        status: 'DRAFT', idempotency_key: `rec:${on}`, risk_level: 'R2', source: 'human', object_level: 'campaign', precondition: 100,
+        status: 'DRAFT', idempotency_key: `rec:${on}`, risk_level: 'R2', source: 'human', object_level: 'campaign',
+        precondition: { daily_budget: 100 },
       });
       await expect(api.feedback(staffJwt(USER), on, { decision: 'accept' })).rejects.toMatchObject({ response: { error: 'not_pending' } });
       const once = await admin.query('SELECT COUNT(*)::int AS n FROM campaign_write_requests WHERE recommendation_id = $1', [on]);

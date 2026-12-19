@@ -650,17 +650,6 @@ def _snapshot(unit: Any, ops: Any, cr_id: str, *, states: tuple[str, ...], risk:
     return ApprovalResult(cr, states, tuple(counted), tuple(open_steps), row.get("risk_level"), replayed=replayed, **extra)
 
 
-def _resolve_params(unit: Any, tenant: str, ctx: Mapping[str, Any], action: Mapping[str, Any],
-                    environ: Mapping[str, str] | None) -> Any:
-    from ptt_meta.policy_params import resolve_policy_params
-
-    return resolve_policy_params(
-        tenant_id=tenant, client_id=ctx.get("client_id"), ad_account_id=ctx.get("ad_account_id"),
-        playbook_code=ctx.get("playbook_code") or action.get("playbook_code"),
-        documents=list(unit.active_policies()), environ=environ,
-    )
-
-
 def _edit_items(ops: Any, cr_id: str, edits: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(edits, Mapping) or not edits:
         raise ChangeRequestError("edit_empty")
@@ -683,18 +672,11 @@ def _policy_inputs(unit: Any, row: Mapping[str, Any], cr: str, *, action: Mappin
                    context: Mapping[str, Any] | None, params: Any, edits: Mapping[str, Any] | None,
                    stores: Mapping[str, Any] | None, environ: Mapping[str, str] | None, moment: datetime,
                    tenant: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], Any]:
-    """(action, ctx, audit, params) for the approve stage. With the D7 flag on, everything is built on the server
-    from the locked CR row and its items (plus the edit being applied); the caller's action and params are ignored
-    and recorded in the audit. With the D7 flag off, the D6 behaviour is kept unchanged."""
+    """(action, ctx, audit, params) for the approve stage, always built on the server from the locked CR row and its
+    items (plus the edit being applied), whatever the D7 flag says. The caller's action and params are ignored and
+    recorded in the audit."""
     from ptt_meta import cr_server_inputs as server
 
-    if not server.executor_enabled(environ):
-        ctx, audit = server_policy_context(context, cr_row=row, now=moment)
-        if environ is not None:
-            ctx["environ"] = environ
-        if params is None:
-            params = _resolve_params(unit, tenant, ctx, action, environ)
-        return dict(action), ctx, audit, params
     items = server.cr_items(unit, cr)
     built = server.build_policy_action(row, items, edits=edits)
     ctx, audit = server.build_policy_context(row, items, fresh_facts=context, stores=stores, now=moment, environ=environ)

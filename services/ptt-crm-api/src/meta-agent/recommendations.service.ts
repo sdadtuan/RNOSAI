@@ -7,7 +7,13 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { Pool, PoolClient } from 'pg';
-import { ChangeRequestError, ObjectLevel, ObjectLockedError, crCoreEnabled } from '../campaign-writes/change-requests';
+import {
+  CHANGE_TYPE_BY_ACTION,
+  ChangeRequestError,
+  ObjectLevel,
+  ObjectLockedError,
+  crCoreEnabled,
+} from '../campaign-writes/change-requests';
 import { createChangeRequestInTx } from '../campaign-writes/change-requests.repository';
 import { AppConfigService } from '../config/app-config.service';
 import { queryWithMetaTenant, runWithMetaTenant, withMetaTenantTransaction } from '../meta-alerts/meta-tenant-scope';
@@ -382,7 +388,7 @@ export class RecommendationsService implements OnModuleDestroy {
         action: rec.type,
         recommendation_id: id,
         risk_level: CR_RISK_LEVELS.has(rec.risk_level) ? rec.risk_level : null,
-        precondition: action.old ?? null,
+        precondition: recommendationPrecondition(rec.type, action.old),
         diff: rec.action,
         ad_account_id: rec.ad_account_id,
         campaign_id: campaignId,
@@ -396,6 +402,17 @@ export class RecommendationsService implements OnModuleDestroy {
       throw err;
     }
   }
+}
+
+/**
+ * GĐ3 D8 (Q2): a CR drafted from a recommendation stores its precondition as {field: value}, the field being the
+ * change_type of the action (daily_budget / status / name). No old value -> null. Older CRs keep their scalar
+ * precondition; the executor reads both forms.
+ */
+export function recommendationPrecondition(type: string, old: unknown): Record<string, unknown> | null {
+  if (old === null || old === undefined) return null;
+  const field = CHANGE_TYPE_BY_ACTION[type];
+  return field ? { [field]: old } : null;
 }
 
 type RecommendationForCr = {
