@@ -14,7 +14,7 @@ TS_FLAGS = ROOT / "services/ptt-crm-api/src/meta-agent/meta-agent-flags.ts"
 FLAGS_DOC = ROOT / "docs/meta-agent-flags.md"
 ENV_EXAMPLE = ROOT / "services/ptt-crm-api/.env.example"
 _TS_FLAG = re.compile(
-    r'\{\s*name:\s*"(PTT_META_AGENT_[A-Z0-9_]+_ENABLED)"\s*,\s*batch:\s*"((?:B|C)\d+)"\s*\}'
+    r'\{\s*name:\s*"(PTT_META_AGENT_[A-Z0-9_]+_ENABLED)"\s*,\s*batch:\s*"((?:B|C|D)\d+)"\s*\}'
 )
 
 
