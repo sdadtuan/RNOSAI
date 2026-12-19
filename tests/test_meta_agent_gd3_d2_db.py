@@ -31,7 +31,7 @@ from ptt_meta.change_requests import (
     create_change_request,
     transition_change_request,
 )
-from ptt_meta.workflow_port import PostgresWorkflowAdapter, WorkflowConflict, WorkflowIdempotencyConflict
+from ptt_meta.workflow_port import PostgresWorkflowAdapter, WorkflowConflict, WorkflowError, WorkflowIdempotencyConflict
 from ptt_meta.workflow_worker import run_worker_pass_per_tenant
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -561,8 +561,9 @@ class TestD2WorkflowAdapterAndWorker(_D2Case):
         self.assertEqual(self.port.current_state(wf, tenant_id=TENANT_B), "DRAFT")
         self.assertEqual([s.to_state for s in self.port.history(wf, tenant_id=TENANT_A)], ["DRAFT", "POLICY_CHECK"])
         self.assertEqual([s.to_state for s in self.port.history(wf, tenant_id=TENANT_B)], ["DRAFT"])
-        with self.assertRaises(NotImplementedError):
+        with self.assertRaises(WorkflowError):
             self.port.due_timers(limit=1)
+        self.assertIsInstance(self.port.due_timers(limit=1, tenant_id=TENANT_A), list)
 
     def test_jobs_and_worker_pass_per_tenant(self) -> None:
         job_type = self.key("job")

@@ -22,7 +22,7 @@ Contract every adapter must keep:
   belongs to exactly one tenant, the Postgres adapter always needs it (strict RLS).
 - Every datetime is timezone-aware and stored in UTC; a naive datetime is refused.
 
-PostgresWorkflowAdapter implements state and jobs (D2); timers land in D7. Every call
+PostgresWorkflowAdapter implements state and jobs (D2) and timers (D7). Every call
 runs in its own transaction with app.tenant_id set by set_config(..., true), never with
 BYPASSRLS. PgWorkflowState runs the same state SQL on a caller's cursor, so a
 ChangeRequest and its workflow step commit together.
@@ -33,6 +33,7 @@ from __future__ import annotations
 import itertools
 import json
 import math
+import re
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -879,7 +880,7 @@ def tenant_transaction(connect: Callable[[], Any], tenant_id: str) -> Iterator[A
 
 class PostgresWorkflowAdapter:
     """WorkflowPort on the D1/D2 tables. Each call is one tenant transaction (strict RLS, never
-    BYPASSRLS) and needs tenant_id. Timers are D7: they still refuse."""
+    BYPASSRLS) and needs tenant_id, timers included (D7)."""
 
     def __init__(self, connect: Callable[[], Any]) -> None:
         self._connect = connect
@@ -1017,10 +1018,144 @@ class PostgresWorkflowAdapter:
             raise WorkflowConflict(f"job {job_id} is not held by {worker_id}")
         return _job(row)
 
-    def _timers_in_d7(self, *_: Any, **__: Any) -> Any:
-        raise NotImplementedError("PostgresWorkflowAdapter timers are implemented in GĐ3 D7")
+    # Timers (D7). due/fire/cancel take tenant_id as a keyword, like claim: strict RLS needs it.
+    def schedule_timer(
+        self,
+        *,
+        workflow_id: str,
+        tenant_id: str,
+        kind: str,
+        run_at: datetime,
+        deadline_at: datetime,
+        idempotency_key: str,
+    ) -> WorkflowTimer:
+        tenant = _require_tenant(tenant_id)
+        with tenant_transaction(self._connect, tenant) as cur:
+            return schedule_timer_in_transaction(cur, tenant_id=tenant, workflow_id=workflow_id, kind=kind,
+                                                 run_at=run_at, deadline_at=deadline_at, idempotency_key=idempotency_key)
 
-    schedule_timer = due_timers = fire_timer = cancel_timer = _timers_in_d7
+    def due_timers(self, *, limit: int = 100, tenant_id: str | None = None, now: datetime | None = None) -> list[WorkflowTimer]:
+        """Pending timers with run_at <= NOW() of one tenant, oldest first. `now` replaces the DB clock (tests only)."""
+        tenant = _require_tenant(tenant_id)
+        with tenant_transaction(self._connect, tenant) as cur:
+            return due_timers_in_transaction(cur, tenant_id=tenant, limit=limit, now=now)
+
+    def fire_timer(self, timer_id: str, *, tenant_id: str | None = None) -> WorkflowTimer:
+        tenant = _require_tenant(tenant_id)
+        with tenant_transaction(self._connect, tenant) as cur:
+            return set_timer_in_transaction(cur, tenant_id=tenant, timer_id=timer_id, status=TIMER_FIRED)
+
+    def cancel_timer(self, timer_id: str, *, tenant_id: str | None = None) -> WorkflowTimer:
+        tenant = _require_tenant(tenant_id)
+        with tenant_transaction(self._connect, tenant) as cur:
+            return set_timer_in_transaction(cur, tenant_id=tenant, timer_id=timer_id, status=TIMER_CANCELLED)
+
+
+_TIMER_COLUMNS = "id::text, tenant_id::text, workflow_id, kind, run_at, deadline_at, idempotency_key, status"
+SCHEDULE_TIMER_SQL = f"""
+INSERT INTO meta_workflow_timers (tenant_id, workflow_id, kind, run_at, deadline_at, idempotency_key)
+VALUES (%(tenant_id)s, %(workflow_id)s, %(kind)s, %(run_at)s, %(deadline_at)s, %(idempotency_key)s)
+ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
+RETURNING {_TIMER_COLUMNS}
+"""
+FIND_TIMER_BY_KEY_SQL = f"""SELECT {_TIMER_COLUMNS} FROM meta_workflow_timers
+WHERE tenant_id = %(tenant_id)s AND idempotency_key = %(idempotency_key)s"""
+FIND_TIMER_SQL = f"""SELECT {_TIMER_COLUMNS} FROM meta_workflow_timers
+WHERE tenant_id = %(tenant_id)s AND id = %(timer_id)s"""
+TENANT_DUE_TIMERS_SQL = f"""
+SELECT {_TIMER_COLUMNS} FROM meta_workflow_timers
+WHERE tenant_id = %(tenant_id)s AND status = 'pending' AND run_at <= COALESCE(%(now)s::timestamptz, NOW())
+ORDER BY run_at, id
+FOR UPDATE SKIP LOCKED
+LIMIT %(limit)s
+"""
+SET_TIMER_SQL = f"""
+UPDATE meta_workflow_timers SET status = %(status)s
+WHERE tenant_id = %(tenant_id)s AND id = %(timer_id)s AND status = 'pending'
+RETURNING {_TIMER_COLUMNS}
+"""
+PENDING_TIMERS_FOR_WORKFLOW_SQL = f"""
+SELECT {_TIMER_COLUMNS} FROM meta_workflow_timers
+WHERE tenant_id = %(tenant_id)s AND workflow_id = %(workflow_id)s AND status = 'pending'
+ORDER BY run_at, id
+FOR UPDATE
+"""
+_UUID_TEXT = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+def _timer(row: Mapping[str, Any]) -> WorkflowTimer:
+    return WorkflowTimer(
+        timer_id=str(row["id"]), workflow_id=row["workflow_id"], tenant_id=str(row["tenant_id"]), kind=row["kind"],
+        run_at=row["run_at"], deadline_at=row["deadline_at"], idempotency_key=row["idempotency_key"],
+        status=row["status"],
+    )
+
+
+def schedule_timer_in_transaction(
+    cur: Any,
+    *,
+    tenant_id: str,
+    workflow_id: str,
+    kind: str,
+    run_at: datetime,
+    deadline_at: datetime,
+    idempotency_key: str,
+) -> WorkflowTimer:
+    """schedule_timer on a cursor whose transaction set app.tenant_id, so a timer commits with the CR transition
+    that needs it. A second call with the same (tenant, key) returns the first timer unchanged."""
+    tenant = _require_tenant(tenant_id)
+    key = _require_key("idempotency_key", idempotency_key)
+    wid = _require_workflow_id(workflow_id)
+    if not str(kind or "").strip():
+        raise WorkflowError("timer kind is required")
+    run_at = as_utc("run_at", run_at)
+    deadline_at = as_utc("deadline_at", deadline_at)
+    if deadline_at < run_at:
+        raise ValueError("deadline_at must not be before run_at")
+    cur.execute(SCHEDULE_TIMER_SQL, {"tenant_id": tenant, "workflow_id": wid, "kind": kind, "run_at": run_at,
+                                     "deadline_at": deadline_at, "idempotency_key": key})
+    row = _one(cur)
+    if row is None:
+        cur.execute(FIND_TIMER_BY_KEY_SQL, {"tenant_id": tenant, "idempotency_key": key})
+        row = _one(cur)
+        if row is None:
+            raise WorkflowError(f"timer with key {key!r} disappeared after conflict")
+    return _timer(row)
+
+
+def due_timers_in_transaction(cur: Any, *, tenant_id: str, limit: int = 100, now: datetime | None = None) -> list[WorkflowTimer]:
+    """Due timers of one tenant, row-locked with SKIP LOCKED until the caller's transaction ends: a second worker
+    running this at the same time gets the other timers, never the same one."""
+    tenant = _require_tenant(tenant_id)
+    when = as_utc("now", now) if now is not None else None
+    cur.execute(TENANT_DUE_TIMERS_SQL, {"tenant_id": tenant, "limit": max(0, int(limit)), "now": when})
+    return [_timer(row) for row in _rows(cur)]
+
+
+def set_timer_in_transaction(cur: Any, *, tenant_id: str, timer_id: str, status: str) -> WorkflowTimer:
+    """pending -> fired / cancelled. A timer that is no longer pending is returned as it is; a timer that does not
+    exist in this tenant raises WorkflowNotFound (proposal)."""
+    tenant = _require_tenant(tenant_id)
+    if status not in (TIMER_FIRED, TIMER_CANCELLED):
+        raise ValueError("timer status must be fired or cancelled")
+    if not _UUID_TEXT.fullmatch(str(timer_id or "")):
+        raise WorkflowNotFound(str(timer_id))
+    cur.execute(SET_TIMER_SQL, {"tenant_id": tenant, "timer_id": timer_id, "status": status})
+    row = _one(cur)
+    if row is None:
+        cur.execute(FIND_TIMER_SQL, {"tenant_id": tenant, "timer_id": timer_id})
+        row = _one(cur)
+        if row is None:
+            raise WorkflowNotFound(str(timer_id))
+    return _timer(row)
+
+
+def cancel_workflow_timers_in_transaction(cur: Any, *, tenant_id: str, workflow_id: str) -> list[WorkflowTimer]:
+    """Cancel every pending timer of one workflow (a CR that ended or was cancelled)."""
+    tenant = _require_tenant(tenant_id)
+    cur.execute(PENDING_TIMERS_FOR_WORKFLOW_SQL, {"tenant_id": tenant, "workflow_id": workflow_id})
+    pending = [_timer(row) for row in _rows(cur)]
+    return [set_timer_in_transaction(cur, tenant_id=tenant, timer_id=t.timer_id, status=TIMER_CANCELLED) for t in pending]
 
 
 def claim_in_transaction(

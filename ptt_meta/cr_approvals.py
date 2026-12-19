@@ -379,7 +379,7 @@ def is_overdue(deadline: datetime | None, now: datetime) -> bool:
 
 _LOCK_COLUMNS = """id::text, tenant_id::text, client_id::text, status, submitted_by, risk_level, account_timezone,
        source, recommendation_id::text, object_level, external_object_id, external_account_id, action, new_value,
-       diff, expires_at, meta_response, policy_version"""
+       diff, expires_at, meta_response, policy_version, external_campaign_id, old_value, precondition, currency"""
 LOCK_CR_SQL = f"""SELECT {_LOCK_COLUMNS} FROM campaign_write_requests
 WHERE tenant_id = %(tenant_id)s AND id = %(cr_id)s FOR UPDATE"""
 APPROVALS_SQL = """
@@ -679,6 +679,31 @@ def _edit_items(ops: Any, cr_id: str, edits: Mapping[str, Any]) -> dict[str, Any
     return items
 
 
+def _policy_inputs(unit: Any, row: Mapping[str, Any], cr: str, *, action: Mapping[str, Any],
+                   context: Mapping[str, Any] | None, params: Any, edits: Mapping[str, Any] | None,
+                   stores: Mapping[str, Any] | None, environ: Mapping[str, str] | None, moment: datetime,
+                   tenant: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], Any]:
+    """(action, ctx, audit, params) for the approve stage. With the D7 flag on, everything is built on the server
+    from the locked CR row and its items (plus the edit being applied); the caller's action and params are ignored
+    and recorded in the audit. With the D7 flag off, the D6 behaviour is kept unchanged."""
+    from ptt_meta import cr_server_inputs as server
+
+    if not server.executor_enabled(environ):
+        ctx, audit = server_policy_context(context, cr_row=row, now=moment)
+        if environ is not None:
+            ctx["environ"] = environ
+        if params is None:
+            params = _resolve_params(unit, tenant, ctx, action, environ)
+        return dict(action), ctx, audit, params
+    items = server.cr_items(unit, cr)
+    built = server.build_policy_action(row, items, edits=edits)
+    ctx, audit = server.build_policy_context(row, items, fresh_facts=context, stores=stores, now=moment, environ=environ)
+    audit.update(server.caller_action_audit(action, built) or {})
+    if params is not None:
+        audit["caller_params_ignored"] = True
+    return built, ctx, audit, server.server_params(unit, row, built, environ)
+
+
 def _sign(
     repo: Any,
     *,
@@ -692,6 +717,7 @@ def _sign(
     environ: Mapping[str, str] | None,
     now: datetime | None,
     edits: Mapping[str, Any] | None,
+    stores: Mapping[str, Any] | None = None,
 ) -> ApprovalResult:
     from ptt_meta.meta_policy import evaluate_policy
     from ptt_meta.meta_policy_live import evaluation_row
@@ -724,12 +750,10 @@ def _sign(
             if not any(role in APPROVAL_ROLES for role in roles):
                 raise CrApprovalError(ROLE_NOT_ALLOWED, f"roles {roles} never sign a ChangeRequest")
             items = _edit_items(ops, cr, edits) if edits is not None else {}
-            ctx, audit = server_policy_context(context, cr_row=row, now=moment)
-            if environ is not None:
-                ctx["environ"] = environ
-            if params is None:
-                params = _resolve_params(unit, tenant, ctx, action, environ)
-            result = evaluate_policy(dict(action), ctx, stage="approve", params=params, environ=environ, now=moment)
+            policy_action, ctx, audit, params = _policy_inputs(unit, row, cr, action=action, context=context,
+                                                               params=params, edits=edits, stores=stores,
+                                                               environ=environ, moment=moment, tenant=tenant)
+            result = evaluate_policy(policy_action, ctx, stage="approve", params=params, environ=environ, now=moment)
             evaluation_id = unit.record_policy_evaluation(
                 evaluation_row(tenant_id=tenant, cr_id=cr, recommendation_id=row.get("recommendation_id"), result=result))
             known = [r for r in (row.get("risk_level"), result.get("risk_level")) if r in _RISK_RANK]
@@ -790,15 +814,18 @@ def approve_change_request(
     params: Any = None,
     environ: Mapping[str, str] | None = None,
     now: datetime | None = None,
+    stores: Mapping[str, Any] | None = None,
 ) -> ApprovalResult:
     """Sign a PENDING_APPROVAL CR. One transaction: lock the row, check the SLA (overdue -> EXPIRED, committed,
     then ApprovalSlaExpired), check the signer, re-check policy at the approve stage on the server clock and
     record the evaluation (DENY -> no signature, committed, then ApprovalBlockedByPolicy), write the signature,
     and when every step is signed move APPROVED -> SCHEDULED (-> ON_HOLD). The signature count follows the higher
     of the stored and re-checked risk. A second call by the same signer returns the stored outcome (replayed).
-    `action` is the policy action built by the server from the CR; `context` carries fresh server data only."""
+    `context` carries fresh server data only. With PTT_META_AGENT_EXECUTOR_ENABLED on (D7) the policy action and
+    params are built on the server from the CR (cr_server_inputs) and `action` / `params` are ignored (recorded in
+    context_audit); `stores` are the kill switch / breaker / write gate stores the server attaches."""
     return _sign(repo, tenant_id=tenant_id, cr_id=cr_id, actor_id=actor_id, action=action, comment=comment,
-                 context=context, params=params, environ=environ, now=now, edits=None)
+                 context=context, params=params, environ=environ, now=now, edits=None, stores=stores)
 
 
 def edit_and_approve_change_request(
@@ -814,13 +841,14 @@ def edit_and_approve_change_request(
     params: Any = None,
     environ: Mapping[str, str] | None = None,
     now: datetime | None = None,
+    stores: Mapping[str, Any] | None = None,
 ) -> ApprovalResult:
     """Edit & Approve (FR-8.4): policy is re-checked on the edited `action`; a DENY keeps the CR unchanged. On
     success the edit (new_value / diff / item values) is applied in place, every earlier approve signature is
     voided (listed in meta_response.cr_edits, proposal), and the editor's signature is the first that counts.
     The objects of a CR cannot change; only their target values."""
     return _sign(repo, tenant_id=tenant_id, cr_id=cr_id, actor_id=actor_id, action=action, comment=comment,
-                 context=context, params=params, environ=environ, now=now, edits=edits)
+                 context=context, params=params, environ=environ, now=now, edits=edits, stores=stores)
 
 
 def reject_change_request(

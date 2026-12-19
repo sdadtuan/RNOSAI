@@ -180,10 +180,14 @@ class TestPostgresContract(unittest.TestCase):
         self.assertIn("writes_meta", ENQUEUE_JOB_SQL)
         self.assertIn("run_at", DUE_TIMERS_SQL)
 
-    def test_timers_refuse_until_d7_and_calls_need_a_tenant(self) -> None:
+    def test_timers_and_calls_need_a_tenant(self) -> None:
         adapter = PostgresWorkflowAdapter(lambda: self.fail("must not connect"))
-        with self.assertRaises(NotImplementedError):
+        with self.assertRaises(WorkflowError):
             adapter.due_timers()
+        with self.assertRaises(WorkflowError):
+            adapter.fire_timer("00000000-0000-4000-8000-000000000001")
+        with self.assertRaises(WorkflowError):
+            adapter.cancel_timer("00000000-0000-4000-8000-000000000001")
         with self.assertRaises(WorkflowError):
             adapter.claim(worker_id="w")
         with self.assertRaises(WorkflowError):
