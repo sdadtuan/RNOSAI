@@ -21,6 +21,7 @@ from ptt_meta.workflow_port import (
     MissingIdempotencyKey,
     PostgresWorkflowAdapter,
     WorkflowConflict,
+    WorkflowError,
     WorkflowNotFound,
     WorkflowPort,
     approval_deadline,
@@ -169,12 +170,14 @@ class TestPostgresContract(unittest.TestCase):
         self.assertIn("writes_meta", ENQUEUE_JOB_SQL)
         self.assertIn("run_at", DUE_TIMERS_SQL)
 
-    def test_skeleton_refuses_until_d2(self) -> None:
+    def test_timers_refuse_until_d7_and_calls_need_a_tenant(self) -> None:
         adapter = PostgresWorkflowAdapter(lambda: self.fail("must not connect"))
         with self.assertRaises(NotImplementedError):
+            adapter.due_timers()
+        with self.assertRaises(WorkflowError):
             adapter.claim(worker_id="w")
-        with self.assertRaises(NotImplementedError):
-            adapter.enqueue(job_type="x", tenant_id=T, payload={}, idempotency_key="k")
+        with self.assertRaises(WorkflowError):
+            adapter.current_state("cr-1")
 
 
 if __name__ == "__main__":
