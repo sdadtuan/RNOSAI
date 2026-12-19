@@ -1081,6 +1081,16 @@ ORDER BY run_at, id
 FOR UPDATE
 """
 _UUID_TEXT = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+CR_WORKFLOW_ID = re.compile(r"^cr:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$")
+# campaign_write_requests keeps the legacy RLS policy: app.meta_tenant_rls = 'on' plus the tenant filter in SQL.
+CR_OF_TENANT_SQL = """SELECT set_config('app.meta_tenant_rls', 'on', true), set_config('app.tenant_id', %(tenant_id)s, true),
+EXISTS (SELECT 1 FROM campaign_write_requests WHERE tenant_id = %(tenant_id)s AND id = %(cr_id)s::uuid)"""
+
+
+def timer_workflow_cr(workflow_id: str) -> str | None:
+    """The CR id of a "cr:<uuid>" workflow id, else None."""
+    found = CR_WORKFLOW_ID.fullmatch(str(workflow_id or ""))
+    return found.group(1).lower() if found else None
 
 
 def _timer(row: Mapping[str, Any]) -> WorkflowTimer:
@@ -1102,7 +1112,10 @@ def schedule_timer_in_transaction(
     idempotency_key: str,
 ) -> WorkflowTimer:
     """schedule_timer on a cursor whose transaction set app.tenant_id, so a timer commits with the CR transition
-    that needs it. A second call with the same (tenant, key) returns the first timer unchanged."""
+    that needs it. A second call with the same (tenant, key) returns the first timer unchanged.
+
+    A "cr:<uuid>" workflow must be a CR of this tenant (WorkflowNotFound otherwise, no timer). Other workflow ids
+    may get a timer before their workflow starts, as in the D0 contract (proposal)."""
     tenant = _require_tenant(tenant_id)
     key = _require_key("idempotency_key", idempotency_key)
     wid = _require_workflow_id(workflow_id)
@@ -1112,6 +1125,12 @@ def schedule_timer_in_transaction(
     deadline_at = as_utc("deadline_at", deadline_at)
     if deadline_at < run_at:
         raise ValueError("deadline_at must not be before run_at")
+    cr_id = timer_workflow_cr(wid)
+    if cr_id is not None:
+        cur.execute(CR_OF_TENANT_SQL, {"tenant_id": tenant, "cr_id": cr_id})
+        row = cur.fetchone()
+        if not row or not row[-1]:
+            raise WorkflowNotFound(f"workflow {wid} is not a change request of tenant {tenant}")
     cur.execute(SCHEDULE_TIMER_SQL, {"tenant_id": tenant, "workflow_id": wid, "kind": kind, "run_at": run_at,
                                      "deadline_at": deadline_at, "idempotency_key": key})
     row = _one(cur)
@@ -1130,6 +1149,14 @@ def due_timers_in_transaction(cur: Any, *, tenant_id: str, limit: int = 100, now
     when = as_utc("now", now) if now is not None else None
     cur.execute(TENANT_DUE_TIMERS_SQL, {"tenant_id": tenant, "limit": max(0, int(limit)), "now": when})
     return [_timer(row) for row in _rows(cur)]
+
+
+def claim_due_timers_in_transaction(cur: Any, *, tenant_id: str, limit: int = 100,
+                                    now: datetime | None = None) -> list[WorkflowTimer]:
+    """Take the due timers of one tenant and mark them fired in the caller's transaction (SKIP LOCKED): the claim
+    and the work it triggers commit or roll back together, and two workers never take the same timer."""
+    due = due_timers_in_transaction(cur, tenant_id=tenant_id, limit=limit, now=now)
+    return [set_timer_in_transaction(cur, tenant_id=tenant_id, timer_id=t.timer_id, status=TIMER_FIRED) for t in due]
 
 
 def set_timer_in_transaction(cur: Any, *, tenant_id: str, timer_id: str, status: str) -> WorkflowTimer:

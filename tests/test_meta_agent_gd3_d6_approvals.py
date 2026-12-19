@@ -38,7 +38,7 @@ from ptt_meta.cr_approvals import (
     server_policy_context,
     sla_risk,
 )
-from ptt_meta.policy_params import POLICY_LIVE_FLAG
+from ptt_meta.policy_params import POLICY_LIVE_FLAG, PolicyDocument
 
 TENANT = "d1000000-0000-4000-8000-00000000000a"
 OTHER = "d1000000-0000-4000-8000-00000000000b"
@@ -78,13 +78,13 @@ class Base(unittest.TestCase):
 
     def pending(self, risk: str | None = "R2", key: str = "k1", object_id: str = "as-1", tz: str | None = HCM,
                 submitted_by: str = "c1", items: list[ChangeItem] | None = None, source: str = "agent",
-                at: datetime | None = None) -> str:
+                at: datetime | None = None, action: str = "decrease_budget", diff: dict[str, Any] | None = None) -> str:
         if at is not None:
             self.clock = at
         res = create_change_request(
             self.repo, tenant_id=TENANT, client_id=CLIENT, submitted_by=submitted_by, source=source, idempotency_key=key,
-            items=items or [ChangeItem("adset", object_id, 100, 95)], action="decrease_budget", risk_level=risk,
-            account_timezone=tz, ad_account_id="act_1", environ={CR_FLAG: "1"},
+            items=items or [ChangeItem("adset", object_id, 100, 95)], action=action, risk_level=risk,
+            account_timezone=tz, ad_account_id="act_1", currency="VND", diff=diff, environ={CR_FLAG: "1"},
         )
         cr = res.change_request.id
         for a, b in (("DRAFT", "POLICY_CHECK"), ("POLICY_CHECK", "PENDING_APPROVAL")):
@@ -198,7 +198,12 @@ class TestSigning(Base):
         self.assertEqual(self.code(lambda: self.approve("d1000000-0000-4000-8000-0000000000ff", "m1")), "not_found")
 
     def test_recheck_raises_r2_to_r4(self) -> None:
-        cr = self.pending("R2")
+        # The policy action is built from the stored CR, so the CR itself is the activation (resume -> activate)
+        # and the R4 threshold is an active tenant policy; the caller's action and params are ignored.
+        self.store.policies.append((TENANT, PolicyDocument(id="pol-r4", scope="tenant", scope_id=TENANT, version=1,
+                                                           document=R4_PARAMS)))
+        cr = self.pending("R2", action="resume", items=[ChangeItem("adset", "as-1", "PAUSED", "ACTIVE")],
+                          diff={"daily_budget": ACT_R4["daily_budget"]})
         kw = {"action": ACT_R4, "params": R4_PARAMS, "context": fresh(preflight=PF_PASS)}
         self.assertEqual(self.code(lambda: self.approve(cr, "m1", **kw)), "role_not_allowed")
         self.assertEqual(self.store.evaluations, [])  # rolled back with the refusal

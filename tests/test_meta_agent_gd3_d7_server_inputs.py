@@ -230,14 +230,15 @@ class TestApproveUsesServerAction(D7Base):
         self.assertNotIn("local_time", ctx)
         self.assertEqual(out.context_audit["dropped_fact_keys"], ["object_id", "write_gate"])
 
-    def test_d7_flag_off_keeps_the_d6_caller_action(self) -> None:
+    def test_d7_flag_off_still_ignores_the_caller_action(self) -> None:
         cr = self.pending([ChangeItem("adset", "as-1", 100, 120)], "increase_budget")
         seen, patch = self.capture()
         with patch:
             out = approve_change_request(self.repo, tenant_id=TENANT, cr_id=cr, actor_id="m1", action=DEC, context=fresh(),
-                                         environ=D6_ENV, now=DAY)
-        self.assertEqual(seen[0]["action"], DEC)
-        self.assertNotIn("caller_action_ignored", out.context_audit)
+                                         params={"forged": True}, environ=D6_ENV, now=DAY)
+        self.assertEqual((seen[0]["action"]["code"], seen[0]["action"]["pct"]), ("budget_increase", 20.0))
+        self.assertEqual(out.context_audit["caller_action_ignored"], DEC)
+        self.assertTrue(out.context_audit["caller_params_ignored"])
 
 
 class TestCreateStageServerTime(D7Base):

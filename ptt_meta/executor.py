@@ -55,10 +55,10 @@ from ptt_meta.workflow_port import (
     TIMER_PENDING,
     WorkflowTimer,
     as_utc,
+    WorkflowNotFound,
     cancel_workflow_timers_in_transaction,
-    due_timers_in_transaction,
+    claim_due_timers_in_transaction,
     schedule_timer_in_transaction,
-    set_timer_in_transaction,
 )
 
 FLAG = EXECUTOR_FLAG
@@ -237,6 +237,8 @@ def schedule_timer_in_unit(unit: Any, *, cr_id: str, kind: str, run_at: datetime
     key = f"timer:{kind}:{cr_id}:{mark}"
     deadline = deadline_at or run_at
     if isinstance(unit, _InMemoryUnit):
+        if (unit.tenant, cr_id) not in unit.store.rows:
+            raise WorkflowNotFound(f"workflow cr:{cr_id} is not a change request of tenant {unit.tenant}")
         return unit.port.schedule_timer(workflow_id=workflow_id_for(cr_id), tenant_id=unit.tenant, kind=kind,
                                         run_at=run_at, deadline_at=deadline, idempotency_key=key)
     return schedule_timer_in_transaction(unit.cur, tenant_id=unit.tenant, workflow_id=workflow_id_for(cr_id), kind=kind,
@@ -260,8 +262,7 @@ def _due_timers_in_unit(unit: Any, now: datetime, limit: int) -> list[WorkflowTi
                if t.tenant_id == unit.tenant and t.status == TIMER_PENDING and t.run_at <= now]
         due = sorted(due, key=lambda t: (t.run_at, t.timer_id))[:limit]
         return [unit.port.fire_timer(t.timer_id) for t in due]
-    due = due_timers_in_transaction(unit.cur, tenant_id=unit.tenant, limit=limit, now=now)
-    return [set_timer_in_transaction(unit.cur, tenant_id=unit.tenant, timer_id=t.timer_id, status="fired") for t in due]
+    return claim_due_timers_in_transaction(unit.cur, tenant_id=unit.tenant, limit=limit, now=now)
 
 
 # --- execution record in meta_response.execution -----------------------------------------------------------------
