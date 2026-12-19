@@ -59,13 +59,13 @@ C0 chỉ thêm dòng. Không sửa dòng GĐ1 ở trên. Chưa có code nào đ�
 
 ## Cờ GĐ3 (khai ở D0, chưa gắn hành vi)
 
-D0 chỉ thêm tên. Chưa có code nào đọc 16 cờ này, chưa có migration, nên bật hay tắt đều không đổi hành vi đang chạy. Cột "Đợt gắn hành vi" là đợt dự kiến (đề xuất, cần duyệt lại khi bắt đầu đợt đó). GĐ3a gồm D0–D10 và D13–D14. D11–D12 (thử nghiệm, bandit) thuộc GĐ3b, chỉ mở sau cổng pilot của GĐ3a.
+D0 chỉ thêm tên. Chưa có code nào đọc 16 cờ này. D1 thêm schema (migration `docs/specs/2026-12-19-meta-agent-gd3-*.sql`) nhưng không có code nào đọc bảng mới, nên bật hay tắt đều không đổi hành vi đang chạy. Cột "Đợt gắn hành vi" theo kế hoạch GĐ3 mục 6.1. GĐ3a gồm D0–D10 và D13 (API, audit, thông báo), D14 (ops-web, NFR-R.5, UI-QA). D11–D12 (M10: campaign nháp, creative, A/B test, audience, bandit) thuộc GĐ3b, chỉ mở sau cổng pilot của GĐ3a (Q-D4).
 
-| Tên cờ | Mặc định | Đợt gắn hành vi | Tác dụng dự kiến (khi bật; D0 chưa gắn) |
+| Tên cờ | Mặc định | Đợt gắn hành vi | Tác dụng dự kiến (khi bật; chưa gắn) |
 |---|---|---|---|
-| `PTT_META_AGENT_CR_CORE_ENABLED` | OFF | D1 | Bảng và vòng đời ChangeRequest. Tắt thì không tạo CR |
+| `PTT_META_AGENT_CR_CORE_ENABLED` | OFF | D2 | Vòng đời ChangeRequest. Tắt thì không tạo CR |
 | `PTT_META_AGENT_KILL_SWITCH_ENABLED` | OFF | D3 | Công tắc dừng theo tenant/ad account trên giao diện. Tắt thì chỉ còn `PTT_META_AGENT_KILL_K0` |
-| `PTT_META_AGENT_BREAKERS_ENABLED` | OFF | D3 | Cầu dao tự ngắt khi lỗi hoặc giới hạn tốc độ lặp lại |
+| `PTT_META_AGENT_BREAKERS_ENABLED` | OFF | D4 | Cầu dao tự ngắt khi lỗi hoặc giới hạn tốc độ lặp lại |
 | `PTT_META_AGENT_WRITE_GATEWAY_ENABLED` | OFF | D4 | Cổng ghi Meta: khoá chống trùng `meta_call_key`, kiểm precondition, hạn mức tốc độ. Tắt thì không có đường ghi |
 | `PTT_META_AGENT_POLICY_LIVE_ENABLED` | OFF | D5 | Policy chạy thật cho CR (GĐ2 chỉ mô phỏng) |
 | `PTT_META_AGENT_CR_APPROVAL_ENABLED` | OFF | D6 | Duyệt CR theo mức rủi ro, timer SLA 4 giờ (R2) và 24 giờ (R3/R4) lưu bền trong DB |
@@ -74,11 +74,11 @@ D0 chỉ thêm tên. Chưa có code nào đọc 16 cờ này, chưa có migratio
 | `PTT_META_AGENT_TOKEN_ROTATION_ENABLED` | OFF | D9 | Xoay vòng token ghi |
 | `PTT_META_AGENT_L2_AUTO_ENABLED` | OFF | D10 | Mức tự chủ L2 (tự áp dụng trong trần). Tắt thì mức hiệu lực tối đa L1 |
 | `PTT_META_AGENT_L3_PLAYBOOKS_ENABLED` | OFF | D10 | Playbook L3 |
-| `PTT_META_AGENT_DRAFT_CAMPAIGNS_ENABLED` | OFF | D13 | Tạo chiến dịch nháp (PAUSED) |
-| `PTT_META_AGENT_AUDIENCES_ENABLED` | OFF | D14 | Quản lý tệp đối tượng |
-| `PTT_META_AGENT_EXPERIMENTS_ENABLED` | OFF | D11 (GĐ3b) | Thử nghiệm A/B. Không mở trước cổng pilot |
-| `PTT_META_AGENT_BANDIT_ENABLED` | OFF | D12 (GĐ3b) | Phân bổ kiểu bandit. Không mở trước cổng pilot |
-| `NEXT_PUBLIC_PTT_META_AGENT_GD3_ENABLED` | OFF | sau D0 | Cờ trang ops-web cho màn GĐ3 (`metaAgentGd3Enabled` trong `services/ops-web/src/lib/meta-agent/flags.ts`). Chưa có trang nào đọc. Mẫu OFF ở `services/ops-web/.env.example` |
+| `PTT_META_AGENT_DRAFT_CAMPAIGNS_ENABLED` | OFF | D11 (GĐ3b) | Campaign nháp ép PAUSED và upload creative. Không mở trước cổng pilot |
+| `PTT_META_AGENT_AUDIENCES_ENABLED` | OFF | D12 (GĐ3b) | Custom/Lookalike audience. Không mở trước cổng pilot |
+| `PTT_META_AGENT_EXPERIMENTS_ENABLED` | OFF | D12 (GĐ3b) | Thử nghiệm A/B. Không mở trước cổng pilot |
+| `PTT_META_AGENT_BANDIT_ENABLED` | OFF | D12 (GĐ3b) | Creative bandit. Không mở trước cổng pilot |
+| `NEXT_PUBLIC_PTT_META_AGENT_GD3_ENABLED` | OFF | D14 | Cờ trang ops-web cho màn GĐ3 (`metaAgentGd3Enabled` trong `services/ops-web/src/lib/meta-agent/flags.ts`). Chưa có trang nào đọc. Mẫu OFF ở `services/ops-web/.env.example` |
 
 Python liệt kê 16 tên qua `gd3_flag_names()`, Nest qua `gd3FlagNames()`. Cờ trang không nằm trong `CATALOG` (tên không có dạng `PTT_META_AGENT_*_ENABLED`) mà ở `GD3_UI_FLAGS` / `META_AGENT_GD3_UI_FLAGS`.
 

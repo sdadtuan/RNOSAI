@@ -1,8 +1,9 @@
 """AC-29: Executor, WorkflowPort and MetaWriteMock modules have no path to an LLM.
 
 Extends the C14 check (agent_roles.py has no model call) to every current and future
-module of the GĐ3 write path, matched by file name, and follows ptt_meta imports
-transitively so a helper cannot smuggle a model client in.
+module of the GĐ3 write path, matched by file name, and follows imports into every
+package of this repo transitively (static, relative, __import__ and importlib) so a
+helper cannot smuggle a model client in.
 """
 from __future__ import annotations
 
@@ -32,10 +33,28 @@ TS_FORBIDDEN = re.compile(
 )
 
 
-def _imports(source: str, module: str) -> set[str]:
+# Top-level packages of this repo (a directory with __init__.py). Imports into any of them
+# are followed, so a detour through ptt_crm, ptt_jobs, ptt_temporal... is still checked.
+INTERNAL_PACKAGES = frozenset(p.parent.name for p in ROOT.glob("*/__init__.py"))
+_DYNAMIC_IMPORTERS = {"import_module", "__import__"}
+
+
+def _imports(source: str, module: str, internal: frozenset[str] = INTERNAL_PACKAGES) -> set[str]:
     names: set[str] = set()
     package = module.rsplit(".", 1)[0]
-    for node in ast.walk(ast.parse(source)):
+    tree = ast.parse(source)
+    importlib_names = {"importlib"}
+    importer_names = {"__import__"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "importlib":
+                    importlib_names.add(alias.asname or "importlib")
+        elif isinstance(node, ast.ImportFrom) and node.module == "importlib" and not node.level:
+            for alias in node.names:
+                if alias.name in _DYNAMIC_IMPORTERS:
+                    importer_names.add(alias.asname or alias.name)
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
@@ -43,15 +62,30 @@ def _imports(source: str, module: str) -> set[str]:
             if node.level:
                 base = f"{package}.{base}".rstrip(".")
             names.add(base)
-            if base == "ptt_meta":
+            if base.split(".")[0] in internal:
                 names.update(f"{base}.{alias.name}" for alias in node.names)
-        elif isinstance(node, ast.Call) and getattr(node.func, "id", None) == "__import__":
-            if node.args and isinstance(node.args[0], ast.Constant):
+        elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
+            func = node.func
+            dynamic = (isinstance(func, ast.Name) and func.id in importer_names) or (
+                isinstance(func, ast.Attribute)
+                and func.attr in _DYNAMIC_IMPORTERS
+                and isinstance(func.value, ast.Name)
+                and func.value.id in importlib_names
+            )
+            if dynamic:
                 names.add(str(node.args[0].value))
     return names
 
 
-def llm_paths(module: str, read=lambda m: (PKG / f"{m.split('.', 1)[1]}.py").read_text(encoding="utf-8")) -> list[str]:
+def _read_repo_module(name: str) -> str:
+    path = ROOT.joinpath(*name.split("."))
+    for candidate in (path.with_suffix(".py"), path / "__init__.py"):
+        if candidate.is_file():
+            return candidate.read_text(encoding="utf-8")
+    raise FileNotFoundError(name)
+
+
+def llm_paths(module: str, read=_read_repo_module, internal: frozenset[str] = INTERNAL_PACKAGES) -> list[str]:
     """Return 'a -> b -> openai' chains from `module` to a forbidden module or host string."""
     found: list[str] = []
     seen: set[str] = set()
@@ -66,10 +100,13 @@ def llm_paths(module: str, read=lambda m: (PKG / f"{m.split('.', 1)[1]}.py").rea
             return
         if FORBIDDEN_TEXT.search(source):
             found.append(" -> ".join(chain + ["<llm host string>"]))
-        for imported in sorted(_imports(source, name)):
-            if FORBIDDEN_MODULES.match(imported):
-                found.append(" -> ".join(chain + [imported]))
-            elif imported.startswith("ptt_meta.") and imported.count(".") == 1:
+        imported_names = _imports(source, name, internal)
+        bad = {n for n in imported_names if FORBIDDEN_MODULES.match(n)}
+        for imported in sorted(imported_names):
+            if imported in bad:
+                if not any(imported.startswith(f"{other}.") for other in bad):
+                    found.append(" -> ".join(chain + [imported]))
+            elif imported.split(".")[0] in internal and imported != name:
                 visit(imported, chain + [imported])
 
     visit(module, [module])
@@ -121,6 +158,43 @@ class TestNoLlmOnWritePath(unittest.TestCase):
         self.assertTrue(TS_FORBIDDEN.search("import OpenAI from 'openai';"))
         self.assertTrue(TS_FORBIDDEN.search("import { x } from './meta-llm.service';"))
         self.assertIsNone(TS_FORBIDDEN.search("import { Pool } from 'pg';"))
+
+    def test_checker_catches_importlib_and_other_internal_packages(self) -> None:
+        internal = frozenset({"ptt_meta", "ptt_crm", "ptt_jobs", "ptt_temporal"})
+        fake = {
+            "ptt_meta.executor_il": "import importlib\nm = importlib.import_module('openai')\n",
+            "ptt_meta.executor_il_alias": "import importlib as il\nm = il.import_module('anthropic.types')\n",
+            "ptt_meta.executor_il_from": "from importlib import import_module as load\nm = load('openai')\n",
+            "ptt_meta.executor_il_dunder": "import importlib\nm = importlib.__import__('openai')\n",
+            "ptt_meta.executor_x": "from ptt_crm import helper\n",
+            "ptt_crm.helper": "from ptt_jobs.relay import run\n",
+            "ptt_jobs.relay": "import importlib\nclient = importlib.import_module('openai')\n",
+            "ptt_meta.executor_t": "import ptt_temporal.activities\n",
+            "ptt_temporal.activities": "from ptt_meta.llm_gateway import complete\n",
+            "ptt_meta.executor_ok": "import importlib\nm = importlib.import_module('json')\nfrom ptt_crm import safe\n",
+            "ptt_crm.safe": "import datetime\n",
+        }
+
+        def read(name: str) -> str:
+            if name not in fake:
+                raise FileNotFoundError(name)
+            return fake[name]
+
+        for module in ("executor_il", "executor_il_alias", "executor_il_from", "executor_il_dunder"):
+            self.assertTrue(llm_paths(f"ptt_meta.{module}", read, internal), module)
+        self.assertEqual(
+            llm_paths("ptt_meta.executor_x", read, internal),
+            ["ptt_meta.executor_x -> ptt_crm.helper -> ptt_jobs.relay -> openai"],
+        )
+        self.assertEqual(
+            llm_paths("ptt_meta.executor_t", read, internal),
+            ["ptt_meta.executor_t -> ptt_temporal.activities -> ptt_meta.llm_gateway"],
+        )
+        self.assertEqual(llm_paths("ptt_meta.executor_ok", read, internal), [])
+
+    def test_repo_packages_are_followed(self) -> None:
+        for name in ("ptt_meta", "ptt_crm", "ptt_jobs", "ptt_temporal"):
+            self.assertIn(name, INTERNAL_PACKAGES)
 
 
 if __name__ == "__main__":
