@@ -89,6 +89,7 @@ CHANGE_TYPE_BY_ACTION: Mapping[str, str] = {
     "increase_budget": "daily_budget",
     "decrease_budget": "daily_budget",
     "daily_budget": "daily_budget",
+    "budget": "daily_budget",
     "pause": "status",
     "resume": "status",
     "pause_campaign": "status",

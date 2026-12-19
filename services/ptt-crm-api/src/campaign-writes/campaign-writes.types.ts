@@ -6,6 +6,30 @@ export type CampaignWriteStatus =
   | 'execution_failed'
   | 'withdrawn';
 
+/** GĐ3 ChangeRequest states (spec v2.6 section 3.8). Written only when PTT_META_AGENT_CR_CORE_ENABLED is on. */
+export type ChangeRequestStatus =
+  | 'DRAFT'
+  | 'POLICY_CHECK'
+  | 'REJECTED_BY_POLICY'
+  | 'PENDING_APPROVAL'
+  | 'EXPIRED'
+  | 'REJECTED'
+  | 'APPROVED'
+  | 'SCHEDULED'
+  | 'ON_HOLD'
+  | 'CANCELLED'
+  | 'QUEUED'
+  | 'EXECUTING'
+  | 'SUCCESS'
+  | 'PARTIAL'
+  | 'FAILED'
+  | 'MONITORING'
+  | 'VERIFIED'
+  | 'ROLLED_BACK';
+
+/** Any value the campaign_write_requests.status CHECK accepts: legacy rows and GĐ3 rows. */
+export type CampaignWriteAnyStatus = CampaignWriteStatus | ChangeRequestStatus;
+
 export type CampaignChangeType =
   | 'daily_budget'
   | 'status'
