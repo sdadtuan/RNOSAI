@@ -491,12 +491,14 @@ def human_approved(unit: Any, cr_id: str, row: Mapping[str, Any]) -> bool:
 
 
 def active_rollback(unit: Any, row: Mapping[str, Any]) -> str | None:
-    """The rollback CR of this CR that has not ended yet (meta_response.rollback.cr_id), if any."""
+    """The rollback CR of this CR that has not ended yet (meta_response.rollback.cr_id), or the idempotency key of a
+    rollback request still being created, if any."""
     from ptt_meta.change_requests import TERMINAL_STATES
 
-    child = _meta_key(row, "rollback").get("cr_id")
+    info = _meta_key(row, "rollback")
+    child = info.get("cr_id")
     if not child:
-        return None
+        return str(info["key"]) if info.get("key") and info.get("result") is None else None
     child_row = lock_cr_row(unit, str(child))
     if child_row is None or child_row["status"] in TERMINAL_STATES:
         return None

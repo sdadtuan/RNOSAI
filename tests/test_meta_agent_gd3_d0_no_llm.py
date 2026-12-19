@@ -32,6 +32,8 @@ PY_PATTERNS = (
     "meta_policy*.py",
     "cr_approvals*.py",
     "cr_server_inputs*.py",
+    "cr_verify*.py",
+    "cr_rollback*.py",
     "*approval*.py",
 )
 TS_PATTERN = re.compile(r"(executor|workflow|meta-write|write-gateway|change-request|approval)", re.I)
@@ -151,6 +153,8 @@ class TestNoLlmOnWritePath(unittest.TestCase):
         self.assertIn("ptt_meta.cr_approvals", modules)
         self.assertIn("ptt_meta.cr_server_inputs", modules)
         self.assertIn("ptt_meta.executor", modules)
+        self.assertIn("ptt_meta.cr_verify", modules)
+        self.assertIn("ptt_meta.cr_rollback", modules)
 
     def test_no_python_write_path_module_reaches_an_llm(self) -> None:
         for module in write_path_modules():
@@ -159,6 +163,8 @@ class TestNoLlmOnWritePath(unittest.TestCase):
         self.assertEqual(llm_paths("ptt_meta.cr_approvals"), [])
         self.assertEqual(llm_paths("ptt_meta.cr_server_inputs"), [])
         self.assertEqual(llm_paths("ptt_meta.executor"), [])
+        self.assertEqual(llm_paths("ptt_meta.cr_verify"), [])
+        self.assertEqual(llm_paths("ptt_meta.cr_rollback"), [])
         self.assertEqual(llm_paths("ptt_meta.gateway"), [])
 
     def test_no_ts_write_path_file_imports_an_llm(self) -> None:
