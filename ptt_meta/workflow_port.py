@@ -15,19 +15,27 @@ Contract every adapter must keep:
   survive a worker restart. R2 approval waits 4 hours, R3 and R4 wait 24 hours.
 - State changes are compare-and-set on the current state: a transition from a state
   the workflow is no longer in raises WorkflowConflict. A replayed step key only
-  replays inside the same tenant and workflow.
+  replays inside the same tenant and workflow, and only for the same from/to states
+  (otherwise WorkflowIdempotencyConflict).
+- State is keyed by (tenant_id, workflow_id). transition/current_state/history take a
+  keyword tenant_id; the in-memory adapter still accepts None when the workflow_id
+  belongs to exactly one tenant, the Postgres adapter always needs it (strict RLS).
 - Every datetime is timezone-aware and stored in UTC; a naive datetime is refused.
 
-D0 ships the Protocol, InMemoryWorkflowAdapter for tests and the PostgresWorkflowAdapter
-skeleton. The SQL implementation lands in D2 (state, jobs) and D7 (timers, executor).
+PostgresWorkflowAdapter implements state and jobs (D2); timers land in D7. Every call
+runs in its own transaction with app.tenant_id set by set_config(..., true), never with
+BYPASSRLS. PgWorkflowState runs the same state SQL on a caller's cursor, so a
+ChangeRequest and its workflow step commit together.
 No module here imports an LLM client or opens a network connection.
 """
 from __future__ import annotations
 
 import itertools
+import json
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Iterable, Mapping, Protocol, runtime_checkable
+from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol, runtime_checkable
 
 Clock = Callable[[], datetime]
 
@@ -72,6 +80,10 @@ class WorkflowConflict(WorkflowError):
     """The workflow is not in the expected state (compare-and-set failed)."""
 
 
+class WorkflowIdempotencyConflict(WorkflowConflict):
+    """A step key was replayed with different from/to states than the recorded step."""
+
+
 class WorkflowNotFound(WorkflowError):
     pass
 
@@ -92,6 +104,17 @@ class WorkflowStep:
     idempotency_key: str
     at: datetime
     detail: Mapping[str, Any] = field(default_factory=dict)
+    actor_id: str | None = None
+    reason: str | None = None
+
+
+def _replay(step: WorkflowStep, from_state: str | None, to_state: str) -> WorkflowStep:
+    if (step.from_state, step.to_state) != (from_state, to_state):
+        raise WorkflowIdempotencyConflict(
+            f"step key {step.idempotency_key!r} of {step.workflow_id} was {step.from_state}->{step.to_state}, "
+            f"not {from_state}->{to_state}"
+        )
+    return step
 
 
 @dataclass(frozen=True)
@@ -145,7 +168,14 @@ def as_utc(name: str, value: datetime) -> datetime:
 class WorkflowPort(Protocol):
     # State machine
     def start(
-        self, *, workflow_type: str, workflow_id: str, tenant_id: str, initial_state: str, idempotency_key: str
+        self,
+        *,
+        workflow_type: str,
+        workflow_id: str,
+        tenant_id: str,
+        initial_state: str,
+        idempotency_key: str,
+        detail: Mapping[str, Any] | None = None,
     ) -> WorkflowStep: ...
 
     def transition(
@@ -156,11 +186,14 @@ class WorkflowPort(Protocol):
         to_state: str,
         idempotency_key: str,
         detail: Mapping[str, Any] | None = None,
+        tenant_id: str | None = None,
+        actor_id: str | None = None,
+        reason: str | None = None,
     ) -> WorkflowStep: ...
 
-    def current_state(self, workflow_id: str) -> str: ...
+    def current_state(self, workflow_id: str, *, tenant_id: str | None = None) -> str: ...
 
-    def history(self, workflow_id: str) -> list[WorkflowStep]: ...
+    def history(self, workflow_id: str, *, tenant_id: str | None = None) -> list[WorkflowStep]: ...
 
     # Jobs
     def enqueue(
@@ -178,12 +211,25 @@ class WorkflowPort(Protocol):
     ) -> WorkflowJob: ...
 
     def claim(
-        self, *, worker_id: str, job_types: Iterable[str] | None = None, lease: timedelta = DEFAULT_LEASE
+        self,
+        *,
+        worker_id: str,
+        job_types: Iterable[str] | None = None,
+        lease: timedelta = DEFAULT_LEASE,
+        tenant_id: str | None = None,
     ) -> WorkflowJob | None: ...
 
-    def complete(self, job_id: str, *, worker_id: str) -> WorkflowJob: ...
+    def complete(self, job_id: str, *, worker_id: str, tenant_id: str | None = None) -> WorkflowJob: ...
 
-    def fail(self, job_id: str, *, worker_id: str, error: str, retry_at: datetime | None = None) -> WorkflowJob: ...
+    def fail(
+        self,
+        job_id: str,
+        *,
+        worker_id: str,
+        error: str,
+        retry_at: datetime | None = None,
+        tenant_id: str | None = None,
+    ) -> WorkflowJob: ...
 
     # Timers
     def schedule_timer(
@@ -209,9 +255,7 @@ class InMemoryWorkflowStore:
     """What PostgresWorkflowAdapter keeps in tables. Handing the same store to a new
     adapter models a worker restart: state, jobs and timers are still there."""
 
-    # workflow_id -> (type, tenant, state). workflow_id is still unique across tenants because
-    # transition/current_state/history take no tenant_id yet (proposed for D2).
-    states: dict[str, tuple[str, str, str]] = field(default_factory=dict)
+    states: dict[tuple[str, str], tuple[str, str]] = field(default_factory=dict)  # (tenant, workflow) -> (type, state)
     steps: list[WorkflowStep] = field(default_factory=list)
     step_keys: dict[tuple[str, str, str], WorkflowStep] = field(default_factory=dict)  # (tenant, workflow, key)
     jobs: dict[str, WorkflowJob] = field(default_factory=dict)
@@ -233,16 +277,37 @@ class InMemoryWorkflowAdapter:
 
     # State machine
     def start(
-        self, *, workflow_type: str, workflow_id: str, tenant_id: str, initial_state: str, idempotency_key: str
+        self,
+        *,
+        workflow_type: str,
+        workflow_id: str,
+        tenant_id: str,
+        initial_state: str,
+        idempotency_key: str,
+        detail: Mapping[str, Any] | None = None,
     ) -> WorkflowStep:
         key = _require_key("idempotency_key", idempotency_key)
         scoped = (tenant_id, workflow_id, key)
         if scoped in self.store.step_keys:
-            return self.store.step_keys[scoped]
-        if workflow_id in self.store.states:
+            return _replay(self.store.step_keys[scoped], None, initial_state)
+        if (tenant_id, workflow_id) in self.store.states:
             raise WorkflowConflict(f"workflow {workflow_id} already started")
-        self.store.states[workflow_id] = (workflow_type, tenant_id, initial_state)
-        return self._record(workflow_id, None, initial_state, key, {})
+        self.store.states[(tenant_id, workflow_id)] = (workflow_type, initial_state)
+        return self._record(tenant_id, workflow_id, None, initial_state, key, dict(detail or {}), None, None)
+
+    def find_step(self, workflow_id: str, idempotency_key: str, *, tenant_id: str) -> WorkflowStep | None:
+        return self.store.step_keys.get((tenant_id, workflow_id, idempotency_key))
+
+    def _tenant_of(self, workflow_id: str, tenant_id: str | None) -> str:
+        """The tenant owning workflow_id. Without tenant_id, only an unambiguous workflow_id resolves."""
+        if tenant_id is not None:
+            return tenant_id
+        owners = sorted({tenant for tenant, wid in self.store.states if wid == workflow_id})
+        if not owners:
+            raise WorkflowNotFound(workflow_id)
+        if len(owners) > 1:
+            raise WorkflowError(f"workflow {workflow_id} exists in {len(owners)} tenants; pass tenant_id")
+        return owners[0]
 
     def transition(
         self,
@@ -252,35 +317,51 @@ class InMemoryWorkflowAdapter:
         to_state: str,
         idempotency_key: str,
         detail: Mapping[str, Any] | None = None,
+        tenant_id: str | None = None,
+        actor_id: str | None = None,
+        reason: str | None = None,
     ) -> WorkflowStep:
         key = _require_key("idempotency_key", idempotency_key)
-        current = self.current_state(workflow_id)
-        workflow_type, tenant_id, _ = self.store.states[workflow_id]
-        scoped = (tenant_id, workflow_id, key)
+        tenant = self._tenant_of(workflow_id, tenant_id)
+        current = self.current_state(workflow_id, tenant_id=tenant)
+        scoped = (tenant, workflow_id, key)
         if scoped in self.store.step_keys:
-            return self.store.step_keys[scoped]
+            return _replay(self.store.step_keys[scoped], from_state, to_state)
         if current != from_state:
             raise WorkflowConflict(f"workflow {workflow_id} is {current}, not {from_state}")
-        self.store.states[workflow_id] = (workflow_type, tenant_id, to_state)
-        return self._record(workflow_id, from_state, to_state, key, dict(detail or {}))
+        workflow_type, _ = self.store.states[(tenant, workflow_id)]
+        self.store.states[(tenant, workflow_id)] = (workflow_type, to_state)
+        return self._record(tenant, workflow_id, from_state, to_state, key, dict(detail or {}), actor_id, reason)
 
     def _record(
-        self, workflow_id: str, from_state: str | None, to_state: str, key: str, detail: Mapping[str, Any]
+        self,
+        tenant_id: str,
+        workflow_id: str,
+        from_state: str | None,
+        to_state: str,
+        key: str,
+        detail: Mapping[str, Any],
+        actor_id: str | None,
+        reason: str | None,
     ) -> WorkflowStep:
-        workflow_type, tenant_id, _ = self.store.states[workflow_id]
-        step = WorkflowStep(workflow_id, workflow_type, tenant_id, from_state, to_state, key, self._clock(), detail)
+        workflow_type, _ = self.store.states[(tenant_id, workflow_id)]
+        step = WorkflowStep(
+            workflow_id, workflow_type, tenant_id, from_state, to_state, key, self._clock(), detail, actor_id, reason
+        )
         self.store.steps.append(step)
         self.store.step_keys[(tenant_id, workflow_id, key)] = step
         return step
 
-    def current_state(self, workflow_id: str) -> str:
+    def current_state(self, workflow_id: str, *, tenant_id: str | None = None) -> str:
+        tenant = self._tenant_of(workflow_id, tenant_id)
         try:
-            return self.store.states[workflow_id][2]
+            return self.store.states[(tenant, workflow_id)][1]
         except KeyError:
             raise WorkflowNotFound(workflow_id) from None
 
-    def history(self, workflow_id: str) -> list[WorkflowStep]:
-        return [step for step in self.store.steps if step.workflow_id == workflow_id]
+    def history(self, workflow_id: str, *, tenant_id: str | None = None) -> list[WorkflowStep]:
+        tenant = self._tenant_of(workflow_id, tenant_id)
+        return [step for step in self.store.steps if step.workflow_id == workflow_id and step.tenant_id == tenant]
 
     # Jobs
     def enqueue(
@@ -336,13 +417,20 @@ class InMemoryWorkflowAdapter:
                 )
 
     def claim(
-        self, *, worker_id: str, job_types: Iterable[str] | None = None, lease: timedelta = DEFAULT_LEASE
+        self,
+        *,
+        worker_id: str,
+        job_types: Iterable[str] | None = None,
+        lease: timedelta = DEFAULT_LEASE,
+        tenant_id: str | None = None,
     ) -> WorkflowJob | None:
         now = self._clock()
         self._reap_abandoned_last_attempts(now)
         wanted = set(job_types) if job_types is not None else None
         candidates = []
         for job in self.store.jobs.values():
+            if tenant_id is not None and job.tenant_id != tenant_id:
+                continue
             if wanted is not None and job.job_type not in wanted:
                 continue
             if job.attempts >= job.max_attempts or job.run_at > now:
@@ -361,20 +449,28 @@ class InMemoryWorkflowAdapter:
         self.store.jobs[job.job_id] = claimed
         return claimed
 
-    def _owned(self, job_id: str, worker_id: str) -> WorkflowJob:
+    def _owned(self, job_id: str, worker_id: str, tenant_id: str | None) -> WorkflowJob:
         job = self.store.jobs[job_id]
-        if job.status != JOB_RUNNING or job.locked_by != worker_id:
+        if job.status != JOB_RUNNING or job.locked_by != worker_id or tenant_id not in (None, job.tenant_id):
             raise WorkflowConflict(f"job {job_id} is not held by {worker_id}")
         return job
 
-    def complete(self, job_id: str, *, worker_id: str) -> WorkflowJob:
-        job = replace(self._owned(job_id, worker_id), status=JOB_DONE, locked_by=None, locked_until=None)
+    def complete(self, job_id: str, *, worker_id: str, tenant_id: str | None = None) -> WorkflowJob:
+        job = replace(self._owned(job_id, worker_id, tenant_id), status=JOB_DONE, locked_by=None, locked_until=None)
         self.store.jobs[job_id] = job
         return job
 
-    def fail(self, job_id: str, *, worker_id: str, error: str, retry_at: datetime | None = None) -> WorkflowJob:
+    def fail(
+        self,
+        job_id: str,
+        *,
+        worker_id: str,
+        error: str,
+        retry_at: datetime | None = None,
+        tenant_id: str | None = None,
+    ) -> WorkflowJob:
         when = as_utc("retry_at", retry_at) if retry_at is not None else as_utc("clock", self._clock())
-        job = self._owned(job_id, worker_id)
+        job = self._owned(job_id, worker_id, tenant_id)
         status = JOB_DEAD if job.attempts >= job.max_attempts else JOB_FAILED
         job = replace(
             job,
@@ -483,17 +579,376 @@ LIMIT %(limit)s
 """
 
 
+SET_TENANT_SQL = "SELECT set_config('app.tenant_id', %(tenant_id)s, true)"
+
+START_STATE_SQL = """
+INSERT INTO meta_workflow_state (tenant_id, workflow_id, workflow_type, state)
+VALUES (%(tenant_id)s, %(workflow_id)s, %(workflow_type)s, %(state)s)
+ON CONFLICT (tenant_id, workflow_id) DO NOTHING
+RETURNING workflow_id
+"""
+
+CURRENT_STATE_SQL = """
+SELECT workflow_type, state FROM meta_workflow_state
+WHERE tenant_id = %(tenant_id)s AND workflow_id = %(workflow_id)s
+"""
+
+FIND_STEP_SQL = """
+SELECT * FROM meta_workflow_steps
+WHERE tenant_id = %(tenant_id)s AND workflow_id = %(workflow_id)s AND idempotency_key = %(idempotency_key)s
+"""
+
+INSERT_STEP_SQL = """
+INSERT INTO meta_workflow_steps
+    (tenant_id, workflow_id, workflow_type, from_state, to_state, idempotency_key, actor_id, reason, metadata)
+VALUES (%(tenant_id)s, %(workflow_id)s, %(workflow_type)s, %(from_state)s, %(to_state)s, %(idempotency_key)s,
+        %(actor_id)s, %(reason)s, %(metadata)s::jsonb)
+RETURNING *
+"""
+
+HISTORY_SQL = """
+SELECT * FROM meta_workflow_steps
+WHERE tenant_id = %(tenant_id)s AND workflow_id = %(workflow_id)s
+ORDER BY created_at, id
+"""
+
+FIND_JOB_SQL = "SELECT * FROM meta_workflow_jobs WHERE tenant_id = %(tenant_id)s AND idempotency_key = %(idempotency_key)s"
+
+COMPLETE_JOB_SQL = """
+UPDATE meta_workflow_jobs
+SET status = 'done', locked_by = NULL, locked_until = NULL, updated_at = NOW()
+WHERE tenant_id = %(tenant_id)s AND id = %(job_id)s AND status = 'running' AND locked_by = %(worker_id)s
+RETURNING *
+"""
+
+FAIL_JOB_SQL = """
+UPDATE meta_workflow_jobs
+SET status = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'failed' END,
+    locked_by = NULL, locked_until = NULL, last_error = left(%(error)s, 500),
+    run_at = COALESCE(%(retry_at)s, NOW()), updated_at = NOW()
+WHERE tenant_id = %(tenant_id)s AND id = %(job_id)s AND status = 'running' AND locked_by = %(worker_id)s
+RETURNING *
+"""
+
+
+def _rows(cur: Any) -> list[dict[str, Any]]:
+    names = [column[0] for column in cur.description]
+    return [dict(zip(names, row)) for row in cur.fetchall()]
+
+
+def _one(cur: Any) -> dict[str, Any] | None:
+    rows = _rows(cur) if cur.description else []
+    return rows[0] if rows else None
+
+
+def _step(row: Mapping[str, Any]) -> WorkflowStep:
+    return WorkflowStep(
+        workflow_id=row["workflow_id"],
+        workflow_type=row["workflow_type"],
+        tenant_id=str(row["tenant_id"]),
+        from_state=row["from_state"],
+        to_state=row["to_state"],
+        idempotency_key=row["idempotency_key"],
+        at=row["created_at"],
+        detail=dict(row["metadata"] or {}),
+        actor_id=row["actor_id"],
+        reason=row["reason"],
+    )
+
+
+def _job(row: Mapping[str, Any]) -> WorkflowJob:
+    return WorkflowJob(
+        job_id=str(row["id"]),
+        job_type=row["job_type"],
+        tenant_id=str(row["tenant_id"]),
+        workflow_id=row["workflow_id"],
+        payload=dict(row["payload"] or {}),
+        idempotency_key=row["idempotency_key"],
+        run_at=row["run_at"],
+        meta_call_key=row["meta_call_key"],
+        writes_meta=row["writes_meta"],
+        status=row["status"],
+        attempts=row["attempts"],
+        max_attempts=row["max_attempts"],
+        locked_by=row["locked_by"],
+        locked_until=row["locked_until"],
+        last_error=row["last_error"],
+    )
+
+
+def _require_tenant(tenant_id: str | None) -> str:
+    if tenant_id is None or not str(tenant_id).strip():
+        raise WorkflowError("tenant_id is required: under strict RLS a call without a tenant sees no rows")
+    return str(tenant_id)
+
+
+class PgWorkflowState:
+    """State-machine SQL on a cursor whose transaction already set app.tenant_id to `tenant_id`.
+    Used by PostgresWorkflowAdapter and by ChangeRequest code that must commit the CR row and its
+    workflow step together."""
+
+    def __init__(self, cur: Any, tenant_id: str) -> None:
+        self._cur = cur
+        self._tenant = _require_tenant(tenant_id)
+
+    def find_step(self, workflow_id: str, key: str) -> WorkflowStep | None:
+        self._cur.execute(FIND_STEP_SQL, {"tenant_id": self._tenant, "workflow_id": workflow_id, "idempotency_key": key})
+        row = _one(self._cur)
+        return _step(row) if row else None
+
+    def _insert_step(
+        self,
+        workflow_id: str,
+        workflow_type: str,
+        from_state: str | None,
+        to_state: str,
+        key: str,
+        detail: Mapping[str, Any],
+        actor_id: str | None,
+        reason: str | None,
+    ) -> WorkflowStep:
+        self._cur.execute(
+            INSERT_STEP_SQL,
+            {
+                "tenant_id": self._tenant,
+                "workflow_id": workflow_id,
+                "workflow_type": workflow_type,
+                "from_state": from_state,
+                "to_state": to_state,
+                "idempotency_key": key,
+                "actor_id": actor_id,
+                "reason": reason,
+                "metadata": json.dumps(dict(detail), sort_keys=True, default=str),
+            },
+        )
+        return _step(_one(self._cur) or {})
+
+    def start(
+        self,
+        *,
+        workflow_type: str,
+        workflow_id: str,
+        initial_state: str,
+        idempotency_key: str,
+        detail: Mapping[str, Any] | None = None,
+    ) -> WorkflowStep:
+        key = _require_key("idempotency_key", idempotency_key)
+        replayed = self.find_step(workflow_id, key)
+        if replayed is not None:
+            return _replay(replayed, None, initial_state)
+        self._cur.execute(
+            START_STATE_SQL,
+            {"tenant_id": self._tenant, "workflow_id": workflow_id, "workflow_type": workflow_type, "state": initial_state},
+        )
+        if _one(self._cur) is None:
+            raise WorkflowConflict(f"workflow {workflow_id} already started")
+        return self._insert_step(workflow_id, workflow_type, None, initial_state, key, dict(detail or {}), None, None)
+
+    def transition(
+        self,
+        *,
+        workflow_id: str,
+        from_state: str,
+        to_state: str,
+        idempotency_key: str,
+        detail: Mapping[str, Any] | None = None,
+        actor_id: str | None = None,
+        reason: str | None = None,
+    ) -> WorkflowStep:
+        key = _require_key("idempotency_key", idempotency_key)
+        replayed = self.find_step(workflow_id, key)
+        if replayed is not None:
+            return _replay(replayed, from_state, to_state)
+        self._cur.execute(
+            TRANSITION_SQL,
+            {"tenant_id": self._tenant, "workflow_id": workflow_id, "from_state": from_state, "to_state": to_state},
+        )
+        if _one(self._cur) is None:
+            # A concurrent caller with the same key may have committed between the two statements.
+            replayed = self.find_step(workflow_id, key)
+            if replayed is not None:
+                return _replay(replayed, from_state, to_state)
+            current = self.current_state(workflow_id)
+            raise WorkflowConflict(f"workflow {workflow_id} is {current}, not {from_state}")
+        workflow_type, _ = self._state(workflow_id)
+        return self._insert_step(workflow_id, workflow_type, from_state, to_state, key, dict(detail or {}), actor_id, reason)
+
+    def _state(self, workflow_id: str) -> tuple[str, str]:
+        self._cur.execute(CURRENT_STATE_SQL, {"tenant_id": self._tenant, "workflow_id": workflow_id})
+        row = _one(self._cur)
+        if row is None:
+            raise WorkflowNotFound(workflow_id)
+        return row["workflow_type"], row["state"]
+
+    def current_state(self, workflow_id: str) -> str:
+        return self._state(workflow_id)[1]
+
+    def history(self, workflow_id: str) -> list[WorkflowStep]:
+        self._cur.execute(HISTORY_SQL, {"tenant_id": self._tenant, "workflow_id": workflow_id})
+        return [_step(row) for row in _rows(self._cur)]
+
+
+@contextmanager
+def tenant_transaction(connect: Callable[[], Any], tenant_id: str) -> Iterator[Any]:
+    """One transaction on a fresh connection with app.tenant_id set for that transaction only.
+    Commits on success, rolls back on any error, always closes the connection."""
+    tenant = _require_tenant(tenant_id)
+    conn = connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(SET_TENANT_SQL, {"tenant_id": tenant})
+            yield cur
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 class PostgresWorkflowAdapter:
-    """Skeleton. Uses CLAIM_JOB_SQL / ENQUEUE_JOB_SQL / TRANSITION_SQL / DUE_TIMERS_SQL,
-    sets app.tenant_id with SET LOCAL per transaction (RLS), and never stores a token.
-    Implemented in D2 (state, jobs) and D7 (timers). Until then every call refuses."""
+    """WorkflowPort on the D1/D2 tables. Each call is one tenant transaction (strict RLS, never
+    BYPASSRLS) and needs tenant_id. Timers are D7: they still refuse."""
 
     def __init__(self, connect: Callable[[], Any]) -> None:
         self._connect = connect
 
-    def _not_yet(self, *_: Any, **__: Any) -> Any:
-        raise NotImplementedError("PostgresWorkflowAdapter is implemented in GĐ3 D2/D7")
+    def start(
+        self,
+        *,
+        workflow_type: str,
+        workflow_id: str,
+        tenant_id: str,
+        initial_state: str,
+        idempotency_key: str,
+        detail: Mapping[str, Any] | None = None,
+    ) -> WorkflowStep:
+        with tenant_transaction(self._connect, tenant_id) as cur:
+            return PgWorkflowState(cur, tenant_id).start(
+                workflow_type=workflow_type, workflow_id=workflow_id, initial_state=initial_state,
+                idempotency_key=idempotency_key, detail=detail,
+            )
 
-    start = transition = current_state = history = _not_yet
-    enqueue = claim = complete = fail = _not_yet
-    schedule_timer = due_timers = fire_timer = cancel_timer = _not_yet
+    def transition(
+        self,
+        *,
+        workflow_id: str,
+        from_state: str,
+        to_state: str,
+        idempotency_key: str,
+        detail: Mapping[str, Any] | None = None,
+        tenant_id: str | None = None,
+        actor_id: str | None = None,
+        reason: str | None = None,
+    ) -> WorkflowStep:
+        tenant = _require_tenant(tenant_id)
+        with tenant_transaction(self._connect, tenant) as cur:
+            return PgWorkflowState(cur, tenant).transition(
+                workflow_id=workflow_id, from_state=from_state, to_state=to_state, idempotency_key=idempotency_key,
+                detail=detail, actor_id=actor_id, reason=reason,
+            )
+
+    def current_state(self, workflow_id: str, *, tenant_id: str | None = None) -> str:
+        tenant = _require_tenant(tenant_id)
+        with tenant_transaction(self._connect, tenant) as cur:
+            return PgWorkflowState(cur, tenant).current_state(workflow_id)
+
+    def history(self, workflow_id: str, *, tenant_id: str | None = None) -> list[WorkflowStep]:
+        tenant = _require_tenant(tenant_id)
+        with tenant_transaction(self._connect, tenant) as cur:
+            return PgWorkflowState(cur, tenant).history(workflow_id)
+
+    def enqueue(
+        self,
+        *,
+        job_type: str,
+        tenant_id: str,
+        payload: Mapping[str, Any],
+        idempotency_key: str,
+        workflow_id: str | None = None,
+        meta_call_key: str | None = None,
+        writes_meta: bool = False,
+        run_at: datetime | None = None,
+        max_attempts: int = 5,
+    ) -> WorkflowJob:
+        key = _require_key("idempotency_key", idempotency_key)
+        if writes_meta:
+            meta_call_key = _require_key("meta_call_key", meta_call_key)
+        if max_attempts < 1:
+            raise ValueError("max_attempts must be at least 1")
+        when = as_utc("run_at", run_at) if run_at is not None else utc_now()
+        with tenant_transaction(self._connect, tenant_id) as cur:
+            cur.execute(
+                ENQUEUE_JOB_SQL,
+                {
+                    "tenant_id": tenant_id, "workflow_id": workflow_id, "job_type": job_type,
+                    "payload": json.dumps(dict(payload), sort_keys=True, default=str), "idempotency_key": key,
+                    "meta_call_key": meta_call_key, "writes_meta": writes_meta, "run_at": when,
+                    "max_attempts": max_attempts,
+                },
+            )
+            row = _one(cur)
+            if row is None:
+                cur.execute(FIND_JOB_SQL, {"tenant_id": tenant_id, "idempotency_key": key})
+                row = _one(cur)
+            return _job(row or {})
+
+    def claim(
+        self,
+        *,
+        worker_id: str,
+        job_types: Iterable[str] | None = None,
+        lease: timedelta = DEFAULT_LEASE,
+        tenant_id: str | None = None,
+    ) -> WorkflowJob | None:
+        tenant = _require_tenant(tenant_id)
+        with tenant_transaction(self._connect, tenant) as cur:
+            return claim_in_transaction(cur, worker_id=worker_id, job_types=job_types, lease=lease)
+
+    def complete(self, job_id: str, *, worker_id: str, tenant_id: str | None = None) -> WorkflowJob:
+        tenant = _require_tenant(tenant_id)
+        with tenant_transaction(self._connect, tenant) as cur:
+            cur.execute(COMPLETE_JOB_SQL, {"tenant_id": tenant, "job_id": job_id, "worker_id": worker_id})
+            row = _one(cur)
+        if row is None:
+            raise WorkflowConflict(f"job {job_id} is not held by {worker_id}")
+        return _job(row)
+
+    def fail(
+        self,
+        job_id: str,
+        *,
+        worker_id: str,
+        error: str,
+        retry_at: datetime | None = None,
+        tenant_id: str | None = None,
+    ) -> WorkflowJob:
+        tenant = _require_tenant(tenant_id)
+        when = as_utc("retry_at", retry_at) if retry_at is not None else None
+        with tenant_transaction(self._connect, tenant) as cur:
+            cur.execute(
+                FAIL_JOB_SQL,
+                {"tenant_id": tenant, "job_id": job_id, "worker_id": worker_id, "error": error, "retry_at": when},
+            )
+            row = _one(cur)
+        if row is None:
+            raise WorkflowConflict(f"job {job_id} is not held by {worker_id}")
+        return _job(row)
+
+    def _timers_in_d7(self, *_: Any, **__: Any) -> Any:
+        raise NotImplementedError("PostgresWorkflowAdapter timers are implemented in GĐ3 D7")
+
+    schedule_timer = due_timers = fire_timer = cancel_timer = _timers_in_d7
+
+
+def claim_in_transaction(
+    cur: Any, *, worker_id: str, job_types: Iterable[str] | None = None, lease: timedelta = DEFAULT_LEASE
+) -> WorkflowJob | None:
+    """REAP_DEAD_JOBS_SQL then CLAIM_JOB_SQL on a cursor whose transaction set app.tenant_id."""
+    cur.execute(REAP_DEAD_JOBS_SQL)
+    cur.execute(
+        CLAIM_JOB_SQL,
+        {"worker_id": worker_id, "lease": lease, "job_types": list(job_types) if job_types is not None else None},
+    )
+    row = _one(cur)
+    return _job(row) if row else None
