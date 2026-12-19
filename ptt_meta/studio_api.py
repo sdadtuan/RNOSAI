@@ -1,7 +1,10 @@
-"""Test-only studio API. Rows match the B5–B16 screens and are stored in Postgres.
+"""Studio API behind the GĐ1 screens (B5–B16). Rows live in meta_studio_items
+(docs/specs/2026-12-19-meta-agent-gd2-studio-items.sql).
 
-Only Nest calls it: the tenant, client, actor, caps and kind come from headers signed with
+Only Nest calls it: the tenant, client, client scope, actor, caps and kind come from headers signed with
 PTT_META_STUDIO_SIGNING_KEY (see studio_signature.py). Browser headers such as X-Tenant-Id are ignored.
+
+Start-up runs no DDL and no seed. Test data is loaded by ptt_meta/studio_seed_test.py, on a test database only.
 """
 from __future__ import annotations
 
@@ -9,14 +12,17 @@ import ipaddress
 import json
 import os
 import uuid
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 
 from flask import Flask, g, jsonify, request
 
 try:
-    from ptt_meta.studio_signature import ReplayGuard, SignatureError, verify
+    from ptt_meta.studio_signature import TENANT_WIDE_SCOPE, ReplayGuard, SignatureError, signing_key, verify
+    from ptt_meta.studio_test_db import assert_test_database_url
 except ImportError:  # run as a script: python3 ptt_meta/studio_api.py
-    from studio_signature import ReplayGuard, SignatureError, verify  # type: ignore[no-redef]
+    from studio_signature import TENANT_WIDE_SCOPE, ReplayGuard, SignatureError, signing_key, verify  # type: ignore[no-redef]
+    from studio_test_db import assert_test_database_url  # type: ignore[no-redef]
 
 DEFAULT_WINDOW_SECONDS = 60
 
@@ -45,84 +51,51 @@ REQUIRED = {
     "portal-kb": ["source", "valid_until", "claim"],
 }
 
+MESSAGES = {
+    "tenant_invalid": "Phiên không gắn với tenant hợp lệ.",
+    "client_id_required": "Phiên khách chưa gắn với khách nào.",
+    "client_scope_denied": "Bạn không phụ trách khách này.",
+    "no_client_scope": "Bạn chưa được phân công khách nào nên không thay đổi được dữ liệu.",
+    "client_required": "Bạn phụ trách nhiều khách, hãy chọn khách (client_id) trước khi lưu.",
+}
+
+
+def test_mode() -> bool:
+    return os.environ.get("PTT_META_STUDIO_TEST_MODE") == "1"
+
+
+def database_url() -> str:
+    """Production: PTT_META_STUDIO_DATABASE_URL, else DATABASE_URL. Test mode: only PTT_META_TENANT_TEST_DATABASE_URL,
+    which must look like a throwaway test database; it never falls back to DATABASE_URL."""
+    if test_mode():
+        url = (os.environ.get("PTT_META_TENANT_TEST_DATABASE_URL") or "").strip()
+        if not url:
+            raise RuntimeError("Chế độ test cần PTT_META_TENANT_TEST_DATABASE_URL (không dùng DATABASE_URL).")
+        assert_test_database_url(url)
+        return url
+    url = (os.environ.get("PTT_META_STUDIO_DATABASE_URL") or os.environ.get("DATABASE_URL") or "").strip()
+    if not url:
+        raise RuntimeError("Thiếu PTT_META_STUDIO_DATABASE_URL (hoặc DATABASE_URL).")
+    return url
+
 
 def _conn():
     import psycopg2
 
-    url = os.environ.get("PTT_META_TENANT_TEST_DATABASE_URL") or os.environ.get("DATABASE_URL")
-    conn = psycopg2.connect(url)
-    conn.autocommit = True
-    return conn
+    return psycopg2.connect(database_url())
 
 
-def ensure_schema() -> None:
-    with _conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS meta_studio_items (
-                    id uuid PRIMARY KEY,
-                    screen text NOT NULL,
-                    tenant_id text NOT NULL,
-                    client_id text NOT NULL,
-                    title text NOT NULL,
-                    detail text NOT NULL DEFAULT '',
-                    status text NOT NULL DEFAULT 'nháp',
-                    created_by text NOT NULL,
-                    note text NOT NULL DEFAULT '',
-                    payload jsonb NOT NULL DEFAULT '{}'::jsonb
-                )
-                """
-            )
-            cur.execute("ALTER TABLE meta_studio_items ADD COLUMN IF NOT EXISTS payload jsonb NOT NULL DEFAULT '{}'::jsonb")
-
-
-def _row(screen: str, tenant: str, client: str, status: str, actor: str, payload: dict[str, Any]) -> tuple:
-    return (
-        str(uuid.uuid4()),
-        screen,
-        tenant,
-        client,
-        str(payload.get("metric") or payload.get("source") or payload.get("name") or payload.get("code") or screen),
-        "",
-        status,
-        actor,
-        json.dumps(payload, ensure_ascii=False),
-    )
-
-
-def seed() -> None:
-    ensure_schema()
-    rows = [
-        _row("kpi", "tenant-a", "client-a1", "chờ duyệt", "seed", {"metric": "CPL", "target": "120000", "unit": "VND", "client": "Khách A1", "campaign": "Chiến dịch nhà"}),
-        _row("kpi", "tenant-b", "client-b1", "nháp", "seed", {"metric": "CPL", "target": "150000", "unit": "VND", "client": "Khách B1", "campaign": "Chiến dịch B"}),
-        _row("notify", "tenant-a", "client-a1", "chờ duyệt", "seed", {"channel": "Zalo", "level": "High", "zalo_consent": "bật"}),
-        _row("digest", "tenant-a", "client-a1", "nháp", "seed", {"period": "ngày", "metric": "CPQL", "value": "chưa đủ dữ liệu", "verifier": "chưa đủ dữ liệu"}),
-        _row("audit", "tenant-a", "client-a1", "nháp", "seed", {"code": "AUD-01", "severity": "High", "object": "chiến dịch nhà", "description": "Không gắn pixel"}),
-        _row("health", "tenant-a", "client-a1", "chờ duyệt", "seed", {"score": "không có điểm số", "error_code": "190", "error_name": "OAuthException", "checklist": "Quyền quảng cáo", "checklist_status": "chờ xác nhận"}),
-        _row("season", "tenant-a", "client-a1", "nháp", "seed", {"name": "Đợt riêng", "start": "2026-12-01", "end": "2026-12-20", "note": "không có ngày lễ sẵn"}),
-        _row("handoff", "tenant-a", "client-a1", "nháp", "seed", {"reason": "Lỗi sync lặp", "owner": "vận hành", "status": "chưa mở"}),
-        _row("signal", "tenant-a", "client-a1", "nháp", "seed", {"dataset": "ds_a1", "event": "Purchase", "emq": None, "match_email_pct": None, "match_phone_pct": None, "coverage": None, "source": "internal", "threshold": None, "param_check": None}),
-        _row("signal", "tenant-a", "client-a1", "nháp", "seed", {"dataset": "ds_noi_bo", "event": "Lead", "emq": 64, "match_email_pct": 72, "match_phone_pct": 41, "coverage": 88, "source": "internal", "threshold": None, "param_check": "đã kiểm tham số"}),
-        _row("baseline", "tenant-a", "client-a1", "nháp", "seed", {"ad_account": "act_a1", "consecutive_days": "6", "missing_days": "1", "missing_fields": "leads CRM"}),
-        _row("brand", "tenant-a", "client-a1", "chờ duyệt", "maker-a", {"colors": "#17692f", "fonts": "system-ui", "voice": "rõ, ngắn", "terms": "CPL, CPQL"}),
-        _row("kb", "tenant-a", "client-a1", "chờ duyệt", "maker-a", {"source": "Bảng giá", "valid_until": "2026-12-31", "claim": "Giá niêm yết", "status": "chờ duyệt"}),
-        _row("portal-kb", "tenant-a", "client-a1", "chờ duyệt", "maker-a", {"source": "Bảng giá", "valid_until": "2026-12-31", "claim": "Giá niêm yết"}),
-        _row("portal-kb", "tenant-a", "client-a2", "chờ duyệt", "maker-a2", {"source": "Nguồn A2", "valid_until": "2026-12-31", "claim": "Khách A2"}),
-        _row("sac", "tenant-a", "client-a1", "chờ duyệt", "am-a", {"client": "Khách A1", "categories": "HOUSING", "advertiser_country": "VN", "declared_by": "am-a", "approved_by": "", "findings": [{"code": "AUD-21", "severity": "Medium", "summary": "chưa có lý do"}]}),
-    ]
-    with _conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute("DELETE FROM meta_studio_items")
-            for row in rows:
-                cur.execute(
-                    """
-                    INSERT INTO meta_studio_items
-                    (id, screen, tenant_id, client_id, title, detail, status, created_by, payload)
-                    VALUES (%s::uuid, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
-                    """,
-                    row,
-                )
+@contextmanager
+def _tenant_cursor(tenant: str) -> Iterator[Any]:
+    """One transaction per request, scoped to the signed tenant for row level security."""
+    conn = _conn()
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT set_config('app.tenant_id', %s, true)", (tenant,))
+                yield cur
+    finally:
+        conn.close()
 
 
 def _window() -> int:
@@ -134,14 +107,61 @@ def _test_switch(name: str) -> bool:
     return os.environ.get("PTT_META_STUDIO_TEST_SWITCHES") == "1" and request.headers.get(name) == "1"
 
 
+def _error(code: str, status: int):
+    body: dict[str, Any] = {"error": code}
+    if code in MESSAGES:
+        body["message"] = MESSAGES[code]
+    return jsonify(body), status
+
+
 def _session() -> tuple[dict[str, Any] | None, tuple[Any, int] | None]:
     """Identity from the signed headers set by Nest (verified in before_request). Nothing from the browser."""
     session = getattr(g, "studio_session", None)
     if not session:
         return None, (jsonify({"error": "signature_required"}), 401)
+    try:
+        uuid.UUID(str(session["tenant"]))
+    except ValueError:
+        return None, _error("tenant_invalid", 403)
     if session["kind"] == "client" and not session["client"]:
-        return None, (jsonify({"error": "client_id_required"}), 403)
+        return None, _error("client_id_required", 403)
     return session, None
+
+
+def _visible(session: dict[str, Any]) -> tuple[str, list[Any]]:
+    """Extra WHERE for the rows this session may see inside its tenant."""
+    if session["kind"] == "client":
+        return " AND client_id = %s", [session["client"]]
+    if session["client_scope"] == TENANT_WIDE_SCOPE:
+        return "", []
+    return " AND client_id = ANY(%s)", [sorted(session["client_scope"])]
+
+
+def _may_touch(session: dict[str, Any], client_id: str) -> bool:
+    if session["kind"] == "client":
+        return client_id == session["client"]
+    return session["client_scope"] == TENANT_WIDE_SCOPE or client_id in session["client_scope"]
+
+
+def _out_of_scope(session: dict[str, Any]):
+    # A portal client never learns that a row of another client exists.
+    return _error("not_found", 404) if session["kind"] == "client" else _error("client_scope_denied", 403)
+
+
+def _client_for_create(session: dict[str, Any], fields: dict[str, Any]) -> tuple[str | None, Any]:
+    if session["kind"] == "client":
+        return session["client"], None
+    wanted = str(fields.get("client_id") or "").strip()
+    scope = session["client_scope"]
+    if scope == TENANT_WIDE_SCOPE:
+        return wanted, None
+    if wanted:
+        return (wanted, None) if wanted in scope else (None, _error("client_scope_denied", 403))
+    if len(scope) == 1:
+        return next(iter(scope)), None
+    if not scope:
+        return None, _error("no_client_scope", 403)
+    return None, _error("client_required", 400)
 
 
 def _missing(screen: str, payload: dict[str, Any]) -> str | None:
@@ -149,6 +169,10 @@ def _missing(screen: str, payload: dict[str, Any]) -> str | None:
         if not str(payload.get(key) or "").strip():
             return key
     return None
+
+
+def _payload(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else json.loads(value or "{}")
 
 
 def create_app() -> Flask:
@@ -187,19 +211,14 @@ def create_app() -> Flask:
         session, error = _session()
         if error:
             return error
-        sql = "SELECT id::text, status, created_by, payload FROM meta_studio_items WHERE screen = %s AND tenant_id = %s"
-        params: list[Any] = [screen, session["tenant"]]
-        if session["kind"] == "client":
-            sql += " AND client_id = %s"
-            params.append(session["client"])
-        sql += " ORDER BY title"
-        with _conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute(sql, params)
-                rows = []
-                for row in cur.fetchall():
-                    payload = row[3] if isinstance(row[3], dict) else json.loads(row[3] or "{}")
-                    rows.append({"id": row[0], "status": row[1], "created_by": row[2], **payload})
+        extra, extra_params = _visible(session)
+        sql = (
+            "SELECT id::text, status, created_by, payload FROM meta_studio_items"
+            " WHERE screen = %s AND tenant_id = %s::uuid" + extra + " ORDER BY title, created_at, id"
+        )
+        with _tenant_cursor(session["tenant"]) as cur:
+            cur.execute(sql, [screen, session["tenant"], *extra_params])
+            rows = [{"id": row[0], "status": row[1], "created_by": row[2], **_payload(row[3])} for row in cur.fetchall()]
         if _test_switch("X-Empty"):
             rows = []
         return jsonify({"title": SCREENS[screen], "rows": rows, "empty_label": "không có dữ liệu"})
@@ -215,56 +234,59 @@ def create_app() -> Flask:
         action = str(body.get("action") or "create")
         fields = body.get("fields") if isinstance(body.get("fields"), dict) else {}
         item_id = str(body.get("id") or "")
-        with _conn() as conn:
-            with conn.cursor() as cur:
-                if action == "create":
-                    missing = _missing(screen, fields)
-                    if missing:
-                        return jsonify({"error": "validation", "field": missing, "message": "Cần nhập đủ trường."}), 400
-                    row_id = str(uuid.uuid4())
-                    client = session["client"] or str(fields.get("client_id") or "client-a1")
-                    cur.execute(
-                        """
-                        INSERT INTO meta_studio_items
-                        (id, screen, tenant_id, client_id, title, status, created_by, payload)
-                        VALUES (%s::uuid, %s, %s, %s, %s, 'chờ duyệt', %s, %s::jsonb)
-                        """,
-                        (row_id, screen, session["tenant"], client, screen, session["actor"] or "staff", json.dumps(fields)),
-                    )
-                    return jsonify({"ok": True, "id": row_id})
+        if action == "create":
+            missing = _missing(screen, fields)
+            if missing:
+                return jsonify({"error": "validation", "field": missing, "message": "Cần nhập đủ trường."}), 400
+            client, refused = _client_for_create(session, fields)
+            if refused:
+                return refused
+            row_id = str(uuid.uuid4())
+            with _tenant_cursor(session["tenant"]) as cur:
                 cur.execute(
-                    "SELECT payload, tenant_id, client_id, created_by, status FROM meta_studio_items WHERE id = %s::uuid AND screen = %s",
-                    (item_id, screen),
+                    """
+                    INSERT INTO meta_studio_items
+                    (id, screen, tenant_id, client_id, title, status, created_by, payload)
+                    VALUES (%s::uuid, %s, %s::uuid, %s, %s, 'chờ duyệt', %s, %s::jsonb)
+                    """,
+                    (row_id, screen, session["tenant"], client, screen, session["actor"] or "staff", json.dumps(fields)),
                 )
-                current = cur.fetchone()
-                if not current or current[1] != session["tenant"]:
-                    return jsonify({"error": "not_found"}), 404
-                if session["kind"] == "client" and current[2] != session["client"]:
-                    return jsonify({"error": "not_found"}), 404
-                payload = current[0] if isinstance(current[0], dict) else json.loads(current[0] or "{}")
-                if action == "save":
-                    payload.update(fields)
-                    missing = _missing(screen, payload)
-                    if missing:
-                        return jsonify({"error": "validation", "field": missing, "message": "Cần nhập đủ trường."}), 400
-                    cur.execute("UPDATE meta_studio_items SET payload = %s::jsonb WHERE id = %s::uuid", (json.dumps(payload), item_id))
-                elif action == "toggle":
-                    payload["zalo_consent"] = "tắt" if payload.get("zalo_consent") == "bật" else "bật"
-                    cur.execute("UPDATE meta_studio_items SET payload = %s::jsonb WHERE id = %s::uuid", (json.dumps(payload), item_id))
-                elif action == "confirm":
-                    payload["checklist_status"] = "đã xác nhận"
-                    cur.execute(
-                        "UPDATE meta_studio_items SET payload = %s::jsonb, status = 'đã xác nhận' WHERE id = %s::uuid",
-                        (json.dumps(payload), item_id),
-                    )
-                elif action == "open":
-                    payload["status"] = "đang mở"
-                    cur.execute(
-                        "UPDATE meta_studio_items SET payload = %s::jsonb, status = 'đang mở' WHERE id = %s::uuid",
-                        (json.dumps(payload), item_id),
-                    )
-                else:
-                    return jsonify({"error": "validation", "message": "Thao tác không hợp lệ."}), 400
+            return jsonify({"ok": True, "id": row_id})
+        try:
+            uuid.UUID(item_id)
+        except ValueError:
+            return _error("not_found", 404)
+        with _tenant_cursor(session["tenant"]) as cur:
+            cur.execute(
+                "SELECT payload, client_id FROM meta_studio_items WHERE id = %s::uuid AND screen = %s AND tenant_id = %s::uuid",
+                (item_id, screen, session["tenant"]),
+            )
+            current = cur.fetchone()
+            if not current:
+                return _error("not_found", 404)
+            if not _may_touch(session, current[1]):
+                return _out_of_scope(session)
+            payload = _payload(current[0])
+            status: str | None = None
+            if action == "save":
+                payload.update({key: value for key, value in fields.items() if key != "client_id"})
+                missing = _missing(screen, payload)
+                if missing:
+                    return jsonify({"error": "validation", "field": missing, "message": "Cần nhập đủ trường."}), 400
+            elif action == "toggle":
+                payload["zalo_consent"] = "tắt" if payload.get("zalo_consent") == "bật" else "bật"
+            elif action == "confirm":
+                payload["checklist_status"] = "đã xác nhận"
+                status = "đã xác nhận"
+            elif action == "open":
+                payload["status"] = "đang mở"
+                status = "đang mở"
+            else:
+                return jsonify({"error": "validation", "message": "Thao tác không hợp lệ."}), 400
+            cur.execute(
+                "UPDATE meta_studio_items SET payload = %s::jsonb, status = COALESCE(%s, status), updated_at = NOW() WHERE id = %s::uuid",
+                (json.dumps(payload), status, item_id),
+            )
         return jsonify({"ok": True})
 
     @app.route("/api/v1/meta-studio/<screen>/<item_id>", methods=["POST"])
@@ -278,51 +300,62 @@ def create_app() -> Flask:
         decision = body.get("decision")
         if decision not in {"approve", "reject"}:
             return jsonify({"error": "validation", "message": "Quyết định không hợp lệ."}), 400
-        with _conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT created_by, client_id, tenant_id, payload, status FROM meta_studio_items WHERE id = %s::uuid AND screen = %s",
-                    (item_id, screen),
-                )
-                row = cur.fetchone()
-                if not row or row[2] != session["tenant"]:
-                    return jsonify({"error": "not_found"}), 404
-                if session["kind"] == "client" and row[1] != session["client"]:
-                    return jsonify({"error": "not_found"}), 404
-                if row[0] == session["actor"]:
-                    return jsonify({"error": "creator_cannot_approve"}), 403
-                if row[4] in {"đã duyệt", "từ chối"}:
-                    return jsonify({"error": "already_decided"}), 409
-                status = "đã duyệt" if decision == "approve" else "từ chối"
-                payload = row[3] if isinstance(row[3], dict) else json.loads(row[3] or "{}")
-                payload["approved_by"] = session["actor"]
-                payload["status"] = status
-                cur.execute(
-                    "UPDATE meta_studio_items SET status = %s, payload = %s::jsonb WHERE id = %s::uuid",
-                    (status, json.dumps(payload), item_id),
-                )
+        try:
+            uuid.UUID(item_id)
+        except ValueError:
+            return _error("not_found", 404)
+        with _tenant_cursor(session["tenant"]) as cur:
+            cur.execute(
+                "SELECT created_by, client_id, payload, status FROM meta_studio_items WHERE id = %s::uuid AND screen = %s AND tenant_id = %s::uuid",
+                (item_id, screen, session["tenant"]),
+            )
+            row = cur.fetchone()
+            if not row:
+                return _error("not_found", 404)
+            if not _may_touch(session, row[1]):
+                return _out_of_scope(session)
+            if row[0] == session["actor"]:
+                return jsonify({"error": "creator_cannot_approve"}), 403
+            if row[3] in {"đã duyệt", "từ chối"}:
+                return jsonify({"error": "already_decided"}), 409
+            status = "đã duyệt" if decision == "approve" else "từ chối"
+            payload = _payload(row[2])
+            payload["approved_by"] = session["actor"]
+            payload["status"] = status
+            cur.execute(
+                "UPDATE meta_studio_items SET status = %s, payload = %s::jsonb, updated_at = NOW() WHERE id = %s::uuid",
+                (status, json.dumps(payload), item_id),
+            )
         return jsonify({"ok": True, "status": status})
 
     return app
 
 
+HOST_MESSAGE = "PTT_META_STUDIO_HOST phải là địa chỉ IP loopback hoặc mạng nội bộ (không nhận link-local hay địa chỉ công khai)."
+
+
 def listen_host() -> str:
-    """Loopback by default; a private network address only when set. Never a public interface."""
+    """Loopback by default; a private network address only when set. Never public, never link-local."""
     host = (os.environ.get("PTT_META_STUDIO_HOST") or "127.0.0.1").strip()
     try:
         address = ipaddress.ip_address(host)
     except ValueError as exc:
-        raise SystemExit("PTT_META_STUDIO_HOST phải là địa chỉ IP loopback hoặc mạng nội bộ.") from exc
-    if address.is_unspecified or not (address.is_loopback or address.is_private):
-        raise SystemExit("PTT_META_STUDIO_HOST phải là địa chỉ IP loopback hoặc mạng nội bộ.")
+        raise SystemExit(HOST_MESSAGE) from exc
+    if address.is_unspecified or address.is_link_local or not (address.is_loopback or address.is_private):
+        raise SystemExit(HOST_MESSAGE)
     return host
 
 
 def main() -> None:
-    if not os.environ.get("PTT_META_STUDIO_SIGNING_KEY"):
+    """Serve only. No DDL, no seed, no DELETE. Run one worker process: the replay guard lives in memory."""
+    if not signing_key(os.environ.get("PTT_META_STUDIO_SIGNING_KEY")):
         raise SystemExit("Thiếu PTT_META_STUDIO_SIGNING_KEY: studio không nhận yêu cầu nào khi chưa có khoá ký.")
-    seed()
-    create_app().run(host=listen_host(), port=int(os.environ.get("STUDIO_PORT", "5055")))
+    try:
+        database_url()
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from exc
+    host = listen_host()
+    create_app().run(host=host, port=int(os.environ.get("STUDIO_PORT", "5055")))
 
 
 if __name__ == "__main__":
