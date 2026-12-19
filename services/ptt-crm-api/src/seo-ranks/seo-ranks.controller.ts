@@ -7,13 +7,16 @@ import {
   Post,
   Query,
   UseGuards,
+  UseFilters,
 } from '@nestjs/common';
 import { StaffSeoViewGuard, StaffSeoWriteGuard } from '../seo-admin/guards/staff-seo-view.guard';
 import { StaffOrInternalKeyGuard } from '../staff-auth/staff-or-internal-key.guard';
 import { SeoRanksService } from './seo-ranks.service';
+import { SeoSchemaErrorFilter } from '../seo-common/seo-schema-error.filter';
 
 @Controller('api/v1/seo')
 @UseGuards(StaffOrInternalKeyGuard, StaffSeoViewGuard)
+@UseFilters(SeoSchemaErrorFilter)
 export class SeoRanksController {
   constructor(private readonly ranks: SeoRanksService) {}
 

@@ -100,9 +100,11 @@ export class AutomationWorkerLoop implements OnModuleInit, OnModuleDestroy {
     }
     const minute = now.toISOString().slice(0, 16);
     const workflows = await this.repo.listActiveSchedules();
+    let matched = 0;
     for (const workflow of workflows) {
       const cron = String(workflow.definition_json.cron ?? '').trim();
       if (!cron || !cronMatchesVn(cron, now)) continue;
+      matched += 1;
       const { row, created } = await this.repo.insertExecution({
         workflowId: workflow.id,
         clientId: workflow.client_id,
@@ -120,5 +122,7 @@ export class AutomationWorkerLoop implements OnModuleInit, OnModuleDestroy {
       });
       if (row && created) await this.repo.enqueue(row.id, 0);
     }
+    // One line per tick so a missed schedule can be traced in the journal. Cron is evaluated in Asia/Ho_Chi_Minh.
+    this.logger.log(`schedule tick ${minute}Z (vn ${String(clock.hour).padStart(2, '0')}:${String(clock.minute).padStart(2, '0')}): active=${workflows.length} matched=${matched}`);
   }
 }

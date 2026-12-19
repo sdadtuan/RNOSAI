@@ -7,7 +7,8 @@ import { Suspense, useCallback, useEffect, useRef, useState, type Dispatch, type
 import { SeoPageShell } from '@/components/seo';
 import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
 import { isAutomationApprover } from '@/lib/automation-approver';
-import { canViewSeoHub } from '@/lib/seo/caps';
+import { canConfigureSeoSettings, canViewSeoHub } from '@/lib/seo/caps';
+import { editMonthlyNarrative } from '@/lib/seo-agent-api';
 import { isUnavailable, type ItemEvent, type LinkRow, type SeoItem } from '@/lib/seo-agent-contract';
 import { loadItemEvents, loadItemLinks, loadSeoItem } from '@/lib/seo-agent-adapter';
 import { MarkdownLite } from '@/lib/seo/markdown-lite';
@@ -330,6 +331,92 @@ function GenericBody({ item }: { item: SeoItem }) {
   return <div className="card2"><div className="ch"><h3>Nội dung</h3></div><div className="cb"><dl className="kv">{entries.map(([key, value]) => <span key={key} style={{ display: 'contents' }}><dt>{key}</dt><dd>{String(value)}</dd></span>)}{entries.length === 0 ? <dd>Chưa có trường hiển thị.</dd> : null}</dl></div></div>;
 }
 
+const lines = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : []);
+
+/** Monthly report commentary written by AI. Staff may edit it while it is pending; CEO/MKL approve it through the normal panel. */
+function NarrativeBody({ token, item, canEdit, onSaved }: { token: string; item: SeoItem; canEdit: boolean; onSaved: () => void }) {
+  const sections = (item.payload.sections ?? {}) as Record<string, unknown>;
+  const pdf = (sections.pdf ?? {}) as { done?: unknown; next?: unknown; conclusions?: Record<string, string> };
+  const unverified = lines(item.payload.unverified_numbers);
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [form, setForm] = useState({ summary: '', cwv: '', support: '', done: '', next: '', gsc: '', cwvConclusion: '', issues: '', geo: '' });
+  const startEdit = () => {
+    const c = pdf.conclusions ?? {};
+    setForm({
+      summary: lines(sections.summary_lines).join('\n'), cwv: lines(sections.cwv_comments).join('\n'), support: lines(sections.client_support).join('\n'),
+      done: lines(pdf.done).join('\n'), next: lines(pdf.next).join('\n'),
+      gsc: c.gsc ?? '', cwvConclusion: c.cwv ?? '', issues: c.issues ?? '', geo: c.geo ?? '',
+    });
+    setMessage('');
+    setEditing(true);
+  };
+  const split = (text: string) => text.split('\n').map((line) => line.trim()).filter(Boolean);
+  const save = async () => {
+    setBusy(true);
+    setMessage('');
+    try {
+      const conclusions: Record<string, string> = {};
+      if (form.gsc.trim()) conclusions.gsc = form.gsc.trim();
+      if (form.cwvConclusion.trim()) conclusions.cwv = form.cwvConclusion.trim();
+      if (form.issues.trim()) conclusions.issues = form.issues.trim();
+      if (form.geo.trim()) conclusions.geo = form.geo.trim();
+      await editMonthlyNarrative(token, item.id, {
+        ...sections,
+        summary_lines: split(form.summary), cwv_comments: split(form.cwv), client_support: split(form.support),
+        pdf: { done: split(form.done), next: split(form.next), conclusions },
+      });
+      setEditing(false);
+      onSaved();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Không lưu được bản nháp.');
+    } finally { setBusy(false); }
+  };
+  const block = (title: string, rows: string[]) => (rows.length ? <><h4 style={{ margin: '0.7rem 0 0.2rem' }}>{title}</h4><ul>{rows.map((row, i) => <li key={i}>{row}</li>)}</ul></> : null);
+  const field = (label: string, key: keyof typeof form, rows = 3) => (
+    <label style={{ display: 'block', marginTop: '0.6rem' }}>
+      <span className="hint">{label}</span>
+      <textarea className="input" style={{ width: '100%' }} rows={rows} value={form[key]} onChange={(event) => setForm({ ...form, [key]: event.target.value })} />
+    </label>
+  );
+  const conclusions = pdf.conclusions ?? {};
+  return (
+    <div className="card2">
+      <div className="ch"><h3>Nhận xét báo cáo tháng {String(item.payload.report_month ?? '')}</h3></div>
+      <div className="cb" style={{ fontSize: '0.83rem', lineHeight: 1.5 }}>
+        {unverified.length > 0 ? <p className="hint" role="alert">⚠ Có số chưa đối chiếu được với số liệu hệ thống: {unverified.join(', ')}. Hãy kiểm tra trước khi duyệt.</p> : <p className="hint">Mọi con số trong nhận xét đều khớp số liệu hệ thống.</p>}
+        {!editing ? (
+          <>
+            {block('Tóm tắt', lines(sections.summary_lines))}
+            {block('Nhận xét Core Web Vitals', lines(sections.cwv_comments))}
+            {block('Việc đã làm (PDF khách)', lines(pdf.done))}
+            {block('Việc tháng tới (PDF khách)', lines(pdf.next))}
+            {block('Kết luận từng trang PDF', Object.values(conclusions).map(String))}
+            {block('Cần khách hỗ trợ', lines(sections.client_support))}
+            {canEdit && item.status === 'pending' ? <p><button type="button" className="btn btn-secondary sm" onClick={startEdit}>Sửa bản nháp</button></p> : null}
+          </>
+        ) : (
+          <>
+            {field('Tóm tắt (mỗi dòng một ý)', 'summary')}
+            {field('Nhận xét Core Web Vitals', 'cwv')}
+            {field('Việc đã làm (PDF khách, tối đa 3 dòng)', 'done')}
+            {field('Việc tháng tới (PDF khách, tối đa 3 dòng)', 'next')}
+            {field('Kết luận trang Search Console', 'gsc', 2)}
+            {field('Kết luận trang tốc độ', 'cwvConclusion', 2)}
+            {field('Kết luận trang lỗi kỹ thuật', 'issues', 2)}
+            {field('Kết luận trang AI/GEO', 'geo', 2)}
+            {field('Cần khách hỗ trợ', 'support')}
+            <p className="hint">Mục tiêu KPI và kế hoạch tháng tới giữ nguyên như bản AI soạn. Sau khi lưu, hệ thống kiểm lại mọi con số.</p>
+            {message ? <p className="hint" role="alert">{message}</p> : null}
+            <p><button type="button" className="btn sm" disabled={busy} onClick={() => void save()}>{busy ? 'Đang lưu…' : 'Lưu bản nháp'}</button>{' '}<button type="button" className="btn btn-secondary sm" disabled={busy} onClick={() => setEditing(false)}>Huỷ</button></p>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function ItemInner() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
@@ -352,6 +439,7 @@ function ItemInner() {
   }, []);
   const [reloadKey, setReloadKey] = useState(0);
   const approver = isAutomationApprover(user);
+  const canEditNarrative = canConfigureSeoSettings(user);
 
   useEffect(() => {
     if (!token || !params.id) return;
@@ -405,8 +493,9 @@ function ItemInner() {
               <div className="grid-detail">
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
                   {item.proposal_type === 'schema_jsonld' ? <SchemaBody item={item} /> : null}
+                  {item.proposal_type === 'report_narrative' && token ? <NarrativeBody token={token} item={item} canEdit={canEditNarrative} onSaved={() => setReloadKey((value) => value + 1)} /> : null}
                   {item.proposal_type === 'internal_links' && token ? <LinksBody token={token} item={item} excluded={excluded} setExcluded={setExcluded} onChoice={onLinkChoice} /> : null}
-                  {!['schema_jsonld', 'internal_links'].includes(item.proposal_type) ? <GenericBody item={item} /> : null}
+                  {!['schema_jsonld', 'internal_links', 'report_narrative'].includes(item.proposal_type) ? <GenericBody item={item} /> : null}
                   {item.proposal_type === 'internal_links' ? <Timeline events={events} missing={eventsMissing} /> : null}
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>

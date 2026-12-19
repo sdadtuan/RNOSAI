@@ -107,7 +107,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
           AND ($7::timestamptz IS NULL OR i.created_at < $7::timestamptz)
           AND (
             $8::text[] IS NULL
-            OR ('proposals' = ANY($8::text[]) AND i.proposal_type NOT IN ('alert', 'report'))
+            OR ('proposals' = ANY($8::text[]) AND i.proposal_type NOT IN ('alert', 'report', 'report_narrative'))
             OR ('alerts' = ANY($8::text[]) AND i.proposal_type = 'alert')
             OR ('links' = ANY($8::text[]) AND i.proposal_type = 'internal_links')
             OR ('weekly' = ANY($8::text[]) AND i.proposal_type = 'report')
@@ -791,9 +791,9 @@ export class SeoAgentRepository implements OnModuleDestroy {
   }> {
     const projects = seoProjectIds.length ? seoProjectIds : null;
     const counts = await this.db.query(
-      `SELECT count(*) FILTER (WHERE i.proposal_type NOT IN ('alert', 'report') AND i.created_at >= $2::timestamptz AND i.created_at < $3::timestamptz)::int AS total,
-              count(*) FILTER (WHERE i.proposal_type NOT IN ('alert', 'report') AND i.status = 'approved' AND i.decided_at >= $2::timestamptz AND i.decided_at < $3::timestamptz)::int AS approved,
-              count(*) FILTER (WHERE i.proposal_type NOT IN ('alert', 'report') AND i.status = 'pending' AND i.created_at >= $2::timestamptz AND i.created_at < $3::timestamptz)::int AS pending
+      `SELECT count(*) FILTER (WHERE i.proposal_type NOT IN ('alert', 'report', 'report_narrative') AND i.created_at >= $2::timestamptz AND i.created_at < $3::timestamptz)::int AS total,
+              count(*) FILTER (WHERE i.proposal_type NOT IN ('alert', 'report', 'report_narrative') AND i.status = 'approved' AND i.decided_at >= $2::timestamptz AND i.decided_at < $3::timestamptz)::int AS approved,
+              count(*) FILTER (WHERE i.proposal_type NOT IN ('alert', 'report', 'report_narrative') AND i.status = 'pending' AND i.created_at >= $2::timestamptz AND i.created_at < $3::timestamptz)::int AS pending
          FROM seo_agent_items i
         WHERE i.customer_id = $1::bigint
           AND (

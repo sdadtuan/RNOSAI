@@ -717,7 +717,8 @@ describe('SEO migration', () => {
 
 describe('SEO provider hosts', () => {
   it('refuses Google SERP and marketplace hosts', () => {
-    expect(() => assertPaidUrl('https://www.google.com/search?q=spa')).toThrow('provider_host_denied');
+    expect(() => assertPaidUrl('https://www.google.com/search?q=spa')).toThrow('serp_scrape_denied');
+    expect(() => assertPaidUrl('https://www.google.com/maps')).toThrow('provider_host_denied');
     expect(() => assertNotMarketplace('https://shopee.vn/san-pham')).toThrow('marketplace_or_serp_denied');
     expect(() => assertPaidUrl('https://api.dataforseo.com/v3/serp/google/organic/live/advanced')).not.toThrow();
   });

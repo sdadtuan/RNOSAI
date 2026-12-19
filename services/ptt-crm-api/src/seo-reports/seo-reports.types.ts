@@ -26,6 +26,8 @@ export interface SeoReportScheduleRow {
   created_at: string | null;
 }
 
+import type { SeoDegradedSection } from '../seo-common/seo-settle.util';
+
 export interface SeoDashboardResponse {
   type: string;
   customer_id: number | null;
@@ -42,4 +44,6 @@ export interface SeoDashboardResponse {
   sync_runs?: Array<Record<string, unknown>>;
   sync_runs_recent?: Array<Record<string, unknown>>;
   open_alerts?: number;
+  /** Sections left at their default because a seo_aeo table or column is missing (42P01/42703). */
+  degraded?: SeoDegradedSection[];
 }

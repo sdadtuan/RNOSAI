@@ -34,7 +34,7 @@ export function itemMatchesExport(row: ExportMatch, filter: ExportMatchFilter): 
   if (filter.to && created >= nextSaigonMorning(filter.to)) return false;
   const types = filter.types ?? [];
   if (!types.length) return true;
-  const proposal = row.proposal_type !== 'alert' && row.proposal_type !== 'report';
+  const proposal = row.proposal_type !== 'alert' && row.proposal_type !== 'report' && row.proposal_type !== 'report_narrative';
   return (types.includes('proposals') && proposal)
     || (types.includes('alerts') && row.proposal_type === 'alert')
     || (types.includes('links') && row.proposal_type === 'internal_links')

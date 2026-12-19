@@ -548,7 +548,7 @@ export class SeoAgentService {
       schema_jsonld: 'Schema JSON-LD', content_brief: 'Brief', content_draft: 'Bản nháp nội dung',
       internal_links: 'Link nội bộ', technical_fix: 'Sửa kỹ thuật', onpage: 'On-page', keyword_cluster: 'Cụm từ khoá',
     };
-    const proposals = rows.filter((row) => types.includes('proposals') && row.proposal_type !== 'alert' && row.proposal_type !== 'report').map((row) => ({
+    const proposals = rows.filter((row) => types.includes('proposals') && row.proposal_type !== 'alert' && row.proposal_type !== 'report' && row.proposal_type !== 'report_narrative').map((row) => ({
       client_id: row.client_id ?? '',
       khach_hang: customerName,
       du_an: row.project_name || blank,

@@ -18,15 +18,25 @@ export function hostOf(url: string): string {
   return new URL(url).hostname.replace(/^www\./, '').toLowerCase();
 }
 
+/** Google web search hosts: google.com, www.google.com, google.com.vn, google.co.uk, google.de. Never the *.googleapis.com API hosts. */
+const GOOGLE_WEB_HOST = /^(?:[a-z0-9-]+\.)?google\.(?:com?|[a-z]{2,3})(?:\.[a-z]{2})?$/;
+
+function isGoogleWebSearch(host: string, pathname: string): boolean {
+  if (!GOOGLE_WEB_HOST.test(host)) return false;
+  const path = pathname.toLowerCase();
+  return path === '/search' || path.startsWith('/search/');
+}
+
 export function assertPaidUrl(url: string): void {
   const parsed = new URL(url);
   const host = parsed.hostname.toLowerCase();
-  if (!PAID_HOSTS.has(host)) {
-    throw new Error('provider_host_denied');
-  }
-  if (parsed.pathname.toLowerCase().includes('/search') && host.includes('google')) {
+  // Allow-listed API hosts are never treated as SERP scraping, whatever the path
+  // (e.g. searchconsole.googleapis.com/.../searchAnalytics/query).
+  if (PAID_HOSTS.has(host)) return;
+  if (isGoogleWebSearch(host, parsed.pathname)) {
     throw new Error('serp_scrape_denied');
   }
+  throw new Error('provider_host_denied');
 }
 
 export function assertNotMarketplace(url: string): void {

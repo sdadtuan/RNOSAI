@@ -263,7 +263,7 @@ export class SeoLinkRepository implements OnModuleDestroy {
   }
 
   async reserve(input: {
-    executionId: string;
+    executionId: string | null;
     nodeKey: string;
     provider: BudgetProvider;
     costUsd: number;

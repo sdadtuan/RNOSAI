@@ -25,7 +25,7 @@ import {
 
 const PROPOSAL_TYPES = new Set<string>([
   'schema_jsonld', 'content_brief', 'content_draft', 'internal_links', 'technical_fix',
-  'onpage', 'keyword_cluster', 'report', 'alert',
+  'onpage', 'keyword_cluster', 'report', 'report_narrative', 'alert',
 ]);
 
 function asRecord(value: unknown): Record<string, unknown> {

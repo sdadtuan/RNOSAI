@@ -61,6 +61,7 @@ describe('customer project routes pass the onboarding flag once', () => {
       { customerProjects, createCustomerProject, searchCustomers } as never,
       { resolveForRequest: async () => RESTRICTED } as never,
       { me: async () => ({ caps, email: 'sales@example.test', position_code: 'sales' }) } as never,
+      {} as never,
     );
     const req = { staffUser: { sub: '1', email: 'sales@example.test' } };
     return { ctrl, req, customerProjects, createCustomerProject, searchCustomers };
