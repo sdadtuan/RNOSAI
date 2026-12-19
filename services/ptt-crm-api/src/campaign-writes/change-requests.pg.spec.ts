@@ -182,4 +182,54 @@ describeDb('GĐ3 D2 ChangeRequest repository against real Postgres', () => {
       api.onModuleDestroy();
     }
   });
+
+  it('PB-13 pause_review recommendation drafts an adset CR with parent campaign_id and blocks on legacy campaign holder', async () => {
+    process.env.PTT_META_AGENT_RECOMMENDATIONS_ENABLED = '1';
+    process.env[CR_CORE_FLAG] = '1';
+    const who = principal({ userId: USER, tenantId: TENANT, tenantWide: true, clientIds: [] });
+    const url = new URL(DB_URL);
+    url.username = APP_ROLE;
+    const api = new RecommendationsService({ databaseUrl: url.toString() } as never, { resolve: jest.fn(async () => who) } as never);
+    try {
+      // Seed has 'cmp-1' in pending_approval/approved on TENANT: PB-13 adset under 'cmp-1' must 409 object_locked
+      const blockedId = randomUUID();
+      await admin.query(
+        `INSERT INTO meta_recommendations (id, tenant_id, client_id, ad_account_id, type, object_id, action, reason, evidence,
+           expected_impact, confidence, measurement_method, risk_level, playbook_code, status, expires_at, idempotency_key,
+           data_fingerprint)
+         VALUES ($1, $2, $3, 'act_d2', 'pause_review', $4, '{"old": "ACTIVE", "new": "PAUSED", "children": []}', 'r',
+           '{"campaign_id": "cmp-1"}', '{}', 'cao', 'before_after', 'R3', 'PB-13', 'chờ duyệt', now() + interval '1 day', $5, 'fp')`,
+        [blockedId, TENANT, CLIENT, `${run}-adset-blocked`, `d3-pb13-${blockedId}`],
+      );
+      await expect(api.feedback(staffJwt(USER), blockedId, { decision: 'accept' })).rejects.toMatchObject({
+        response: { error: 'object_locked', cr_id: 'd1000000-0000-4000-8000-000000000001' },
+      });
+
+      // Under closed 'cmp-2' ('rejected' in seed), PB-13 drafts an adset CR with external_campaign_id='cmp-2'
+      const okId = randomUUID();
+      await admin.query(
+        `INSERT INTO meta_recommendations (id, tenant_id, client_id, ad_account_id, type, object_id, action, reason, evidence,
+           expected_impact, confidence, measurement_method, risk_level, playbook_code, status, expires_at, idempotency_key,
+           data_fingerprint)
+         VALUES ($1, $2, $3, 'act_d2', 'pause_review', $4, '{"old": "ACTIVE", "new": "PAUSED", "children": []}', 'r',
+           '{"campaign_id": "cmp-2"}', '{}', 'cao', 'before_after', 'R3', 'PB-13', 'chờ duyệt', now() + interval '1 day', $5, 'fp')`,
+        [okId, TENANT, CLIENT, `${run}-adset-ok`, `d3-pb13-${okId}`],
+      );
+      const out = await api.feedback(staffJwt(USER), okId, { decision: 'accept' });
+      expect(out).toMatchObject({ ok: true, status: 'accepted_manual', created: true });
+      const cr = await admin.query(
+        'SELECT object_level, action, change_type, external_campaign_id, external_object_id FROM campaign_write_requests WHERE id = $1',
+        [out.change_request_id],
+      );
+      expect(cr.rows[0]).toEqual({
+        object_level: 'adset',
+        action: 'pause_review',
+        change_type: 'status',
+        external_campaign_id: 'cmp-2',
+        external_object_id: `${run}-adset-ok`,
+      });
+    } finally {
+      api.onModuleDestroy();
+    }
+  });
 });
