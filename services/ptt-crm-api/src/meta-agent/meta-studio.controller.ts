@@ -15,6 +15,7 @@ import {
 import type { Response } from 'express';
 import { PortalJwtGuard, PortalUser } from '../portal/portal-jwt.guard';
 import type { PortalJwtPayload } from '../portal/portal-jwt.util';
+import { VIEWER_READ_ONLY_MESSAGE } from '../portal/portal-viewer.util';
 import { StaffUser } from '../staff-auth/staff-jwt.guard';
 import type { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import { MetaStudioService, type StudioReply } from './meta-studio.service';
@@ -31,6 +32,10 @@ const MESSAGES: Record<string, string> = {
   studio_unavailable: 'Không kết nối được dịch vụ studio. Thử lại sau.',
   studio_bad_response: 'Dịch vụ studio trả dữ liệu không đọc được.',
   account_disabled: 'Tài khoản đã bị khoá hoặc gỡ quyền.',
+  viewer_read_only: VIEWER_READ_ONLY_MESSAGE,
+  no_client_scope: 'Bạn chưa được phân công khách nào nên không thay đổi được dữ liệu.',
+  client_required: 'Bạn phụ trách nhiều khách, hãy chọn khách (client_id) trước khi lưu.',
+  tenant_invalid: 'Phiên không gắn với tenant hợp lệ.',
 };
 const SESSION_MESSAGE = 'Phiên đăng nhập đã hết hạn hoặc chưa đăng nhập. Vui lòng đăng nhập lại.';
 const FORBIDDEN_MESSAGE = 'Bạn không có quyền thực hiện thao tác này.';

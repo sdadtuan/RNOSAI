@@ -2,39 +2,52 @@ const { randomUUID } = require('crypto');
 const http = require('http');
 const { Controller, Get, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
-const { signStudioRequest } = require('./studio-signature');
+const { signStudioRequest, studioSigningKey } = require('./studio-signature');
 
 const STUDIO_PASSWORD = 'studio-test';
+
+/** Same ids as ptt_meta/studio_seed_test.py and meta-agent-testkit-spec.ts. */
+const TENANT_A = '00000000-0000-4000-8000-00000000000a';
+const TENANT_B = '00000000-0000-4000-8000-00000000000b';
+const CLIENT_A1 = 'a1c10000-0000-4000-8000-0000000000a1';
+const CLIENT_A2 = 'a2c20000-0000-4000-8000-0000000000a2';
+const CLIENT_B1 = 'b1d10000-0000-4000-8000-0000000000b1';
+
 const USERS = {
-  'client-a1@example.test': { id: 'user-a1', email: 'client-a1@example.test', client_id: 'client-a1', tenant: 'tenant-a', role: 'approver' },
-  'client-a2@example.test': { id: 'user-a2', email: 'client-a2@example.test', client_id: 'client-a2', tenant: 'tenant-a', role: 'approver' },
-  'client-b1@example.test': { id: 'user-b1', email: 'client-b1@example.test', client_id: 'client-b1', tenant: 'tenant-b', role: 'approver' },
-  'viewer-a1@example.test': { id: 'user-v1', email: 'viewer-a1@example.test', client_id: 'client-a1', tenant: 'tenant-a', role: 'viewer' },
+  'client-a1@example.test': { id: 'user-a1', email: 'client-a1@example.test', client_id: CLIENT_A1, tenant: TENANT_A, role: 'approver' },
+  'client-a2@example.test': { id: 'user-a2', email: 'client-a2@example.test', client_id: CLIENT_A2, tenant: TENANT_A, role: 'approver' },
+  'client-b1@example.test': { id: 'user-b1', email: 'client-b1@example.test', client_id: CLIENT_B1, tenant: TENANT_B, role: 'approver' },
+  'viewer-a1@example.test': { id: 'user-v1', email: 'viewer-a1@example.test', client_id: CLIENT_A1, tenant: TENANT_A, role: 'viewer' },
 };
 const sessions = new Map();
 
 /**
  * Test-only staff sessions, resolved on the server like MetaPrincipalService + StaffAuthService.me on the
  * main Nest app. The browser only sends the opaque token; X-Tenant-Id / X-Caps / X-Actor are ignored.
+ * clientScope '*' is a tenant-wide role (admin_tenant); a list is the clients a staff member is assigned to.
  */
 const VIEW = 'crm_facebook_ads:view';
 const APPROVE = 'meta_agent:approve';
 const STAFF_SESSIONS = {
-  'studio-staff:ops-a': { tenant: 'tenant-a', actor: 'staff-ops', client: 'client-a1', caps: [VIEW, APPROVE] },
-  'studio-staff:ops-a-view': { tenant: 'tenant-a', actor: 'staff-ops', client: 'client-a1', caps: [VIEW] },
-  'studio-staff:ops-b': { tenant: 'tenant-b', actor: 'staff-ops', client: 'client-b1', caps: [VIEW, APPROVE] },
-  'studio-staff:maker-ui': { tenant: 'tenant-a', actor: 'maker-ui', client: 'client-a1', caps: [VIEW] },
-  'studio-staff:checker-ui': { tenant: 'tenant-a', actor: 'checker-ui', client: 'client-a1', caps: [VIEW, APPROVE] },
-  'studio-staff:am-a': { tenant: 'tenant-a', actor: 'am-a', client: 'client-a1', caps: [VIEW, APPROVE] },
-  'studio-staff:checker-sac': { tenant: 'tenant-a', actor: 'checker-sac', client: 'client-a1', caps: [VIEW, APPROVE] },
-  'studio-staff:no-access': { tenant: 'tenant-a', actor: 'staff-x', client: 'client-a1', caps: [] },
-  'studio-staff:no-tenant': { tenant: '', actor: 'staff-y', client: '', caps: [VIEW] },
+  'studio-staff:ops-a': { tenant: TENANT_A, actor: 'staff-ops', clientScope: '*', caps: [VIEW, APPROVE] },
+  'studio-staff:ops-a-view': { tenant: TENANT_A, actor: 'staff-ops', clientScope: '*', caps: [VIEW] },
+  'studio-staff:ops-b': { tenant: TENANT_B, actor: 'staff-ops', clientScope: '*', caps: [VIEW, APPROVE] },
+  'studio-staff:maker-ui': { tenant: TENANT_A, actor: 'maker-ui', clientScope: '*', caps: [VIEW] },
+  'studio-staff:checker-ui': { tenant: TENANT_A, actor: 'checker-ui', clientScope: '*', caps: [VIEW, APPROVE] },
+  'studio-staff:am-a': { tenant: TENANT_A, actor: 'am-a', clientScope: '*', caps: [VIEW, APPROVE] },
+  'studio-staff:checker-sac': { tenant: TENANT_A, actor: 'checker-sac', clientScope: '*', caps: [VIEW, APPROVE] },
+  'studio-staff:am-a1': { tenant: TENANT_A, actor: 'am-a1', clientScope: [CLIENT_A1], caps: [VIEW, APPROVE] },
+  'studio-staff:am-a1-a2': { tenant: TENANT_A, actor: 'am-a1-a2', clientScope: [CLIENT_A2, CLIENT_A1], caps: [VIEW, APPROVE] },
+  'studio-staff:am-none': { tenant: TENANT_A, actor: 'am-none', clientScope: [], caps: [VIEW, APPROVE] },
+  'studio-staff:no-access': { tenant: TENANT_A, actor: 'staff-x', clientScope: '*', caps: [] },
+  'studio-staff:no-tenant': { tenant: '', actor: 'staff-y', clientScope: [], caps: [VIEW] },
 };
 const SESSION_MESSAGE = 'Phiên đăng nhập đã hết hạn hoặc chưa đăng nhập. Vui lòng đăng nhập lại.';
 const DENIED = {
   meta_studio_forbidden: 'Bạn chưa có quyền xem Meta Ads Agent.',
   tenant_scope_denied: 'Tài khoản chưa được gán tenant nên không xem được dữ liệu này.',
   portal_only: 'Trang này chỉ dành cho tài khoản khách trên portal.',
+  viewer_read_only: 'Tài khoản Chỉ xem không được thay đổi dữ liệu.',
 };
 
 function bearer(header) {
@@ -59,10 +72,17 @@ function studioIdentity(path, method, authorization) {
   if (path === '/api/v1/meta-studio/portal-kb' || path.startsWith('/api/v1/meta-studio/portal-kb/')) {
     const user = sessions.get(token);
     if (!user) return { status: 401, error: 'unauthorized' };
+    if (user.role === 'viewer' && method !== 'GET') return { status: 403, error: 'viewer_read_only' };
     const approver = user.role === 'approver';
-    if (method !== 'GET' && !approver) return { status: 403, error: 'meta_studio_forbidden' };
     return {
-      who: { tenant: user.tenant, client: user.client_id, actor: user.id, caps: approver ? ['kb_source:approve', APPROVE] : [], kind: 'client' },
+      who: {
+        tenant: user.tenant,
+        client: user.client_id,
+        clientScope: [user.client_id],
+        actor: user.id,
+        caps: approver ? ['kb_source:approve', APPROVE] : [],
+        kind: 'client',
+      },
     };
   }
   if (sessions.has(token)) return { status: 403, error: 'portal_only' };
@@ -70,11 +90,11 @@ function studioIdentity(path, method, authorization) {
   if (!staff) return { status: 401, error: 'unauthorized' };
   if (!staff.tenant) return { status: 403, error: 'tenant_scope_denied' };
   if (!staff.caps.includes(VIEW)) return { status: 403, error: 'meta_studio_forbidden' };
-  return { who: { tenant: staff.tenant, client: staff.client, actor: staff.actor, caps: staff.caps, kind: 'staff' } };
+  return { who: { tenant: staff.tenant, client: '', clientScope: staff.clientScope, actor: staff.actor, caps: staff.caps, kind: 'staff' } };
 }
 
 function proxyStudio(req, res, path, body, who) {
-  const key = process.env.PTT_META_STUDIO_SIGNING_KEY || '';
+  const key = studioSigningKey(process.env.PTT_META_STUDIO_SIGNING_KEY);
   if (!key) {
     res.status(503).json({ error: 'studio_key_unset', message: 'Máy chủ chưa cấu hình khoá nội bộ cho Meta Ads Agent.' });
     return;
