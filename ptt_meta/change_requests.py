@@ -1,0 +1,655 @@
+"""GĐ3 D2: ChangeRequest core behind PTT_META_AGENT_CR_CORE_ENABLED (default OFF).
+
+State machine of spec v2.6 section 3.8 / GĐ3 plan 4.1, idempotency per (tenant_id, idempotency_key),
+and one active ChangeRequest per Meta object through meta_cr_object_locks. A CR is a row of
+campaign_write_requests (status 'DRAFT' and the GĐ3 columns), its change_request_items, one lock row per
+object, and a WorkflowPort start step ('cr:' + id), all written in one tenant transaction.
+
+Nothing here writes to Meta, calls an LLM or opens a network connection. No CR leaves DRAFT on its own:
+later batches (policy D5, approval D6, executor D7) drive the transitions.
+The TypeScript twin is services/ptt-crm-api/src/campaign-writes/change-requests.ts: same states,
+transitions, ACTIVE_STATES, change_type map and fingerprint.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence
+
+from ptt_meta.agent_flags import flag_enabled
+from ptt_meta.audit_stub import AuditEvent, AuditSink, record_audit
+from ptt_meta.workflow_port import (
+    InMemoryWorkflowAdapter,
+    InMemoryWorkflowStore,
+    PgWorkflowState,
+    WorkflowStep,
+    tenant_transaction,
+)
+
+FLAG = "PTT_META_AGENT_CR_CORE_ENABLED"
+WORKFLOW_TYPE = "change_request"
+START_KEY = "cr:start"
+
+STATES = (
+    "DRAFT", "POLICY_CHECK", "REJECTED_BY_POLICY", "PENDING_APPROVAL", "EXPIRED", "REJECTED", "APPROVED",
+    "SCHEDULED", "ON_HOLD", "CANCELLED", "QUEUED", "EXECUTING", "SUCCESS", "PARTIAL", "FAILED", "MONITORING",
+    "VERIFIED", "ROLLED_BACK",
+)
+
+ALLOWED_TRANSITIONS: Mapping[str, frozenset[str]] = {
+    "DRAFT": frozenset({"POLICY_CHECK"}),
+    "POLICY_CHECK": frozenset({"REJECTED_BY_POLICY", "PENDING_APPROVAL", "SCHEDULED"}),
+    "PENDING_APPROVAL": frozenset({"APPROVED", "REJECTED", "EXPIRED", "CANCELLED"}),
+    "APPROVED": frozenset({"SCHEDULED"}),
+    "SCHEDULED": frozenset({"ON_HOLD", "QUEUED", "CANCELLED"}),
+    "ON_HOLD": frozenset({"SCHEDULED", "QUEUED", "CANCELLED", "EXPIRED"}),
+    "QUEUED": frozenset({"EXECUTING", "ON_HOLD", "CANCELLED"}),
+    "EXECUTING": frozenset({"SUCCESS", "PARTIAL", "FAILED", "DRAFT"}),
+    "SUCCESS": frozenset({"MONITORING"}),
+    "PARTIAL": frozenset({"MONITORING"}),
+    "MONITORING": frozenset({"VERIFIED", "ROLLED_BACK"}),
+    "REJECTED_BY_POLICY": frozenset(),
+    "REJECTED": frozenset(),
+    "EXPIRED": frozenset(),
+    "CANCELLED": frozenset(),
+    "FAILED": frozenset(),
+    "VERIFIED": frozenset(),
+    "ROLLED_BACK": frozenset(),
+}
+TERMINAL_STATES = frozenset(s for s, nxt in ALLOWED_TRANSITIONS.items() if not nxt)
+# Proposal: SUCCESS / PARTIAL / MONITORING keep the lock during the 24-72h monitoring window.
+ACTIVE_STATES = frozenset(STATES) - TERMINAL_STATES
+
+# Read/compare only (comment of the D1 cr-core migration); rows are never migrated.
+LEGACY_STATUS_MAP: Mapping[str, str] = {
+    "pending_approval": "PENDING_APPROVAL",
+    "approved": "APPROVED",
+    "rejected": "REJECTED",
+    "executed": "SUCCESS",
+    "execution_failed": "FAILED",
+    "withdrawn": "CANCELLED",
+}
+# Pre-GĐ3 rows in these statuses still hold their campaign.
+LEGACY_HOLDING_STATUSES = ("pending_approval", "approved")
+
+OBJECT_LEVELS = frozenset({"campaign", "adset", "ad", "audience", "account"})
+SOURCES = frozenset({"human", "agent", "playbook", "rollback"})
+RISK_LEVELS = frozenset({"R0", "R1", "R2", "R3", "R4"})
+AUTONOMY_LEVELS = frozenset({"L0", "L1", "L2", "L3"})
+
+# Proposal: action -> existing change_type CHECK value (the CHECK is not widened; the real action is
+# stored in the action column). An action outside this map is refused, not guessed.
+CHANGE_TYPE_BY_ACTION: Mapping[str, str] = {
+    "set_daily_budget": "daily_budget",
+    "increase_budget": "daily_budget",
+    "decrease_budget": "daily_budget",
+    "daily_budget": "daily_budget",
+    "pause": "status",
+    "resume": "status",
+    "pause_campaign": "status",
+    "pause_adset": "status",
+    "pause_ad": "status",
+    "status": "status",
+    "rename": "name",
+    "name": "name",
+}
+
+_UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+class ChangeRequestError(Exception):
+    def __init__(self, code: str, message: str | None = None) -> None:
+        super().__init__(message or code)
+        self.code = code
+
+
+class ChangeRequestCoreDisabled(ChangeRequestError):
+    def __init__(self) -> None:
+        super().__init__("cr_core_disabled", f"{FLAG} is off")
+
+
+class InvalidTransitionError(ChangeRequestError):
+    def __init__(self, from_state: str, to_state: str) -> None:
+        super().__init__("invalid_transition", f"{from_state} -> {to_state} is not allowed")
+        self.from_state = from_state
+        self.to_state = to_state
+
+
+class IdempotencyConflictError(ChangeRequestError):
+    def __init__(self, key: str, cr_id: str) -> None:
+        super().__init__("idempotency_conflict", f"idempotency_key {key!r} already used by CR {cr_id} with other content")
+        self.idempotency_key = key
+        self.cr_id = cr_id
+
+
+class ObjectLockedError(ChangeRequestError):
+    def __init__(self, object_level: str, object_id: str, held_by: str) -> None:
+        super().__init__("object_locked", f"{object_level} {object_id} is held by CR {held_by}")
+        self.object_level = object_level
+        self.object_id = object_id
+        self.held_by = held_by
+
+
+class DuplicateIdempotencyKey(Exception):
+    """Raised by a unit when the insert lost a race on (tenant_id, idempotency_key)."""
+
+
+def cr_core_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    return flag_enabled(FLAG, environ)
+
+
+def check_transition(from_state: str, to_state: str) -> None:
+    if to_state not in ALLOWED_TRANSITIONS.get(from_state, frozenset()):
+        raise InvalidTransitionError(from_state, to_state)
+
+
+def change_type_for(action: str) -> str:
+    try:
+        return CHANGE_TYPE_BY_ACTION[action]
+    except KeyError:
+        raise ChangeRequestError("change_type_unknown", f"no change_type mapping for action {action!r}") from None
+
+
+@dataclass(frozen=True)
+class ChangeItem:
+    object_level: str
+    object_id: str
+    old_value: Any = None
+    new_value: Any = None
+
+
+@dataclass(frozen=True)
+class ChangeRequest:
+    id: str
+    tenant_id: str
+    client_id: str
+    status: str
+    idempotency_key: str | None
+    source: str | None
+    action: str | None
+    object_level: str | None
+    external_object_id: str | None
+    recommendation_id: str | None = None
+    parent_cr_id: str | None = None
+
+
+@dataclass(frozen=True)
+class CreateResult:
+    change_request: ChangeRequest
+    created: bool
+
+
+@dataclass(frozen=True)
+class TransitionResult:
+    change_request: ChangeRequest
+    step: WorkflowStep
+    replayed: bool
+
+
+def canonical_json(value: Any) -> str:
+    """Same text as the TypeScript canonicalJson: sorted keys, no spaces, UTF-8 kept as is."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+
+
+def fingerprint(
+    *,
+    client_id: str,
+    source: str,
+    action: str,
+    items: Sequence[ChangeItem],
+    recommendation_id: str | None = None,
+    parent_cr_id: str | None = None,
+    precondition: Any = None,
+    diff: Any = None,
+) -> str:
+    """sha256 of the content that decides what the CR does. Two requests with one key and one fingerprint
+    are the same request."""
+    rows = sorted(canonical_json([i.object_level, i.object_id, i.old_value, i.new_value]) for i in items)
+    doc = {
+        "action": action,
+        "client_id": client_id,
+        "diff": diff,
+        "items": [json.loads(row) for row in rows],
+        "parent_cr_id": parent_cr_id,
+        "precondition": precondition,
+        "recommendation_id": recommendation_id,
+        "source": source,
+    }
+    return hashlib.sha256(canonical_json(doc).encode("utf-8")).hexdigest()
+
+
+def workflow_id_for(cr_id: str) -> str:
+    return f"cr:{cr_id}"
+
+
+class ChangeRequestUnit(Protocol):
+    """Everything one CR operation needs, inside one tenant transaction."""
+
+    def find_by_key(self, key: str) -> ChangeRequest | None: ...
+    def find(self, cr_id: str) -> ChangeRequest | None: ...
+    def insert(self, row: Mapping[str, Any]) -> ChangeRequest: ...
+    def insert_items(self, cr_id: str, items: Sequence[ChangeItem]) -> None: ...
+    def legacy_holder(self, campaign_id: str) -> str | None: ...
+    def lock(self, object_level: str, object_id: str, cr_id: str) -> str | None: ...
+    def set_status(self, cr_id: str, from_state: str, to_state: str) -> bool: ...
+    def release(self, cr_id: str) -> None: ...
+    def workflow_start(self, workflow_id: str, detail: Mapping[str, Any]) -> WorkflowStep: ...
+    def workflow_transition(self, workflow_id: str, from_state: str, to_state: str, key: str,
+                            actor_id: str | None, reason: str | None) -> WorkflowStep: ...
+    def find_step(self, workflow_id: str, key: str) -> WorkflowStep | None: ...
+
+
+class ChangeRequestRepository(Protocol):
+    def unit(self, tenant_id: str) -> Any: ...
+
+
+def _require_uuid(name: str, value: str | None, *, optional: bool = False) -> str | None:
+    if value is None and optional:
+        return None
+    if not isinstance(value, str) or not _UUID.fullmatch(value):
+        raise ChangeRequestError(f"{name}_invalid")
+    return value.lower()
+
+
+def _json_value(value: Any) -> Any:
+    return value if isinstance(value, dict) else {"value": value}
+
+
+def create_change_request(
+    repo: ChangeRequestRepository,
+    *,
+    tenant_id: str,
+    client_id: str,
+    submitted_by: str,
+    source: str,
+    idempotency_key: str,
+    items: Sequence[ChangeItem],
+    action: str,
+    recommendation_id: str | None = None,
+    risk_level: str | None = None,
+    autonomy_level: str | None = None,
+    precondition: Any = None,
+    diff: Any = None,
+    parent_cr_id: str | None = None,
+    object_level: str | None = None,
+    external_object_id: str | None = None,
+    campaign_id: str | None = None,
+    ad_account_id: str | None = None,
+    policy_version: int | None = None,
+    currency: str | None = None,
+    account_timezone: str | None = None,
+    environ: Mapping[str, str] | None = None,
+    audit_sink: AuditSink | None = None,
+) -> CreateResult:
+    """Create a DRAFT ChangeRequest, or return the one already created with this key and content."""
+    if not cr_core_enabled(environ):
+        raise ChangeRequestCoreDisabled()
+    tenant = _require_uuid("tenant_id", tenant_id)
+    client = _require_uuid("client_id", client_id)
+    recommendation = _require_uuid("recommendation_id", recommendation_id, optional=True)
+    parent = _require_uuid("parent_cr_id", parent_cr_id, optional=True)
+    key = (idempotency_key or "").strip()
+    if not key:
+        raise ChangeRequestError("idempotency_key_required")
+    if not (submitted_by or "").strip():
+        raise ChangeRequestError("submitted_by_required")
+    if source not in SOURCES:
+        raise ChangeRequestError("source_invalid")
+    if risk_level is not None and risk_level not in RISK_LEVELS:
+        raise ChangeRequestError("risk_level_invalid")
+    if autonomy_level is not None and autonomy_level not in AUTONOMY_LEVELS:
+        raise ChangeRequestError("autonomy_level_invalid")
+    if not items:
+        raise ChangeRequestError("items_required")
+    for item in items:
+        if item.object_level not in OBJECT_LEVELS:
+            raise ChangeRequestError("object_level_invalid")
+        if not str(item.object_id or "").strip():
+            raise ChangeRequestError("object_id_required")
+    change_type = change_type_for(action)
+    header_level = object_level or items[0].object_level
+    header_object = external_object_id or items[0].object_id
+    if header_level not in OBJECT_LEVELS:
+        raise ChangeRequestError("object_level_invalid")
+    # external_campaign_id is NOT NULL: the campaign itself, the parent campaign if given, else the object id.
+    external_campaign_id = header_object if header_level == "campaign" else (campaign_id or header_object)
+    fp = fingerprint(client_id=client, source=source, action=action, items=items, recommendation_id=recommendation,
+                     parent_cr_id=parent, precondition=precondition, diff=diff)
+    objects = sorted({(header_level, header_object)} | {(i.object_level, i.object_id) for i in items})
+    legacy_campaigns = sorted({oid for level, oid in objects if level == "campaign"} | ({campaign_id} if campaign_id else set()))
+    cr_id = str(uuid.uuid4())
+    row = {
+        "id": cr_id, "tenant_id": tenant, "client_id": client, "channel": "meta",
+        "external_account_id": ad_account_id, "external_campaign_id": external_campaign_id,
+        "change_type": change_type, "old_value": _json_value(items[0].old_value),
+        "new_value": _json_value(items[0].new_value), "status": "DRAFT", "submitted_by": submitted_by,
+        "object_level": header_level, "external_object_id": header_object, "action": action, "source": source,
+        "recommendation_id": recommendation, "risk_level": risk_level, "autonomy_level": autonomy_level,
+        "policy_version": policy_version, "idempotency_key": key, "precondition": precondition, "diff": diff,
+        "currency": currency, "account_timezone": account_timezone, "parent_cr_id": parent,
+    }
+    with repo.unit(tenant) as unit:
+        existing = unit.find_by_key(key)
+        if existing is not None:
+            return _replay_create(unit, existing, key, fp)
+        try:
+            created = unit.insert(row)
+        except DuplicateIdempotencyKey:
+            existing = unit.find_by_key(key)
+            if existing is None:
+                raise
+            return _replay_create(unit, existing, key, fp)
+        unit.insert_items(cr_id, items)
+        for campaign in legacy_campaigns:
+            legacy = unit.legacy_holder(campaign)
+            if legacy is not None:
+                raise ObjectLockedError("campaign", campaign, legacy)
+        for level, object_id in objects:
+            holder = unit.lock(level, object_id, cr_id)
+            if holder is not None:
+                raise ObjectLockedError(level, object_id, holder)
+        unit.workflow_start(workflow_id_for(cr_id), {"fingerprint": fp, "objects": [list(o) for o in objects]})
+    record_audit(
+        AuditEvent(
+            action="change_request.created",
+            actor=submitted_by,
+            object_ref=cr_id,
+            tenant_id=tenant,
+            after={"status": "DRAFT", "source": source, "action": action, "objects": [list(o) for o in objects]},
+        ),
+        audit_sink,
+    )
+    return CreateResult(created, True)
+
+
+def _replay_create(unit: ChangeRequestUnit, existing: ChangeRequest, key: str, fp: str) -> CreateResult:
+    start = unit.find_step(workflow_id_for(existing.id), START_KEY)
+    if start is None or start.detail.get("fingerprint") != fp:
+        raise IdempotencyConflictError(key, existing.id)
+    return CreateResult(existing, False)
+
+
+def transition_change_request(
+    repo: ChangeRequestRepository,
+    *,
+    tenant_id: str,
+    cr_id: str,
+    from_state: str,
+    to_state: str,
+    idempotency_key: str,
+    actor_id: str | None = None,
+    reason: str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> TransitionResult:
+    """Compare-and-set a CR status along ALLOWED_TRANSITIONS, record the step, and release the object
+    locks when the CR reaches a terminal state, in one transaction. A replayed key returns the first result."""
+    if not cr_core_enabled(environ):
+        raise ChangeRequestCoreDisabled()
+    tenant = _require_uuid("tenant_id", tenant_id)
+    cr = _require_uuid("cr_id", cr_id)
+    check_transition(from_state, to_state)
+    with repo.unit(tenant) as unit:
+        row = unit.find(cr)
+        if row is None:
+            raise ChangeRequestError("not_found")
+        replayed = unit.find_step(workflow_id_for(cr), idempotency_key) is not None
+        step = unit.workflow_transition(workflow_id_for(cr), from_state, to_state, idempotency_key, actor_id, reason)
+        if replayed:
+            return TransitionResult(row, step, True)
+        if not unit.set_status(cr, from_state, to_state):
+            raise ChangeRequestError("status_conflict", f"CR {cr} is {row.status}, not {from_state}")
+        if to_state in TERMINAL_STATES:
+            unit.release(cr)
+        updated = unit.find(cr)
+    return TransitionResult(updated or row, step, False)
+
+
+# In-memory repository (unit tests). Rolls the whole store back when an operation raises.
+
+
+@dataclass
+class InMemoryChangeRequestStore:
+    rows: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)  # (tenant, id) -> row
+    items: list[dict[str, Any]] = field(default_factory=list)
+    locks: dict[tuple[str, str, str], str] = field(default_factory=dict)  # (tenant, level, object) -> cr_id
+    legacy: list[dict[str, Any]] = field(default_factory=list)  # pre-GĐ3 campaign_write_requests rows
+    workflow: InMemoryWorkflowStore = field(default_factory=InMemoryWorkflowStore)
+
+
+def _cr_from(row: Mapping[str, Any]) -> ChangeRequest:
+    return ChangeRequest(
+        id=str(row["id"]), tenant_id=str(row["tenant_id"]), client_id=str(row["client_id"]), status=row["status"],
+        idempotency_key=row.get("idempotency_key"), source=row.get("source"), action=row.get("action"),
+        object_level=row.get("object_level"), external_object_id=row.get("external_object_id"),
+        recommendation_id=str(row["recommendation_id"]) if row.get("recommendation_id") else None,
+        parent_cr_id=str(row["parent_cr_id"]) if row.get("parent_cr_id") else None,
+    )
+
+
+class _InMemoryUnit:
+    def __init__(self, store: InMemoryChangeRequestStore, tenant: str) -> None:
+        self.store = store
+        self.tenant = tenant
+        self.port = InMemoryWorkflowAdapter(store.workflow)
+
+    def find_by_key(self, key: str) -> ChangeRequest | None:
+        for (tenant, _), row in self.store.rows.items():
+            if tenant == self.tenant and row.get("idempotency_key") == key:
+                return _cr_from(row)
+        return None
+
+    def find(self, cr_id: str) -> ChangeRequest | None:
+        row = self.store.rows.get((self.tenant, cr_id))
+        return _cr_from(row) if row else None
+
+    def insert(self, row: Mapping[str, Any]) -> ChangeRequest:
+        if self.find_by_key(row["idempotency_key"]) is not None:
+            raise DuplicateIdempotencyKey(row["idempotency_key"])
+        self.store.rows[(self.tenant, row["id"])] = dict(row)
+        return _cr_from(row)
+
+    def insert_items(self, cr_id: str, items: Sequence[ChangeItem]) -> None:
+        for item in items:
+            self.store.items.append({"tenant_id": self.tenant, "cr_id": cr_id, "object_id": item.object_id,
+                                     "old_value": item.old_value, "new_value": item.new_value, "status": "pending"})
+
+    def legacy_holder(self, campaign_id: str) -> str | None:
+        for row in self.store.legacy:
+            if (row["tenant_id"], row.get("channel", "meta"), row["external_campaign_id"]) == (
+                self.tenant, "meta", campaign_id
+            ) and row["status"] in LEGACY_HOLDING_STATUSES:
+                return str(row["id"])
+        return None
+
+    def lock(self, object_level: str, object_id: str, cr_id: str) -> str | None:
+        holder = self.store.locks.setdefault((self.tenant, object_level, object_id), cr_id)
+        return None if holder == cr_id else holder
+
+    def set_status(self, cr_id: str, from_state: str, to_state: str) -> bool:
+        row = self.store.rows.get((self.tenant, cr_id))
+        if row is None or row["status"] != from_state:
+            return False
+        row["status"] = to_state
+        return True
+
+    def release(self, cr_id: str) -> None:
+        for key in [k for k, v in self.store.locks.items() if k[0] == self.tenant and v == cr_id]:
+            del self.store.locks[key]
+
+    def workflow_start(self, workflow_id: str, detail: Mapping[str, Any]) -> WorkflowStep:
+        return self.port.start(workflow_type=WORKFLOW_TYPE, workflow_id=workflow_id, tenant_id=self.tenant,
+                               initial_state="DRAFT", idempotency_key=START_KEY, detail=detail)
+
+    def workflow_transition(self, workflow_id: str, from_state: str, to_state: str, key: str,
+                            actor_id: str | None, reason: str | None) -> WorkflowStep:
+        return self.port.transition(tenant_id=self.tenant, workflow_id=workflow_id, from_state=from_state,
+                                    to_state=to_state, idempotency_key=key, actor_id=actor_id, reason=reason)
+
+    def find_step(self, workflow_id: str, key: str) -> WorkflowStep | None:
+        return self.port.find_step(workflow_id, key, tenant_id=self.tenant)
+
+
+class InMemoryChangeRequestRepository:
+    def __init__(self, store: InMemoryChangeRequestStore | None = None) -> None:
+        self.store = store if store is not None else InMemoryChangeRequestStore()
+
+    @contextmanager
+    def unit(self, tenant_id: str) -> Iterator[_InMemoryUnit]:
+        wf = self.store.workflow
+        saved = (copy.deepcopy(self.store.rows), list(self.store.items), dict(self.store.locks),
+                 dict(wf.states), list(wf.steps), dict(wf.step_keys))
+        try:
+            yield _InMemoryUnit(self.store, tenant_id)
+        except BaseException:
+            (self.store.rows, self.store.items, self.store.locks, wf.states, wf.steps, wf.step_keys) = saved
+            raise
+
+
+# Postgres repository. One tenant transaction per operation (app.tenant_id via set_config, never BYPASSRLS).
+
+_CR_COLUMNS = """id::text, tenant_id::text, client_id::text, status, idempotency_key, source, action, object_level,
+       external_object_id, recommendation_id::text, parent_cr_id::text"""
+
+INSERT_CR_SQL = f"""
+INSERT INTO campaign_write_requests (
+    id, tenant_id, client_id, channel, external_account_id, external_campaign_id, change_type, old_value, new_value,
+    status, submitted_by, object_level, external_object_id, action, source, recommendation_id, risk_level,
+    autonomy_level, policy_version, idempotency_key, precondition, diff, currency, account_timezone, parent_cr_id
+) VALUES (
+    %(id)s, %(tenant_id)s, %(client_id)s, %(channel)s, %(external_account_id)s, %(external_campaign_id)s,
+    %(change_type)s, %(old_value)s::jsonb, %(new_value)s::jsonb, %(status)s, %(submitted_by)s, %(object_level)s,
+    %(external_object_id)s, %(action)s, %(source)s, %(recommendation_id)s, %(risk_level)s, %(autonomy_level)s,
+    %(policy_version)s, %(idempotency_key)s, %(precondition)s::jsonb, %(diff)s::jsonb, %(currency)s,
+    %(account_timezone)s, %(parent_cr_id)s
+)
+RETURNING {_CR_COLUMNS}
+"""
+FIND_CR_BY_KEY_SQL = f"""SELECT {_CR_COLUMNS} FROM campaign_write_requests
+WHERE tenant_id = %(tenant_id)s AND idempotency_key = %(key)s"""
+FIND_CR_SQL = f"""SELECT {_CR_COLUMNS} FROM campaign_write_requests
+WHERE tenant_id = %(tenant_id)s AND id = %(cr_id)s"""
+INSERT_ITEM_SQL = """
+INSERT INTO change_request_items (tenant_id, cr_id, object_id, old_value, new_value)
+VALUES (%(tenant_id)s, %(cr_id)s, %(object_id)s, %(old_value)s::jsonb, %(new_value)s::jsonb)
+"""
+LEGACY_HOLDER_SQL = """
+SELECT id::text FROM campaign_write_requests
+WHERE tenant_id = %(tenant_id)s AND channel = 'meta' AND external_campaign_id = %(campaign_id)s
+  AND status IN ('pending_approval', 'approved')
+ORDER BY created_at, id
+LIMIT 1
+"""
+LOCK_OBJECT_SQL = """
+INSERT INTO meta_cr_object_locks (tenant_id, object_level, object_id, cr_id)
+VALUES (%(tenant_id)s, %(object_level)s, %(object_id)s, %(cr_id)s)
+ON CONFLICT (tenant_id, object_level, object_id) DO NOTHING
+RETURNING cr_id::text
+"""
+LOCK_HOLDER_SQL = """
+SELECT cr_id::text FROM meta_cr_object_locks
+WHERE tenant_id = %(tenant_id)s AND object_level = %(object_level)s AND object_id = %(object_id)s
+"""
+SET_STATUS_SQL = """
+UPDATE campaign_write_requests SET status = %(to_state)s, updated_at = NOW()
+WHERE tenant_id = %(tenant_id)s AND id = %(cr_id)s AND status = %(from_state)s
+RETURNING id
+"""
+RELEASE_LOCKS_SQL = "DELETE FROM meta_cr_object_locks WHERE tenant_id = %(tenant_id)s AND cr_id = %(cr_id)s"
+
+
+def _jsonb(value: Any) -> str | None:
+    return None if value is None else canonical_json(value)
+
+
+class _PgUnit:
+    def __init__(self, cur: Any, tenant: str) -> None:
+        self.cur = cur
+        self.tenant = tenant
+        self.state = PgWorkflowState(cur, tenant)
+
+    def _fetch_cr(self) -> ChangeRequest | None:
+        names = [c[0] for c in self.cur.description]
+        row = self.cur.fetchone()
+        return _cr_from(dict(zip(names, row))) if row else None
+
+    def find_by_key(self, key: str) -> ChangeRequest | None:
+        self.cur.execute(FIND_CR_BY_KEY_SQL, {"tenant_id": self.tenant, "key": key})
+        return self._fetch_cr()
+
+    def find(self, cr_id: str) -> ChangeRequest | None:
+        self.cur.execute(FIND_CR_SQL, {"tenant_id": self.tenant, "cr_id": cr_id})
+        return self._fetch_cr()
+
+    def insert(self, row: Mapping[str, Any]) -> ChangeRequest:
+        import psycopg2.errors
+
+        params = dict(row)
+        for column in ("old_value", "new_value", "precondition", "diff"):
+            params[column] = _jsonb(params[column])
+        self.cur.execute("SAVEPOINT cr_insert")
+        try:
+            self.cur.execute(INSERT_CR_SQL, params)
+        except psycopg2.errors.UniqueViolation as exc:
+            self.cur.execute("ROLLBACK TO SAVEPOINT cr_insert")
+            if "idx_cwr_gd3_tenant_idempotency" in str(exc):
+                raise DuplicateIdempotencyKey(row["idempotency_key"]) from exc
+            raise
+        created = self._fetch_cr()
+        self.cur.execute("RELEASE SAVEPOINT cr_insert")
+        assert created is not None
+        return created
+
+    def insert_items(self, cr_id: str, items: Sequence[ChangeItem]) -> None:
+        for item in items:
+            self.cur.execute(INSERT_ITEM_SQL, {"tenant_id": self.tenant, "cr_id": cr_id, "object_id": item.object_id,
+                                               "old_value": _jsonb(item.old_value), "new_value": _jsonb(item.new_value)})
+
+    def legacy_holder(self, campaign_id: str) -> str | None:
+        self.cur.execute(LEGACY_HOLDER_SQL, {"tenant_id": self.tenant, "campaign_id": campaign_id})
+        row = self.cur.fetchone()
+        return row[0] if row else None
+
+    def lock(self, object_level: str, object_id: str, cr_id: str) -> str | None:
+        params = {"tenant_id": self.tenant, "object_level": object_level, "object_id": object_id, "cr_id": cr_id}
+        self.cur.execute(LOCK_OBJECT_SQL, params)
+        if self.cur.fetchone() is not None:
+            return None
+        self.cur.execute(LOCK_HOLDER_SQL, params)
+        row = self.cur.fetchone()
+        holder = row[0] if row else None
+        return None if holder in (None, cr_id) else holder
+
+    def set_status(self, cr_id: str, from_state: str, to_state: str) -> bool:
+        self.cur.execute(SET_STATUS_SQL, {"tenant_id": self.tenant, "cr_id": cr_id, "from_state": from_state,
+                                          "to_state": to_state})
+        return self.cur.fetchone() is not None
+
+    def release(self, cr_id: str) -> None:
+        self.cur.execute(RELEASE_LOCKS_SQL, {"tenant_id": self.tenant, "cr_id": cr_id})
+
+    def workflow_start(self, workflow_id: str, detail: Mapping[str, Any]) -> WorkflowStep:
+        return self.state.start(workflow_type=WORKFLOW_TYPE, workflow_id=workflow_id, initial_state="DRAFT",
+                                idempotency_key=START_KEY, detail=detail)
+
+    def workflow_transition(self, workflow_id: str, from_state: str, to_state: str, key: str,
+                            actor_id: str | None, reason: str | None) -> WorkflowStep:
+        return self.state.transition(workflow_id=workflow_id, from_state=from_state, to_state=to_state,
+                                     idempotency_key=key, actor_id=actor_id, reason=reason)
+
+    def find_step(self, workflow_id: str, key: str) -> WorkflowStep | None:
+        return self.state.find_step(workflow_id, key)
+
+
+class PostgresChangeRequestRepository:
+    def __init__(self, connect: Callable[[], Any]) -> None:
+        self._connect = connect
+
+    @contextmanager
+    def unit(self, tenant_id: str) -> Iterator[_PgUnit]:
+        with tenant_transaction(self._connect, tenant_id) as cur:
+            yield _PgUnit(cur, tenant_id)
