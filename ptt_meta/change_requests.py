@@ -578,6 +578,8 @@ class InMemoryChangeRequestStore:
     clock: Clock = utc_now
     evaluations: list[dict[str, Any]] = field(default_factory=list)  # meta_policy_evaluations rows (D5)
     policies: list[tuple[str, Any]] = field(default_factory=list)  # (tenant, PolicyDocument) (D5)
+    approvals: list[dict[str, Any]] = field(default_factory=list)  # change_request_approvals rows (D6)
+    role_assignments: list[tuple[str, str, str]] = field(default_factory=list)  # (tenant, user_ref, role_code) (D6)
 
 
 def _cr_from(row: Mapping[str, Any]) -> ChangeRequest:
@@ -684,12 +686,13 @@ class InMemoryChangeRequestRepository:
     def unit(self, tenant_id: str) -> Iterator[_InMemoryUnit]:
         wf = self.store.workflow
         saved = (copy.deepcopy(self.store.rows), list(self.store.items), dict(self.store.locks),
-                 dict(wf.states), list(wf.steps), dict(wf.step_keys), list(self.store.evaluations))
+                 dict(wf.states), list(wf.steps), dict(wf.step_keys), list(self.store.evaluations),
+                 list(self.store.approvals))
         try:
             yield _InMemoryUnit(self.store, tenant_id)
         except BaseException:
             (self.store.rows, self.store.items, self.store.locks, wf.states, wf.steps, wf.step_keys,
-             self.store.evaluations) = saved
+             self.store.evaluations, self.store.approvals) = saved
             raise
 
 
