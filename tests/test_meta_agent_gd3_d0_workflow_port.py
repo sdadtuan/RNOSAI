@@ -81,9 +81,10 @@ class TestJobs(Base):
         self.assertEqual(a.job_id, b.job_id)
         self.assertEqual(len(self.store.jobs), 1)
         with self.assertRaises(MissingIdempotencyKey):
-            self.port.enqueue(job_type="meta_write_budget", tenant_id=T, payload={}, idempotency_key="k2")
+            self.port.enqueue(job_type="meta_write_budget", tenant_id=T, payload={}, idempotency_key="k2",
+                              writes_meta=True)
         job = self.port.enqueue(job_type="meta_write_budget", tenant_id=T, payload={}, idempotency_key="k2",
-                                meta_call_key="cr-1:1")
+                                meta_call_key="cr-1:1", writes_meta=True)
         self.assertEqual(job.meta_call_key, "cr-1:1")
 
     def test_one_job_is_never_held_by_two_workers(self) -> None:
@@ -164,6 +165,8 @@ class TestPostgresContract(unittest.TestCase):
         self.assertIn("ON CONFLICT (tenant_id, idempotency_key) DO NOTHING", ENQUEUE_JOB_SQL)
         self.assertIn("meta_call_key", ENQUEUE_JOB_SQL)
         self.assertIn("AND state = %(from_state)s", TRANSITION_SQL)
+        self.assertIn("tenant_id = %(tenant_id)s", TRANSITION_SQL)
+        self.assertIn("writes_meta", ENQUEUE_JOB_SQL)
         self.assertIn("run_at", DUE_TIMERS_SQL)
 
     def test_skeleton_refuses_until_d2(self) -> None:

@@ -10,11 +10,23 @@ It also models idempotent replay by meta_call_key, precondition checks against a
 snapshot (E_CONFLICT), the KILL_K0 emergency stop, and injected faults for D4/D7/D8/D14
 (613/4841018, 80004, code 4, E_AUTH, timeout).
 
+Order of checks in write():
+1. Missing meta_call_key -> E_INVALID.
+2. KILL_K0 engaged -> E_KILL_K0 (before anything else, replays included).
+3. meta_call_key already used: same request fingerprint -> the first result, replayed=True;
+   different fingerprint -> E_IDEMPOTENCY_CONFLICT, nothing applied, first result kept.
+4. Injected fault.
+5. 100 QPS window per (app_id, ad_account_id).
+6. Object, field and value validation; precondition (E_CONFLICT).
+7. Budget changes per ad set per hour; spend_cap changes per account per day.
+8. Apply and remember the result and fingerprint under meta_call_key.
+
 Error codes are the ones Meta documents for these cases as far as the plan knows them;
 the write gateway (D4) must confirm them against the Graph version in use.
 """
 from __future__ import annotations
 
+import json
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, tzinfo
@@ -43,6 +55,7 @@ E_NOT_FOUND = "E_NOT_FOUND"
 E_AUTH = "E_AUTH"
 E_TIMEOUT = "E_TIMEOUT"
 E_APP_RATE_LIMIT = "E_APP_RATE_LIMIT"
+E_IDEMPOTENCY_CONFLICT = "E_IDEMPOTENCY_CONFLICT"
 
 # (error, Meta code, Meta subcode)
 _LIMIT_CODES = {
@@ -85,6 +98,23 @@ class MetaWriteResult:
     retry_after: datetime | None = None
 
 
+def request_fingerprint(req: MetaWriteRequest) -> str:
+    """Canonical JSON of everything a meta_call_key stands for (the key itself excluded)."""
+    return json.dumps(
+        {
+            "ad_account_id": req.ad_account_id,
+            "object_id": req.object_id,
+            "field": req.field,
+            "value": req.value,
+            "expected": req.expected,
+            "check_expected": req.check_expected,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+
+
 @dataclass
 class _Fault:
     name: str
@@ -106,6 +136,7 @@ class MetaWriteMock:
     owners: dict[str, str] = field(default_factory=dict)
     calls: list[tuple[datetime, MetaWriteRequest, MetaWriteResult]] = field(default_factory=list)
     _results: dict[str, MetaWriteResult] = field(default_factory=dict)
+    _fingerprints: dict[str, str] = field(default_factory=dict)
     _qps: dict[tuple[str, str], deque[datetime]] = field(default_factory=lambda: defaultdict(deque))
     _budget: dict[str, deque[datetime]] = field(default_factory=lambda: defaultdict(deque))
     _spend_cap: dict[str, list[datetime]] = field(default_factory=lambda: defaultdict(list))
@@ -134,6 +165,8 @@ class MetaWriteMock:
         if self.kill_k0():
             return MetaWriteResult(False, E_KILL_K0, False)
         if req.meta_call_key in self._results:
+            if self._fingerprints[req.meta_call_key] != request_fingerprint(req):
+                return MetaWriteResult(False, E_IDEMPOTENCY_CONFLICT, False, True)
             first = self._results[req.meta_call_key]
             return MetaWriteResult(
                 first.ok, first.error, first.applied, True, first.code, first.subcode, first.before, first.after
@@ -144,8 +177,7 @@ class MetaWriteMock:
         if fault is not None:
             error, code, subcode = FAULTS[fault.name]
             if error == E_TIMEOUT and fault.applied and self._validate(req) is None:
-                applied = self._apply(req, now)
-                self._results[req.meta_call_key] = applied
+                self._remember(req, self._apply(req, now))
             return MetaWriteResult(False, error, False, code=code, subcode=subcode)
 
         window = self._qps[(self.app_id, req.ad_account_id)]
@@ -177,8 +209,12 @@ class MetaWriteMock:
                 return self._limited(E_SPEND_CAP_CHANGE_LIMIT, next_day)
 
         result = self._apply(req, now)
-        self._results[req.meta_call_key] = result
+        self._remember(req, result)
         return result
+
+    def _remember(self, req: MetaWriteRequest, result: MetaWriteResult) -> None:
+        self._results[req.meta_call_key] = result
+        self._fingerprints[req.meta_call_key] = request_fingerprint(req)
 
     def _take_fault(self, req: MetaWriteRequest) -> _Fault | None:
         for fault in self._faults:
