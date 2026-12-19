@@ -79,10 +79,11 @@ CATALOG: tuple[AgentFlag, ...] = (
     _declared("PTT_META_AGENT_UTM_CAPTURE_ENABLED", "C18"),
     _declared("PTT_META_AGENT_PROJECT_DIM_ENABLED", "C18"),
     # GĐ3 names only (D0). Nothing reads these yet; the batch is the planned wiring batch.
-    # D11-D12 (experiments, bandit) belong to GĐ3b and stay closed until the pilot gate.
-    _declared("PTT_META_AGENT_CR_CORE_ENABLED", "D1"),
+    # D11-D12 (M10 drafts, audiences, experiments, bandit) belong to GĐ3b and stay closed
+    # until the pilot gate. Batches follow the GĐ3 plan, section 6.1.
+    _declared("PTT_META_AGENT_CR_CORE_ENABLED", "D2"),
     _declared("PTT_META_AGENT_KILL_SWITCH_ENABLED", "D3"),
-    _declared("PTT_META_AGENT_BREAKERS_ENABLED", "D3"),
+    _declared("PTT_META_AGENT_BREAKERS_ENABLED", "D4"),
     _declared("PTT_META_AGENT_WRITE_GATEWAY_ENABLED", "D4"),
     _declared("PTT_META_AGENT_POLICY_LIVE_ENABLED", "D5"),
     _declared("PTT_META_AGENT_CR_APPROVAL_ENABLED", "D6"),
@@ -91,9 +92,9 @@ CATALOG: tuple[AgentFlag, ...] = (
     _declared("PTT_META_AGENT_TOKEN_ROTATION_ENABLED", "D9"),
     _declared("PTT_META_AGENT_L2_AUTO_ENABLED", "D10"),
     _declared("PTT_META_AGENT_L3_PLAYBOOKS_ENABLED", "D10"),
-    _declared("PTT_META_AGENT_DRAFT_CAMPAIGNS_ENABLED", "D13"),
-    _declared("PTT_META_AGENT_AUDIENCES_ENABLED", "D14"),
-    _declared("PTT_META_AGENT_EXPERIMENTS_ENABLED", "D11"),
+    _declared("PTT_META_AGENT_DRAFT_CAMPAIGNS_ENABLED", "D11"),
+    _declared("PTT_META_AGENT_AUDIENCES_ENABLED", "D12"),
+    _declared("PTT_META_AGENT_EXPERIMENTS_ENABLED", "D12"),
     _declared("PTT_META_AGENT_BANDIT_ENABLED", "D12"),
 )
 

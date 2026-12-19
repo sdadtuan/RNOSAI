@@ -46,8 +46,26 @@ class TestGd3Flags(unittest.TestCase):
         self.assertEqual(GD3_UI_FLAGS, (UI,))
         d_batch = {flag.name: flag.batch for flag in CATALOG if flag.batch.startswith("D")}
         self.assertEqual(sorted(d_batch), sorted(SERVER))
-        self.assertEqual(d_batch["PTT_META_AGENT_EXPERIMENTS_ENABLED"], "D11")
-        self.assertEqual(d_batch["PTT_META_AGENT_BANDIT_ENABLED"], "D12")
+        self.assertEqual(
+            d_batch,
+            {
+                "PTT_META_AGENT_CR_CORE_ENABLED": "D2",
+                "PTT_META_AGENT_KILL_SWITCH_ENABLED": "D3",
+                "PTT_META_AGENT_BREAKERS_ENABLED": "D4",
+                "PTT_META_AGENT_WRITE_GATEWAY_ENABLED": "D4",
+                "PTT_META_AGENT_POLICY_LIVE_ENABLED": "D5",
+                "PTT_META_AGENT_CR_APPROVAL_ENABLED": "D6",
+                "PTT_META_AGENT_EXECUTOR_ENABLED": "D7",
+                "PTT_META_AGENT_ROLLBACK_ENABLED": "D8",
+                "PTT_META_AGENT_TOKEN_ROTATION_ENABLED": "D9",
+                "PTT_META_AGENT_L2_AUTO_ENABLED": "D10",
+                "PTT_META_AGENT_L3_PLAYBOOKS_ENABLED": "D10",
+                "PTT_META_AGENT_DRAFT_CAMPAIGNS_ENABLED": "D11",
+                "PTT_META_AGENT_AUDIENCES_ENABLED": "D12",
+                "PTT_META_AGENT_EXPERIMENTS_ENABLED": "D12",
+                "PTT_META_AGENT_BANDIT_ENABLED": "D12",
+            },
+        )
 
     def test_default_off_and_zero_is_off(self) -> None:
         with patch.dict(os.environ, {}, clear=True):

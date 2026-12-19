@@ -51,9 +51,9 @@ export const META_AGENT_FLAG_CATALOG: readonly MetaAgentFlag[] = [
   { name: "PTT_META_AGENT_UTM_CAPTURE_ENABLED", batch: "C18" },
   { name: "PTT_META_AGENT_PROJECT_DIM_ENABLED", batch: "C18" },
   // GĐ3 names only (D0). Nothing reads these yet; D11-D12 belong to GĐ3b after the pilot gate.
-  { name: "PTT_META_AGENT_CR_CORE_ENABLED", batch: "D1" },
+  { name: "PTT_META_AGENT_CR_CORE_ENABLED", batch: "D2" },
   { name: "PTT_META_AGENT_KILL_SWITCH_ENABLED", batch: "D3" },
-  { name: "PTT_META_AGENT_BREAKERS_ENABLED", batch: "D3" },
+  { name: "PTT_META_AGENT_BREAKERS_ENABLED", batch: "D4" },
   { name: "PTT_META_AGENT_WRITE_GATEWAY_ENABLED", batch: "D4" },
   { name: "PTT_META_AGENT_POLICY_LIVE_ENABLED", batch: "D5" },
   { name: "PTT_META_AGENT_CR_APPROVAL_ENABLED", batch: "D6" },
@@ -62,9 +62,9 @@ export const META_AGENT_FLAG_CATALOG: readonly MetaAgentFlag[] = [
   { name: "PTT_META_AGENT_TOKEN_ROTATION_ENABLED", batch: "D9" },
   { name: "PTT_META_AGENT_L2_AUTO_ENABLED", batch: "D10" },
   { name: "PTT_META_AGENT_L3_PLAYBOOKS_ENABLED", batch: "D10" },
-  { name: "PTT_META_AGENT_DRAFT_CAMPAIGNS_ENABLED", batch: "D13" },
-  { name: "PTT_META_AGENT_AUDIENCES_ENABLED", batch: "D14" },
-  { name: "PTT_META_AGENT_EXPERIMENTS_ENABLED", batch: "D11" },
+  { name: "PTT_META_AGENT_DRAFT_CAMPAIGNS_ENABLED", batch: "D11" },
+  { name: "PTT_META_AGENT_AUDIENCES_ENABLED", batch: "D12" },
+  { name: "PTT_META_AGENT_EXPERIMENTS_ENABLED", batch: "D12" },
   { name: "PTT_META_AGENT_BANDIT_ENABLED", batch: "D12" },
 ];
 
