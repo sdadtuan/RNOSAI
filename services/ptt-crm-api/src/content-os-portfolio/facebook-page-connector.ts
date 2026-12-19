@@ -1,4 +1,5 @@
 import { NotEnabledError, type PublicationPackage, type PublishConnector } from './publish-connector';
+import { getGraphVersion } from '../meta-agent/graph-version';
 
 export type FacebookPublishPackage = PublicationPackage & {
   page_id: string;
@@ -20,7 +21,7 @@ export function createFacebookPageConnector(opts: {
         throw new NotEnabledError();
       }
       const { page_id, message, access_token } = pkg as FacebookPublishPackage;
-      const url = `https://graph.facebook.com/v21.0/${page_id}/feed`;
+      const url = `https://graph.facebook.com/${getGraphVersion()}/${page_id}/feed`;
       const body = new URLSearchParams({ message, access_token });
       const res = await graphFetch(url, { method: 'POST', body });
       if (res.ok) {

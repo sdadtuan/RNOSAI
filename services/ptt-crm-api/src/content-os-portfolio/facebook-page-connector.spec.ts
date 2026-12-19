@@ -1,5 +1,8 @@
 import { NotEnabledError, stubPublishConnector, resolvePublishConnector } from './publish-connector';
+import { GraphVersionError } from '../meta-agent/graph-version';
 import { createFacebookPageConnector } from './facebook-page-connector';
+
+const GRAPH_VERSION = 'v22.0';
 
 describe('resolvePublishConnector', () => {
   it('returns stub when flag off, status off, no token, or test without facebook mock', () => {
@@ -16,7 +19,26 @@ describe('resolvePublishConnector', () => {
 });
 
 describe('FacebookPageConnector', () => {
+  const previous = {
+    ptt: process.env.PTT_META_GRAPH_VERSION,
+    crm: process.env.CRM_FACEBOOK_GRAPH_VERSION,
+  };
+
+  beforeEach(() => {
+    process.env.PTT_META_GRAPH_VERSION = GRAPH_VERSION;
+    delete process.env.CRM_FACEBOOK_GRAPH_VERSION;
+  });
+
+  afterEach(() => {
+    if (previous.ptt === undefined) delete process.env.PTT_META_GRAPH_VERSION;
+    else process.env.PTT_META_GRAPH_VERSION = previous.ptt;
+    if (previous.crm === undefined) delete process.env.CRM_FACEBOOK_GRAPH_VERSION;
+    else process.env.CRM_FACEBOOK_GRAPH_VERSION = previous.crm;
+  });
+
   it('throws NotEnabledError when flag off', async () => {
+    delete process.env.PTT_META_GRAPH_VERSION;
+    delete process.env.CRM_FACEBOOK_GRAPH_VERSION;
     const c = createFacebookPageConnector({ enabled: false, statusOn: true });
     await expect(c.publish({ item_id: 1, page_id: '555', message: 'x', access_token: 't' } as never))
       .rejects.toBeInstanceOf(NotEnabledError);
@@ -33,7 +55,8 @@ describe('FacebookPageConnector', () => {
     } as never);
     expect(out).toEqual({ post_id: '555_888' });
     const url = String(graphFetch.mock.calls[0][0]);
-    expect(url).toContain('https://graph.facebook.com/v21.0/555/feed');
+    expect(url).toContain(`https://graph.facebook.com/${GRAPH_VERSION}/555/feed`);
+    expect(url).not.toContain('v21.0');
     expect(url).not.toContain('SECRET');
   });
 
@@ -75,6 +98,17 @@ describe('FacebookPageConnector', () => {
       item_id: 1, page_id: '555', message: 'x', access_token: 'SECRET',
     } as never)).rejects.toMatchObject({ message: 'graph_unavailable' });
     expect(graphFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('throws graph_version_unset and does not POST when the version is missing', async () => {
+    delete process.env.PTT_META_GRAPH_VERSION;
+    delete process.env.CRM_FACEBOOK_GRAPH_VERSION;
+    const graphFetch = jest.fn();
+    const c = createFacebookPageConnector({ enabled: true, statusOn: true, graphFetch });
+    await expect(
+      c.publish({ item_id: 1, page_id: '555', message: 'x', access_token: 'SECRET' } as never),
+    ).rejects.toBeInstanceOf(GraphVersionError);
+    expect(graphFetch).not.toHaveBeenCalled();
   });
 
   it('throws graph_missing_post_id when Graph JSON lacks a non-empty id', async () => {

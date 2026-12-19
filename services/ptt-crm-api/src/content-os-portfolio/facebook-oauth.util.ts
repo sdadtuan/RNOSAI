@@ -1,3 +1,5 @@
+import { getGraphVersion } from '../meta-agent/graph-version';
+
 export type FacebookAuthUrlInput = {
   appId: string;
   redirectUri: string;
@@ -24,7 +26,7 @@ type FacebookFetchFn = (
 ) => Promise<{ ok: boolean; json: () => Promise<unknown> }>;
 
 export function buildFacebookAuthUrl(input: FacebookAuthUrlInput): string {
-  const url = new URL('https://www.facebook.com/v21.0/dialog/oauth');
+  const url = new URL(`https://www.facebook.com/${getGraphVersion()}/dialog/oauth`);
   url.searchParams.set('client_id', input.appId);
   url.searchParams.set('redirect_uri', input.redirectUri);
   url.searchParams.set('state', input.state);
@@ -36,7 +38,8 @@ export async function exchangeFacebookCode(
   input: FacebookCodeExchangeInput,
   fetchFn: FacebookFetchFn,
 ): Promise<FacebookPageToken> {
-  const tokenUrl = new URL('https://graph.facebook.com/v21.0/oauth/access_token');
+  const version = getGraphVersion();
+  const tokenUrl = new URL(`https://graph.facebook.com/${version}/oauth/access_token`);
   tokenUrl.searchParams.set('client_id', input.appId);
   tokenUrl.searchParams.set('client_secret', input.appSecret);
   tokenUrl.searchParams.set('redirect_uri', input.redirectUri);
@@ -56,7 +59,7 @@ export async function exchangeFacebookCode(
   const ttlSec = Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 3600;
   const expires_at = new Date(Date.now() + ttlSec * 1000);
 
-  const accountsUrl = new URL('https://graph.facebook.com/v21.0/me/accounts');
+  const accountsUrl = new URL(`https://graph.facebook.com/${version}/me/accounts`);
   accountsUrl.searchParams.set('access_token', userToken);
   const accountsRes = await fetchFn(accountsUrl.toString());
   if (!accountsRes.ok) {
