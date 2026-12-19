@@ -19,7 +19,13 @@ TS_DIR = ROOT / "services/ptt-crm-api/src/meta-agent"
 # File-name patterns of the write path. New Executor / WorkflowPort / MetaWrite modules
 # are picked up without editing this test.
 PY_PATTERNS = (
-    "executor*.py", "*_executor.py", "workflow_*.py", "meta_write*.py", "write_gateway*.py", "change_request*.py",
+    "executor*.py",
+    "*_executor.py",
+    "workflow_*.py",
+    "meta_write*.py",
+    "write_gateway*.py",
+    "change_request*.py",
+    "kill_switch*.py",
 )
 TS_PATTERN = re.compile(r"(executor|workflow|meta-write|write-gateway|change-request)", re.I)
 TS_DIRS = (TS_DIR, ROOT / "services/ptt-crm-api/src/campaign-writes")
@@ -128,10 +134,12 @@ class TestNoLlmOnWritePath(unittest.TestCase):
         self.assertIn("ptt_meta.meta_write_mock", modules)
         self.assertIn("ptt_meta.workflow_worker", modules)
         self.assertIn("ptt_meta.change_requests", modules)
+        self.assertIn("ptt_meta.kill_switches", modules)
 
     def test_no_python_write_path_module_reaches_an_llm(self) -> None:
         for module in write_path_modules():
             self.assertEqual(llm_paths(module), [], module)
+        self.assertEqual(llm_paths("ptt_meta.meta_policy"), [])
 
     def test_no_ts_write_path_file_imports_an_llm(self) -> None:
         scanned = []

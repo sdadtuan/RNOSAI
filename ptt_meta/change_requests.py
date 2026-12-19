@@ -25,11 +25,13 @@ from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence
 from ptt_meta.agent_flags import flag_enabled
 from ptt_meta.audit_stub import AuditEvent, AuditSink, record_audit
 from ptt_meta.workflow_port import (
+    Clock,
     InMemoryWorkflowAdapter,
     InMemoryWorkflowStore,
     PgWorkflowState,
     WorkflowStep,
     tenant_transaction,
+    utc_now,
 )
 
 FLAG = "PTT_META_AGENT_CR_CORE_ENABLED"
@@ -401,6 +403,35 @@ def _replay_create(unit: ChangeRequestUnit, existing: ChangeRequest, key: str, f
     return CreateResult(existing, False)
 
 
+def transition_in_unit(
+    unit: ChangeRequestUnit,
+    *,
+    cr_id: str,
+    from_state: str,
+    to_state: str,
+    idempotency_key: str,
+    actor_id: str | None = None,
+    reason: str | None = None,
+) -> TransitionResult:
+    """Run one validated CAS transition inside an already-opened tenant ChangeRequestUnit."""
+    cr = _require_uuid("cr_id", cr_id)
+    assert cr is not None
+    check_transition(from_state, to_state)
+    row = unit.find(cr)
+    if row is None:
+        raise ChangeRequestError("not_found")
+    replayed = unit.find_step(workflow_id_for(cr), idempotency_key) is not None
+    step = unit.workflow_transition(workflow_id_for(cr), from_state, to_state, idempotency_key, actor_id, reason)
+    if replayed:
+        return TransitionResult(row, step, True)
+    if not unit.set_status(cr, from_state, to_state):
+        raise ChangeRequestError("status_conflict", f"CR {cr} is {row.status}, not {from_state}")
+    if to_state in TERMINAL_STATES:
+        unit.release(cr)
+    updated = unit.find(cr)
+    return TransitionResult(updated or row, step, False)
+
+
 def transition_change_request(
     repo: ChangeRequestRepository,
     *,
@@ -419,21 +450,18 @@ def transition_change_request(
         raise ChangeRequestCoreDisabled()
     tenant = _require_uuid("tenant_id", tenant_id)
     cr = _require_uuid("cr_id", cr_id)
+    assert tenant is not None and cr is not None
     check_transition(from_state, to_state)
     with repo.unit(tenant) as unit:
-        row = unit.find(cr)
-        if row is None:
-            raise ChangeRequestError("not_found")
-        replayed = unit.find_step(workflow_id_for(cr), idempotency_key) is not None
-        step = unit.workflow_transition(workflow_id_for(cr), from_state, to_state, idempotency_key, actor_id, reason)
-        if replayed:
-            return TransitionResult(row, step, True)
-        if not unit.set_status(cr, from_state, to_state):
-            raise ChangeRequestError("status_conflict", f"CR {cr} is {row.status}, not {from_state}")
-        if to_state in TERMINAL_STATES:
-            unit.release(cr)
-        updated = unit.find(cr)
-    return TransitionResult(updated or row, step, False)
+        return transition_in_unit(
+            unit,
+            cr_id=cr,
+            from_state=from_state,
+            to_state=to_state,
+            idempotency_key=idempotency_key,
+            actor_id=actor_id,
+            reason=reason,
+        )
 
 
 # In-memory repository (unit tests). Rolls the whole store back when an operation raises.
@@ -446,6 +474,7 @@ class InMemoryChangeRequestStore:
     locks: dict[tuple[str, str, str], str] = field(default_factory=dict)  # (tenant, level, object) -> cr_id
     legacy: list[dict[str, Any]] = field(default_factory=list)  # pre-GĐ3 campaign_write_requests rows
     workflow: InMemoryWorkflowStore = field(default_factory=InMemoryWorkflowStore)
+    clock: Clock = utc_now
 
 
 def _cr_from(row: Mapping[str, Any]) -> ChangeRequest:
@@ -462,7 +491,7 @@ class _InMemoryUnit:
     def __init__(self, store: InMemoryChangeRequestStore, tenant: str) -> None:
         self.store = store
         self.tenant = tenant
-        self.port = InMemoryWorkflowAdapter(store.workflow)
+        self.port = InMemoryWorkflowAdapter(store.workflow, clock=store.clock)
 
     def find_by_key(self, key: str) -> ChangeRequest | None:
         for (tenant, _), row in self.store.rows.items():
