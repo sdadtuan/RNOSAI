@@ -50,6 +50,7 @@ const EXPECTED: Record<string, string[]> = {
 const TERMINAL = ['REJECTED_BY_POLICY', 'REJECTED', 'EXPIRED', 'CANCELLED', 'FAILED', 'VERIFIED', 'ROLLED_BACK'];
 /** Digest asserted by the Python test for the same input. */
 const PY_FINGERPRINT = 'db33779b1f6701ccc4dfde863f8f0b85150f1126b93cd9a6774e3bbc12b85875';
+const PY_NUMBER_FINGERPRINT = '44335279801d02842a48447524eba426527bb3ec22dd6eb8fef73792a8f9cd84';
 
 type Call = { text: string; values?: unknown[] };
 type Reply = { rows?: unknown[]; rowCount?: number } | Error | undefined;
@@ -131,6 +132,7 @@ describe('GĐ3 D2 ChangeRequest rules (TS twin of ptt_meta/change_requests.py)',
     );
     for (const value of Object.values(LEGACY_STATUS_MAP)) expect(CHANGE_REQUEST_STATES).toContain(value);
     expect(new Set(Object.values(CHANGE_TYPE_BY_ACTION))).toEqual(new Set(['daily_budget', 'status', 'name']));
+    expect(CHANGE_TYPE_BY_ACTION.pause_review).toBe('status');
   });
 
   it('types: a legacy status and a GĐ3 state both fit CampaignWriteAnyStatus', () => {
@@ -163,6 +165,42 @@ describe('GĐ3 D2 ChangeRequest rules (TS twin of ptt_meta/change_requests.py)',
     const b = crFingerprint({ client_id: CLIENT, source: 'human', action: 'x', items: [
       { object_level: 'adset', object_id: 'b' }, { object_level: 'campaign', object_id: 'a' }] });
     expect(a).toBe(b);
+  });
+
+  it('normalizes integer-valued numbers and -0 identically to Python', () => {
+    const sample = {
+      int: 1,
+      float_int: 1.0,
+      neg_zero: -0,
+      frac: 2.5,
+      neg: -3.0,
+      neg_frac: -7.25,
+      bools: [true, false],
+      nested: { arr: [0.0, 10.0, { k: -42.0, v: 0.125 }] },
+    };
+    expect(canonicalJson(sample)).toBe(
+      '{"bools":[true,false],"float_int":1,"frac":2.5,"int":1,"neg":-3,"neg_frac":-7.25,"neg_zero":0,"nested":{"arr":[0,10,{"k":-42,"v":0.125}]}}',
+    );
+    expect(canonicalJson(-0)).toBe('0');
+    expect(canonicalJson(true)).toBe('true');
+    expect(canonicalJson(false)).toBe('false');
+    const fp = crFingerprint({
+      client_id: CLIENT,
+      source: 'human',
+      action: 'pause_review',
+      items: [
+        {
+          object_level: 'adset',
+          object_id: 'ads-1',
+          old_value: { budget: 100.0, zero: -0 },
+          new_value: { budget: 100, frac: 2.5, neg: -5.0, ok: true },
+        },
+      ],
+      recommendation_id: REC,
+      precondition: { n: 1.0 },
+      diff: sample,
+    });
+    expect(fp).toBe(PY_NUMBER_FINGERPRINT);
   });
 });
 
@@ -235,6 +273,11 @@ describe('change-requests repository', () => {
     expect(insert.values?.[4]).toBe('cmp-p');
     const legacy = calls.filter((c) => c.text.includes("status IN ('pending_approval', 'approved')"));
     expect(legacy.map((c) => c.values?.[1])).toEqual(['cmp-p']);
+
+    const blocked = fakeClient(freshDb({ legacy: OTHER_CR }));
+    await expect(
+      createChangeRequestInTx(blocked.client, input({ items: [{ object_level: 'adset', object_id: 'ads-1' }], campaign_id: 'cmp-p' }), ON),
+    ).rejects.toMatchObject({ code: 'object_locked', objectLevel: 'campaign', objectId: 'cmp-p', heldBy: OTHER_CR });
   });
 
   it('same key and fingerprint returns the existing CR without writing', async () => {
@@ -349,6 +392,7 @@ describe('change-requests repository', () => {
     expect(await findObjectHolder(fakeClient(freshDb({ lockHolder: OTHER_CR })).client, TA, 'adset', 's1')).toBe(OTHER_CR);
     expect(await findObjectHolder(fakeClient(freshDb({ legacy: OTHER_CR })).client, TA, 'campaign', 'c1')).toBe(OTHER_CR);
     expect(await findObjectHolder(fakeClient(freshDb({ legacy: OTHER_CR })).client, TA, 'adset', 's1')).toBeNull();
+    expect(await findObjectHolder(fakeClient(freshDb({ legacy: OTHER_CR })).client, TA, 'adset', 's1', 'cmp-p')).toBe(OTHER_CR);
   });
 
   it('the standalone repository commits on success and rolls back on error', async () => {

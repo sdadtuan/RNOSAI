@@ -15,6 +15,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import re
 import uuid
 from contextlib import contextmanager
@@ -95,6 +96,7 @@ CHANGE_TYPE_BY_ACTION: Mapping[str, str] = {
     "pause_campaign": "status",
     "pause_adset": "status",
     "pause_ad": "status",
+    "pause_review": "status",
     "status": "status",
     "rename": "name",
     "name": "name",
@@ -192,9 +194,30 @@ class TransitionResult:
     replayed: bool
 
 
+def _normalize_json_numbers(value: Any) -> Any:
+    """Normalize integer-valued floats (1.0 -> 1, -0.0 -> 0) recursively without touching bools,
+    so Python and TypeScript canonical JSON produce identical text."""
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        if value == 0.0:
+            return 0
+        return int(value) if value.is_integer() else value
+    if isinstance(value, Mapping):
+        return {str(k): _normalize_json_numbers(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_normalize_json_numbers(v) for v in value]
+    return value
+
+
 def canonical_json(value: Any) -> str:
-    """Same text as the TypeScript canonicalJson: sorted keys, no spaces, UTF-8 kept as is."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    """Same text as the TypeScript canonicalJson: sorted keys, no spaces, UTF-8 kept as is,
+    integer-valued floats normalized to integers."""
+    return json.dumps(_normalize_json_numbers(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
 
 
 def fingerprint(
@@ -318,11 +341,14 @@ def create_change_request(
     if header_level not in OBJECT_LEVELS:
         raise ChangeRequestError("object_level_invalid")
     # external_campaign_id is NOT NULL: the campaign itself, the parent campaign if given, else the object id.
-    external_campaign_id = header_object if header_level == "campaign" else (campaign_id or header_object)
+    parent_campaign = (campaign_id or "").strip() or None
+    external_campaign_id = header_object if header_level == "campaign" else (parent_campaign or header_object)
     fp = fingerprint(client_id=client, source=source, action=action, items=items, recommendation_id=recommendation,
                      parent_cr_id=parent, precondition=precondition, diff=diff)
     objects = sorted({(header_level, header_object)} | {(i.object_level, i.object_id) for i in items})
-    legacy_campaigns = sorted({oid for level, oid in objects if level == "campaign"} | ({campaign_id} if campaign_id else set()))
+    legacy_campaigns = sorted(
+        {oid for level, oid in objects if level == "campaign"} | ({parent_campaign} if parent_campaign else set())
+    )
     cr_id = str(uuid.uuid4())
     row = {
         "id": cr_id, "tenant_id": tenant, "client_id": client, "channel": "meta",

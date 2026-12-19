@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import math
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -81,7 +82,7 @@ class WorkflowConflict(WorkflowError):
 
 
 class WorkflowIdempotencyConflict(WorkflowConflict):
-    """A step key was replayed with different from/to states than the recorded step."""
+    """An idempotency key was replayed with different content than the recorded step or job."""
 
 
 class WorkflowNotFound(WorkflowError):
@@ -154,6 +155,58 @@ def _require_key(name: str, value: str | None) -> str:
     if value is None or not str(value).strip():
         raise MissingIdempotencyKey(f"{name} is required")
     return str(value).strip()
+
+
+def _require_workflow_id(value: str | None) -> str:
+    if value is None or not isinstance(value, str) or not value.strip():
+        raise WorkflowError("workflow_id is required")
+    return value.strip()
+
+
+def _normalize_payload_numbers(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        if value == 0.0:
+            return 0
+        return int(value) if value.is_integer() else value
+    if isinstance(value, Mapping):
+        return {str(k): _normalize_payload_numbers(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_normalize_payload_numbers(v) for v in value]
+    return value
+
+
+def _canonical_payload(value: Any) -> str:
+    return json.dumps(
+        _normalize_payload_numbers(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+    )
+
+
+def _replay_job(
+    existing: WorkflowJob,
+    *,
+    job_type: str,
+    workflow_id: str,
+    payload: Mapping[str, Any],
+    writes_meta: bool,
+    meta_call_key: str | None,
+) -> WorkflowJob:
+    if (
+        existing.job_type != job_type
+        or existing.workflow_id != workflow_id
+        or _canonical_payload(existing.payload) != _canonical_payload(dict(payload))
+        or bool(existing.writes_meta) != bool(writes_meta)
+        or existing.meta_call_key != meta_call_key
+    ):
+        raise WorkflowIdempotencyConflict(
+            f"job idempotency_key {existing.idempotency_key!r} already used by job {existing.job_id} with other content"
+        )
+    return existing
 
 
 def as_utc(name: str, value: datetime) -> datetime:
@@ -377,6 +430,7 @@ class InMemoryWorkflowAdapter:
         run_at: datetime | None = None,
         max_attempts: int = 5,
     ) -> WorkflowJob:
+        wid = _require_workflow_id(workflow_id)
         key = _require_key("idempotency_key", idempotency_key)
         if writes_meta:
             meta_call_key = _require_key("meta_call_key", meta_call_key)
@@ -385,12 +439,19 @@ class InMemoryWorkflowAdapter:
         when = as_utc("run_at", run_at) if run_at is not None else as_utc("clock", self._clock())
         scoped = (tenant_id, key)
         if scoped in self.store.job_keys:
-            return self.store.jobs[self.store.job_keys[scoped]]
+            return _replay_job(
+                self.store.jobs[self.store.job_keys[scoped]],
+                job_type=job_type,
+                workflow_id=wid,
+                payload=payload,
+                writes_meta=writes_meta,
+                meta_call_key=meta_call_key,
+            )
         job = WorkflowJob(
             job_id=self._next_id("job"),
             job_type=job_type,
             tenant_id=tenant_id,
-            workflow_id=workflow_id,
+            workflow_id=wid,
             payload=dict(payload),
             idempotency_key=key,
             run_at=when,
@@ -450,8 +511,16 @@ class InMemoryWorkflowAdapter:
         return claimed
 
     def _owned(self, job_id: str, worker_id: str, tenant_id: str | None) -> WorkflowJob:
-        job = self.store.jobs[job_id]
-        if job.status != JOB_RUNNING or job.locked_by != worker_id or tenant_id not in (None, job.tenant_id):
+        now = as_utc("clock", self._clock())
+        job = self.store.jobs.get(job_id)
+        if (
+            job is None
+            or job.status != JOB_RUNNING
+            or job.locked_by != worker_id
+            or tenant_id not in (None, job.tenant_id)
+            or job.locked_until is None
+            or job.locked_until <= now
+        ):
             raise WorkflowConflict(f"job {job_id} is not held by {worker_id}")
         return job
 
@@ -617,7 +686,8 @@ FIND_JOB_SQL = "SELECT * FROM meta_workflow_jobs WHERE tenant_id = %(tenant_id)s
 COMPLETE_JOB_SQL = """
 UPDATE meta_workflow_jobs
 SET status = 'done', locked_by = NULL, locked_until = NULL, updated_at = NOW()
-WHERE tenant_id = %(tenant_id)s AND id = %(job_id)s AND status = 'running' AND locked_by = %(worker_id)s
+WHERE tenant_id = %(tenant_id)s AND id = %(job_id)s AND status = 'running'
+  AND locked_by = %(worker_id)s AND locked_until > NOW()
 RETURNING *
 """
 
@@ -626,7 +696,8 @@ UPDATE meta_workflow_jobs
 SET status = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'failed' END,
     locked_by = NULL, locked_until = NULL, last_error = left(%(error)s, 500),
     run_at = COALESCE(%(retry_at)s, NOW()), updated_at = NOW()
-WHERE tenant_id = %(tenant_id)s AND id = %(job_id)s AND status = 'running' AND locked_by = %(worker_id)s
+WHERE tenant_id = %(tenant_id)s AND id = %(job_id)s AND status = 'running'
+  AND locked_by = %(worker_id)s AND locked_until > NOW()
 RETURNING *
 """
 
@@ -871,6 +942,7 @@ class PostgresWorkflowAdapter:
         run_at: datetime | None = None,
         max_attempts: int = 5,
     ) -> WorkflowJob:
+        wid = _require_workflow_id(workflow_id)
         key = _require_key("idempotency_key", idempotency_key)
         if writes_meta:
             meta_call_key = _require_key("meta_call_key", meta_call_key)
@@ -881,17 +953,27 @@ class PostgresWorkflowAdapter:
             cur.execute(
                 ENQUEUE_JOB_SQL,
                 {
-                    "tenant_id": tenant_id, "workflow_id": workflow_id, "job_type": job_type,
-                    "payload": json.dumps(dict(payload), sort_keys=True, default=str), "idempotency_key": key,
+                    "tenant_id": tenant_id, "workflow_id": wid, "job_type": job_type,
+                    "payload": _canonical_payload(dict(payload)), "idempotency_key": key,
                     "meta_call_key": meta_call_key, "writes_meta": writes_meta, "run_at": when,
                     "max_attempts": max_attempts,
                 },
             )
             row = _one(cur)
-            if row is None:
-                cur.execute(FIND_JOB_SQL, {"tenant_id": tenant_id, "idempotency_key": key})
-                row = _one(cur)
-            return _job(row or {})
+            if row is not None:
+                return _job(row)
+            cur.execute(FIND_JOB_SQL, {"tenant_id": tenant_id, "idempotency_key": key})
+            existing = _one(cur)
+            if existing is None:
+                raise WorkflowError(f"job with key {key!r} disappeared after conflict")
+            return _replay_job(
+                _job(existing),
+                job_type=job_type,
+                workflow_id=wid,
+                payload=payload,
+                writes_meta=writes_meta,
+                meta_call_key=meta_call_key,
+            )
 
     def claim(
         self,

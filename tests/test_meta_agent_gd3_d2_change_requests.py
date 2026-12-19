@@ -23,6 +23,7 @@ from ptt_meta.change_requests import (
     InvalidTransitionError,
     ObjectLockedError,
     canonical_json,
+    change_type_for,
     check_transition,
     create_change_request,
     fingerprint,
@@ -127,6 +128,7 @@ class TestStateMachine(unittest.TestCase):
 
     def test_change_type_map_only_uses_existing_check_values(self) -> None:
         self.assertTrue(set(CHANGE_TYPE_BY_ACTION.values()) <= {"daily_budget", "status", "name"})
+        self.assertEqual(change_type_for("pause_review"), "status")
 
 
 class TestFlag(Base):
@@ -213,9 +215,45 @@ class TestIdempotency(Base):
                          recommendation_id=REC, precondition={"daily_budget": 100000},
                          diff={"type": "budget", "pct": 20})
         self.assertEqual(fp, FINGERPRINT_FIXTURE)
+        fp_float = fingerprint(client_id=CLIENT, source="human", action="increase_budget",
+                               items=[item("cmp-1", old={"daily_budget": 100000.0}, new={"daily_budget": 120000.0})],
+                               recommendation_id=REC, precondition={"daily_budget": 100000.0},
+                               diff={"type": "budget", "pct": 20.0})
+        self.assertEqual(fp_float, FINGERPRINT_FIXTURE)
+
+    def test_canonical_json_and_fingerprint_normalize_numbers_matching_typescript(self) -> None:
+        sample = {
+            "int": 1,
+            "float_int": 1.0,
+            "neg_zero": -0.0,
+            "frac": 2.5,
+            "neg": -3.0,
+            "neg_frac": -7.25,
+            "bools": [True, False],
+            "nested": {"arr": [0.0, 10.0, {"k": -42.0, "v": 0.125}]},
+        }
+        self.assertEqual(
+            canonical_json(sample),
+            '{"bools":[true,false],"float_int":1,"frac":2.5,"int":1,"neg":-3,"neg_frac":-7.25,"neg_zero":0,"nested":{"arr":[0,10,{"k":-42,"v":0.125}]}}',
+        )
+        self.assertEqual(canonical_json(1.0), canonical_json(1))
+        self.assertEqual(canonical_json(-0.0), "0")
+        self.assertEqual(canonical_json(True), "true")
+        self.assertEqual(canonical_json(False), "false")
+        fp = fingerprint(
+            client_id=CLIENT,
+            source="human",
+            action="pause_review",
+            items=[ChangeItem("adset", "ads-1", {"budget": 100.0, "zero": -0.0}, {"budget": 100, "frac": 2.5, "neg": -5.0, "ok": True})],
+            recommendation_id=REC,
+            precondition={"n": 1.0},
+            diff=sample,
+        )
+        self.assertEqual(fp, NUMBER_FINGERPRINT_FIXTURE)
 
 
 FINGERPRINT_FIXTURE = "db33779b1f6701ccc4dfde863f8f0b85150f1126b93cd9a6774e3bbc12b85875"
+NUMBER_FINGERPRINT_FIXTURE = "44335279801d02842a48447524eba426527bb3ec22dd6eb8fef73792a8f9cd84"
 
 
 class TestLocks(Base):
@@ -279,9 +317,20 @@ class TestLegacyRows(Base):
                 self.assertEqual(self.repo.store.rows, {})
 
     def test_legacy_parent_campaign_blocks_adset_cr(self) -> None:
-        self.legacy("approved", "cmp-parent")
-        with self.assertRaises(ObjectLockedError):
-            self.create(items=[item("ads-1", "adset")], campaign_id="cmp-parent")
+        for status in ("pending_approval", "approved"):
+            with self.subTest(status=status):
+                self.repo = InMemoryChangeRequestRepository()
+                self.legacy(status, "cmp-parent")
+                with self.assertRaises(ObjectLockedError) as ctx:
+                    self.create(items=[item("ads-1", "adset")], campaign_id="cmp-parent")
+                self.assertEqual((ctx.exception.object_level, ctx.exception.object_id, ctx.exception.held_by),
+                                 ("campaign", "cmp-parent", f"legacy-{status}"))
+        self.repo = InMemoryChangeRequestRepository()
+        for closed in ("rejected", "executed", "execution_failed", "withdrawn"):
+            self.legacy(closed, "cmp-parent")
+        res = self.create(items=[item("ads-1", "adset")], campaign_id="cmp-parent")
+        self.assertTrue(res.created)
+        self.assertEqual(self.repo.store.rows[(TA, res.change_request.id)]["external_campaign_id"], "cmp-parent")
 
     def test_closed_legacy_rows_and_other_tenants_do_not_block(self) -> None:
         for status in ("rejected", "executed", "execution_failed", "withdrawn"):

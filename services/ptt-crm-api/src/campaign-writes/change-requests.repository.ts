@@ -187,20 +187,22 @@ export async function findChangeRequestByKey(client: Queryable, tenantId: string
   return findByKey(client, tenant, key);
 }
 
-/** The GĐ3 CR holding this object, or else a pending/approved legacy row on this campaign; null when free. */
+/** The GĐ3 CR holding this object, or else a pending/approved legacy row on this campaign (or parent campaign); null when free. */
 export async function findObjectHolder(
   client: Queryable,
   tenantId: string,
   objectLevel: ObjectLevel,
   objectId: string,
+  campaignId?: string | null,
 ): Promise<string | null> {
   const tenant = requireUuid('tenant_id', tenantId) as string;
   await setTenant(client, tenant);
   const held = await client.query(LOCK_HOLDER_SQL, [tenant, objectLevel, objectId]);
   const holder = (held.rows[0] as { cr_id: string } | undefined)?.cr_id;
   if (holder) return holder;
-  if (objectLevel !== 'campaign') return null;
-  const legacy = await client.query(LEGACY_HOLDER_SQL, [tenant, objectId]);
+  const legacyCampaign = objectLevel === 'campaign' ? objectId : (campaignId ?? '').trim() || null;
+  if (!legacyCampaign) return null;
+  const legacy = await client.query(LEGACY_HOLDER_SQL, [tenant, legacyCampaign]);
   return (legacy.rows[0] as { id: string } | undefined)?.id ?? null;
 }
 
@@ -232,7 +234,8 @@ export async function createChangeRequestInTx(
   const headerLevel = input.object_level ?? input.items[0].object_level;
   const headerObject = input.external_object_id ?? input.items[0].object_id;
   if (!(OBJECT_LEVELS as readonly string[]).includes(headerLevel)) throw new ChangeRequestError('object_level_invalid');
-  const externalCampaignId = headerLevel === 'campaign' ? headerObject : input.campaign_id || headerObject;
+  const parentCampaign = (input.campaign_id ?? '').trim() || null;
+  const externalCampaignId = headerLevel === 'campaign' ? headerObject : parentCampaign ?? headerObject;
   const fingerprint = crFingerprint({
     client_id: clientId,
     source: input.source,
@@ -247,7 +250,10 @@ export async function createChangeRequestInTx(
   for (const item of input.items) objectKeys.add(canonicalJson([item.object_level, item.object_id]));
   const objects = [...objectKeys].sort().map((row) => JSON.parse(row) as [string, string]);
   const legacyCampaigns = [
-    ...new Set([...objects.filter(([level]) => level === 'campaign').map(([, id]) => id), ...(input.campaign_id ? [input.campaign_id] : [])]),
+    ...new Set([
+      ...objects.filter(([level]) => level === 'campaign').map(([, id]) => id),
+      ...(parentCampaign ? [parentCampaign] : []),
+    ]),
   ].sort();
 
   await setTenant(client, tenantId);
