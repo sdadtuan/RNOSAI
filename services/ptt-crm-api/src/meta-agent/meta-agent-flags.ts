@@ -50,7 +50,29 @@ export const META_AGENT_FLAG_CATALOG: readonly MetaAgentFlag[] = [
   { name: "PTT_META_AGENT_NARRATIVE_REPORT_ENABLED", batch: "C17" },
   { name: "PTT_META_AGENT_UTM_CAPTURE_ENABLED", batch: "C18" },
   { name: "PTT_META_AGENT_PROJECT_DIM_ENABLED", batch: "C18" },
+  // GĐ3 names only (D0). Nothing reads these yet; D11-D12 belong to GĐ3b after the pilot gate.
+  { name: "PTT_META_AGENT_CR_CORE_ENABLED", batch: "D1" },
+  { name: "PTT_META_AGENT_KILL_SWITCH_ENABLED", batch: "D3" },
+  { name: "PTT_META_AGENT_BREAKERS_ENABLED", batch: "D3" },
+  { name: "PTT_META_AGENT_WRITE_GATEWAY_ENABLED", batch: "D4" },
+  { name: "PTT_META_AGENT_POLICY_LIVE_ENABLED", batch: "D5" },
+  { name: "PTT_META_AGENT_CR_APPROVAL_ENABLED", batch: "D6" },
+  { name: "PTT_META_AGENT_EXECUTOR_ENABLED", batch: "D7" },
+  { name: "PTT_META_AGENT_ROLLBACK_ENABLED", batch: "D8" },
+  { name: "PTT_META_AGENT_TOKEN_ROTATION_ENABLED", batch: "D9" },
+  { name: "PTT_META_AGENT_L2_AUTO_ENABLED", batch: "D10" },
+  { name: "PTT_META_AGENT_L3_PLAYBOOKS_ENABLED", batch: "D10" },
+  { name: "PTT_META_AGENT_DRAFT_CAMPAIGNS_ENABLED", batch: "D13" },
+  { name: "PTT_META_AGENT_AUDIENCES_ENABLED", batch: "D14" },
+  { name: "PTT_META_AGENT_EXPERIMENTS_ENABLED", batch: "D11" },
+  { name: "PTT_META_AGENT_BANDIT_ENABLED", batch: "D12" },
 ];
+
+/** ops-web page flag for GĐ3, read by Next at build time. Listed so the 16 GĐ3 names are checked together. */
+export const META_AGENT_GD3_UI_FLAGS: readonly string[] = ["NEXT_PUBLIC_PTT_META_AGENT_GD3_ENABLED"];
+
+/** Emergency stop. When set, every Meta write is refused whatever the other flags say. Default 0. */
+export const META_AGENT_KILL_K0 = "PTT_META_AGENT_KILL_K0";
 
 const CATALOG_NAMES = new Set(META_AGENT_FLAG_CATALOG.map((flag) => flag.name));
 const TRUTHY = new Set(["1", "true", "yes", "on"]);
@@ -71,4 +93,16 @@ export function agentFlagEnabled(name: string, read: EnvReader): boolean {
     return false;
   }
   return TRUTHY.has(raw.trim().toLowerCase());
+}
+
+export function gd3FlagNames(): string[] {
+  return [
+    ...META_AGENT_FLAG_CATALOG.filter((flag) => flag.batch.startsWith("D")).map((flag) => flag.name),
+    ...META_AGENT_GD3_UI_FLAGS,
+  ];
+}
+
+export function killK0Engaged(read: EnvReader): boolean {
+  const raw = read(META_AGENT_KILL_K0);
+  return raw !== undefined && TRUTHY.has(raw.trim().toLowerCase());
 }

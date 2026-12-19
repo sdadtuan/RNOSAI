@@ -18,7 +18,7 @@ from tests.meta_agent_net_guard import block_outbound_network
 class TestGd2C0(unittest.TestCase):
     def test_gd1_flags_remain_and_gd2_flags_default_off(self) -> None:
         batches = {flag.batch[0] for flag in CATALOG}
-        self.assertEqual(batches, {"B", "C"})
+        self.assertEqual(batches, {"B", "C", "D"})
         gd1 = [flag for flag in CATALOG if flag.batch.startswith("B")]
         gd2 = [flag for flag in CATALOG if flag.batch.startswith("C")]
         self.assertEqual(len(gd1), 20)

@@ -1,5 +1,13 @@
 import { Test } from '@nestjs/testing';
-import { META_AGENT_FLAG_CATALOG, agentFlagEnabled, isAgentFlagName } from './meta-agent-flags';
+import {
+  META_AGENT_FLAG_CATALOG,
+  META_AGENT_GD3_UI_FLAGS,
+  META_AGENT_KILL_K0,
+  agentFlagEnabled,
+  gd3FlagNames,
+  isAgentFlagName,
+  killK0Engaged,
+} from './meta-agent-flags';
 import { MetaAgentFlagsModule } from './meta-agent-flags.module';
 import { MetaAgentFlagsService } from './meta-agent-flags.service';
 
@@ -26,6 +34,56 @@ describe('meta-agent-flags', () => {
     for (const raw of ['0', 'false', 'no', 'off', '', ' ', '2', 'maybe']) {
       expect(agentFlagEnabled(name, () => raw)).toBe(false);
     }
+  });
+
+  describe('GĐ3 flags (D0)', () => {
+    const GD3_SERVER = [
+      'PTT_META_AGENT_CR_CORE_ENABLED',
+      'PTT_META_AGENT_KILL_SWITCH_ENABLED',
+      'PTT_META_AGENT_BREAKERS_ENABLED',
+      'PTT_META_AGENT_WRITE_GATEWAY_ENABLED',
+      'PTT_META_AGENT_POLICY_LIVE_ENABLED',
+      'PTT_META_AGENT_CR_APPROVAL_ENABLED',
+      'PTT_META_AGENT_EXECUTOR_ENABLED',
+      'PTT_META_AGENT_ROLLBACK_ENABLED',
+      'PTT_META_AGENT_TOKEN_ROTATION_ENABLED',
+      'PTT_META_AGENT_L2_AUTO_ENABLED',
+      'PTT_META_AGENT_L3_PLAYBOOKS_ENABLED',
+      'PTT_META_AGENT_DRAFT_CAMPAIGNS_ENABLED',
+      'PTT_META_AGENT_EXPERIMENTS_ENABLED',
+      'PTT_META_AGENT_AUDIENCES_ENABLED',
+      'PTT_META_AGENT_BANDIT_ENABLED',
+    ];
+    const UI = 'NEXT_PUBLIC_PTT_META_AGENT_GD3_ENABLED';
+
+    it('lists exactly 16 names: 15 server flags in batch D and one page flag', () => {
+      expect([...gd3FlagNames()].sort()).toEqual([...GD3_SERVER, UI].sort());
+      expect(META_AGENT_GD3_UI_FLAGS).toEqual([UI]);
+      const dNames = META_AGENT_FLAG_CATALOG.filter((f) => f.batch.startsWith('D')).map((f) => f.name);
+      expect(dNames.sort()).toEqual([...GD3_SERVER].sort());
+    });
+
+    it('defaults OFF and each flag turns on by its own variable only', () => {
+      for (const name of GD3_SERVER) {
+        expect(agentFlagEnabled(name, () => undefined)).toBe(false);
+        expect(agentFlagEnabled(name, () => '0')).toBe(false);
+        const env: Record<string, string> = { [name]: '1' };
+        const read = (key: string) => env[key];
+        expect(agentFlagEnabled(name, read)).toBe(true);
+        for (const other of GD3_SERVER.filter((o) => o !== name)) {
+          expect(agentFlagEnabled(other, read)).toBe(false);
+        }
+        expect(killK0Engaged(read)).toBe(false);
+      }
+      expect(agentFlagEnabled(UI, () => '1')).toBe(false);
+    });
+
+    it('KILL_K0 defaults to not engaged and accepts only 1/true/yes/on', () => {
+      expect(META_AGENT_KILL_K0).toBe('PTT_META_AGENT_KILL_K0');
+      expect(killK0Engaged(() => undefined)).toBe(false);
+      for (const raw of ['0', '', 'off', '2']) expect(killK0Engaged(() => raw)).toBe(false);
+      for (const raw of ['1', 'true', ' YES ', 'on']) expect(killK0Engaged(() => raw)).toBe(true);
+    });
   });
 
   it('reads flags from the Nest module, default OFF', async () => {

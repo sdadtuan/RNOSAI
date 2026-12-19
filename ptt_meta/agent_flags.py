@@ -32,7 +32,7 @@ def is_agent_flag_name(name: str) -> bool:
 def _declared(name: str, batch: str) -> AgentFlag:
     if not is_agent_flag_name(name):
         raise ValueError(f"invalid agent flag name: {name}")
-    if not re.fullmatch(r"(?:B|C)\d+", batch):
+    if not re.fullmatch(r"(?:B|C|D)\d+", batch):
         raise ValueError(f"invalid batch id for {name}: {batch}")
     return AgentFlag(name=name, batch=batch)
 
@@ -78,7 +78,32 @@ CATALOG: tuple[AgentFlag, ...] = (
     _declared("PTT_META_AGENT_NARRATIVE_REPORT_ENABLED", "C17"),
     _declared("PTT_META_AGENT_UTM_CAPTURE_ENABLED", "C18"),
     _declared("PTT_META_AGENT_PROJECT_DIM_ENABLED", "C18"),
+    # GĐ3 names only (D0). Nothing reads these yet; the batch is the planned wiring batch.
+    # D11-D12 (experiments, bandit) belong to GĐ3b and stay closed until the pilot gate.
+    _declared("PTT_META_AGENT_CR_CORE_ENABLED", "D1"),
+    _declared("PTT_META_AGENT_KILL_SWITCH_ENABLED", "D3"),
+    _declared("PTT_META_AGENT_BREAKERS_ENABLED", "D3"),
+    _declared("PTT_META_AGENT_WRITE_GATEWAY_ENABLED", "D4"),
+    _declared("PTT_META_AGENT_POLICY_LIVE_ENABLED", "D5"),
+    _declared("PTT_META_AGENT_CR_APPROVAL_ENABLED", "D6"),
+    _declared("PTT_META_AGENT_EXECUTOR_ENABLED", "D7"),
+    _declared("PTT_META_AGENT_ROLLBACK_ENABLED", "D8"),
+    _declared("PTT_META_AGENT_TOKEN_ROTATION_ENABLED", "D9"),
+    _declared("PTT_META_AGENT_L2_AUTO_ENABLED", "D10"),
+    _declared("PTT_META_AGENT_L3_PLAYBOOKS_ENABLED", "D10"),
+    _declared("PTT_META_AGENT_DRAFT_CAMPAIGNS_ENABLED", "D13"),
+    _declared("PTT_META_AGENT_AUDIENCES_ENABLED", "D14"),
+    _declared("PTT_META_AGENT_EXPERIMENTS_ENABLED", "D11"),
+    _declared("PTT_META_AGENT_BANDIT_ENABLED", "D12"),
 )
+
+# ops-web page flag for GĐ3, read at build time by Next. Listed here so the
+# 16-name GĐ3 set is checked in one place; flag_enabled() still only reads CATALOG.
+GD3_UI_FLAGS: tuple[str, ...] = ("NEXT_PUBLIC_PTT_META_AGENT_GD3_ENABLED",)
+
+# Emergency stop. Not an _ENABLED flag: when set, every Meta write is refused,
+# whatever the other flags say. Default 0. The write gateway (D4) reads it.
+KILL_K0 = "PTT_META_AGENT_KILL_K0"
 
 _BY_NAME = {flag.name: flag for flag in CATALOG}
 
@@ -100,3 +125,15 @@ def flag_enabled(name: str, environ: Mapping[str, str] | None = None) -> bool:
 
 def catalog_flags() -> tuple[AgentFlag, ...]:
     return CATALOG
+
+
+def gd3_flag_names() -> tuple[str, ...]:
+    """The 16 GĐ3 names: 15 server flags (batch D*) and the ops-web page flag."""
+    return tuple(flag.name for flag in CATALOG if flag.batch.startswith("D")) + GD3_UI_FLAGS
+
+
+def kill_k0_engaged(environ: Mapping[str, str] | None = None) -> bool:
+    """True when PTT_META_AGENT_KILL_K0 is 1/true/yes/on. Missing or any other value is not engaged."""
+    source = os.environ if environ is None else environ
+    raw = source.get(KILL_K0)
+    return raw is not None and raw.strip().lower() in _TRUTHY
