@@ -2,14 +2,13 @@
 
 import { FormEvent, useEffect, useState, type ReactNode } from 'react';
 import { Button, Card, Chip, Input, Table } from '@rnosai/ui';
-import { getStoredUser, type StoredStaffUser } from '@/lib/auth';
+import { getAccessToken, getStoredUser, type StoredStaffUser } from '@/lib/auth';
+import { META_API_BASE } from '@/lib/meta/api';
 import { canApproveMetaAgent } from '@/lib/meta-agent/caps';
 import { AuditFullPanel } from './AuditFullPanel';
 import { MetaAgentPageShell } from './MetaAgentPageShell';
 
 type Row = Record<string, unknown> & { id: string; status: string; created_by: string };
-
-const API = process.env.NEXT_PUBLIC_PTT_STUDIO_URL ?? 'http://127.0.0.1:3000';
 const vi = new Intl.NumberFormat('vi-VN');
 
 function formatMoney(value: unknown): string {
@@ -42,31 +41,37 @@ function useRows(screen: string) {
   const [error, setError] = useState('');
   const [fieldError, setFieldError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [empty, setEmpty] = useState(false);
 
   useEffect(() => {
     setUser(getStoredUser());
-    setEmpty(window.sessionStorage.getItem('studio-empty') === '1');
   }, []);
 
+  /** Only the staff session. Tenant, client, actor and caps are decided by the server. */
   function headers(): HeadersInit {
-    const caps = (user?.caps ?? []).map((cap) => `${cap.section}:${cap.action}`).join(',');
-    return {
-      'Content-Type': 'application/json',
-      'X-Tenant-Id': user?.tenant || '',
-      'X-Client-Id': user?.client_ids?.[0] || '',
-      'X-Actor': user?.id || '',
-      'X-Caps': caps,
-      'X-Kind': 'staff',
-      'X-Empty': empty ? '1' : '',
-    };
+    return { 'Content-Type': 'application/json', Authorization: `Bearer ${getAccessToken() ?? ''}` };
+  }
+
+  async function readBody(response: Response): Promise<Record<string, unknown>> {
+    try {
+      return (await response.json()) as Record<string, unknown>;
+    } catch {
+      return {};
+    }
   }
 
   async function load() {
     if (!user) return;
     setLoading(true);
-    const response = await fetch(`${API}/api/v1/meta-studio/${screen}`, { headers: headers() });
-    const body = await response.json();
+    let response: Response;
+    try {
+      response = await fetch(`${META_API_BASE}/api/v1/meta-studio/${screen}`, { headers: headers() });
+    } catch {
+      setError('Không kết nối được máy chủ.');
+      setRows([]);
+      setLoading(false);
+      return;
+    }
+    const body = (await readBody(response)) as { message?: string; rows?: Row[] };
     if (!response.ok) {
       setError(body.message || 'Lỗi API.');
       setRows([]);
@@ -80,15 +85,15 @@ function useRows(screen: string) {
   useEffect(() => {
     if (user) void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, empty]);
+  }, [user]);
 
   async function send(path: string, payload: Record<string, unknown>) {
-    const response = await fetch(`${API}/api/v1/meta-studio/${path}`, {
+    const response = await fetch(`${META_API_BASE}/api/v1/meta-studio/${path}`, {
       method: 'POST',
       headers: headers(),
       body: JSON.stringify(payload),
     });
-    const body = await response.json();
+    const body = (await readBody(response)) as { field?: string; error?: string; message?: string };
     if (!response.ok) {
       setFieldError(body.field ? `Cần nhập ${body.field}.` : body.error === 'creator_cannot_approve' ? 'Người tạo không tự duyệt được.' : body.message || 'Không lưu được.');
       return false;
@@ -175,6 +180,7 @@ export function NotifyScreen() {
   return (
     <Shell title="Thông báo và đồng ý Zalo" subtitle="Kênh, mức độ và consent">
       {state.loading ? <p>Đang tải…</p> : null}
+      {state.error ? <p className="error" role="alert">{state.error}</p> : null}
       {!state.loading && state.rows.length === 0 ? <p>không có dữ liệu</p> : null}
       <div className="data-table-wrap">
         <Table className="data-table">
@@ -221,6 +227,7 @@ export function AuditScreen() {
   return (
     <Shell title="Audit chiến dịch" subtitle="Mã AUD, mức độ, đối tượng và mô tả">
       {state.loading ? <p>Đang tải…</p> : null}
+      {state.error ? <p className="error" role="alert">{state.error}</p> : null}
       {!state.loading && state.rows.length === 0 ? <p>không có dữ liệu</p> : null}
       <div className="data-table-wrap">
         <Table className="data-table">
@@ -242,6 +249,7 @@ export function HealthScreen() {
   return (
     <Shell title="Sức khoẻ tài khoản" subtitle="Điểm, mã lỗi Phụ lục E và checklist">
       {state.loading ? <p>Đang tải…</p> : null}
+      {state.error ? <p className="error" role="alert">{state.error}</p> : null}
       {!state.loading && state.rows.length === 0 ? <p>không có dữ liệu</p> : null}
       <div className="data-table-wrap">
         <Table className="data-table">
@@ -275,6 +283,7 @@ export function SeasonScreen() {
       <Card>
         <h2>Mùa vụ</h2>
         {season.loading ? <p>Đang tải…</p> : null}
+        {season.error ? <p className="error" role="alert">{season.error}</p> : null}
         {!season.loading && season.rows.length === 0 ? <p>không có dữ liệu</p> : null}
         <div className="data-table-wrap">
           <Table className="data-table">
@@ -298,6 +307,7 @@ export function SeasonScreen() {
       </Card>
       <Card>
         <h2>Handoff</h2>
+        {handoff.error ? <p className="error" role="alert">{handoff.error}</p> : null}
         {!handoff.loading && handoff.rows.length === 0 ? <p>không có dữ liệu</p> : null}
         <div className="data-table-wrap">
           <Table className="data-table">
@@ -324,6 +334,7 @@ export function SignalScreen() {
   return (
     <Shell title="Chất lượng tín hiệu" subtitle="EMQ, khóa khớp và độ phủ. Không phải EMQ của Meta khi nguồn là nội bộ">
       {state.loading ? <p>Đang tải…</p> : null}
+      {state.error ? <p className="error" role="alert">{state.error}</p> : null}
       {!state.loading && state.rows.length === 0 ? <p>không có dữ liệu</p> : null}
       <div className="maa-note">
         <Chip className="maa-badge--info" type="button">chỉ số nội bộ, không phải EMQ của Meta</Chip>
@@ -357,6 +368,7 @@ export function BaselineScreen() {
   return (
     <Shell title="Độ đầy đủ dữ liệu nền" subtitle="Ad account, ngày liên tục, ngày thiếu và trường thiếu">
       {state.loading ? <p>Đang tải…</p> : null}
+      {state.error ? <p className="error" role="alert">{state.error}</p> : null}
       {!state.loading && state.rows.length === 0 ? <p>không có dữ liệu</p> : null}
       <div className="data-table-wrap">
         <Table className="data-table">
@@ -379,6 +391,7 @@ export function BrandScreen() {
     <Shell title="Brand Kit và Knowledge Base" subtitle="Màu, font, giọng văn, thuật ngữ và nguồn">
       <Card>
         <h2>Brand Kit</h2>
+        {brand.error ? <p className="error" role="alert">{brand.error}</p> : null}
         {!brand.loading && brand.rows.length === 0 ? <p>không có dữ liệu</p> : null}
         <div className="maa-brand-cards">
           {brand.rows.map((row) => (
@@ -437,6 +450,7 @@ export function BrandScreen() {
       </Card>
       <Card>
         <h2>Knowledge Base</h2>
+        {kb.error ? <p className="error" role="alert">{kb.error}</p> : null}
         {!kb.loading && kb.rows.length === 0 ? <p>không có dữ liệu</p> : null}
         <div className="data-table-wrap">
           <Table className="data-table">
@@ -457,7 +471,7 @@ export function SacScreen() {
   return (
     <Shell title="Quyết định SAC" subtitle="Danh mục, quốc gia nhà quảng cáo và finding AUD-35, AUD-21">
       {state.loading ? <p>Đang tải…</p> : null}
-      {state.error ? <p className="error">{state.error}</p> : null}
+      {state.error ? <p className="error" role="alert">{state.error}</p> : null}
       {!state.loading && state.rows.length === 0 ? <p>không có dữ liệu</p> : null}
       {state.rows.map((row) => (
         <Card key={row.id}>

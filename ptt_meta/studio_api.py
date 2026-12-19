@@ -1,12 +1,24 @@
-"""Test-only studio API. Rows match the B5–B16 screens and are stored in Postgres."""
+"""Test-only studio API. Rows match the B5–B16 screens and are stored in Postgres.
+
+Only Nest calls it: the tenant, client, actor, caps and kind come from headers signed with
+PTT_META_STUDIO_SIGNING_KEY (see studio_signature.py). Browser headers such as X-Tenant-Id are ignored.
+"""
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import uuid
 from typing import Any
 
-from flask import Flask, jsonify, request
+from flask import Flask, g, jsonify, request
+
+try:
+    from ptt_meta.studio_signature import ReplayGuard, SignatureError, verify
+except ImportError:  # run as a script: python3 ptt_meta/studio_api.py
+    from studio_signature import ReplayGuard, SignatureError, verify  # type: ignore[no-redef]
+
+DEFAULT_WINDOW_SECONDS = 60
 
 SCREENS = {
     "kpi": "Mục tiêu KPI",
@@ -113,17 +125,23 @@ def seed() -> None:
                 )
 
 
+def _window() -> int:
+    raw = (os.environ.get("PTT_META_STUDIO_MAX_SKEW_SECONDS") or "").strip()
+    return int(raw) if raw.isdigit() and int(raw) > 0 else DEFAULT_WINDOW_SECONDS
+
+
+def _test_switch(name: str) -> bool:
+    return os.environ.get("PTT_META_STUDIO_TEST_SWITCHES") == "1" and request.headers.get(name) == "1"
+
+
 def _session() -> tuple[dict[str, Any] | None, tuple[Any, int] | None]:
-    tenant = (request.headers.get("X-Tenant-Id") or "").strip()
-    kind = (request.headers.get("X-Kind") or "staff").strip()
-    client = (request.headers.get("X-Client-Id") or "").strip()
-    actor = (request.headers.get("X-Actor") or "").strip()
-    caps = {part.strip() for part in (request.headers.get("X-Caps") or "").split(",") if part.strip()}
-    if not tenant:
-        return None, (jsonify({"error": "tenant_required"}), 403)
-    if kind == "client" and not client:
+    """Identity from the signed headers set by Nest (verified in before_request). Nothing from the browser."""
+    session = getattr(g, "studio_session", None)
+    if not session:
+        return None, (jsonify({"error": "signature_required"}), 401)
+    if session["kind"] == "client" and not session["client"]:
         return None, (jsonify({"error": "client_id_required"}), 403)
-    return {"tenant": tenant, "kind": kind, "client": client, "actor": actor, "caps": caps}, None
+    return session, None
 
 
 def _missing(screen: str, payload: dict[str, Any]) -> str | None:
@@ -134,29 +152,37 @@ def _missing(screen: str, payload: dict[str, Any]) -> str | None:
 
 
 def create_app() -> Flask:
+    """No CORS: only Nest calls this, server to server. Every studio route needs a valid signature."""
     app = Flask(__name__)
+    replay = ReplayGuard()
 
-    @app.after_request
-    def cors(resp):
-        resp.headers["Access-Control-Allow-Origin"] = "*"
-        resp.headers["Access-Control-Allow-Headers"] = "Content-Type,Authorization,X-Tenant-Id,X-Client-Id,X-Caps,X-Actor,X-Kind,X-Empty,X-Fail"
-        resp.headers["Access-Control-Allow-Methods"] = "GET,POST,OPTIONS"
-        return resp
+    @app.before_request
+    def require_signature():
+        if not request.path.startswith("/api/v1/meta-studio/"):
+            return None
+        try:
+            g.studio_session = verify(
+                os.environ.get("PTT_META_STUDIO_SIGNING_KEY"),
+                request.method,
+                request.full_path.rstrip("?") if request.query_string else request.path,
+                request.get_data(cache=True),
+                request.headers,
+                _window(),
+                replay,
+            )
+        except SignatureError as exc:
+            return jsonify({"error": exc.code}), 401
+        return None
 
     @app.route("/health")
     def health():
         return jsonify({"ok": True, "service": "flask-studio"})
 
-    @app.route("/api/v1/meta-studio/<screen>", methods=["OPTIONS"])
-    @app.route("/api/v1/meta-studio/<screen>/<item_id>", methods=["OPTIONS"])
-    def options(screen: str, item_id: str = ""):
-        return ("", 204)
-
     @app.route("/api/v1/meta-studio/<screen>", methods=["GET"])
     def list_items(screen: str):
         if screen not in SCREENS:
             return jsonify({"error": "unknown_screen"}), 404
-        if request.headers.get("X-Fail") == "1":
+        if _test_switch("X-Fail"):
             return jsonify({"error": "api_error", "message": "Lỗi API."}), 500
         session, error = _session()
         if error:
@@ -174,7 +200,7 @@ def create_app() -> Flask:
                 for row in cur.fetchall():
                     payload = row[3] if isinstance(row[3], dict) else json.loads(row[3] or "{}")
                     rows.append({"id": row[0], "status": row[1], "created_by": row[2], **payload})
-        if request.headers.get("X-Empty") == "1":
+        if _test_switch("X-Empty"):
             rows = []
         return jsonify({"title": SCREENS[screen], "rows": rows, "empty_label": "không có dữ liệu"})
 
@@ -280,9 +306,23 @@ def create_app() -> Flask:
     return app
 
 
+def listen_host() -> str:
+    """Loopback by default; a private network address only when set. Never a public interface."""
+    host = (os.environ.get("PTT_META_STUDIO_HOST") or "127.0.0.1").strip()
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError as exc:
+        raise SystemExit("PTT_META_STUDIO_HOST phải là địa chỉ IP loopback hoặc mạng nội bộ.") from exc
+    if address.is_unspecified or not (address.is_loopback or address.is_private):
+        raise SystemExit("PTT_META_STUDIO_HOST phải là địa chỉ IP loopback hoặc mạng nội bộ.")
+    return host
+
+
 def main() -> None:
+    if not os.environ.get("PTT_META_STUDIO_SIGNING_KEY"):
+        raise SystemExit("Thiếu PTT_META_STUDIO_SIGNING_KEY: studio không nhận yêu cầu nào khi chưa có khoá ký.")
     seed()
-    create_app().run(host="127.0.0.1", port=int(os.environ.get("STUDIO_PORT", "5055")))
+    create_app().run(host=listen_host(), port=int(os.environ.get("STUDIO_PORT", "5055")))
 
 
 if __name__ == "__main__":

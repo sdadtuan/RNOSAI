@@ -3,14 +3,32 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 
-const shotDir = '/opt/cursor/artifacts/uiqa';
+const shotDir = process.env.GD1_SHOT_DIR ?? path.resolve(process.cwd(), '../../docs/qa/gd2-c23/gd1');
 const flagsOn = process.env.OPS_UIQA_FLAGS !== '0';
+const STUDIO = 'http://127.0.0.1:3000/api/v1/meta-studio';
+const FORGED = ['x-tenant-id', 'x-client-id', 'x-actor', 'x-caps', 'x-kind', 'x-empty', 'x-fail', 'x-staff-caps', 'x-meta-tenant'];
 
 function db(sql: string): string {
   return execFileSync('python3', ['-c', `import os,psycopg2\nc=psycopg2.connect(os.environ["PTT_META_TENANT_TEST_DATABASE_URL"])\nr=c.cursor(); r.execute("""${sql}""")\nprint(r.fetchone()[0])`], { encoding: 'utf8' }).trim();
 }
 
-function staff(tenant: string, approve: boolean, id = 'staff-ops') {
+/**
+ * Test staff sessions. The token is all the browser sends; studio-main.js resolves tenant, actor and
+ * caps on the server. The stored user only drives what the UI shows (for example the approve button).
+ */
+const PERSONAS = {
+  'ops-a': { tenant: 'tenant-a', id: 'staff-ops', approve: true },
+  'ops-a-view': { tenant: 'tenant-a', id: 'staff-ops', approve: false },
+  'ops-b': { tenant: 'tenant-b', id: 'staff-ops', approve: true },
+  'maker-ui': { tenant: 'tenant-a', id: 'maker-ui', approve: false },
+  'checker-ui': { tenant: 'tenant-a', id: 'checker-ui', approve: true },
+  'am-a': { tenant: 'tenant-a', id: 'am-a', approve: true },
+  'checker-sac': { tenant: 'tenant-a', id: 'checker-sac', approve: true },
+} as const;
+type Persona = keyof typeof PERSONAS;
+
+function staff(persona: Persona) {
+  const { tenant, id, approve } = PERSONAS[persona];
   return {
     id,
     email: '',
@@ -18,7 +36,7 @@ function staff(tenant: string, approve: boolean, id = 'staff-ops') {
     position_id: 1,
     position_code: 'am',
     tenant,
-    client_ids: ['client-a1'],
+    client_ids: [tenant === 'tenant-b' ? 'client-b1' : 'client-a1'],
     caps: [
       { section: 'crm_facebook_ads', action: 'view' },
       ...(approve ? [{ section: 'meta_agent', action: 'approve' }] : []),
@@ -26,12 +44,34 @@ function staff(tenant: string, approve: boolean, id = 'staff-ops') {
   };
 }
 
-async function asStaff(page: Page, tenant: string, approve: boolean, id = 'staff-ops') {
+const bearer = (persona: string) => ({ Authorization: `Bearer studio-staff:${persona}` });
+
+/** Every meta-studio request the page makes; checked for forged identity headers after each test. */
+const studioRequests = new WeakMap<Page, { url: string; headers: Record<string, string> }[]>();
+
+async function asStaff(page: Page, persona: Persona) {
   await page.context().addCookies([{ name: 'ptt_ops_auth', value: '1', domain: '127.0.0.1', path: '/' }]);
-  await page.addInitScript((user) => {
-    sessionStorage.setItem('ptt_ops_user', JSON.stringify(user));
-    sessionStorage.setItem('ptt_ops_access_token', 'studio-staff');
-  }, staff(tenant, approve, id));
+  await page.addInitScript(
+    ([user, token]) => {
+      sessionStorage.setItem('ptt_ops_user', JSON.stringify(user));
+      sessionStorage.setItem('ptt_ops_access_token', token);
+    },
+    [staff(persona), `studio-staff:${persona}`] as const,
+  );
+  const seen: { url: string; headers: Record<string, string> }[] = [];
+  studioRequests.set(page, seen);
+  page.on('request', (request) => {
+    if (request.url().includes('/api/v1/meta-studio')) seen.push({ url: request.url(), headers: request.headers() });
+  });
+}
+
+function expectOnlyBearer(page: Page) {
+  const seen = studioRequests.get(page) ?? [];
+  expect(seen.length).toBeGreaterThan(0);
+  for (const { url, headers } of seen) {
+    expect(Object.keys(headers).filter((name) => FORGED.includes(name)), url).toEqual([]);
+    expect(headers.authorization, url).toMatch(/^Bearer studio-staff:/);
+  }
 }
 
 async function shot(page: Page, name: string) {
@@ -50,7 +90,7 @@ test.describe('flags on', () => {
   test.skip(!flagsOn, 'off run');
 
   test('kpi edit, empty field, reload and database', async ({ page }) => {
-    await asStaff(page, 'tenant-a', true);
+    await asStaff(page, 'ops-a');
     await page.goto('/meta/agent/kpi');
     await page.getByRole('button', { name: 'Mở rộng menu' }).click();
     await page.getByRole('button', { name: 'Meta Ads Agent' }).click();
@@ -66,10 +106,11 @@ test.describe('flags on', () => {
     await expect(page.getByText('130.000 VND')).toBeVisible();
     expect(db("SELECT payload->>'target' FROM meta_studio_items WHERE screen='kpi' AND tenant_id='tenant-a' AND payload->>'client'='Khách A1'")).toBe('130000');
     await shot(page, 'kpi-data');
+    expectOnlyBearer(page);
   });
 
   test('zalo consent toggles', async ({ page }) => {
-    await asStaff(page, 'tenant-a', true);
+    await asStaff(page, 'ops-a');
     await page.goto('/meta/agent/notifications');
     await expect(page.getByRole('cell', { name: 'bật', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Bật hoặc tắt' }).click();
@@ -78,10 +119,11 @@ test.describe('flags on', () => {
     await expect(page.getByRole('cell', { name: 'tắt', exact: true })).toBeVisible();
     expect(db("SELECT payload->>'zalo_consent' FROM meta_studio_items WHERE screen='notify' AND tenant_id='tenant-a'")).toBe('tắt');
     await shot(page, 'notify-data');
+    expectOnlyBearer(page);
   });
 
   test('checklist confirm hides the button afterwards', async ({ page }) => {
-    await asStaff(page, 'tenant-a', true);
+    await asStaff(page, 'ops-a');
     await page.goto('/meta/agent/health');
     await expect(page.getByRole('cell', { name: '190' })).toBeVisible();
     await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
@@ -90,10 +132,11 @@ test.describe('flags on', () => {
     await expect(page.getByText('đã xác nhận')).toBeVisible();
     expect(db("SELECT status FROM meta_studio_items WHERE screen='health' AND tenant_id='tenant-a'")).toBe('đã xác nhận');
     await shot(page, 'health-data');
+    expectOnlyBearer(page);
   });
 
   test('season add and handoff open', async ({ page }) => {
-    await asStaff(page, 'tenant-a', true);
+    await asStaff(page, 'ops-a');
     await page.goto('/meta/agent/seasonality');
     await page.getByRole('button', { name: 'Lưu' }).click();
     await expect(page.getByText('Cần nhập tên, ngày bắt đầu và ngày kết thúc.')).toBeVisible();
@@ -109,11 +152,12 @@ test.describe('flags on', () => {
     expect(Number(db("SELECT COUNT(*) FROM meta_studio_items WHERE screen='season' AND payload->>'name'='Đợt Tết'"))).toBeGreaterThan(0);
     expect(db("SELECT status FROM meta_studio_items WHERE screen='handoff' AND tenant_id='tenant-a'")).toBe('đang mở');
     await shot(page, 'season-data');
+    expectOnlyBearer(page);
   });
 
   test('brand reject by another person and approved row has no button', async ({ browser }) => {
     const maker = await browser.newPage();
-    await asStaff(maker, 'tenant-a', false, 'maker-ui');
+    await asStaff(maker, 'maker-ui');
     await maker.goto('/meta/agent/brand');
     await expect(maker.getByRole('button', { name: 'Duyệt' })).toHaveCount(0);
     await maker.getByLabel('Màu').fill('#17692f');
@@ -123,7 +167,7 @@ test.describe('flags on', () => {
     await maker.getByRole('button', { name: 'Lưu' }).click();
     await expect(maker.getByRole('cell', { name: '#17692f' }).first()).toBeVisible();
     const checker = await browser.newPage();
-    await asStaff(checker, 'tenant-a', true, 'checker-ui');
+    await asStaff(checker, 'checker-ui');
     await checker.goto('/meta/agent/brand');
     await checker.getByRole('button', { name: 'Từ chối' }).first().click();
     await expect(checker.locator('.maa-brand-table').getByText('từ chối', { exact: true }).first()).toBeVisible();
@@ -140,24 +184,26 @@ test.describe('flags on', () => {
     );
     expect(visibleTableLabels).toBe(0);
     await shot(checker, 'brand-data');
+    expectOnlyBearer(checker);
   });
 
   test('sac creator cannot approve and another person can', async ({ browser, request }) => {
     const maker = await browser.newPage();
-    await asStaff(maker, 'tenant-a', true, 'am-a');
+    await asStaff(maker, 'am-a');
     await maker.goto('/meta/agent/sac');
     await expect(maker.getByRole('columnheader', { name: 'advertiser_country' })).toBeVisible();
     await expect(maker.getByRole('cell', { name: 'AUD-21' })).toBeVisible();
     await expect(maker.getByRole('button', { name: 'Duyệt', exact: true })).toHaveCount(0);
-    const listed = await request.get('http://127.0.0.1:3000/api/v1/meta-studio/sac', { headers: { 'X-Tenant-Id': 'tenant-a', 'X-Actor': 'am-a', 'X-Kind': 'staff', 'X-Caps': 'meta_agent:approve' } });
+    const listed = await request.get(`${STUDIO}/sac`, { headers: bearer('am-a') });
     const itemId = (await listed.json()).rows[0].id as string;
-    const denied = await request.post(`http://127.0.0.1:3000/api/v1/meta-studio/sac/${itemId}`, {
-      headers: { 'Content-Type': 'application/json', 'X-Tenant-Id': 'tenant-a', 'X-Actor': 'am-a', 'X-Caps': 'meta_agent:approve', 'X-Kind': 'staff' },
+    const denied = await request.post(`${STUDIO}/sac/${itemId}`, {
+      headers: { 'Content-Type': 'application/json', ...bearer('am-a') },
       data: { decision: 'approve' },
     });
     expect(denied.status()).toBe(403);
+    expectOnlyBearer(maker);
     const checker = await browser.newPage();
-    await asStaff(checker, 'tenant-a', true, 'checker-sac');
+    await asStaff(checker, 'checker-sac');
     await checker.goto('/meta/agent/sac');
     await checker.getByRole('button', { name: 'Duyệt', exact: true }).click();
     await expect(checker.getByText('đã duyệt')).toBeVisible();
@@ -166,10 +212,11 @@ test.describe('flags on', () => {
     await expect(checker.getByText('đã duyệt')).toBeVisible();
     expect(db("SELECT status FROM meta_studio_items WHERE screen='sac' AND tenant_id='tenant-a'")).toBe('đã duyệt');
     await shot(checker, 'sac-data');
+    expectOnlyBearer(checker);
   });
 
   test('read only screens and a routed API error', async ({ page }) => {
-    await asStaff(page, 'tenant-a', false);
+    await asStaff(page, 'ops-a-view');
     await page.goto('/meta/agent/digest');
     await expect(page.getByText('chưa đủ dữ liệu').first()).toBeVisible();
     await page.route('**/api/v1/meta-studio/digest', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{"message":"Lỗi API."}' }));
@@ -191,19 +238,85 @@ test.describe('flags on', () => {
     await page.goto('/meta/agent/baseline');
     await expect(page.getByRole('columnheader', { name: 'Ngày thiếu' })).toBeVisible();
     await shot(page, 'baseline-data');
+    expectOnlyBearer(page);
   });
 
   test('tenant isolation', async ({ page }) => {
-    await asStaff(page, 'tenant-b', true);
+    await asStaff(page, 'ops-b');
     await page.goto('/meta/agent/kpi');
     await expect(page.getByText('Khách B1')).toBeVisible();
     await expect(page.getByText('Khách A1')).toHaveCount(0);
+    expectOnlyBearer(page);
+  });
+
+  test('server session wins over forged headers, no session is 401, no permission is 403 without data', async ({ request }) => {
+    const forged = await request.get(`${STUDIO}/kpi`, {
+      headers: { ...bearer('ops-b'), 'X-Tenant-Id': 'tenant-a', 'X-Client-Id': 'client-a1', 'X-Actor': 'am-a', 'X-Caps': 'meta_agent:approve', 'X-Kind': 'client' },
+    });
+    expect(forged.status()).toBe(200);
+    const clients = ((await forged.json()).rows as { client?: string }[]).map((row) => row.client);
+    expect(clients).toContain('Khách B1');
+    expect(clients).not.toContain('Khách A1');
+
+    const anonymous = await request.get(`${STUDIO}/kpi`, { headers: { 'X-Tenant-Id': 'tenant-a', 'X-Actor': 'staff-ops', 'X-Caps': 'crm_facebook_ads:view', 'X-Kind': 'staff' } });
+    expect(anonymous.status()).toBe(401);
+    const anonymousBody = await anonymous.json();
+    expect(anonymousBody.message).toContain('Vui lòng đăng nhập lại');
+    expect(anonymousBody.rows).toBeUndefined();
+
+    const unknown = await request.get(`${STUDIO}/kpi`, { headers: { Authorization: 'Bearer studio-staff:forged' } });
+    expect(unknown.status()).toBe(401);
+
+    const noAccess = await request.get(`${STUDIO}/kpi`, { headers: { ...bearer('no-access'), 'X-Caps': 'crm_facebook_ads:view,meta_agent:approve' } });
+    expect(noAccess.status()).toBe(403);
+    const noAccessBody = await noAccess.json();
+    expect(noAccessBody.message).toBe('Bạn chưa có quyền xem Meta Ads Agent.');
+    expect(noAccessBody.rows).toBeUndefined();
+
+    const noTenant = await request.get(`${STUDIO}/kpi`, { headers: { ...bearer('no-tenant'), 'X-Tenant-Id': 'tenant-a' } });
+    expect(noTenant.status()).toBe(403);
+    expect((await noTenant.json()).rows).toBeUndefined();
+
+    const viewOnly = await request.get(`${STUDIO}/sac`, { headers: bearer('ops-a-view') });
+    const sacId = (await viewOnly.json()).rows[0].id as string;
+    const viewerApproves = await request.post(`${STUDIO}/sac/${sacId}`, {
+      headers: { 'Content-Type': 'application/json', ...bearer('ops-a-view'), 'X-Caps': 'meta_agent:approve' },
+      data: { decision: 'approve' },
+    });
+    expect(viewerApproves.status()).toBe(403);
+    expect(viewerApproves.headers()['access-control-allow-origin']).not.toBe('*');
+  });
+
+  test('flask refuses direct calls without a valid signature', async ({ request }) => {
+    const direct = await request.get('http://127.0.0.1:5055/api/v1/meta-studio/kpi', {
+      headers: { 'X-Tenant-Id': 'tenant-a', 'X-Actor': 'staff-ops', 'X-Caps': 'meta_agent:approve', 'X-Kind': 'staff' },
+    });
+    expect(direct.status()).toBe(401);
+    expect(direct.headers()['access-control-allow-origin']).toBeUndefined();
+    const fake = await request.get('http://127.0.0.1:5055/api/v1/meta-studio/kpi', {
+      headers: {
+        'X-Studio-Tenant': 'tenant-a',
+        'X-Studio-Client': '',
+        'X-Studio-Actor': 'staff-ops',
+        'X-Studio-Caps': 'crm_facebook_ads:view',
+        'X-Studio-Kind': 'staff',
+        'X-Studio-Timestamp': String(Math.floor(Date.now() / 1000)),
+        'X-Studio-Nonce': '00112233445566778899aabbccddeeff',
+        'X-Studio-Signature': '0'.repeat(64),
+      },
+    });
+    expect(fake.status()).toBe(401);
+    expect((await fake.json()).rows).toBeUndefined();
   });
 
   test('empty states', async ({ page }) => {
     test.setTimeout(180_000);
-    await asStaff(page, 'tenant-a', true);
-    await page.addInitScript(() => sessionStorage.setItem('studio-empty', '1'));
+    await asStaff(page, 'ops-a');
+    await page.route('**/api/v1/meta-studio/**', (route) =>
+      route.request().method() === 'GET'
+        ? route.fulfill({ status: 200, contentType: 'application/json', body: '{"rows":[]}' })
+        : route.continue(),
+    );
     for (const [route, name] of [
       ['/meta/agent/kpi', 'kpi-empty'],
       ['/meta/agent/notifications', 'notify-empty'],
@@ -223,7 +336,7 @@ test.describe('flags on', () => {
   });
 
   test('comparison after the CRM hub finishes loading', async ({ page }) => {
-    await asStaff(page, 'tenant-a', true);
+    await asStaff(page, 'ops-a');
     await page.route('**/api/v1/**', async (route) => {
       const url = route.request().url();
       if (url.includes('/meta-studio') || url.includes('/public/brand')) {
@@ -231,7 +344,7 @@ test.describe('flags on', () => {
         return;
       }
       if (url.includes('/staff/auth/me')) {
-        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(staff('tenant-a', true)) });
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(staff('ops-a')) });
         return;
       }
       if (url.includes('facebook-ads/hub')) {
@@ -261,7 +374,7 @@ test.describe('flags on', () => {
   });
 
   test('ops mobile drawer opens and closes', async ({ page }) => {
-    await asStaff(page, 'tenant-a', true);
+    await asStaff(page, 'ops-a');
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/meta/agent/kpi');
     await expect(page.getByText('120.000').or(page.getByText('130.000'))).toBeVisible();
@@ -292,12 +405,12 @@ test.describe('flags on', () => {
 test.describe('flags off', () => {
   test.skip(flagsOn, 'on run');
   test('menu and route stay off and nest has no studio route', async ({ page, request }) => {
-    await asStaff(page, 'tenant-a', true);
+    await asStaff(page, 'ops-a');
     await page.goto('/meta/agent/kpi');
     await expect(page.getByText('Tính năng đang tắt.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Meta Ads Agent' })).toHaveCount(0);
     await shot(page, 'kpi-flag-off');
-    const missing = await request.get('http://127.0.0.1:3000/api/v1/meta-studio/kpi', { headers: { 'X-Tenant-Id': 'tenant-a', 'X-Kind': 'staff', 'X-Actor': 'staff-ops' } });
+    const missing = await request.get(`${STUDIO}/kpi`, { headers: bearer('ops-a') });
     expect(missing.status()).toBe(404);
   });
 });
