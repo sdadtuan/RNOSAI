@@ -261,7 +261,8 @@ def conditions_clearly_worse(cr_row: Mapping[str, Any], fresh_facts: Mapping[str
 CR_ROW_COLUMNS = """id::text, tenant_id::text, client_id::text, status, submitted_by, risk_level, account_timezone,
        source, recommendation_id::text, object_level, external_object_id, external_account_id, external_campaign_id,
        action, change_type, old_value, new_value, precondition, diff, currency, execute_after, expires_at,
-       meta_response, policy_version, executed_at, execution_error"""
+       meta_response, policy_version, executed_at, execution_error, verification_status, parent_cr_id::text,
+       undo_until, created_at"""
 LOCK_CR_ROW_SQL = f"""SELECT {CR_ROW_COLUMNS} FROM campaign_write_requests
 WHERE tenant_id = %(tenant_id)s AND id = %(cr_id)s FOR UPDATE"""
 ITEM_ROWS_SQL = """

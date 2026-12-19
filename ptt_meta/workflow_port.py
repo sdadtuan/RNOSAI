@@ -37,7 +37,7 @@ import re
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol, runtime_checkable
+from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol, Sequence, runtime_checkable
 
 Clock = Callable[[], datetime]
 
@@ -1069,6 +1069,14 @@ ORDER BY run_at, id
 FOR UPDATE SKIP LOCKED
 LIMIT %(limit)s
 """
+TENANT_DUE_TIMERS_OF_KINDS_SQL = f"""
+SELECT {_TIMER_COLUMNS} FROM meta_workflow_timers
+WHERE tenant_id = %(tenant_id)s AND status = 'pending' AND run_at <= COALESCE(%(now)s::timestamptz, NOW())
+  AND kind = ANY(%(kinds)s::text[])
+ORDER BY run_at, id
+FOR UPDATE SKIP LOCKED
+LIMIT %(limit)s
+"""
 SET_TIMER_SQL = f"""
 UPDATE meta_workflow_timers SET status = %(status)s
 WHERE tenant_id = %(tenant_id)s AND id = %(timer_id)s AND status = 'pending'
@@ -1151,11 +1159,19 @@ def due_timers_in_transaction(cur: Any, *, tenant_id: str, limit: int = 100, now
     return [_timer(row) for row in _rows(cur)]
 
 
-def claim_due_timers_in_transaction(cur: Any, *, tenant_id: str, limit: int = 100,
-                                    now: datetime | None = None) -> list[WorkflowTimer]:
+def claim_due_timers_in_transaction(cur: Any, *, tenant_id: str, limit: int = 100, now: datetime | None = None,
+                                    kinds: Sequence[str] | None = None) -> list[WorkflowTimer]:
     """Take the due timers of one tenant and mark them fired in the caller's transaction (SKIP LOCKED): the claim
-    and the work it triggers commit or roll back together, and two workers never take the same timer."""
-    due = due_timers_in_transaction(cur, tenant_id=tenant_id, limit=limit, now=now)
+    and the work it triggers commit or roll back together, and two workers never take the same timer.
+    `kinds` limits the claim to the timers one pass handles (the executor and the D8 verify pass)."""
+    if kinds is None:
+        due = due_timers_in_transaction(cur, tenant_id=tenant_id, limit=limit, now=now)
+    else:
+        tenant = _require_tenant(tenant_id)
+        when = as_utc("now", now) if now is not None else None
+        cur.execute(TENANT_DUE_TIMERS_OF_KINDS_SQL, {"tenant_id": tenant, "limit": max(0, int(limit)), "now": when,
+                                                     "kinds": list(kinds)})
+        due = [_timer(row) for row in _rows(cur)]
     return [set_timer_in_transaction(cur, tenant_id=tenant_id, timer_id=t.timer_id, status=TIMER_FIRED) for t in due]
 
 

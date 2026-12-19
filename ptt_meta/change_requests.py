@@ -67,6 +67,9 @@ ALLOWED_TRANSITIONS: Mapping[str, frozenset[str]] = {
 TERMINAL_STATES = frozenset(s for s, nxt in ALLOWED_TRANSITIONS.items() if not nxt)
 # Proposal: SUCCESS / PARTIAL / MONITORING keep the lock during the 24-72h monitoring window.
 ACTIVE_STATES = frozenset(STATES) - TERMINAL_STATES
+# GĐ3 D8 (proposal): a rollback CR that ends without rolling back hands its object locks back to the original CR
+# when that CR is still MONITORING, in the same transaction, so the objects are never unlocked in between.
+LOCK_HANDBACK_STATES = frozenset({"FAILED", "CANCELLED", "EXPIRED", "REJECTED", "REJECTED_BY_POLICY"})
 
 # Read/compare only (comment of the D1 cr-core migration); rows are never migrated.
 LEGACY_STATUS_MAP: Mapping[str, str] = {
@@ -264,6 +267,9 @@ class ChangeRequestUnit(Protocol):
     def lock(self, object_level: str, object_id: str, cr_id: str) -> str | None: ...
     def set_status(self, cr_id: str, from_state: str, to_state: str) -> bool: ...
     def release(self, cr_id: str) -> None: ...
+    # GĐ3 D8: move locks between a rollback CR and its parent (same objects, same transaction).
+    def transfer_lock(self, object_level: str, object_id: str, from_cr: str, to_cr: str) -> bool: ...
+    def transfer_locks(self, from_cr: str, to_cr: str) -> None: ...
     def workflow_start(self, workflow_id: str, detail: Mapping[str, Any]) -> WorkflowStep: ...
     def workflow_transition(self, workflow_id: str, from_state: str, to_state: str, key: str,
                             actor_id: str | None, reason: str | None) -> WorkflowStep: ...
@@ -316,8 +322,12 @@ def create_change_request(
     account_timezone: str | None = None,
     environ: Mapping[str, str] | None = None,
     audit_sink: AuditSink | None = None,
+    transfer_parent_locks: bool = False,
 ) -> CreateResult:
-    """Create a DRAFT ChangeRequest, or return the one already created with this key and content."""
+    """Create a DRAFT ChangeRequest, or return the one already created with this key and content.
+
+    transfer_parent_locks (GĐ3 D8, rollback CRs only): an object locked by parent_cr_id moves to the new CR in the
+    same transaction instead of raising object_locked."""
     if not cr_core_enabled(environ):
         raise ChangeRequestCoreDisabled()
     tenant = _require_uuid("tenant_id", tenant_id)
@@ -337,6 +347,8 @@ def create_change_request(
         raise ChangeRequestError("autonomy_level_invalid")
     if not items:
         raise ChangeRequestError("items_required")
+    if transfer_parent_locks and (source != "rollback" or not parent):
+        raise ChangeRequestError("lock_transfer_invalid", "only a rollback CR with parent_cr_id takes its parent's locks")
     for item in items:
         if item.object_level not in OBJECT_LEVELS:
             raise ChangeRequestError("object_level_invalid")
@@ -385,6 +397,9 @@ def create_change_request(
                 raise ObjectLockedError("campaign", campaign, legacy)
         for level, object_id in objects:
             holder = unit.lock(level, object_id, cr_id)
+            if holder is not None and transfer_parent_locks and holder == parent:
+                if unit.transfer_lock(level, object_id, holder, cr_id):
+                    continue
             if holder is not None:
                 raise ObjectLockedError(level, object_id, holder)
         unit.workflow_start(workflow_id_for(cr_id), {"fingerprint": fp, "objects": [list(o) for o in objects]})
@@ -432,9 +447,20 @@ def transition_in_unit(
     if not unit.set_status(cr, from_state, to_state):
         raise ChangeRequestError("status_conflict", f"CR {cr} is {row.status}, not {from_state}")
     if to_state in TERMINAL_STATES:
-        unit.release(cr)
+        heir = _lock_heir(unit, row, to_state)
+        if heir is not None:
+            unit.transfer_locks(cr, heir)
+        else:
+            unit.release(cr)
     updated = unit.find(cr)
     return TransitionResult(updated or row, step, False)
+
+
+def _lock_heir(unit: ChangeRequestUnit, row: ChangeRequest, to_state: str) -> str | None:
+    if row.source != "rollback" or not row.parent_cr_id or to_state not in LOCK_HANDBACK_STATES:
+        return None
+    parent = unit.find(row.parent_cr_id)
+    return parent.id if parent is not None and parent.status == "MONITORING" else None
 
 
 def transition_change_request(
@@ -580,6 +606,7 @@ class InMemoryChangeRequestStore:
     policies: list[tuple[str, Any]] = field(default_factory=list)  # (tenant, PolicyDocument) (D5)
     approvals: list[dict[str, Any]] = field(default_factory=list)  # change_request_approvals rows (D6)
     role_assignments: list[tuple[str, str, str]] = field(default_factory=list)  # (tenant, user_ref, role_code) (D6)
+    verifications: list[dict[str, Any]] = field(default_factory=list)  # meta_change_verifications rows (D8)
 
 
 def _cr_from(row: Mapping[str, Any]) -> ChangeRequest:
@@ -642,6 +669,17 @@ class _InMemoryUnit:
         for key in [k for k, v in self.store.locks.items() if k[0] == self.tenant and v == cr_id]:
             del self.store.locks[key]
 
+    def transfer_lock(self, object_level: str, object_id: str, from_cr: str, to_cr: str) -> bool:
+        key = (self.tenant, object_level, object_id)
+        if self.store.locks.get(key) != from_cr:
+            return False
+        self.store.locks[key] = to_cr
+        return True
+
+    def transfer_locks(self, from_cr: str, to_cr: str) -> None:
+        for key in [k for k, v in self.store.locks.items() if k[0] == self.tenant and v == from_cr]:
+            self.store.locks[key] = to_cr
+
     def workflow_start(self, workflow_id: str, detail: Mapping[str, Any]) -> WorkflowStep:
         return self.port.start(workflow_type=WORKFLOW_TYPE, workflow_id=workflow_id, tenant_id=self.tenant,
                                initial_state="DRAFT", idempotency_key=START_KEY, detail=detail)
@@ -687,12 +725,12 @@ class InMemoryChangeRequestRepository:
         wf = self.store.workflow
         saved = (copy.deepcopy(self.store.rows), list(self.store.items), dict(self.store.locks),
                  dict(wf.states), list(wf.steps), dict(wf.step_keys), list(self.store.evaluations),
-                 list(self.store.approvals))
+                 list(self.store.approvals), list(self.store.verifications))
         try:
             yield _InMemoryUnit(self.store, tenant_id)
         except BaseException:
             (self.store.rows, self.store.items, self.store.locks, wf.states, wf.steps, wf.step_keys,
-             self.store.evaluations, self.store.approvals) = saved
+             self.store.evaluations, self.store.approvals, self.store.verifications) = saved
             raise
 
 
@@ -746,6 +784,14 @@ WHERE tenant_id = %(tenant_id)s AND id = %(cr_id)s AND status = %(from_state)s
 RETURNING id
 """
 RELEASE_LOCKS_SQL = "DELETE FROM meta_cr_object_locks WHERE tenant_id = %(tenant_id)s AND cr_id = %(cr_id)s"
+TRANSFER_LOCK_SQL = """
+UPDATE meta_cr_object_locks SET cr_id = %(to_cr)s
+WHERE tenant_id = %(tenant_id)s AND object_level = %(object_level)s AND object_id = %(object_id)s AND cr_id = %(from_cr)s
+RETURNING cr_id::text
+"""
+TRANSFER_LOCKS_SQL = """
+UPDATE meta_cr_object_locks SET cr_id = %(to_cr)s WHERE tenant_id = %(tenant_id)s AND cr_id = %(from_cr)s
+"""
 ATTACH_POLICY_SQL = """
 UPDATE campaign_write_requests
 SET policy_evaluation_id = %(evaluation_id)s, risk_level = COALESCE(%(risk_level)s, risk_level),
@@ -828,6 +874,14 @@ class _PgUnit:
 
     def release(self, cr_id: str) -> None:
         self.cur.execute(RELEASE_LOCKS_SQL, {"tenant_id": self.tenant, "cr_id": cr_id})
+
+    def transfer_lock(self, object_level: str, object_id: str, from_cr: str, to_cr: str) -> bool:
+        self.cur.execute(TRANSFER_LOCK_SQL, {"tenant_id": self.tenant, "object_level": object_level,
+                                             "object_id": object_id, "from_cr": from_cr, "to_cr": to_cr})
+        return self.cur.fetchone() is not None
+
+    def transfer_locks(self, from_cr: str, to_cr: str) -> None:
+        self.cur.execute(TRANSFER_LOCKS_SQL, {"tenant_id": self.tenant, "from_cr": from_cr, "to_cr": to_cr})
 
     def workflow_start(self, workflow_id: str, detail: Mapping[str, Any]) -> WorkflowStep:
         return self.state.start(workflow_type=WORKFLOW_TYPE, workflow_id=workflow_id, initial_state="DRAFT",
