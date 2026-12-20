@@ -288,6 +288,11 @@ GD3_POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
     _row("monitoring.auto_rollback.reallocation", {"metric": "group_cpa", "worse_than_baseline_pct": 15},
          "Phụ lục A, FR-7.12", STATUS_MD),
     _row("monitoring.auto_rollback.max_auto_rollbacks_per_object_hours", 72, "Phụ lục A, FR-7.12", STATUS_MD),
+    # GĐ3 D10: read by autonomy_promotion (delay / undo of an L2-L3 auto CR) and playbook_l3 (PB-01).
+    _row("autonomy.pre_execute_delay_minutes", 15, "Phụ lục A, 4.7.6", STATUS_MD),
+    _row("autonomy.undo_window_hours", 24, "Phụ lục A, 4.7.6", STATUS_MD),
+    _row("caps.daily_spend_per_client", None, "Phụ lục A, PB-01", STATUS_UNSET),
+    _row("caps.daily_spend_per_ad_account", None, "Phụ lục A, PB-01", STATUS_UNSET),
 )
 
 

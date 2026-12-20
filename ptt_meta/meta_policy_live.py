@@ -19,6 +19,8 @@ from typing import Any, Mapping, Sequence
 
 from ptt_meta import meta_policy as mp
 from ptt_meta.agent_flags import flag_enabled
+from ptt_meta.autonomy_grant import GRANT_CTX_KEY, granted_level
+from ptt_meta.autonomy_grant import lower as lower_level
 from ptt_meta.policy_params import (
     STRICT_LEGACY_RLS_SQL,
     ParamSource,
@@ -30,7 +32,8 @@ from ptt_meta.policy_params import (
 )
 from ptt_meta.preflight import preflight_gate
 
-# Read only as a guard: while the D10 flag is off the effective level stays L1, whatever a policy row says.
+# While the D10 flag is off the effective level stays L1, whatever a policy row says; with it on, a level above L1
+# also needs the server grant of autonomy_promotion (gate passed, two people).
 L2_FLAG = "PTT_META_AGENT_L2_AUTO_ENABLED"
 RECORD_STAGES = frozenset({"create", "approve", "pre_execute"})
 AUTOMATED_SOURCES = frozenset({"agent", "playbook"})
@@ -696,12 +699,17 @@ def _live_risk(action: Mapping[str, Any], ctx: Mapping[str, Any], p: ResolvedPol
 # --- pipeline -------------------------------------------------------------------------------------------
 
 
-def _effective_level(p: ResolvedPolicy, ctx: Mapping[str, Any], environ: Mapping[str, str] | None) -> str:
+def _effective_level(p: ResolvedPolicy, ctx: Mapping[str, Any], environ: Mapping[str, str] | None,
+                     action: Mapping[str, Any] | None = None) -> str:
+    """min(policy autonomy.max_level, server grant from the D10 gate) with the L2 flag on; never above L1 without
+    a grant, whatever the policy says. A caller's autonomy_level only lowers it."""
     configured = str(p.get("autonomy.max_level") or "L1")
     if configured not in _LEVEL_RANK:
         return "L1"
     if _LEVEL_RANK[configured] >= 2 and not flag_enabled(L2_FLAG, environ):
         configured = "L1"
+    if flag_enabled(L2_FLAG, environ) and (_LEVEL_RANK[configured] >= 2 or GRANT_CTX_KEY in ctx):
+        configured = lower_level(configured, granted_level(ctx, action or {}))
     requested = ctx.get("autonomy_level")
     if requested in _LEVEL_RANK and _LEVEL_RANK[str(requested)] < _LEVEL_RANK[configured]:
         return str(requested)
@@ -781,7 +789,7 @@ def evaluate_live(
     on_hold = any(bool(item.get("on_hold")) for item in checks)
     needs_person = any(bool(item.get("require_approval")) for item in checks)
     risk_check = checks[-1]
-    level = _effective_level(p, ctx, env)
+    level = _effective_level(p, ctx, env, action)
     auto_eligible = not failed and not needs_person and risk_check["shadow_if_l2"] == "ALLOW_AUTO"
     if failed:
         decision, shadow, risk = "DENY", "DENY", risk_check["risk_level"]

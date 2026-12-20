@@ -564,13 +564,16 @@ def run_policy_check(
     params: Any = None,
     environ: Mapping[str, str] | None = None,
     now: Any = None,
+    autonomy: Any = None,
 ) -> PolicyCheckResult:
     """GĐ3 D5: DRAFT -> POLICY_CHECK -> live evaluation -> meta_policy_evaluations row -> policy_evaluation_id,
     risk_level, policy_version on the CR -> REJECTED_BY_POLICY / PENDING_APPROVAL / SCHEDULED (-> ON_HOLD),
     all in one tenant transaction. Needs both the CR-core and the live-policy flag; otherwise it raises and
     nothing changes. Replaying the same (stage, cr_id) returns the stored outcome without a second evaluation.
     Only the create stage drives transitions here; approve (D6) and pre_execute (D7) call evaluate_policy and
-    record_live_evaluation from their own flows (proposal)."""
+    record_live_evaluation from their own flows (proposal). GĐ3 D10: a grant in `context` is dropped; only the
+    server hook `autonomy` (autonomy_promotion.AutonomyHook) adds one and marks an ALLOW_AUTO CR."""
+    from ptt_meta.autonomy_grant import GRANT_CTX_KEY
     from ptt_meta.meta_policy import evaluate_policy
     from ptt_meta.meta_policy_live import evaluation_row
     from ptt_meta.policy_params import policy_live_enabled, resolve_policy_params
@@ -600,6 +603,7 @@ def run_policy_check(
         if row.status != "DRAFT":
             raise ChangeRequestError("status_conflict", f"CR {cr} is {row.status}, not DRAFT")
         ctx = dict(context or {})
+        ctx.pop(GRANT_CTX_KEY, None)
         ctx.setdefault("tenant_id", tenant)
         ctx.setdefault("client_id", row.client_id)
         ctx.setdefault("source", row.source or "agent")
@@ -621,6 +625,10 @@ def run_policy_check(
             state = unit.policy_state(cr) or {}
             return PolicyCheckResult(unit.find(cr) or row, state.get("policy_evaluation_id"), None,
                                      (str(state.get("status")),), True)
+        if autonomy is not None:
+            from ptt_meta.cr_server_inputs import lock_cr_row
+
+            autonomy.prepare(unit, lock_cr_row(unit, cr) or {}, action, ctx, params)
         result = evaluate_policy(dict(action), ctx, stage=stage, params=params, environ=environ, now=now)
         evaluation = evaluation_row(tenant_id=tenant, cr_id=cr, recommendation_id=row.recommendation_id, result=result)
         evaluation_id = unit.record_policy_evaluation(evaluation)
@@ -636,6 +644,10 @@ def run_policy_check(
             states.append(target)
             current = target
         final = last.change_request if last is not None else (unit.find(cr) or row)
+        if autonomy is not None:
+            autonomy.finish(unit, cr, result, current, params,
+                            str(action.get("playbook_code") or ctx.get("playbook_code") or "") or None)
+            final = unit.find(cr) or final
         return PolicyCheckResult(final, evaluation_id, str(result["decision_code"]), tuple(states), False, result)
 
 

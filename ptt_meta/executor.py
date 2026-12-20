@@ -337,7 +337,10 @@ class _PreExecute:
 def _pre_execute(unit: Any, row: Mapping[str, Any], items: Sequence[Mapping[str, Any]], *, gate: Any,
                  facts: Mapping[str, Any], stores: Mapping[str, Any], environ: Mapping[str, str] | None,
                  moment: datetime) -> _PreExecute:
-    """evaluate_policy(stage="pre_execute") on server inputs, recorded in meta_policy_evaluations."""
+    """evaluate_policy(stage="pre_execute") on server inputs, recorded in meta_policy_evaluations. GĐ3 D10: an
+    auto-applied CR (no signatures) also needs its level and auto eligibility again, otherwise it is held."""
+    from ptt_meta.autonomy_grant import GRANT_CTX_KEY
+    from ptt_meta.autonomy_promotion import auto_recheck, resolve_grant
     from ptt_meta.meta_policy import evaluate_policy
     from ptt_meta.meta_policy_live import evaluation_row
 
@@ -345,11 +348,20 @@ def _pre_execute(unit: Any, row: Mapping[str, Any], items: Sequence[Mapping[str,
     ctx, _ = build_policy_context(row, items, fresh_facts=facts, stores={**stores, "write_gate": gate}, now=moment,
                                   environ=environ)
     params = server_params(unit, row, action, environ)
+    grant = resolve_grant(unit, row, action, ctx, environ=environ, now=moment, params=params)
+    if grant is not None:
+        ctx[GRANT_CTX_KEY] = grant
     result = evaluate_policy(action, ctx, stage="pre_execute", params=params, environ=environ, now=moment)
     evaluation_id = unit.record_policy_evaluation(evaluation_row(
         tenant_id=unit.tenant, cr_id=str(row["id"]), recommendation_id=row.get("recommendation_id"), result=result))
-    return _PreExecute(list(result.get("cr_path") or []) == ["EXECUTING"], evaluation_id,
-                       str(result.get("decision_code")), tuple(result.get("reason_codes") or ()), result)
+    proceed = list(result.get("cr_path") or []) == ["EXECUTING"]
+    decision_code = str(result.get("decision_code"))
+    reasons = tuple(result.get("reason_codes") or ())
+    dropped = auto_recheck(row, result)
+    if proceed and dropped is not None:
+        proceed, decision_code = False, dropped
+        reasons = reasons + (dropped,) + tuple(grant.reasons if grant is not None else ("l2_flag_off",))
+    return _PreExecute(proceed, evaluation_id, decision_code, reasons, result)
 
 
 def _blackout_end(result: Mapping[str, Any], row: Mapping[str, Any], moment: datetime) -> datetime | None:
@@ -737,7 +749,10 @@ def _finish(repo: Any, tenant: str, cr: str, row: Mapping[str, Any], plan: dict[
         transition_in_unit(unit, cr_id=cr, from_state="EXECUTING", to_state=target, idempotency_key=key,
                            actor_id=EXECUTOR_ACTOR, reason=reason)
         if target in ("SUCCESS", "PARTIAL") and applied:
+            from ptt_meta.autonomy_promotion import set_undo_window
+
             _set_execution(unit, cr, executed_at=moment)
+            set_undo_window(unit, cr, current, moment)
         if target == "FAILED":
             _set_execution(unit, cr, error=reason)
         if target in TERMINAL_STATES:

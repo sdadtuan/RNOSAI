@@ -26,6 +26,7 @@ from ptt_meta.change_requests import (
     run_policy_check,
 )
 from ptt_meta.meta_policy import evaluate_policy, record_live_evaluation
+from ptt_meta.autonomy_grant import GRANT_CTX_KEY, AutonomyGrant
 from ptt_meta.meta_policy_live import L2_FLAG
 from ptt_meta.policy_params import (
     POLICY_LIVE_FLAG,
@@ -278,10 +279,24 @@ class TestEvaluationsTable(_D5Case):
         self.assertEqual(self.cr_row(cr)[:3], ("DRAFT", eval_a, "R2"))
 
 
+class _GrantHook:
+    """GĐ3 D10: ALLOW_AUTO needs a server grant; stands in for autonomy_promotion.AutonomyHook here."""
+
+    def __init__(self, account: str) -> None:
+        self.account = account
+
+    def prepare(self, unit: Any, row: Any, action: Any, context: dict[str, Any], params: Any) -> None:
+        context[GRANT_CTX_KEY] = AutonomyGrant(TENANT_A, None, self.account, str(action["code"]), "L2")
+
+    def finish(self, *_args: Any) -> None:
+        return None
+
+
 class TestRunPolicyCheckOnPostgres(_D5Case):
     def run_check(self, repo: Any, cr: str, environ: dict[str, str], acc: str, params: Any = None, **kw: Any):
         return run_policy_check(repo, tenant_id=TENANT_A, cr_id=cr, action=dict(DEC, object_id=self.key("o")),
-                                context=_ctx(ad_account_id=acc, **kw), environ=environ, params=params)
+                                context=_ctx(ad_account_id=acc, **kw), environ=environ, params=params,
+                                autonomy=_GrantHook(acc) if environ is AUTO else None)
 
     def locks(self, cr_id: str) -> int:
         with tenant_transaction(self.app_connect(), TENANT_A) as cur:

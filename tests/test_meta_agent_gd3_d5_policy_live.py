@@ -20,6 +20,7 @@ from ptt_meta.change_requests import (
     run_policy_check,
     transition_change_request,
 )
+from ptt_meta.autonomy_grant import GRANT_CTX_KEY, AutonomyGrant
 from ptt_meta.circuit_breakers import FLAG as CB_FLAG
 from ptt_meta.kill_switches import FLAG as KS_FLAG
 from ptt_meta.meta_policy import evaluate_policy, record_live_evaluation, simulate_policy
@@ -64,6 +65,21 @@ def ctx(**kw: Any) -> dict[str, Any]:
     }
     base.update(kw)
     return base
+
+
+def l2_grant(code: str) -> dict[str, Any]:
+    """GĐ3 D10: a level above L1 needs the server grant (gate passed); policy L2 + flag alone stay L1."""
+    return {"tenant_id": TENANT, GRANT_CTX_KEY: AutonomyGrant(TENANT, CLIENT, None, code, "L2")}
+
+
+class GrantHook:
+    """Stands in for autonomy_promotion.AutonomyHook (the ledger is tested in the D10 tests)."""
+
+    def prepare(self, unit: Any, row: Any, action: Any, context: dict[str, Any], params: Any) -> None:
+        context[GRANT_CTX_KEY] = AutonomyGrant(TENANT, CLIENT, None, str(action["code"]), "L2")
+
+    def finish(self, *_args: Any) -> None:
+        return None
 
 
 def ev(action: dict[str, Any], *, stage: str = "create", params: Any = None, environ: Any = None, **kw: Any) -> dict[str, Any]:
@@ -206,12 +222,13 @@ class TestScaleAndCumulation(unittest.TestCase):
         self.assertEqual(ev(DEC)["decision"], "REQUIRE_APPROVAL")
         self.assertEqual(ev(DEC, params=L2_PARAMS)["decision"], "REQUIRE_APPROVAL")
         self.assertEqual(ev(DEC, environ=L2)["decision"], "REQUIRE_APPROVAL")
-        auto = ev(DEC, params=L2_PARAMS, environ=L2)
+        self.assertEqual(ev(DEC, params=L2_PARAMS, environ=L2)["decision"], "REQUIRE_APPROVAL")
+        auto = ev(DEC, params=L2_PARAMS, environ=L2, **l2_grant("budget_decrease"))
         self.assertEqual(auto["decision_code"], "ALLOW_AUTO")
         self.assertEqual(auto["next_cr_state"], "SCHEDULED")
 
     def test_increase_stays_with_a_person_while_the_c6_guard_is_unconfigured(self) -> None:
-        self.assertFalse(ev(INC, params=L2_PARAMS, environ=L2)["auto_eligible"])
+        self.assertFalse(ev(INC, params=L2_PARAMS, environ=L2, **l2_grant("budget_increase"))["auto_eligible"])
 
 
 class TestBatches(unittest.TestCase):
@@ -340,7 +357,7 @@ class TestBlackout(unittest.TestCase):
         self.assertTrue(ev(DEC, local_time=None, account_timezone="Not/AZone", now="2026-12-19T10:00:00Z")["on_hold"])
 
     def test_blackout_is_hold_not_deny(self) -> None:
-        result = ev(DEC, local_time="03:00", params=L2_PARAMS, environ=L2)
+        result = ev(DEC, local_time="03:00", params=L2_PARAMS, environ=L2, **l2_grant("budget_decrease"))
         self.assertEqual(result["decision_code"], "ALLOW_AUTO;ON_HOLD")
         self.assertEqual(result["cr_path"], ["SCHEDULED", "ON_HOLD"])
 
@@ -349,7 +366,7 @@ class TestPauseAndPreflight(unittest.TestCase):
     def test_pause_needs_a_person_at_l2(self) -> None:
         for code in ("pause_ad", "pause_adset", "pause_campaign_protective"):
             with self.subTest(code=code):
-                result = ev({"code": code, "object_id": "x"}, params=L2_PARAMS, environ=L2)
+                result = ev({"code": code, "object_id": "x"}, params=L2_PARAMS, environ=L2, **l2_grant(code))
                 self.assertEqual(result["decision"], "REQUIRE_APPROVAL")
 
     def test_gate(self) -> None:
@@ -490,9 +507,10 @@ class TestRunPolicyCheck(unittest.TestCase):
         )
         return res.change_request.id
 
-    def run_check(self, cr_id: str, environ: dict[str, str] | None = None, params: Any = None, **kw: Any):
+    def run_check(self, cr_id: str, environ: dict[str, str] | None = None, params: Any = None, autonomy: Any = None,
+                  **kw: Any):
         return run_policy_check(self.repo, tenant_id=TENANT, cr_id=cr_id, action=dict(DEC), context=ctx(**kw),
-                                environ=self.BOTH if environ is None else environ, params=params)
+                                environ=self.BOTH if environ is None else environ, params=params, autonomy=autonomy)
 
     def row(self, cr_id: str) -> dict[str, Any]:
         return self.repo.store.rows[(TENANT, cr_id)]
@@ -515,11 +533,15 @@ class TestRunPolicyCheck(unittest.TestCase):
 
     def test_auto_schedules_and_blackout_holds(self) -> None:
         cr = self.create()
-        self.assertEqual(self.run_check(cr, environ=self.AUTO, params=L2_PARAMS).states, ("POLICY_CHECK", "SCHEDULED"))
+        self.assertEqual(self.run_check(cr, environ=self.AUTO, params=L2_PARAMS, autonomy=GrantHook()).states,
+                         ("POLICY_CHECK", "SCHEDULED"))
         cr2 = self.create("k2", "as-2")
-        held = self.run_check(cr2, environ=self.AUTO, params=L2_PARAMS, local_time="03:00")
+        held = self.run_check(cr2, environ=self.AUTO, params=L2_PARAMS, local_time="03:00", autonomy=GrantHook())
         self.assertEqual(held.states, ("POLICY_CHECK", "SCHEDULED", "ON_HOLD"))
         self.assertEqual(self.row(cr2)["status"], "ON_HOLD")
+        cr3 = self.create("k3", "as-3")
+        forged = self.run_check(cr3, environ=self.AUTO, params=L2_PARAMS, **l2_grant("budget_decrease"))
+        self.assertEqual(forged.states, ("POLICY_CHECK", "PENDING_APPROVAL"))
 
     def test_replay_is_idempotent(self) -> None:
         cr = self.create()

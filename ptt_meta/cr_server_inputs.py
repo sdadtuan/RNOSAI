@@ -21,6 +21,7 @@ from datetime import datetime
 from typing import Any, Mapping, Sequence
 
 from ptt_meta.agent_flags import flag_enabled
+from ptt_meta.autonomy_grant import GRANT_CTX_KEY
 from ptt_meta.change_requests import (
     ChangeRequestError,
     _InMemoryUnit,
@@ -59,8 +60,10 @@ _STATUS_VALUES: Mapping[str, str] = {"pause": "PAUSED", "paused": "PAUSED", "act
 IDENTITY_KEYS = frozenset({"tenant_id", "client_id", "source", "ad_account_id", "object_id", "object_ids",
                            "campaign_id", "playbook_code"})
 STORE_KEYS = ("kill_switch_store", "breaker_store", "write_gate")
-# Keys a fact provider may never set: identity comes from the CR, stores from the executor, time from the server.
-FORBIDDEN_FACT_KEYS = IDENTITY_KEYS | frozenset(STORE_KEYS) | frozenset({"policy_store", "environ", "stage"})
+# Keys a fact provider may never set: identity comes from the CR, stores from the executor, time from the server,
+# the autonomy grant (D10) from the promotion ledger.
+FORBIDDEN_FACT_KEYS = IDENTITY_KEYS | frozenset(STORE_KEYS) | frozenset({"policy_store", "environ", "stage",
+                                                                         GRANT_CTX_KEY})
 
 ERROR_CODES = ("executor_disabled", "write_field_unknown")
 
@@ -390,5 +393,8 @@ def run_policy_check_server(
         action = build_policy_action(row, items)
         ctx, _ = build_policy_context(row, items, fresh_facts=fresh_facts, stores=stores, now=moment)
         params = server_params(unit, row, action, environ)
+    from ptt_meta.autonomy_promotion import AutonomyHook
+
     return run_policy_check(repo, tenant_id=tenant, cr_id=cr, action=action, context=ctx, actor_id=actor_id,
-                            params=params, environ=environ, now=moment)
+                            params=params, environ=environ, now=moment,
+                            autonomy=AutonomyHook(environ=environ, now=moment))
