@@ -51,10 +51,15 @@ PY_PATTERNS = (
     "cr_api*.py",
     "gd3_notify*.py",
     "budget_recommend_job*.py",
+    # GĐ3 D14: Postgres store for meta_recommendations used by the per-tenant job.
+    "recommendation_pg_store*.py",
 )
 D10_MODULES = ("autonomy", "autonomy_grant", "autonomy_promotion", "autonomy_repo", "trust_score", "backtest",
                "l2_gate", "l3_gate", "playbook_l3")
 D13_MODULES = ("cr_api", "cr_api_signature", "cr_api_views", "gd3_notify", "budget_recommend_job")
+D14_MODULES = ("recommendation_pg_store",)
+# GĐ3 D14 safety suite and the e2e seed: test code that drives the write path must not reach a model either.
+D14_TEST_MODULES = ("tests.test_meta_agent_gd3_safety", "tests.gd3_e2e_seed")
 TS_PATTERN = re.compile(r"(executor|workflow|meta-write|write-gateway|change-request|approval|meta-gd3)", re.I)
 TS_DIRS = (TS_DIR, ROOT / "services/ptt-crm-api/src/campaign-writes", ROOT / "services/ptt-crm-api/src/meta-intelligence")
 
@@ -176,7 +181,7 @@ class TestNoLlmOnWritePath(unittest.TestCase):
         self.assertIn("ptt_meta.cr_rollback", modules)
         for module in ("token_crypto", "token_vault", "gateway", "token_reencrypt", "full_access_counter"):
             self.assertIn(f"ptt_meta.{module}", modules)
-        for module in D10_MODULES + D13_MODULES:
+        for module in D10_MODULES + D13_MODULES + D14_MODULES:
             self.assertIn(f"ptt_meta.{module}", modules)
 
     def test_no_python_write_path_module_reaches_an_llm(self) -> None:
@@ -191,8 +196,18 @@ class TestNoLlmOnWritePath(unittest.TestCase):
         self.assertEqual(llm_paths("ptt_meta.gateway"), [])
         for module in ("token_crypto", "token_vault", "token_reencrypt", "full_access_counter"):
             self.assertEqual(llm_paths(f"ptt_meta.{module}"), [], module)
-        for module in D10_MODULES + D13_MODULES:
+        for module in D10_MODULES + D13_MODULES + D14_MODULES:
             self.assertEqual(llm_paths(f"ptt_meta.{module}"), [], module)
+
+    def test_d14_safety_and_e2e_test_code_reaches_no_llm(self) -> None:
+        internal = INTERNAL_PACKAGES | {"tests"}
+        for module in D14_TEST_MODULES:
+            self.assertTrue(ROOT.joinpath(*module.split(".")).with_suffix(".py").is_file(), module)
+            self.assertEqual(llm_paths(module, internal=internal), [], module)
+        ui_specs = [p for app in ("ops-web", "portal-web") for p in (ROOT / "services" / app / "e2e").glob("meta-agent-gd3-d14*.ts")]
+        self.assertEqual(len(ui_specs), 6)
+        for path in ui_specs:
+            self.assertIsNone(TS_FORBIDDEN.search(path.read_text(encoding="utf-8")), str(path))
 
     def test_no_ts_write_path_file_imports_an_llm(self) -> None:
         scanned = []
@@ -204,7 +219,8 @@ class TestNoLlmOnWritePath(unittest.TestCase):
         self.assertIn("change-requests.ts", scanned)
         self.assertIn("change-requests.repository.ts", scanned)
         self.assertIn("meta-cr-approval.util.ts", scanned)
-        for name in ("meta-gd3.service.ts", "meta-gd3-signature.ts", "meta-gd3-routes.ts", "meta-gd3.controllers.ts"):
+        for name in ("meta-gd3.service.ts", "meta-gd3-signature.ts", "meta-gd3-routes.ts", "meta-gd3.controllers.ts",
+                     "meta-gd3.cr-api.e2e.spec.ts"):
             self.assertIn(name, scanned)
 
     def test_checker_catches_direct_relative_and_transitive_imports(self) -> None:

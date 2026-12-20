@@ -318,6 +318,7 @@ export function dictionarySummary(
 
 const ERROR_TEXT: Record<string, string> = {
   missing_cap: 'Bạn không có quyền thực hiện thao tác này.',
+  role_forbidden: 'Vai trò của bạn không được xem mục này.',
   lower_only: 'Bạn chỉ được hạ mức tự chủ, không được nâng.',
   level_unchanged: 'Mức này đang được áp dụng, không có gì để đổi.',
   level_not_allowed: 'Mức tự chủ này chưa có ở GĐ2 (chỉ L0 và L1).',
@@ -346,7 +347,9 @@ export function consoleErrorText(error: unknown, fallback = 'Không tải đư�
   if (error instanceof ConsoleApiError) {
     if (error.kind === 'flag_off') return 'Tính năng đang tắt.';
     if (error.kind === 'auth') return 'Phiên đăng nhập đã hết. Đăng nhập lại.';
-    return ERROR_TEXT[error.code] ?? fallback;
+    if (ERROR_TEXT[error.code]) return ERROR_TEXT[error.code];
+    if (error.kind === 'forbidden') return 'Bạn không có quyền xem mục này.';
+    return fallback;
   }
   return fallback;
 }

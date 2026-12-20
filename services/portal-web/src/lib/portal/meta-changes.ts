@@ -3,7 +3,13 @@ const TRUTHY = ['1', 'true', 'yes', 'on'];
 const on = (value: string | undefined) => TRUTHY.includes((value ?? '0').trim().toLowerCase());
 
 /** GĐ3 D13: phần "Thay đổi đã thực hiện" cần cả cờ tóm tắt portal và cờ trang GĐ3. Máy chủ còn kiểm cờ tenant. */
-export function portalChangesEnabled(env: Record<string, string | undefined> = process.env): boolean {
+export function portalChangesEnabled(
+  // Next chỉ thay biến NEXT_PUBLIC_* khi viết đúng dạng process.env.TÊN; truyền cả process.env thì trình duyệt nhận {}.
+  env: Record<string, string | undefined> = {
+    NEXT_PUBLIC_PTT_META_AGENT_PORTAL_SUMMARY_ENABLED: process.env.NEXT_PUBLIC_PTT_META_AGENT_PORTAL_SUMMARY_ENABLED,
+    NEXT_PUBLIC_PTT_META_AGENT_GD3_ENABLED: process.env.NEXT_PUBLIC_PTT_META_AGENT_GD3_ENABLED,
+  },
+): boolean {
   return on(env.NEXT_PUBLIC_PTT_META_AGENT_PORTAL_SUMMARY_ENABLED) && on(env.NEXT_PUBLIC_PTT_META_AGENT_GD3_ENABLED);
 }
 
@@ -35,9 +41,18 @@ export function changeStatusText(status: string): string {
   return STATUS[status] ?? 'Đã thực hiện';
 }
 
+/** Khoá theo change_requests.CHANGE_TYPE_BY_ACTION; mã lạ hiện "Điều chỉnh". */
 const ACTION: Record<string, string> = {
   budget_change: 'Đổi ngân sách',
+  set_daily_budget: 'Đổi ngân sách ngày',
+  daily_budget: 'Đổi ngân sách ngày',
+  budget: 'Đổi ngân sách',
+  increase_budget: 'Tăng ngân sách',
+  decrease_budget: 'Giảm ngân sách',
   pause: 'Tạm dừng',
+  pause_campaign: 'Tạm dừng',
+  pause_adset: 'Tạm dừng',
+  pause_ad: 'Tạm dừng',
   resume: 'Bật lại',
   bid_change: 'Đổi giá thầu',
 };
