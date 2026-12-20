@@ -7,10 +7,24 @@ sink. The default sink discards the event and does not log it.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
-from typing import Any, Protocol
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+from typing import Any, Iterator, Protocol
 
 from ptt_meta.log_mask import mask_text, mask_value
+
+_request_id: ContextVar[str | None] = ContextVar("ptt_meta_audit_request_id", default=None)
+
+
+@contextmanager
+def audit_request(request_id: str | None) -> Iterator[None]:
+    """Events recorded inside the block without a request id get this one (D13 API requests)."""
+    token = _request_id.set(request_id or None)
+    try:
+        yield
+    finally:
+        _request_id.reset(token)
 
 
 @dataclass(frozen=True)
@@ -96,6 +110,9 @@ def record_audit(event: AuditEvent, sink: AuditSink | None = None) -> AuditEvent
     The default sink stays the B0 stub until PTT_META_AGENT_AUDIT_LOG_ENABLED is on.
     A sink passed by the caller, including the test list sink, is left as-is.
     """
+    current = _request_id.get()
+    if current and event.request_id is None:
+        event = replace(event, request_id=current)
     masked = mask_audit_event(event)
     target = _sink if sink is None else sink
     if sink is None and isinstance(target, NullAuditSink):

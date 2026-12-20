@@ -1,0 +1,120 @@
+/**
+ * GĐ3 D13 routes in ONE place: path on the internal API, flags, roles (tenant_role_assignments.role_code) and the
+ * body / query fields accepted. The same table lives in ptt_meta/cr_api.py (ROUTES); the Python side checks again
+ * and keeps the final say (D6 signing by role_code, creator never signs, two people for L1 -> L2).
+ * Route names and role groups are PROPOSALS.
+ */
+export const GD3_FLAGS = {
+  cr_core: 'PTT_META_AGENT_CR_CORE_ENABLED',
+  approval: 'PTT_META_AGENT_CR_APPROVAL_ENABLED',
+  executor: 'PTT_META_AGENT_EXECUTOR_ENABLED',
+  rollback: 'PTT_META_AGENT_ROLLBACK_ENABLED',
+  kill: 'PTT_META_AGENT_KILL_SWITCH_ENABLED',
+  breakers: 'PTT_META_AGENT_BREAKERS_ENABLED',
+  policy: 'PTT_META_AGENT_POLICY_LIVE_ENABLED',
+  l2: 'PTT_META_AGENT_L2_AUTO_ENABLED',
+  l3: 'PTT_META_AGENT_L3_PLAYBOOKS_ENABLED',
+  token: 'PTT_META_AGENT_TOKEN_ROTATION_ENABLED',
+  portal: 'PTT_META_AGENT_PORTAL_SUMMARY_ENABLED',
+} as const;
+export type Gd3Flag = keyof typeof GD3_FLAGS;
+
+export const GD3_DISABLED: Record<Gd3Flag, string> = {
+  cr_core: 'gd3_cr_disabled',
+  approval: 'gd3_approval_disabled',
+  executor: 'gd3_executor_disabled',
+  rollback: 'gd3_rollback_disabled',
+  kill: 'gd3_kill_switch_disabled',
+  breakers: 'gd3_breakers_disabled',
+  policy: 'gd3_policy_disabled',
+  l2: 'gd3_l2_disabled',
+  l3: 'gd3_l3_disabled',
+  token: 'gd3_token_disabled',
+  portal: 'portal_summary_disabled',
+};
+
+const VIEW = ['admin_tenant', 'approver', 'media_buyer', 'account_manager'] as const;
+const DECIDE = ['admin_tenant', 'approver', 'media_buyer'] as const;
+const PROMOTE = ['admin_tenant', 'approver'] as const;
+const ADMIN = ['admin_tenant'] as const;
+
+export interface Gd3Route {
+  name: string;
+  method: 'GET' | 'POST';
+  pattern: RegExp;
+  flags: readonly Gd3Flag[];
+  roles: readonly string[];
+  body?: readonly string[];
+  query?: readonly string[];
+  kind?: 'staff' | 'client';
+}
+
+const ID = '[^/]+';
+export const GD3_ROUTES: readonly Gd3Route[] = [
+  { name: 'cr.list', method: 'GET', pattern: /^\/change-requests$/, flags: ['cr_core'], roles: VIEW,
+    query: ['status', 'client_id', 'risk_level', 'source', 'ad_account_id', 'cursor', 'limit'] },
+  { name: 'cr.detail', method: 'GET', pattern: new RegExp(`^/change-requests/${ID}$`), flags: ['cr_core'], roles: VIEW },
+  { name: 'cr.approve', method: 'POST', pattern: new RegExp(`^/change-requests/${ID}/approve$`), flags: ['cr_core', 'approval'],
+    roles: DECIDE, body: ['comment'] },
+  { name: 'cr.edit_approve', method: 'POST', pattern: new RegExp(`^/change-requests/${ID}/edit-approve$`),
+    flags: ['cr_core', 'approval'], roles: DECIDE, body: ['edits', 'comment'] },
+  { name: 'cr.reject', method: 'POST', pattern: new RegExp(`^/change-requests/${ID}/reject$`), flags: ['cr_core', 'approval'],
+    roles: DECIDE, body: ['reason'] },
+  { name: 'cr.cancel', method: 'POST', pattern: new RegExp(`^/change-requests/${ID}/cancel$`), flags: ['cr_core'], roles: VIEW,
+    body: ['reason'] },
+  { name: 'cr.rollback', method: 'POST', pattern: new RegExp(`^/change-requests/${ID}/rollback$`), flags: ['cr_core', 'rollback'],
+    roles: DECIDE, body: ['reason'] },
+  { name: 'cr.undo', method: 'POST', pattern: new RegExp(`^/change-requests/${ID}/undo$`), flags: ['cr_core', 'rollback'],
+    roles: DECIDE, body: ['reason'] },
+  { name: 'policy.effective', method: 'GET', pattern: /^\/policy\/effective$/, flags: ['policy'], roles: VIEW,
+    query: ['client_id', 'ad_account_id', 'playbook_code'] },
+  { name: 'autonomy.l2_gate', method: 'GET', pattern: new RegExp(`^/autonomy/accounts/${ID}/l2-gate$`), flags: ['l2'], roles: VIEW,
+    query: ['client_id', 'action_type'] },
+  { name: 'autonomy.l3_gate', method: 'GET', pattern: new RegExp(`^/autonomy/accounts/${ID}/l3-gate$`), flags: ['l3'], roles: VIEW,
+    query: ['client_id', 'playbook_code'] },
+  { name: 'autonomy.ledger', method: 'GET', pattern: new RegExp(`^/autonomy/accounts/${ID}/ledger$`), flags: ['l2'], roles: VIEW,
+    query: ['client_id'] },
+  { name: 'autonomy.request', method: 'POST', pattern: new RegExp(`^/autonomy/accounts/${ID}/promotions$`), flags: ['l2'],
+    roles: PROMOTE, body: ['client_id', 'action_type'] },
+  { name: 'autonomy.confirm', method: 'POST', pattern: new RegExp(`^/autonomy/accounts/${ID}/promotions/${ID}/confirm$`),
+    flags: ['l2'], roles: PROMOTE, body: ['client_id'] },
+  { name: 'autonomy.promote_l3', method: 'POST', pattern: new RegExp(`^/autonomy/accounts/${ID}/l3$`), flags: ['l3'],
+    roles: PROMOTE, body: ['client_id', 'playbook_code'] },
+  { name: 'autonomy.fact', method: 'POST', pattern: new RegExp(`^/autonomy/accounts/${ID}/facts$`), flags: ['l2'], roles: ADMIN,
+    body: ['client_id', 'name', 'passed', 'detail', 'playbook_code'] },
+  { name: 'autonomy.demote', method: 'POST', pattern: new RegExp(`^/autonomy/accounts/${ID}/demote$`), flags: ['l2'],
+    roles: DECIDE, body: ['client_id', 'reason', 'level', 'action_type', 'playbook_code'] },
+  { name: 'autonomy.lift_freeze', method: 'POST', pattern: new RegExp(`^/autonomy/accounts/${ID}/lift-freeze$`), flags: ['l3'],
+    roles: PROMOTE, body: ['client_id', 'reason'] },
+  { name: 'kill.list', method: 'GET', pattern: /^\/kill-switches$/, flags: ['kill'], roles: VIEW },
+  { name: 'kill.activate', method: 'POST', pattern: /^\/kill-switches\/activate$/, flags: ['kill'], roles: DECIDE,
+    body: ['level', 'scope_id', 'client_id', 'reason'] },
+  { name: 'kill.deactivate', method: 'POST', pattern: /^\/kill-switches\/deactivate$/, flags: ['kill'], roles: PROMOTE,
+    body: ['level', 'scope_id', 'client_id', 'reason'] },
+  { name: 'breakers.list', method: 'GET', pattern: /^\/breakers$/, flags: ['breakers'], roles: VIEW },
+  { name: 'breakers.reset', method: 'POST', pattern: /^\/breakers\/reset$/, flags: ['breakers'], roles: PROMOTE,
+    body: ['code', 'scope', 'scope_id', 'reason', 'signals'] },
+  { name: 'audit.list', method: 'GET', pattern: /^\/audit$/, flags: ['cr_core'], roles: PROMOTE,
+    query: ['action', 'object_ref', 'cursor', 'limit'] },
+  { name: 'token.decrypt_log', method: 'GET', pattern: /^\/tokens\/decrypt-log$/, flags: ['token'], roles: PROMOTE,
+    query: ['object_ref', 'cursor', 'limit'] },
+  { name: 'token.metadata', method: 'GET', pattern: /^\/tokens$/, flags: ['token'], roles: PROMOTE },
+  { name: 'token.full_access', method: 'GET', pattern: /^\/tokens\/full-access$/, flags: ['token'], roles: PROMOTE },
+  { name: 'portal.changes', method: 'GET', pattern: /^\/portal\/changes$/, flags: ['portal', 'cr_core'], roles: [],
+    query: ['cursor', 'limit'], kind: 'client' },
+];
+
+const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
+
+export function gd3FlagOn(flag: Gd3Flag, env: NodeJS.ProcessEnv = process.env): boolean {
+  return TRUTHY.has((env[GD3_FLAGS[flag]] ?? '').trim().toLowerCase());
+}
+
+/** The module is loaded only when at least one GĐ3 route flag is on; otherwise every route is a plain 404. */
+export function anyGd3RouteEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (Object.keys(GD3_FLAGS) as Gd3Flag[]).filter((f) => f !== 'portal').some((flag) => gd3FlagOn(flag, env));
+}
+
+export function findGd3Route(method: string, path: string): Gd3Route | undefined {
+  return GD3_ROUTES.find((route) => route.method === method && route.pattern.test(path));
+}

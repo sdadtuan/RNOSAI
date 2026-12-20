@@ -1,0 +1,968 @@
+"""GĐ3 D13 internal API: the D2-D10 functions behind one signed entry point. Only Nest calls it.
+
+- Identity (tenant, actor, kind, client, client scope, request id) comes from headers signed with
+  PTT_META_GD3_API_SIGNING_KEY (cr_api_signature.py). Nothing else from the request is trusted.
+- Order per request: route -> GĐ3 flags (off: 404 *_disabled, no database) -> kind -> body / query validation
+  (unknown fields such as actor, tenant_id, role, autonomy_level or grant: 400) -> tenant roles read from
+  tenant_role_assignments -> client scope -> the D2-D10 function. Signing rules stay in those functions (role_code,
+  creator never signs, two people for L1 -> L2).
+- Every event recorded during the request carries the request id (audit_stub.audit_request); the audit chain is the
+  B4 one (audit_log.PgAuditSink when PTT_META_AGENT_AUDIT_LOG_ENABLED is on).
+- Notifications go to notification_outbox after the business transaction (gd3_notify); a failure there is logged
+  and never changes the answer.
+- The API never runs the executor, never writes to Meta and never returns a token, a blob or credential_ref.
+
+Start-up runs no DDL. Port PTT_META_GD3_API_PORT (default 5056, proposal), loopback unless PTT_META_GD3_API_HOST
+names a private address.
+"""
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import re
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Callable, Mapping
+
+from ptt_meta.audit_stub import audit_request
+from ptt_meta.change_requests import ChangeRequestError
+from ptt_meta.cr_api_signature import TENANT_WIDE_SCOPE
+from ptt_meta.cr_api_views import DEFAULT_LIMIT, MAX_LIMIT, PORTAL_COLUMNS, PORTAL_STATES, jsonable
+from ptt_meta.gd3_notify import MemoryOutbox, Notice, emit, notice_for_cr
+
+FLAGS = {
+    "cr_core": "PTT_META_AGENT_CR_CORE_ENABLED",
+    "approval": "PTT_META_AGENT_CR_APPROVAL_ENABLED",
+    "executor": "PTT_META_AGENT_EXECUTOR_ENABLED",
+    "rollback": "PTT_META_AGENT_ROLLBACK_ENABLED",
+    "kill": "PTT_META_AGENT_KILL_SWITCH_ENABLED",
+    "breakers": "PTT_META_AGENT_BREAKERS_ENABLED",
+    "policy": "PTT_META_AGENT_POLICY_LIVE_ENABLED",
+    "l2": "PTT_META_AGENT_L2_AUTO_ENABLED",
+    "l3": "PTT_META_AGENT_L3_PLAYBOOKS_ENABLED",
+    "token": "PTT_META_AGENT_TOKEN_ROTATION_ENABLED",
+    "portal": "PTT_META_AGENT_PORTAL_SUMMARY_ENABLED",
+}
+DISABLED = {
+    "cr_core": "gd3_cr_disabled",
+    "approval": "gd3_approval_disabled",
+    "executor": "gd3_executor_disabled",
+    "rollback": "gd3_rollback_disabled",
+    "kill": "gd3_kill_switch_disabled",
+    "breakers": "gd3_breakers_disabled",
+    "policy": "gd3_policy_disabled",
+    "l2": "gd3_l2_disabled",
+    "l3": "gd3_l3_disabled",
+    "token": "gd3_token_disabled",
+    "portal": "portal_summary_disabled",
+}
+# Who may call a route (tenant_role_assignments.role_code). Proposal; the D6/D10 functions keep the final say.
+VIEW = frozenset({"admin_tenant", "approver", "media_buyer", "account_manager"})
+DECIDE = frozenset({"admin_tenant", "approver", "media_buyer"})
+PROMOTE = frozenset({"admin_tenant", "approver"})
+ADMIN = frozenset({"admin_tenant"})
+KILL_ACTIVATE = {"K1": PROMOTE, "K2": DECIDE, "K3": DECIDE, "K4": DECIDE, "K5": DECIDE}
+KILL_DEACTIVATE = {"K1": ADMIN, "K2": PROMOTE, "K3": PROMOTE, "K4": PROMOTE, "K5": PROMOTE}
+
+UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+AD_ACCOUNT_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
+PLAYBOOK_RE = re.compile(r"^PB-\d{2}$")
+CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+STATUS_RE = re.compile(r"^[A-Z_]{2,32}$")
+BREAKER_RE = re.compile(r"^CB-\d{2}$")
+SCOPE_ID_RE = re.compile(r"^[A-Za-z0-9_.:\-]{1,128}$")
+ACTION_RE = re.compile(r"^[a-z_]+(\.[a-z_]+)*$")
+TEXT_MAX = 1000
+CANCELLABLE_BY_EXECUTOR = ("SCHEDULED", "QUEUED", "ON_HOLD")
+
+FORBIDDEN_CODES = {"forbidden", "admin_required", "approver_required", "admin_or_approver_required", "role_not_allowed", "self_approval_forbidden",
+                   "duplicate_approval", "cancel_forbidden", "rollback_forbidden", "same_person", "second_person_required",
+                   "k0_requires_platform_tenant", "not_signer"}
+CONFLICT_CODES = {"status_conflict", "pending_missing", "gate_failed", "approval_sla_expired", "nothing_to_roll_back",
+                  "already_active", "not_active", "l3_playbook_not_allowed", "lock_conflict"}
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, code: str, **extra: Any) -> None:
+        super().__init__(code)
+        self.status = status
+        self.code = code
+        self.extra = extra
+
+
+@dataclass(frozen=True)
+class Identity:
+    tenant: str
+    actor: str
+    kind: str
+    request_id: str
+    client: str = ""
+    client_scope: Any = TENANT_WIDE_SCOPE
+
+    @classmethod
+    def from_signed(cls, signed: Mapping[str, Any]) -> "Identity":
+        return cls(tenant=str(signed["tenant"]), actor=str(signed["actor"]), kind=str(signed["kind"]),
+                   request_id=str(signed["request_id"]), client=str(signed.get("client") or ""),
+                   client_scope=signed.get("client_scope", frozenset()))
+
+
+@dataclass
+class Deps:
+    """What the handlers use. Production builds Postgres ones (build_deps); tests pass memory ones."""
+    repo: Any
+    environ: Mapping[str, str]
+    kill_store: Any = None
+    breaker_store: Any = None
+    connect: Callable[[], Any] | None = None
+    write_gate: Any = None  # D4 WriteQuotaGate for the policy quota check; None holds the CR (fail closed)
+    reader: Any = None  # D8 reader for rollback; None until a real reader exists (rollback answers 503)
+    facts: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None  # server-side fresh facts
+    clock: Callable[[], datetime] | None = None
+    outbox: MemoryOutbox | None = None
+    notices: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class Call:
+    deps: Deps
+    who: Identity
+    roles: frozenset[str]
+    params: dict[str, str]
+    query: Mapping[str, str]
+    body: dict[str, Any]
+
+    @property
+    def now(self) -> datetime:
+        from ptt_meta.cr_approvals import server_now
+
+        return server_now(self.deps.clock() if self.deps.clock else None)
+
+    @property
+    def tenant_wide(self) -> bool:
+        return self.who.client_scope == TENANT_WIDE_SCOPE
+
+    def scope_ids(self) -> list[str] | None:
+        if self.who.kind == "client":
+            return [self.who.client]
+        return None if self.tenant_wide else sorted(self.who.client_scope)
+
+    def require_client(self, client_id: str) -> str:
+        if not UUID_RE.fullmatch(client_id or ""):
+            raise ApiError(400, "client_id_invalid")
+        client = client_id.lower()
+        if self.who.kind == "client":
+            if client != self.who.client.lower():
+                raise ApiError(404, "not_found")
+        elif not self.tenant_wide and client not in {c.lower() for c in self.who.client_scope}:
+            raise ApiError(403, "client_scope_denied")
+        return client
+
+
+@dataclass(frozen=True)
+class Route:
+    method: str
+    pattern: re.Pattern[str]
+    name: str
+    flags: tuple[str, ...]
+    roles: frozenset[str]
+    handler: Callable[[Call], dict[str, Any]]
+    body: frozenset[str] = frozenset()
+    query: frozenset[str] = frozenset()
+    kind: str = "staff"
+
+
+# --- validation helpers ---------------------------------------------------------------------------------------------
+
+
+def _text(c: Call, key: str, *, required: bool = False, code: str | None = None) -> str | None:
+    raw = c.body.get(key)
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        if required:
+            raise ApiError(400, code or f"{key}_required")
+        return None
+    if not isinstance(raw, str) or len(raw) > TEXT_MAX:
+        raise ApiError(400, f"{key}_invalid")
+    return raw.strip()
+
+
+def _match_re(value: Any, pattern: re.Pattern[str], code: str, *, required: bool = True) -> str | None:
+    if value is None or value == "":
+        if required:
+            raise ApiError(400, code)
+        return None
+    if not isinstance(value, str) or not pattern.fullmatch(value):
+        raise ApiError(400, code)
+    return value
+
+
+def _limit(c: Call) -> int:
+    raw = c.query.get("limit")
+    if raw is None or raw == "":
+        return DEFAULT_LIMIT
+    if not raw.isdigit() or not 1 <= int(raw) <= MAX_LIMIT:
+        raise ApiError(400, "limit_invalid")
+    return int(raw)
+
+
+def _evidence(detail: Any) -> dict[str, Any]:
+    """A fact needs evidence: a non-empty object with at least one non-empty value (decision 7 after D10)."""
+    if not isinstance(detail, dict) or not detail:
+        raise ApiError(400, "evidence_required")
+    if not any(v not in (None, "", [], {}) and not (isinstance(v, str) and not v.strip()) for v in detail.values()):
+        raise ApiError(400, "evidence_required")
+    if len(json.dumps(detail, default=str)) > 4000:
+        raise ApiError(400, "evidence_too_large")
+    return detail
+
+
+def _result(out: Mapping[str, Any]) -> dict[str, Any]:
+    """Autonomy functions answer {'ok': False, 'error': code} instead of raising."""
+    if out.get("ok") is False:
+        code = str(out.get("error") or "error")
+        if code == "gd2_level_closed":
+            raise ApiError(404, "gd3_l2_disabled")
+        status = 403 if code in FORBIDDEN_CODES or code.endswith("_forbidden") else 409
+        raise ApiError(status, code, **{k: jsonable(v) for k, v in out.items() if k not in ("ok", "error")})
+    return {k: jsonable(v) for k, v in out.items() if k != "ok"}
+
+
+def _notify(c: Call, notice: Notice | None) -> None:
+    if notice is None:
+        return
+    out = emit(notice, connect=c.deps.connect, memory=c.deps.outbox, environ=c.deps.environ)
+    c.deps.notices.append({"event": notice.event, **out})
+
+
+# --- change requests ------------------------------------------------------------------------------------------------
+
+
+def _load_cr(c: Call, unit: Any) -> dict[str, Any]:
+    from ptt_meta.cr_api_views import cr_row
+
+    cr_id = c.params["cr_id"]
+    if not UUID_RE.fullmatch(cr_id):
+        raise ApiError(400, "cr_id_invalid")
+    row = cr_row(unit, cr_id.lower())
+    if row is None:
+        raise ApiError(404, "not_found")
+    client = str(row.get("client_id") or "").lower()
+    if c.who.kind == "client" and client != c.who.client.lower():
+        raise ApiError(404, "not_found")
+    if c.who.kind == "staff" and not c.tenant_wide and client not in {x.lower() for x in c.who.client_scope}:
+        raise ApiError(403, "client_scope_denied")
+    return row
+
+
+def _cr(c: Call) -> dict[str, Any]:
+    with c.deps.repo.unit(c.who.tenant) as unit:
+        return _load_cr(c, unit)
+
+
+def _facts(c: Call, row: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    return c.deps.facts(row) if c.deps.facts else None
+
+
+def _stores(c: Call) -> dict[str, Any]:
+    """Kill switch and breaker stores for the policy check; without them the check holds the CR (fail closed)."""
+    found = {"kill_switch_store": c.deps.kill_store, "breaker_store": c.deps.breaker_store,
+             "write_gate": c.deps.write_gate}
+    return {k: v for k, v in found.items() if v is not None}
+
+
+def cr_list(c: Call) -> dict[str, Any]:
+    from ptt_meta.cr_api_views import list_crs
+
+    filters: dict[str, Any] = {}
+    if c.query.get("status"):
+        filters["status"] = _match_re(c.query["status"], STATUS_RE, "status_invalid")
+    if c.query.get("risk_level"):
+        filters["risk_level"] = _match_re(c.query["risk_level"], re.compile(r"^R[0-4]$"), "risk_level_invalid")
+    if c.query.get("source"):
+        filters["source"] = _match_re(c.query["source"], CODE_RE, "source_invalid")
+    if c.query.get("ad_account_id"):
+        filters["external_account_id"] = _match_re(c.query["ad_account_id"], AD_ACCOUNT_RE, "ad_account_id_invalid")
+    if c.query.get("client_id"):
+        filters["client_id"] = c.require_client(c.query["client_id"])
+    try:
+        with c.deps.repo.unit(c.who.tenant) as unit:
+            return list_crs(unit, filters=filters, client_ids=c.scope_ids(), cursor=c.query.get("cursor"),
+                            limit=_limit(c))
+    except ValueError as exc:
+        if str(exc) == "cursor_invalid":
+            raise ApiError(400, "cursor_invalid") from exc
+        raise
+
+
+def cr_get(c: Call) -> dict[str, Any]:
+    from ptt_meta.cr_api_views import cr_detail
+
+    with c.deps.repo.unit(c.who.tenant) as unit:
+        row = _load_cr(c, unit)
+        return {"change_request": cr_detail(unit, row, now=c.now)}
+
+
+def _approval_answer(c: Call, result: Any) -> dict[str, Any]:
+    cr = result.change_request
+    status = result.states[-1] if result.states else cr.status
+    _notify(c, notice_for_cr(c.who.tenant, cr.id, status))
+    approvers = dict(result.approvers or {})
+    if approvers.get("notify_admin_tenant"):
+        refs = tuple(f"user:{r}" for r in approvers.get("admin_user_refs") or ()) or ("ops",)
+        _notify(c, Notice(c.who.tenant, "signers_missing", cr.id, status, recipients=refs))
+    return {"cr_id": cr.id, "status": status, "states": list(result.states), "risk_level": result.risk_level,
+            "missing_steps": [list(s) for s in result.missing_steps], "decision_code": result.decision_code,
+            "on_hold": result.on_hold, "replayed": result.replayed, "approvers": jsonable(approvers) or None}
+
+
+def cr_approve(c: Call) -> dict[str, Any]:
+    from ptt_meta.cr_approvals import approve_change_request
+
+    row = _cr(c)
+    result = approve_change_request(c.deps.repo, tenant_id=c.who.tenant, cr_id=str(row["id"]), actor_id=c.who.actor,
+                                    action={}, comment=_text(c, "comment"), context=_facts(c, row),
+                                    environ=c.deps.environ, now=c.now, stores=_stores(c))
+    return _approval_answer(c, result)
+
+
+def cr_edit_approve(c: Call) -> dict[str, Any]:
+    from ptt_meta.cr_approvals import EDIT_FIELDS, edit_and_approve_change_request
+
+    edits = c.body.get("edits")
+    if not isinstance(edits, dict) or not edits:
+        raise ApiError(400, "edits_required")
+    unknown = sorted(set(edits) - EDIT_FIELDS)
+    if unknown:
+        raise ApiError(400, "unknown_fields", fields=unknown)
+    row = _cr(c)
+    result = edit_and_approve_change_request(c.deps.repo, tenant_id=c.who.tenant, cr_id=str(row["id"]),
+                                             actor_id=c.who.actor, edits=edits, action={}, comment=_text(c, "comment"),
+                                             context=_facts(c, row), environ=c.deps.environ, now=c.now,
+                                             stores=_stores(c))
+    return _approval_answer(c, result)
+
+
+def cr_reject(c: Call) -> dict[str, Any]:
+    from ptt_meta.cr_approvals import reject_change_request
+
+    reason = _text(c, "reason", required=True, code="reason_required")
+    row = _cr(c)
+    result = reject_change_request(c.deps.repo, tenant_id=c.who.tenant, cr_id=str(row["id"]), actor_id=c.who.actor,
+                                   reason=reason or "", environ=c.deps.environ, now=c.now)
+    return _approval_answer(c, result)
+
+
+def cr_cancel(c: Call) -> dict[str, Any]:
+    from ptt_meta.cr_approvals import cancel_change_request
+    from ptt_meta.executor import cancel_scheduled_change_request
+
+    reason = _text(c, "reason")
+    row = _cr(c)
+    status = row.get("status")
+    if status == "PENDING_APPROVAL":
+        result = cancel_change_request(c.deps.repo, tenant_id=c.who.tenant, cr_id=str(row["id"]), actor_id=c.who.actor,
+                                       reason=reason, environ=c.deps.environ)
+        return {"cr_id": result.change_request.id, "status": result.states[-1] if result.states else "CANCELLED"}
+    if status in CANCELLABLE_BY_EXECUTOR:
+        out = cancel_scheduled_change_request(c.deps.repo, tenant_id=c.who.tenant, cr_id=str(row["id"]),
+                                              actor_id=c.who.actor, reason=reason, environ=c.deps.environ)
+        return {"cr_id": out.cr_id, "status": out.status, "outcome": out.outcome}
+    raise ApiError(409, "status_conflict", cr_status=status)
+
+
+def _rollback(c: Call, row: Mapping[str, Any], reason: str | None) -> dict[str, Any]:
+    from ptt_meta.cr_rollback import request_rollback
+
+    if c.deps.reader is None:
+        raise ApiError(503, "reader_unavailable")
+    out = request_rollback(c.deps.repo, tenant_id=c.who.tenant, cr_id=str(row["id"]), actor_id=c.who.actor,
+                           reason=reason, trigger="manual", reader=c.deps.reader, fresh_facts=_facts(c, row),
+                           stores=_stores(c), environ=c.deps.environ, now=c.now)
+    return {"cr_id": out.parent_cr_id, "rollback_cr_id": out.rollback_cr_id, "rollback_status": out.status,
+            "outcome": out.outcome, "reason": out.reason,
+            "rollback_waits_for_person": out.status == "PENDING_APPROVAL"}
+
+
+def cr_rollback(c: Call) -> dict[str, Any]:
+    return _rollback(c, _cr(c), _text(c, "reason"))
+
+
+def cr_undo(c: Call) -> dict[str, Any]:
+    row = _cr(c)
+    until = row.get("undo_until")
+    if isinstance(until, str):
+        until = datetime.fromisoformat(until)
+    if until is None:
+        raise ApiError(409, "undo_not_available")
+    if until <= c.now:
+        raise ApiError(409, "undo_window_closed", undo_until=jsonable(until))
+    return _rollback(c, row, _text(c, "reason") or "undo")
+
+
+# --- policy and autonomy --------------------------------------------------------------------------------------------
+
+
+def _account(c: Call) -> str:
+    return _match_re(c.params.get("ad_account_id"), AD_ACCOUNT_RE, "ad_account_id_invalid") or ""
+
+
+def _client_from(c: Call, source: Mapping[str, Any]) -> str:
+    value = source.get("client_id")
+    if not isinstance(value, str) or not value:
+        raise ApiError(400, "client_id_invalid")
+    return c.require_client(value)
+
+
+def policy_effective(c: Call) -> dict[str, Any]:
+    from ptt_meta.policy_params import resolve_policy_params
+
+    client = _client_from(c, c.query) if c.query.get("client_id") else None
+    account = _match_re(c.query.get("ad_account_id"), AD_ACCOUNT_RE, "ad_account_id_invalid", required=False)
+    playbook = _match_re(c.query.get("playbook_code"), PLAYBOOK_RE, "playbook_code_invalid", required=False)
+    if client is None and not c.tenant_wide:
+        raise ApiError(400, "client_id_invalid")
+    with c.deps.repo.unit(c.who.tenant) as unit:
+        docs = list(unit.active_policies())
+    resolved = resolve_policy_params(tenant_id=c.who.tenant, client_id=client, ad_account_id=account,
+                                     playbook_code=playbook, documents=docs, environ=c.deps.environ)
+    return {"values": jsonable(dict(resolved.values)), "sources": jsonable(dict(resolved.sources)),
+            "policy_version": resolved.policy_version, "cap_violations": jsonable(resolved.cap_violations),
+            "editable": False}
+
+
+def l2_gate(c: Call) -> dict[str, Any]:
+    from ptt_meta.l2_gate import evaluate_l2_gate
+
+    client = _client_from(c, c.query)
+    action = _match_re(c.query.get("action_type"), CODE_RE, "action_type_invalid")
+    result = evaluate_l2_gate(c.deps.repo, c.who.tenant, client, _account(c), action or "", now=c.now,
+                              environ=c.deps.environ)
+    return {"passed": result.passed, "conditions": [x.as_dict() for x in result.conditions]}
+
+
+def l3_gate(c: Call) -> dict[str, Any]:
+    from ptt_meta.l3_gate import evaluate_l3_gate
+
+    client = _client_from(c, c.query)
+    playbook = _match_re(c.query.get("playbook_code"), PLAYBOOK_RE, "playbook_code_invalid")
+    result = evaluate_l3_gate(c.deps.repo, c.who.tenant, client, _account(c), playbook or "", now=c.now,
+                              breaker_store=c.deps.breaker_store, environ=c.deps.environ)
+    return {"passed": result.passed, "conditions": jsonable([x.as_dict() for x in result.conditions])}
+
+
+def ledger(c: Call) -> dict[str, Any]:
+    from ptt_meta.autonomy_promotion import ledger_records
+
+    client = _client_from(c, c.query)
+    with c.deps.repo.unit(c.who.tenant) as unit:
+        records = ledger_records(unit, client, _account(c))
+    return {"records": jsonable(records)}
+
+
+def promotion_request(c: Call) -> dict[str, Any]:
+    from ptt_meta.autonomy_promotion import request_promotion
+
+    client = _client_from(c, c.body)
+    action = _match_re(c.body.get("action_type"), CODE_RE, "action_type_invalid")
+    return _result(request_promotion(c.deps.repo, tenant_id=c.who.tenant, client_id=client, ad_account_id=_account(c),
+                                     action_type=action or "", actor_id=c.who.actor, now=c.now, environ=c.deps.environ))
+
+
+def promotion_confirm(c: Call) -> dict[str, Any]:
+    from ptt_meta.autonomy_promotion import confirm_promotion
+
+    client = _client_from(c, c.body)
+    pending = _match_re(c.params.get("pending_id"), UUID_RE, "pending_id_invalid")
+    return _result(confirm_promotion(c.deps.repo, tenant_id=c.who.tenant, client_id=client, ad_account_id=_account(c),
+                                     pending_id=pending or "", actor_id=c.who.actor, now=c.now, environ=c.deps.environ))
+
+
+def promote_l3(c: Call) -> dict[str, Any]:
+    from ptt_meta.l3_gate import promote_playbook_l3
+
+    client = _client_from(c, c.body)
+    playbook = _match_re(c.body.get("playbook_code"), PLAYBOOK_RE, "playbook_code_invalid")
+    out = promote_playbook_l3(c.deps.repo, tenant_id=c.who.tenant, client_id=client, ad_account_id=_account(c),
+                              playbook_code=playbook or "", actor_id=c.who.actor, breaker_store=c.deps.breaker_store,
+                              now=c.now, environ=c.deps.environ)
+    if out.get("ok") is False and out.get("error") == "gd2_level_closed":
+        raise ApiError(404, "gd3_l3_disabled")
+    return _result(out)
+
+
+def fact(c: Call) -> dict[str, Any]:
+    from ptt_meta.autonomy_promotion import record_fact
+    from ptt_meta.l2_gate import FACT_KILL_ROLLBACK_TEST, FACT_TEST_ACCOUNT_TRIAL
+
+    client = _client_from(c, c.body)
+    name = c.body.get("name")
+    if name not in (FACT_KILL_ROLLBACK_TEST, FACT_TEST_ACCOUNT_TRIAL):
+        raise ApiError(400, "fact_name_unknown")
+    if not isinstance(c.body.get("passed"), bool):
+        raise ApiError(400, "passed_required")
+    detail = _evidence(c.body.get("detail"))
+    playbook = _match_re(c.body.get("playbook_code"), PLAYBOOK_RE, "playbook_code_invalid", required=False)
+    return _result(record_fact(c.deps.repo, tenant_id=c.who.tenant, client_id=client, ad_account_id=_account(c),
+                               name=name, passed=c.body["passed"], actor_id=c.who.actor, detail=detail,
+                               playbook_code=playbook, now=c.now, environ=c.deps.environ))
+
+
+def demote_route(c: Call) -> dict[str, Any]:
+    from ptt_meta.autonomy_promotion import demote
+
+    client = _client_from(c, c.body)
+    reason = _text(c, "reason", required=True, code="reason_required")
+    level = c.body.get("level", "L1")
+    if level not in ("L0", "L1"):
+        raise ApiError(400, "level_invalid")
+    action = _match_re(c.body.get("action_type"), CODE_RE, "action_type_invalid", required=False)
+    playbook = _match_re(c.body.get("playbook_code"), PLAYBOOK_RE, "playbook_code_invalid", required=False)
+    out = _result(demote(c.deps.repo, tenant_id=c.who.tenant, client_id=client, ad_account_id=_account(c),
+                         actor_id=c.who.actor, reason=reason or "", level=level, action_type=action,
+                         playbook_code=playbook, now=c.now))
+    _notify(c, Notice(c.who.tenant, "autonomy_demoted", f"{_account(c)}:{out.get('record_id') or c.who.request_id}"))
+    return out
+
+
+def lift_freeze_route(c: Call) -> dict[str, Any]:
+    from ptt_meta.playbook_l3 import lift_freeze
+
+    client = _client_from(c, c.body)
+    reason = _text(c, "reason", required=True, code="reason_required")
+    return _result(lift_freeze(c.deps.repo, tenant_id=c.who.tenant, client_id=client, ad_account_id=_account(c),
+                               actor_id=c.who.actor, reason=reason or "", now=c.now))
+
+
+# --- kill switches and breakers -------------------------------------------------------------------------------------
+
+
+def kill_list(c: Call) -> dict[str, Any]:
+    from ptt_meta.cr_api_views import k0_row_active, kill_switch_rows
+    from ptt_meta.kill_switches import k0_env_engaged
+
+    with c.deps.repo.unit(c.who.tenant) as unit:
+        rows = kill_switch_rows(unit, c.deps.kill_store)
+        k0 = k0_env_engaged(c.deps.environ) or k0_row_active(unit)
+    scope = c.scope_ids()
+    if scope is not None:
+        rows = [r for r in rows if r["level"] != "K2" or str(r.get("scope_id") or "").lower() in scope]
+    return {"k0": {"engaged": k0}, "switches": rows, "levels": ["K1", "K2", "K3", "K4", "K5"]}
+
+
+def _kill_input(c: Call, table: Mapping[str, frozenset[str]]) -> tuple[str, str | None, str | None, str]:
+    level = c.body.get("level")
+    if level == "K0":
+        raise ApiError(403, "k0_not_via_api")
+    if level not in table:
+        raise ApiError(400, "level_invalid")
+    if not (c.roles & table[level]):
+        raise ApiError(403, "role_forbidden")
+    scope_id = _match_re(c.body.get("scope_id"), SCOPE_ID_RE, "scope_id_invalid", required=False)
+    client = c.require_client(c.body["client_id"]) if c.body.get("client_id") else None
+    if level == "K2" and scope_id:
+        client = c.require_client(scope_id)
+    if not c.tenant_wide and level != "K1" and client is None:
+        raise ApiError(400, "client_id_invalid")
+    reason = _text(c, "reason", required=True, code="reason_required")
+    return level, scope_id, client, reason or ""
+
+
+def kill_activate(c: Call) -> dict[str, Any]:
+    from ptt_meta.kill_switches import activate_kill_switch
+
+    level, scope_id, client, reason = _kill_input(c, KILL_ACTIVATE)
+    out = activate_kill_switch(c.deps.kill_store, tenant_id=c.who.tenant, level=level, scope_id=scope_id,
+                               actor=c.who.actor, reason=reason, cr_repo=c.deps.repo, client_id=client,
+                               environ=c.deps.environ)
+    return {"level": level, "scope_id": out.switch.scope_id, "already_active": out.already_active,
+            "held_cr_ids": list(out.held_cr_ids), "flagged_executing_cr_ids": list(out.flagged_executing_cr_ids)}
+
+
+def kill_deactivate(c: Call) -> dict[str, Any]:
+    from ptt_meta.kill_switches import deactivate_kill_switch
+
+    level, scope_id, client, reason = _kill_input(c, KILL_DEACTIVATE)
+    out = deactivate_kill_switch(c.deps.kill_store, tenant_id=c.who.tenant, level=level, scope_id=scope_id,
+                                 actor=c.who.actor, reason=reason, client_id=client, environ=c.deps.environ)
+    return {"level": level, "result": jsonable(out)}
+
+
+def breakers_list(c: Call) -> dict[str, Any]:
+    from ptt_meta.circuit_breakers import BREAKER_CATALOG
+
+    rows = c.deps.breaker_store.list_breakers(c.who.tenant, include_closed=True)
+    catalog = [{"code": s.code, "name": s.name, "scopes": list(s.scopes), "admin_only": s.admin_only,
+                "close_rule": s.close_rule} for s in BREAKER_CATALOG.values()]
+    return {"breakers": jsonable([{"code": r.breaker_code, "scope": r.scope, "scope_id": r.scope_id, "state": r.state,
+                                   "opened_at": r.opened_at, "reason": r.reason, "updated_at": r.updated_at}
+                                  for r in rows]), "catalog": catalog}
+
+
+def breaker_reset(c: Call) -> dict[str, Any]:
+    from ptt_meta.circuit_breakers import manual_reset
+
+    code = _match_re(c.body.get("code"), BREAKER_RE, "code_invalid")
+    scope = c.body.get("scope")
+    if scope is not None and scope not in ("tenant", "ad_account", "object"):
+        raise ApiError(400, "scope_invalid")
+    scope_id = _match_re(c.body.get("scope_id"), SCOPE_ID_RE, "scope_id_invalid", required=False)
+    signals = c.body.get("signals")
+    if signals is not None and (not isinstance(signals, dict) or set(signals) - {"account_status"}):
+        raise ApiError(400, "signals_invalid")
+    reason = _text(c, "reason", required=True, code="reason_required")
+    role = "admin" if "admin_tenant" in c.roles else "approver"
+    row = manual_reset(c.deps.breaker_store, tenant_id=c.who.tenant, code=code or "", actor=c.who.actor,
+                       reason=reason or "", actor_role=role, scope=scope, scope_id=scope_id, signals=signals,
+                       environ=c.deps.environ)
+    return {"code": row.breaker_code, "state": row.state, "scope": row.scope, "scope_id": row.scope_id}
+
+
+# --- audit and tokens -----------------------------------------------------------------------------------------------
+
+
+def _audit_page(c: Call, action: str | None) -> dict[str, Any]:
+    from ptt_meta.cr_api_views import audit_rows
+
+    cursor = c.query.get("cursor")
+    if cursor and not cursor.isdigit():
+        raise ApiError(400, "cursor_invalid")
+    object_ref = c.query.get("object_ref")
+    if object_ref and not SCOPE_ID_RE.fullmatch(object_ref):
+        raise ApiError(400, "object_ref_invalid")
+    with c.deps.repo.unit(c.who.tenant) as unit:
+        return audit_rows(unit, action=action, object_ref=object_ref, before_seq=int(cursor) if cursor else None,
+                          limit=_limit(c))
+
+
+def audit(c: Call) -> dict[str, Any]:
+    action = _match_re(c.query.get("action"), ACTION_RE, "action_invalid", required=False)
+    return _audit_page(c, action)
+
+
+def decrypt_log(c: Call) -> dict[str, Any]:
+    return _audit_page(c, "token_vault.decrypt")
+
+
+def tokens(c: Call) -> dict[str, Any]:
+    from ptt_meta.cr_api_views import token_rows
+
+    with c.deps.repo.unit(c.who.tenant) as unit:
+        return {"accounts": token_rows(unit, c.scope_ids())}
+
+
+def full_access(c: Call) -> dict[str, Any]:
+    from ptt_meta.full_access_counter import full_access_progress
+
+    if c.deps.connect is None:
+        raise ApiError(503, "database_unavailable")
+    conn = c.deps.connect()
+    try:
+        total = full_access_progress(conn, c.who.tenant, now=c.now)
+        per = full_access_progress(conn, c.who.tenant, now=c.now, by_ad_account=True)
+    finally:
+        conn.close()
+    return {"total": jsonable(total), "by_ad_account": jsonable(per)}
+
+
+# --- portal ---------------------------------------------------------------------------------------------------------
+
+
+def portal_changes(c: Call) -> dict[str, Any]:
+    from ptt_meta.cr_api_views import list_crs
+
+    try:
+        with c.deps.repo.unit(c.who.tenant) as unit:
+            return list_crs(unit, filters={}, client_ids=[c.who.client.lower()], cursor=c.query.get("cursor"),
+                            limit=_limit(c), columns=PORTAL_COLUMNS, states=PORTAL_STATES)
+    except ValueError as exc:
+        raise ApiError(400, "cursor_invalid") from exc
+
+
+# --- route table ----------------------------------------------------------------------------------------------------
+
+_ID = r"(?P<cr_id>[^/]+)"
+_ACC = r"(?P<ad_account_id>[^/]+)"
+CR_QUERY = frozenset({"status", "client_id", "risk_level", "source", "ad_account_id", "cursor", "limit"})
+ROUTES: tuple[Route, ...] = (
+    Route("GET", re.compile(r"^/change-requests$"), "cr.list", ("cr_core",), VIEW, cr_list, query=CR_QUERY),
+    Route("GET", re.compile(rf"^/change-requests/{_ID}$"), "cr.detail", ("cr_core",), VIEW, cr_get),
+    Route("POST", re.compile(rf"^/change-requests/{_ID}/approve$"), "cr.approve", ("cr_core", "approval"), DECIDE,
+          cr_approve, body=frozenset({"comment"})),
+    Route("POST", re.compile(rf"^/change-requests/{_ID}/edit-approve$"), "cr.edit_approve", ("cr_core", "approval"),
+          DECIDE, cr_edit_approve, body=frozenset({"edits", "comment"})),
+    Route("POST", re.compile(rf"^/change-requests/{_ID}/reject$"), "cr.reject", ("cr_core", "approval"), DECIDE,
+          cr_reject, body=frozenset({"reason"})),
+    Route("POST", re.compile(rf"^/change-requests/{_ID}/cancel$"), "cr.cancel", ("cr_core",), VIEW, cr_cancel,
+          body=frozenset({"reason"})),
+    Route("POST", re.compile(rf"^/change-requests/{_ID}/rollback$"), "cr.rollback", ("cr_core", "rollback"), DECIDE,
+          cr_rollback, body=frozenset({"reason"})),
+    Route("POST", re.compile(rf"^/change-requests/{_ID}/undo$"), "cr.undo", ("cr_core", "rollback"), DECIDE, cr_undo,
+          body=frozenset({"reason"})),
+    Route("GET", re.compile(r"^/policy/effective$"), "policy.effective", ("policy",), VIEW, policy_effective,
+          query=frozenset({"client_id", "ad_account_id", "playbook_code"})),
+    Route("GET", re.compile(rf"^/autonomy/accounts/{_ACC}/l2-gate$"), "autonomy.l2_gate", ("l2",), VIEW, l2_gate,
+          query=frozenset({"client_id", "action_type"})),
+    Route("GET", re.compile(rf"^/autonomy/accounts/{_ACC}/l3-gate$"), "autonomy.l3_gate", ("l3",), VIEW, l3_gate,
+          query=frozenset({"client_id", "playbook_code"})),
+    Route("GET", re.compile(rf"^/autonomy/accounts/{_ACC}/ledger$"), "autonomy.ledger", ("l2",), VIEW, ledger,
+          query=frozenset({"client_id"})),
+    Route("POST", re.compile(rf"^/autonomy/accounts/{_ACC}/promotions$"), "autonomy.request", ("l2",), PROMOTE,
+          promotion_request, body=frozenset({"client_id", "action_type"})),
+    Route("POST", re.compile(rf"^/autonomy/accounts/{_ACC}/promotions/(?P<pending_id>[^/]+)/confirm$"),
+          "autonomy.confirm", ("l2",), PROMOTE, promotion_confirm, body=frozenset({"client_id"})),
+    Route("POST", re.compile(rf"^/autonomy/accounts/{_ACC}/l3$"), "autonomy.promote_l3", ("l3",), PROMOTE, promote_l3,
+          body=frozenset({"client_id", "playbook_code"})),
+    Route("POST", re.compile(rf"^/autonomy/accounts/{_ACC}/facts$"), "autonomy.fact", ("l2",), ADMIN, fact,
+          body=frozenset({"client_id", "name", "passed", "detail", "playbook_code"})),
+    Route("POST", re.compile(rf"^/autonomy/accounts/{_ACC}/demote$"), "autonomy.demote", ("l2",), DECIDE, demote_route,
+          body=frozenset({"client_id", "reason", "level", "action_type", "playbook_code"})),
+    Route("POST", re.compile(rf"^/autonomy/accounts/{_ACC}/lift-freeze$"), "autonomy.lift_freeze", ("l3",), PROMOTE,
+          lift_freeze_route, body=frozenset({"client_id", "reason"})),
+    Route("GET", re.compile(r"^/kill-switches$"), "kill.list", ("kill",), VIEW, kill_list),
+    Route("POST", re.compile(r"^/kill-switches/activate$"), "kill.activate", ("kill",), DECIDE, kill_activate,
+          body=frozenset({"level", "scope_id", "client_id", "reason"})),
+    Route("POST", re.compile(r"^/kill-switches/deactivate$"), "kill.deactivate", ("kill",), PROMOTE, kill_deactivate,
+          body=frozenset({"level", "scope_id", "client_id", "reason"})),
+    Route("GET", re.compile(r"^/breakers$"), "breakers.list", ("breakers",), VIEW, breakers_list),
+    Route("POST", re.compile(r"^/breakers/reset$"), "breakers.reset", ("breakers",), PROMOTE, breaker_reset,
+          body=frozenset({"code", "scope", "scope_id", "reason", "signals"})),
+    Route("GET", re.compile(r"^/audit$"), "audit.list", ("cr_core",), PROMOTE, audit,
+          query=frozenset({"action", "object_ref", "cursor", "limit"})),
+    Route("GET", re.compile(r"^/tokens/decrypt-log$"), "token.decrypt_log", ("token",), PROMOTE, decrypt_log,
+          query=frozenset({"object_ref", "cursor", "limit"})),
+    Route("GET", re.compile(r"^/tokens$"), "token.metadata", ("token",), PROMOTE, tokens),
+    Route("GET", re.compile(r"^/tokens/full-access$"), "token.full_access", ("token",), PROMOTE, full_access),
+    Route("GET", re.compile(r"^/portal/changes$"), "portal.changes", ("portal", "cr_core"), frozenset(), portal_changes,
+          query=frozenset({"cursor", "limit"}), kind="client"),
+)
+
+
+def _on(name: str, environ: Mapping[str, str]) -> bool:
+    return str(environ.get(name, "0")).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _match(method: str, path: str) -> tuple[Route | None, dict[str, str], bool]:
+    known = False
+    for route in ROUTES:
+        m = route.pattern.fullmatch(path)
+        if m:
+            known = True
+            if route.method == method:
+                return route, m.groupdict(), True
+    return None, {}, known
+
+
+def _roles(deps: Deps, who: Identity) -> frozenset[str]:
+    from ptt_meta.cr_approvals import _ops
+
+    with deps.repo.unit(who.tenant) as unit:
+        return frozenset(_ops(unit).roles(who.actor))
+
+
+def _error_status(code: str) -> int:
+    if code.endswith("_disabled") or code == "policy_live_required":
+        return 404
+    if code == "not_found":
+        return 404
+    if code in FORBIDDEN_CODES or code.endswith("_forbidden"):
+        return 403
+    if code in CONFLICT_CODES or code.endswith("_conflict") or code.startswith("approval_blocked"):
+        return 409
+    if code.endswith("_required") or code.endswith("_invalid") or code.endswith("_unknown") or code.startswith("edit_"):
+        return 400
+    return 409
+
+
+def _exception_answer(exc: Exception) -> tuple[int, dict[str, Any]]:
+    from ptt_meta.circuit_breakers import BreakerError
+    from ptt_meta.kill_switches import KillSwitchError
+
+    if isinstance(exc, ApiError):
+        return exc.status, {"error": exc.code, **exc.extra}
+    if isinstance(exc, (ChangeRequestError, KillSwitchError, BreakerError)):
+        code = str(getattr(exc, "code", "") or "error")
+        body: dict[str, Any] = {"error": code}
+        for key in ("decision_code", "reason_codes", "evaluation_id"):
+            if hasattr(exc, key):
+                body[key] = jsonable(getattr(exc, key))
+        return _error_status(code), body
+    if isinstance(exc, ValueError):
+        return 400, {"error": "input_invalid"}
+    raise exc
+
+
+def dispatch(deps: Deps, who: Identity, method: str, path: str, query: Mapping[str, str],
+             body: bytes) -> tuple[int, dict[str, Any]]:
+    """One request. Returns (HTTP status, JSON body). Never touches the database while a route flag is off."""
+    route, params, known = _match(method.upper(), path)
+    if route is None:
+        return (405 if known else 404), {"error": "method_not_allowed" if known else "not_found"}
+    for flag in route.flags:
+        if not _on(FLAGS[flag], deps.environ):
+            return 404, {"error": DISABLED[flag]}
+    if who.kind != route.kind:
+        return 404, {"error": "not_found"}
+    if not UUID_RE.fullmatch(who.tenant):
+        return 403, {"error": "tenant_invalid"}
+    if who.kind == "client" and not UUID_RE.fullmatch(who.client):
+        return 403, {"error": "client_id_required"}
+    unknown_query = sorted(set(query) - route.query)
+    if unknown_query:
+        return 400, {"error": "unknown_fields", "fields": unknown_query}
+    payload: dict[str, Any] = {}
+    if method.upper() == "POST":
+        try:
+            payload = json.loads(body.decode("utf-8") or "{}") if body else {}
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return 400, {"error": "body_invalid"}
+        if not isinstance(payload, dict):
+            return 400, {"error": "body_invalid"}
+        unknown = sorted(set(payload) - route.body)
+        if unknown:
+            return 400, {"error": "unknown_fields", "fields": unknown}
+    with audit_request(who.request_id):
+        try:
+            roles = _roles(deps, who) if who.kind == "staff" else frozenset()
+            if route.roles and not (roles & route.roles):
+                return 403, {"error": "role_forbidden"}
+            call = Call(deps=deps, who=who, roles=roles, params=params, query=query, body=payload)
+            out = route.handler(call)
+            if route.method == "POST":
+                _audit_write(route, who, params, out)
+        except Exception as exc:  # noqa: BLE001 - mapped to an HTTP answer or re-raised
+            return _exception_answer(exc)
+    return 200, {"ok": True, **out}
+
+
+AUDIT_KEYS = ("cr_id", "status", "rollback_cr_id", "rollback_status", "outcome", "level", "scope_id", "code", "state",
+              "record_id", "pending_id", "already_active")
+
+
+def _audit_write(route: Route, who: Identity, params: Mapping[str, str], out: Mapping[str, Any]) -> None:
+    """One gd3_api.* event per successful write, on the B4 chain, with the request id (set by audit_request)."""
+    from ptt_meta.audit_stub import AuditEvent, record_audit
+
+    ref = params.get("cr_id") or params.get("ad_account_id") or route.name
+    record_audit(AuditEvent(action=f"gd3_api.{route.name}", actor=who.actor, object_ref=str(ref), tenant_id=who.tenant,
+                            after={k: jsonable(out[k]) for k in AUDIT_KEYS if k in out}))
+
+
+# --- Flask app (internal, server to server) -------------------------------------------------------------------------
+
+HOST_MESSAGE = "PTT_META_GD3_API_HOST must be a loopback or private address."
+DEFAULT_WINDOW_SECONDS = 60
+PREFIX = "/api/v1/meta-gd3"
+
+
+def test_mode() -> bool:
+    return os.environ.get("PTT_META_GD3_API_TEST_MODE") == "1"
+
+
+def database_url() -> str:
+    """Production: PTT_META_GD3_API_DATABASE_URL (proposal), else DATABASE_URL. Test mode: only
+    PTT_META_TENANT_TEST_DATABASE_URL, checked to be a throwaway test database."""
+    from ptt_meta.studio_test_db import assert_test_database_url
+
+    if test_mode():
+        url = (os.environ.get("PTT_META_TENANT_TEST_DATABASE_URL") or "").strip()
+        if not url:
+            raise RuntimeError("Chế độ test cần PTT_META_TENANT_TEST_DATABASE_URL.")
+        assert_test_database_url(url)
+        return url
+    url = (os.environ.get("PTT_META_GD3_API_DATABASE_URL") or os.environ.get("DATABASE_URL") or "").strip()
+    if not url:
+        raise RuntimeError("Thiếu PTT_META_GD3_API_DATABASE_URL (hoặc DATABASE_URL).")
+    return url
+
+
+def build_deps(environ: Mapping[str, str] | None = None) -> Deps:
+    """Postgres stores on the application role. No reader and no facts provider exist yet (see report)."""
+    import psycopg2
+
+    from ptt_meta.change_requests import PostgresChangeRequestRepository
+    from ptt_meta.circuit_breakers import PostgresCircuitBreakerStore
+    from ptt_meta.kill_switches import PostgresKillSwitchStore
+
+    url = database_url()
+
+    def connect() -> Any:
+        return psycopg2.connect(url)
+
+    return Deps(repo=PostgresChangeRequestRepository(connect), environ=dict(os.environ if environ is None else environ),
+                kill_store=PostgresKillSwitchStore(connect), breaker_store=PostgresCircuitBreakerStore(connect),
+                connect=connect)
+
+
+def _window() -> int:
+    raw = (os.environ.get("PTT_META_GD3_API_MAX_SKEW_SECONDS") or "").strip()
+    return int(raw) if raw.isdigit() and int(raw) > 0 else DEFAULT_WINDOW_SECONDS
+
+
+def create_app(deps_factory: Callable[[], Deps] | None = None) -> Any:
+    """No CORS. Every /api/v1/meta-gd3 route needs a valid signature; the flags are checked per request."""
+    from flask import Flask, g, jsonify, request
+
+    from ptt_meta.cr_api_signature import KEY_ENV, ReplayGuard, SignatureError, verify
+
+    app = Flask(__name__)
+    replay = ReplayGuard()
+    state: dict[str, Deps] = {}
+
+    def deps() -> Deps:
+        if "deps" not in state:
+            state["deps"] = (deps_factory or build_deps)()
+        return state["deps"]
+
+    @app.before_request
+    def require_signature():
+        if not request.path.startswith(PREFIX + "/"):
+            return None
+        try:
+            g.gd3_identity = verify(os.environ.get(KEY_ENV), request.method,
+                                    request.full_path.rstrip("?") if request.query_string else request.path,
+                                    request.get_data(cache=True), request.headers, _window(), replay)
+        except SignatureError as exc:
+            return jsonify({"error": exc.code}), 401
+        return None
+
+    @app.route("/health")
+    def health():
+        return jsonify({"ok": True, "service": "gd3-api"})
+
+    @app.route(PREFIX + "/<path:rest>", methods=["GET", "POST"])
+    def entry(rest: str):
+        who = Identity.from_signed(g.gd3_identity)
+        query = {k: v for k, v in request.args.items()}
+        status, body = dispatch(deps(), who, request.method, "/" + rest, query, request.get_data(cache=True))
+        response = jsonify(body)
+        response.status_code = status
+        response.headers["X-Request-Id"] = who.request_id
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    return app
+
+
+def listen_host() -> str:
+    host = (os.environ.get("PTT_META_GD3_API_HOST") or "127.0.0.1").strip()
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError as exc:
+        raise SystemExit(HOST_MESSAGE) from exc
+    if address.is_unspecified or address.is_link_local or not (address.is_loopback or address.is_private):
+        raise SystemExit(HOST_MESSAGE)
+    return host
+
+
+def main() -> None:  # pragma: no cover - process entry
+    port = int(os.environ.get("PTT_META_GD3_API_PORT") or "5056")
+    create_app().run(host=listen_host(), port=port, threaded=False)
+
+
+def new_request_id() -> str:
+    return str(uuid.uuid4())
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()
