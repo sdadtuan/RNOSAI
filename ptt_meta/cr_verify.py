@@ -75,20 +75,90 @@ VS_VERIFIED = "verified"
 VS_DEGRADED = "degraded"
 VS_ROLLED_BACK = "rolled_back"
 
-# Spec Appendix A, monitoring.* (MĐ values). They are not in policy_params yet: constants here, proposal to add them
-# to GD3_POLICY_DEFAULTS.
-MONITORING_WINDOW_HOURS: Mapping[str, int] = {"budget_change": 24, "pause": 24, "creative_rotation": 72,
-                                              "reallocation": 48}
-CHECKPOINTS_HOURS: tuple[int, ...] = (6, 24, 48, 72)
+# Spec Appendix A, monitoring.* (MĐ values), from GD3_POLICY_DEFAULTS; a tenant policy may override them.
+WINDOW_HOURS_KEY = "monitoring.window_hours"
+CHECKPOINTS_HOURS_KEY = "monitoring.checkpoints_hours"
+MAX_AUTO_ROLLBACKS_KEY = "monitoring.auto_rollback.max_auto_rollbacks_per_object_hours"
+# Action code -> Appendix A rule name (the spec calls budget_reallocate "reallocation").
+RULE_NAME: Mapping[str, str] = {"budget_increase": "budget_increase", "budget_decrease": "budget_decrease",
+                                "pause_adset": "pause_adset", "creative_rotation": "creative_rotation",
+                                "budget_reallocate": "reallocation"}
+_RULE_PCT_KEYS = ("worse_than_baseline_pct", "worse_than_previous_pct", "drop_pct")
+_COST_METRICS = frozenset({"cpa", "group_cpa", "cpl"})
 DEFAULT_WINDOW_HOURS = 24  # proposal for actions without a monitoring.window_hours entry (activate, rename, url_tags)
-AUTO_ROLLBACK_RULES: Mapping[str, Mapping[str, Any]] = {
-    "budget_increase": {"metric": "cpa", "direction": "up", "pct": 25, "min_spend_multiple_of_target_cpa": 1},
-    "budget_decrease": {"metric": "results_per_day", "direction": "down", "pct": 40},
-    "pause_adset": {"metric": "campaign_results", "direction": "down", "pct": 30},
-    "creative_rotation": {"metric": "ctr", "direction": "down", "pct": 20, "min_impressions": 5000},
-    "budget_reallocate": {"metric": "group_cpa", "direction": "up", "pct": 15},
-}
-MAX_AUTO_ROLLBACKS_PER_OBJECT_HOURS = 72
+
+
+def rule_from_spec(spec: Any) -> dict[str, Any] | None:
+    """Appendix A rule ({"metric", "worse_than_baseline_pct" | "worse_than_previous_pct" | "drop_pct", guards}) as
+    {"metric", "direction", "pct", guards}: a cost metric gets worse going up, anything else going down."""
+    if not isinstance(spec, Mapping) or not spec.get("metric"):
+        return None
+    pct = next((spec[k] for k in _RULE_PCT_KEYS if spec.get(k) is not None), None)
+    if isinstance(pct, bool) or not isinstance(pct, (int, float)) or pct <= 0:
+        return None
+    rule = {"metric": str(spec["metric"]), "direction": "up" if spec["metric"] in _COST_METRICS else "down",
+            "pct": pct}
+    for guard in ("min_spend_multiple_of_target_cpa", "min_impressions"):
+        if spec.get(guard) is not None:
+            rule[guard] = spec[guard]
+    return rule
+
+
+def _param(params: Any, key: str) -> Any:
+    from ptt_meta.policy_params import policy_param
+
+    value = params.get(key) if params is not None else None
+    return policy_param(key).value if value is None else value
+
+
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value or value <= 0:
+        return None
+    return int(value)
+
+
+def monitoring_windows(params: Any = None) -> dict[str, int]:
+    from ptt_meta.policy_params import policy_param
+
+    defaults = dict(policy_param(WINDOW_HOURS_KEY).value)
+    value = _param(params, WINDOW_HOURS_KEY)
+    if not isinstance(value, Mapping):
+        return defaults
+    return {k: _positive_int(value.get(k)) or v for k, v in defaults.items()}
+
+
+def checkpoints_hours(params: Any = None) -> tuple[int, ...]:
+    from ptt_meta.policy_params import policy_param
+
+    value = _param(params, CHECKPOINTS_HOURS_KEY)
+    hours = [_positive_int(h) for h in value] if isinstance(value, (list, tuple)) else []
+    if not hours or None in hours:
+        return tuple(policy_param(CHECKPOINTS_HOURS_KEY).value)
+    return tuple(sorted(set(h for h in hours if h is not None)))
+
+
+def auto_rollback_rules(params: Any = None) -> dict[str, dict[str, Any]]:
+    from ptt_meta.policy_params import policy_param
+
+    out = {}
+    for code, name in RULE_NAME.items():
+        key = f"monitoring.auto_rollback.{name}"
+        rule = rule_from_spec(_param(params, key)) or rule_from_spec(policy_param(key).value)
+        if rule is not None:
+            out[code] = rule
+    return out
+
+
+def max_auto_rollbacks_hours(params: Any = None) -> int:
+    from ptt_meta.policy_params import policy_param
+
+    return _positive_int(_param(params, MAX_AUTO_ROLLBACKS_KEY)) or int(policy_param(MAX_AUTO_ROLLBACKS_KEY).value)
+
+
+MONITORING_WINDOW_HOURS: Mapping[str, int] = monitoring_windows()
+CHECKPOINTS_HOURS: tuple[int, ...] = checkpoints_hours()
+AUTO_ROLLBACK_RULES: Mapping[str, Mapping[str, Any]] = auto_rollback_rules()
+MAX_AUTO_ROLLBACKS_PER_OBJECT_HOURS = max_auto_rollbacks_hours()
 WINDOW_KIND: Mapping[str, str] = {
     "budget_increase": "budget_change", "budget_decrease": "budget_change", "pause_adset": "pause",
     "pause_ad": "pause", "pause_campaign_protective": "pause", "creative_rotation": "creative_rotation",
@@ -186,6 +256,7 @@ class VerifyPass:
     rollbacks: list[Any] = field(default_factory=list)
     timers: list[WorkflowTimer] = field(default_factory=list)
     errors: list[tuple[str, str]] = field(default_factory=list)
+    expired: list[Any] = field(default_factory=list)
 
 
 # --- storage helpers (memory or Postgres unit) ---------------------------------------------------------------------
@@ -383,9 +454,9 @@ def action_code(row: Mapping[str, Any], items: Sequence[Mapping[str, Any]] = ())
     return str(build_policy_action(row, list(items))["code"])
 
 
-def window_hours(code: str) -> int:
+def window_hours(code: str, params: Any = None) -> int:
     kind = WINDOW_KIND.get(code)
-    return int(MONITORING_WINDOW_HOURS[kind]) if kind else DEFAULT_WINDOW_HOURS
+    return int(monitoring_windows(params)[kind]) if kind else DEFAULT_WINDOW_HOURS
 
 
 def evaluation_hours(params: Any) -> int | None:
@@ -401,8 +472,8 @@ def checkpoint_plan(row: Mapping[str, Any], code: str, params: Any) -> tuple[int
     change so CB-11 can judge it (proposal). A rollback CR has no checkpoint."""
     if str(row.get("source") or "") == "rollback":
         return ()
-    window = window_hours(code)
-    hours = {h for h in CHECKPOINTS_HOURS if h <= window}
+    window = window_hours(code, params)
+    hours = {h for h in checkpoints_hours(params) if h <= window}
     eval_h = evaluation_hours(params)
     if str(row.get("source") or "") in AGENT_SOURCES and eval_h:
         hours.add(eval_h)
@@ -426,10 +497,11 @@ def _change_pct(rule: Mapping[str, Any], before: Mapping[str, Any], after: Mappi
     return pct if rule["direction"] == "up" else -pct
 
 
-def metric_verdict(code: str, metrics: Mapping[str, Any] | None) -> tuple[str, str, dict[str, Any]]:
+def metric_verdict(code: str, metrics: Mapping[str, Any] | None,
+                   params: Any = None) -> tuple[str, str, dict[str, Any]]:
     """Checkpoint verdict from the MĐ auto_rollback rule of the action (Appendix A). No rule, no data or a guard not
     met -> insufficient_data (never counts as stable for an auto rollback)."""
-    rule = AUTO_ROLLBACK_RULES.get(code)
+    rule = auto_rollback_rules(params).get(code)
     if rule is None:
         return VERDICT_INSUFFICIENT, "no_metric_rule", {}
     if not metrics or not isinstance(metrics.get("before"), Mapping) or not isinstance(metrics.get("after"), Mapping):
@@ -464,7 +536,7 @@ def cb11_assessment(code: str, metrics: Mapping[str, Any] | None, params: Any, v
                                         ("write_lock.min_results", min_results)) if value is None]
     if missing:
         return {**entry, "worsened": None, "reason": "param_missing", "missing": missing}
-    rule = AUTO_ROLLBACK_RULES.get(code)
+    rule = auto_rollback_rules(params).get(code)
     if rule is None:
         return {**entry, "worsened": None, "reason": "no_metric_rule"}
     if not metrics or not isinstance(metrics.get("before"), Mapping) or not isinstance(metrics.get("after"), Mapping):
@@ -583,7 +655,7 @@ def verify_after_write(
                                    mark=str(h))
         merge_meta_key(unit, cr, "verification", {
             "readback": readback, "readback_at": moment.isoformat(), "from_status": status,
-            "outcome": "drift" if drift else "match", "window_hours": window_hours(code), "action_code": code,
+            "outcome": "drift" if drift else "match", "window_hours": window_hours(code, params), "action_code": code,
             "checkpoints_hours": list(hours), "base_at": base.isoformat(),
         })
         _audit("change_request.verified_after_write", tenant, cr,
@@ -703,12 +775,13 @@ def run_checkpoint(
             raise ChangeRequestError("not_found")
         items = cr_items(unit, cr)
         code = action_code(row, items)
+        params = server_params(unit, row, build_policy_action(row, items), environ)
         if any(c == "missing" for c in classes.values()):
             verdict, reason, detail = VERDICT_READBACK_MISMATCH, "object_missing", {}
         elif any(c == "drift" for c in classes.values()):
             verdict, reason, detail = VERDICT_NOISY, "drift_manual_edit", {}
         else:
-            verdict, reason, detail = metric_verdict(code, data)
+            verdict, reason, detail = metric_verdict(code, data, params)
         before = dict(data["before"]) if data and isinstance(data.get("before"), Mapping) else None
         after = dict(data["after"]) if data and isinstance(data.get("after"), Mapping) else None
         stored, inserted = insert_verification(unit, cr_id=cr, checkpoint_hours=hours, metrics_before=before,
@@ -724,7 +797,6 @@ def run_checkpoint(
         entry = {"verdict": verdict, "reason": reason, "at": moment.isoformat(), "readback": classes, **detail}
         changes: dict[str, Any] = {"checkpoints": {str(hours): entry}}
         cb11 = None
-        params = server_params(unit, row, build_policy_action(row, items), environ)
         if str(row.get("source") or "") in AGENT_SOURCES and hours == evaluation_hours(params):
             executed = row.get("executed_at")
             cb11 = {**cb11_assessment(code, data, params, verdict), "checkpoint_hours": hours,
@@ -734,8 +806,8 @@ def run_checkpoint(
         states: list[str] = []
         candidate = suggested = False
         if row["status"] == "MONITORING":
-            window = window_hours(code)
-            in_window = [h for h in CHECKPOINTS_HOURS if h <= window]
+            window = window_hours(code, params)
+            in_window = [h for h in checkpoints_hours(params) if h <= window]
             last = max(in_window) if in_window else window
             if verdict == VERDICT_WORSENED and hours <= window:
                 if human_approved(unit, cr, row):
@@ -911,4 +983,8 @@ def run_verify_pass(
                                                          environ=environ, now=moment, audit_sink=audit_sink))
             except ChangeRequestError as exc:
                 out.errors.append((cr, exc.code))
+    from ptt_meta.cr_rollback import expire_rollback_proposals
+
+    out.expired = expire_rollback_proposals(repo, tenant_id=tenant, environ=environ, now=moment, limit=limit,
+                                            audit_sink=audit_sink)
     return out

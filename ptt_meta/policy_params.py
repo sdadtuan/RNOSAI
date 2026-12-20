@@ -260,6 +260,34 @@ GD3_POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
     _row("warmup.account_age_days", None, "Phụ lục A, FR-15.7", STATUS_UNSET),
     _row("warmup.daily_cap_schedule", None, "Phụ lục A, FR-15.7", STATUS_UNSET),
     _row("warmup.increase_requires_approval", True, "Phụ lục A, FR-15.7", STATUS_MD),
+    # GĐ3 D9 (review D8): Phụ lục A khối monitoring, read by cr_verify / cr_rollback. No blackout.allow_rollback:
+    # meta_policy_live exempts a rollback from the blackout unconditionally and does not read it.
+    _row(
+        "monitoring.window_hours",
+        {"budget_change": 24, "pause": 24, "creative_rotation": 72, "reallocation": 48},
+        "Phụ lục A, FR-7.11",
+        STATUS_MD,
+    ),
+    _row("monitoring.checkpoints_hours", (6, 24, 48, 72), "Phụ lục A, FR-7.11", STATUS_MD),
+    _row(
+        "monitoring.auto_rollback.budget_increase",
+        {"metric": "cpa", "worse_than_baseline_pct": 25, "min_spend_multiple_of_target_cpa": 1},
+        "Phụ lục A, FR-7.12",
+        STATUS_MD,
+    ),
+    _row("monitoring.auto_rollback.budget_decrease", {"metric": "results_per_day", "drop_pct": 40},
+         "Phụ lục A, FR-7.12", STATUS_MD),
+    _row("monitoring.auto_rollback.pause_adset", {"metric": "campaign_results", "drop_pct": 30},
+         "Phụ lục A, FR-7.12", STATUS_MD),
+    _row(
+        "monitoring.auto_rollback.creative_rotation",
+        {"metric": "ctr", "worse_than_previous_pct": 20, "min_impressions": 5000},
+        "Phụ lục A, FR-7.12",
+        STATUS_MD,
+    ),
+    _row("monitoring.auto_rollback.reallocation", {"metric": "group_cpa", "worse_than_baseline_pct": 15},
+         "Phụ lục A, FR-7.12", STATUS_MD),
+    _row("monitoring.auto_rollback.max_auto_rollbacks_per_object_hours", 72, "Phụ lục A, FR-7.12", STATUS_MD),
 )
 
 

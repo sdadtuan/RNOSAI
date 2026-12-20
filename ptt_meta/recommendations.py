@@ -210,6 +210,23 @@ def save_recommendation(store: RecommendationStore, row: Recommendation) -> Reco
     return row
 
 
+# meta_entity_snapshots keeps the legacy RLS policy: app.meta_tenant_rls = 'on' plus the tenant filter in SQL.
+SNAPSHOT_TENANT_RLS_SQL = "SELECT set_config('app.tenant_id', %s, true), set_config('app.meta_tenant_rls', 'on', true)"
+
+
+def snapshot_budget_lookup(conn: Any, tenant_id: str) -> Callable[[str], int | None]:
+    """budget_lookup reading pg_rows.load_snapshot_daily_budget in this tenant only (None without a positive
+    whole-number daily_budget, e.g. CBO off or a lifetime budget)."""
+    from ptt_meta.pg_rows import load_snapshot_daily_budget
+
+    def lookup(external_campaign_id: str) -> int | None:
+        with conn.cursor() as cur:
+            cur.execute(SNAPSHOT_TENANT_RLS_SQL, (tenant_id,))
+        return load_snapshot_daily_budget(conn, tenant_id, external_campaign_id)
+
+    return lookup
+
+
 def publish_budget_source(
     payload: dict[str, Any],
     store: RecommendationStore | None = None,
@@ -217,11 +234,15 @@ def publish_budget_source(
     tenant_id: str = "",
     ad_account_id: str = "act_000001",
     budget_lookup: Callable[[str], Any] | None = None,
+    conn: Any = None,
 ) -> None:
     """Ingest budget rows only when the flag is on. Does not change `payload`. `budget_lookup(external_campaign_id)`
-    returns the current daily budget from a stored source of this tenant (for example load_snapshot_daily_budget)."""
+    returns the current daily budget from a stored source of this tenant; without one, an open Postgres `conn`
+    gives snapshot_budget_lookup (latest structure snapshot of this tenant)."""
     if not recommendations_enabled() or store is None:
         return
+    if budget_lookup is None and conn is not None and tenant_id:
+        budget_lookup = snapshot_budget_lookup(conn, tenant_id)
     for source in payload.get("recommendations") or []:
         if not isinstance(source, dict):
             continue

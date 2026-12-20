@@ -37,35 +37,44 @@ from ptt_meta.change_requests import (
     transition_in_unit,
 )
 from ptt_meta.cr_server_inputs import (
+    build_policy_action,
     cr_items,
     legacy_rls,
     lock_cr_row,
     run_policy_check_server,
+    server_params,
 )
 from ptt_meta.cr_verify import (
-    MAX_AUTO_ROLLBACKS_PER_OBJECT_HOURS,
     VS_DEGRADED,
     Reader,
     _audit,
     _meta_key,
+    _positive_int,
     _server_now,
     active_rollback,
     crs_in_states,
     human_approved,
+    action_code,
     item_plan,
+    max_auto_rollbacks_hours,
     merge_meta_key,
     missing_flags as verify_missing_flags,
     read_back,
     resolve_reader,
+    require_verify,
     set_verification_status,
+    verification_of,
     verify_after_write,
+    window_hours,
 )
+from ptt_meta.workflow_port import as_utc
 
 POLICY_LIVE_FLAG = "PTT_META_AGENT_POLICY_LIVE_ENABLED"
 AUTO_ACTOR = "system:auto_rollback"
 ROLLBACK_ACTOR = "system:rollback"
 TRIGGERS = ("manual", "auto")
 FAILED_ENDS = frozenset({"FAILED", "CANCELLED", "EXPIRED", "REJECTED", "REJECTED_BY_POLICY"})
+PROPOSAL_GRACE_HOURS = 24  # proposal (review D8): a suggestion ends at executed_at + monitoring window + 24 h
 
 # Reverse of the stored action (proposal). Generic budget actions keep their name: the direction comes from old/new.
 REVERSE_ACTION: Mapping[str, str] = {
@@ -281,9 +290,16 @@ def request_rollback(
                                             stores=stores, actor_id=actor, environ=environ, now=moment)
             status = check.change_request.status
         except ChangeRequestError as exc:
-            # A second worker replaying the same request while the first one runs the policy check.
-            if created.created or exc.code != "status_conflict":
+            if exc.code != "status_conflict":
                 raise
+            # Another worker on the same request moved the rollback CR out of DRAFT first: its policy check and
+            # evaluation stand, nothing more is written here.
+            with repo.unit(tenant) as unit:
+                current = lock_cr_row(unit, rollback_cr)
+            if (current is None or current["status"] == "DRAFT" or current.get("source") != "rollback"
+                    or str(current.get("parent_cr_id") or "") != parent):
+                raise
+            return RollbackResult(parent, rollback_cr, current["status"], "replayed", None, moment)
     floor = None
     with repo.unit(tenant) as unit:
         if human and status == "PENDING_APPROVAL":
@@ -373,7 +389,8 @@ def auto_rollback(
         why = None
         if human_approved(unit, parent, row):
             why = "human_approved_change"
-        elif _auto_rollbacks_since(unit, row, moment - timedelta(hours=MAX_AUTO_ROLLBACKS_PER_OBJECT_HOURS)) >= 1:
+        elif _auto_rollbacks_since(unit, row, moment - timedelta(hours=max_auto_rollbacks_hours(
+                server_params(unit, row, build_policy_action(row, cr_items(unit, parent)), environ)))) >= 1:
             why = "auto_rollback_cap"
         if why is not None:
             _suggest(unit, parent, reason=why, trigger="auto", actor=AUTO_ACTOR, moment=moment, degraded=False)
@@ -452,6 +469,83 @@ def settle_rollback(repo: Any, *, tenant_id: str, rollback_cr_id: str, moment: d
                                                                 "result": result, "reason": str(reason)},
            audit_sink, actor=ROLLBACK_ACTOR)
     return result
+
+
+@dataclass(frozen=True)
+class ProposalExpiry:
+    cr_id: str
+    kind: str  # suggestion / draft_rollback
+    deadline: datetime
+    rollback_cr_id: str | None = None
+
+
+def proposal_deadline(row: Mapping[str, Any], items: Sequence[Mapping[str, Any]], params: Any) -> datetime | None:
+    """executed_at of the original CR + its monitoring window (as stored when it entered MONITORING) +
+    PROPOSAL_GRACE_HOURS (proposal). executed_at, not the time of the suggestion: the deadline never moves."""
+    executed = row.get("executed_at")
+    if not executed:
+        return None
+    window = _positive_int(verification_of(row).get("window_hours")) or window_hours(action_code(row, items), params)
+    return as_utc("executed_at", executed) + timedelta(hours=window + PROPOSAL_GRACE_HOURS)
+
+
+def _pending_proposal(unit: Any, row: Mapping[str, Any]) -> tuple[str, str | None] | None:
+    """("suggestion", None) for a MONITORING CR waiting on a rollback suggestion with no rollback CR running,
+    ("draft_rollback", id) when its rollback CR is stuck in DRAFT after an executor conflict, else None."""
+    if row.get("status") != "MONITORING" or str(row.get("source") or "") == "rollback":
+        return None
+    info = _rollback_info(row)
+    child = info.get("cr_id")
+    if child:
+        child_row = lock_cr_row(unit, str(child))
+        if (child_row is not None and child_row["status"] == "DRAFT"
+                and _meta_key(child_row, "execution").get("outcome") == "draft"):
+            return "draft_rollback", str(child)
+    if not (verification_of(row).get("rollback_suggested") or info.get("result") == "suggested"):
+        return None
+    if active_rollback(unit, row) is not None:
+        return None
+    return "suggestion", None
+
+
+def expire_rollback_proposals(repo: Any, *, tenant_id: str, environ: Mapping[str, str] | None = None,
+                              now: datetime | None = None, limit: int = 100,
+                              audit_sink: AuditSink | None = None) -> list[ProposalExpiry]:
+    """Review D8: a rollback suggestion (or a rollback CR stuck in DRAFT after an executor conflict) past its deadline
+    ends the original CR MONITORING -> VERIFIED, verification_status kept (pending / degraded), and releases every
+    lock in that one transaction (the stuck rollback CR's locks too). Audit only, no notification. Idempotent."""
+    require_verify(environ)
+    tenant = _require_uuid("tenant_id", tenant_id)
+    assert tenant is not None
+    moment = _server_now(now)
+    with repo.unit(tenant) as unit:
+        candidates = crs_in_states(unit, ("MONITORING",), limit)
+    out: list[ProposalExpiry] = []
+    for cr in candidates:
+        with repo.unit(tenant) as unit:
+            row = lock_cr_row(unit, cr)
+            pending = _pending_proposal(unit, row) if row is not None else None
+            if row is None or pending is None:
+                continue
+            kind, child = pending
+            items = cr_items(unit, cr)
+            deadline = proposal_deadline(row, items, server_params(unit, row, build_policy_action(row, items), environ))
+            if deadline is None or moment < deadline:
+                continue
+            expired = {"at": moment.isoformat(), "deadline": deadline.isoformat(), "reason": kind}
+            if child is not None:
+                unit.release(child)
+                merge_meta_key(unit, child, "rollback", {"expired": {**expired, "parent_cr_id": cr}})
+            transition_in_unit(unit, cr_id=cr, from_state="MONITORING", to_state="VERIFIED",
+                               idempotency_key=f"rollback:{cr}:proposal_expired", actor_id=ROLLBACK_ACTOR,
+                               reason="rollback_proposal_expired")
+            merge_meta_key(unit, cr, "verification", {"proposal_expired": expired})
+            status_kept = row.get("verification_status")
+        _audit("change_request.rollback_proposal_expired", tenant, cr,
+               {**expired, "rollback_cr_id": child, "verification_status_kept": status_kept}, audit_sink,
+               actor=ROLLBACK_ACTOR, before={"status": "MONITORING"})
+        out.append(ProposalExpiry(cr, kind, deadline, child))
+    return out
 
 
 def run_rollback_pass(
