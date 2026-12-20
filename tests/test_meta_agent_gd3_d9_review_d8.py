@@ -154,6 +154,18 @@ class TestSuggestionDeadline(ExpiryBase):
         self.assertEqual(self.expire(), [])
         self.assertEqual((self.row(cr)["status"], self.holders()), ("MONITORING", [rb]))
 
+    def test_crs_that_never_expire_do_not_hide_later_ones(self) -> None:
+        blocker = self.suggested()
+        self.request(blocker)  # its rollback stays PENDING_APPROVAL: never expired
+        later = self.monitoring(source="human", oid="as-2", key="k-later")
+        self.clock.advance(hours=6)
+        self.verify_pass(worse())
+        self.assertIn("rollback_suggested", self.row(later)["meta_response"]["verification"])
+        self.at(self.deadline(later) + timedelta(hours=1))
+        out = expire_rollback_proposals(self.repo, tenant_id=TENANT, environ=self.env, now=self.clock(), limit=1)
+        self.assertEqual([e.cr_id for e in out], [later])
+        self.assertEqual((self.row(blocker)["status"], self.row(later)["status"]), ("MONITORING", "VERIFIED"))
+
     def test_window_end_without_suggestion_is_unchanged(self) -> None:
         cr = self.monitoring(source="human")
         self.clock.advance(hours=24)

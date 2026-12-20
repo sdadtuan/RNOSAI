@@ -508,18 +508,55 @@ def _pending_proposal(unit: Any, row: Mapping[str, Any]) -> tuple[str, str | Non
     return "suggestion", None
 
 
+MONITORING_PAGE_SQL = """
+SELECT id::text, created_at FROM campaign_write_requests
+WHERE tenant_id = %(tenant_id)s AND status = 'MONITORING'
+  AND (%(after_id)s::uuid IS NULL OR (created_at, id) > (%(after_at)s::timestamptz, %(after_id)s::uuid))
+ORDER BY created_at, id
+LIMIT %(limit)s
+"""
+
+
+def _monitoring_page(unit: Any, after: tuple[Any, str] | None, limit: int) -> list[tuple[Any, str]]:
+    """(created_at, id) of MONITORING CRs after the cursor, oldest first."""
+    if isinstance(unit, _InMemoryUnit):
+        rows = sorted((str(row.get("created_at") or ""), cr) for (tenant, cr), row in unit.store.rows.items()
+                      if tenant == unit.tenant and row["status"] == "MONITORING")
+        start = (str(after[0]), after[1]) if after is not None else None
+        return [r for r in rows if start is None or r > start][:limit]
+    legacy_rls(unit.cur, unit.tenant)
+    unit.cur.execute(MONITORING_PAGE_SQL, {"tenant_id": unit.tenant, "after_at": after[0] if after else None,
+                                           "after_id": after[1] if after else None, "limit": limit})
+    return [(r[1], str(r[0])) for r in unit.cur.fetchall()]
+
+
+def _all_monitoring(repo: Any, tenant: str, page: int) -> list[str]:
+    """Every MONITORING CR of the tenant, read page by page: CRs that never expire (a rollback still running) must
+    not hide later ones behind a fixed LIMIT."""
+    found: list[str] = []
+    after: tuple[Any, str] | None = None
+    size = max(1, int(page))
+    while True:
+        with repo.unit(tenant) as unit:
+            rows = _monitoring_page(unit, after, size)
+        found.extend(cr for _, cr in rows)
+        if len(rows) < size:
+            return found
+        after = rows[-1]
+
+
 def expire_rollback_proposals(repo: Any, *, tenant_id: str, environ: Mapping[str, str] | None = None,
                               now: datetime | None = None, limit: int = 100,
                               audit_sink: AuditSink | None = None) -> list[ProposalExpiry]:
     """Review D8: a rollback suggestion (or a rollback CR stuck in DRAFT after an executor conflict) past its deadline
     ends the original CR MONITORING -> VERIFIED, verification_status kept (pending / degraded), and releases every
-    lock in that one transaction (the stuck rollback CR's locks too). Audit only, no notification. Idempotent."""
+    lock in that one transaction (the stuck rollback CR's locks too). Audit only, no notification. Idempotent.
+    Every MONITORING CR is looked at, `limit` per page."""
     require_verify(environ)
     tenant = _require_uuid("tenant_id", tenant_id)
     assert tenant is not None
     moment = _server_now(now)
-    with repo.unit(tenant) as unit:
-        candidates = crs_in_states(unit, ("MONITORING",), limit)
+    candidates = _all_monitoring(repo, tenant, limit)
     out: list[ProposalExpiry] = []
     for cr in candidates:
         with repo.unit(tenant) as unit:

@@ -35,6 +35,11 @@ PY_PATTERNS = (
     "cr_verify*.py",
     "cr_rollback*.py",
     "*approval*.py",
+    "token_crypto*.py",
+    "token_vault*.py",
+    "gateway*.py",
+    "token_reencrypt*.py",
+    "full_access_counter*.py",
 )
 TS_PATTERN = re.compile(r"(executor|workflow|meta-write|write-gateway|change-request|approval)", re.I)
 TS_DIRS = (TS_DIR, ROOT / "services/ptt-crm-api/src/campaign-writes", ROOT / "services/ptt-crm-api/src/meta-intelligence")
@@ -155,6 +160,8 @@ class TestNoLlmOnWritePath(unittest.TestCase):
         self.assertIn("ptt_meta.executor", modules)
         self.assertIn("ptt_meta.cr_verify", modules)
         self.assertIn("ptt_meta.cr_rollback", modules)
+        for module in ("token_crypto", "token_vault", "gateway", "token_reencrypt", "full_access_counter"):
+            self.assertIn(f"ptt_meta.{module}", modules)
 
     def test_no_python_write_path_module_reaches_an_llm(self) -> None:
         for module in write_path_modules():
@@ -166,6 +173,8 @@ class TestNoLlmOnWritePath(unittest.TestCase):
         self.assertEqual(llm_paths("ptt_meta.cr_verify"), [])
         self.assertEqual(llm_paths("ptt_meta.cr_rollback"), [])
         self.assertEqual(llm_paths("ptt_meta.gateway"), [])
+        for module in ("token_crypto", "token_vault", "token_reencrypt", "full_access_counter"):
+            self.assertEqual(llm_paths(f"ptt_meta.{module}"), [], module)
 
     def test_no_ts_write_path_file_imports_an_llm(self) -> None:
         scanned = []

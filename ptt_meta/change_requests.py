@@ -571,8 +571,13 @@ def run_policy_check(
                 documents=list(unit.active_policies()),
                 environ=environ,
             )
-        transition_in_unit(unit, cr_id=cr, from_state="DRAFT", to_state="POLICY_CHECK", idempotency_key=key,
-                           actor_id=actor_id, reason="policy_check")
+        entered = transition_in_unit(unit, cr_id=cr, from_state="DRAFT", to_state="POLICY_CHECK", idempotency_key=key,
+                                     actor_id=actor_id, reason="policy_check")
+        if entered.replayed:
+            # Another worker committed this check after the step lookup above: its evaluation stands, none is added.
+            state = unit.policy_state(cr) or {}
+            return PolicyCheckResult(unit.find(cr) or row, state.get("policy_evaluation_id"), None,
+                                     (str(state.get("status")),), True)
         result = evaluate_policy(dict(action), ctx, stage=stage, params=params, environ=environ, now=now)
         evaluation = evaluation_row(tenant_id=tenant, cr_id=cr, recommendation_id=row.recommendation_id, result=result)
         evaluation_id = unit.record_policy_evaluation(evaluation)
