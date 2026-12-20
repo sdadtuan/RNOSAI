@@ -356,6 +356,44 @@ def crs_in_states(unit: Any, states: Sequence[str], limit: int) -> list[str]:
     return [str(r[0]) for r in unit.cur.fetchall()]
 
 
+STATES_PAGE_SQL = """
+SELECT id::text, created_at FROM campaign_write_requests
+WHERE tenant_id = %(tenant_id)s AND status = ANY(%(states)s::text[])
+  AND (%(after_id)s::uuid IS NULL OR (created_at, id) > (%(after_at)s::timestamptz, %(after_id)s::uuid))
+ORDER BY created_at, id
+LIMIT %(limit)s
+"""
+
+
+def states_page(unit: Any, states: Sequence[str], after: tuple[Any, str] | None, limit: int) -> list[tuple[Any, str]]:
+    """(created_at, id) of the tenant's CRs in `states` after the cursor, oldest first."""
+    if isinstance(unit, _InMemoryUnit):
+        rows = sorted((str(row.get("created_at") or ""), cr) for (tenant, cr), row in unit.store.rows.items()
+                      if tenant == unit.tenant and row["status"] in states)
+        start = (str(after[0]), after[1]) if after is not None else None
+        return [r for r in rows if start is None or r > start][:limit]
+    legacy_rls(unit.cur, unit.tenant)
+    unit.cur.execute(STATES_PAGE_SQL, {"tenant_id": unit.tenant, "states": list(states),
+                                       "after_at": after[0] if after else None,
+                                       "after_id": after[1] if after else None, "limit": limit})
+    return [(r[1], str(r[0])) for r in unit.cur.fetchall()]
+
+
+def all_in_states(repo: Any, tenant: str, states: Sequence[str], page: int) -> list[str]:
+    """Every CR of the tenant in `states`, `page` per transaction: CRs a pass leaves as they are (read failed, no
+    checkpoint due) must not hide later ones behind a fixed LIMIT."""
+    found: list[str] = []
+    after: tuple[Any, str] | None = None
+    size = max(1, int(page))
+    while True:
+        with repo.unit(tenant) as unit:
+            rows = states_page(unit, states, after, size)
+        found.extend(cr for _, cr in rows)
+        if len(rows) < size:
+            return found
+        after = rows[-1]
+
+
 def _meta_key(row: Mapping[str, Any], key: str) -> dict[str, Any]:
     meta = row.get("meta_response") or {}
     value = meta.get(key) if isinstance(meta, Mapping) else None
@@ -938,15 +976,16 @@ def run_verify_pass(
     """One verify / monitoring pass for one tenant, callable from tests (no background loop, not wired into
     ptt-worker): read back SUCCESS / PARTIAL CRs, claim the due verify_checkpoint timers, run every due checkpoint of
     MONITORING CRs (timers are hints: the stored base time and rows are the source of truth), and hand worsened
-    agent changes to cr_rollback.auto_rollback."""
+    agent changes to cr_rollback.auto_rollback. SUCCESS / PARTIAL and MONITORING CRs are read `limit` per page on a
+    (created_at, id) cursor, so every one of them is looked at; due timers stay capped at `limit` per pass (they are
+    hints only)."""
     require_verify(environ)
     source_reader = resolve_reader(reader, mock)
     tenant = _require_uuid("tenant_id", tenant_id)
     assert tenant is not None
     moment = _server_now(now)
     out = VerifyPass()
-    with repo.unit(tenant) as unit:
-        written = crs_in_states(unit, ("SUCCESS", "PARTIAL"), limit)
+    written = all_in_states(repo, tenant, ("SUCCESS", "PARTIAL"), limit)
     for cr in written:
         try:
             out.verified.append(verify_after_write(repo, tenant_id=tenant, cr_id=cr, reader=source_reader,
@@ -960,11 +999,18 @@ def run_verify_pass(
         match = _TIMER_MARK.match(timer.idempotency_key or "")
         if match and timer.workflow_id.startswith("cr:"):
             due.add((timer.workflow_id[3:], int(match.group(1))))
-    with repo.unit(tenant) as unit:
-        for cr in crs_in_states(unit, ("MONITORING",), limit):
-            row = lock_cr_row(unit, cr)
-            if row is not None:
-                due.update((cr, h) for h in _due_checkpoints(row, moment))
+    after: tuple[Any, str] | None = None
+    size = max(1, int(limit))
+    while True:
+        with repo.unit(tenant) as unit:
+            page = states_page(unit, ("MONITORING",), after, size)
+            for _, cr in page:
+                row = lock_cr_row(unit, cr)
+                if row is not None:
+                    due.update((cr, h) for h in _due_checkpoints(row, moment))
+        if len(page) < size:
+            break
+        after = page[-1]
     for cr, hours in sorted(due, key=lambda d: (d[1], d[0])):
         try:
             result = run_checkpoint(repo, tenant_id=tenant, cr_id=cr, checkpoint_hours=hours, reader=source_reader,

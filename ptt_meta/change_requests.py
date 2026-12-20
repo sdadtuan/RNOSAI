@@ -514,6 +514,44 @@ def policy_check_key(stage: str, cr_id: str) -> str:
     return f"policy:{stage}:{cr_id}"
 
 
+ROLLBACK_EXPIRED = "rollback_expired"
+
+
+def rollback_cr_expired(row: Mapping[str, Any] | None) -> bool:
+    """A rollback CR whose proposal deadline passed (cr_rollback.expire_rollback_proposals wrote
+    meta_response.rollback.expired). It stays in DRAFT for good: no policy check, approval or execution."""
+    if not row or str(row.get("source") or "") != "rollback":
+        return False
+    meta = row.get("meta_response")
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta or "{}")
+        except json.JSONDecodeError:
+            return False
+    info = meta.get("rollback") if isinstance(meta, Mapping) else None
+    return isinstance(info, Mapping) and bool(info.get("expired"))
+
+
+def refuse_expired_rollback(row: Mapping[str, Any], *, stage: str, actor_id: str | None,
+                            audit_sink: AuditSink | None = None) -> None:
+    """Audit and raise ChangeRequestError(rollback_expired) when `row` is an expired rollback CR."""
+    if not rollback_cr_expired(row):
+        return
+    expired = dict(((row.get("meta_response") or {}).get("rollback") or {}).get("expired") or {})
+    record_audit(
+        AuditEvent(
+            action="change_request.rollback_expired_refused",
+            actor=actor_id or "system",
+            object_ref=str(row.get("id") or ""),
+            tenant_id=str(row.get("tenant_id") or "") or None,
+            after={"stage": stage, "status": row.get("status"), "parent_cr_id": expired.get("parent_cr_id"),
+                   "expired_at": expired.get("at")},
+        ),
+        audit_sink,
+    )
+    raise ChangeRequestError(ROLLBACK_EXPIRED, f"rollback CR {row.get('id')} expired; it never leaves {row.get('status')}")
+
+
 def run_policy_check(
     repo: ChangeRequestRepository,
     *,
@@ -546,6 +584,11 @@ def run_policy_check(
     assert tenant is not None and cr is not None
     key = policy_check_key(stage, cr)
     with repo.unit(tenant) as unit:
+        found = unit.find(cr)
+        if found is not None and found.source == "rollback":
+            from ptt_meta.cr_server_inputs import lock_cr_row
+
+            refuse_expired_rollback(lock_cr_row(unit, cr) or {}, stage=stage, actor_id=actor_id)
         if unit.find_step(workflow_id_for(cr), key) is not None:
             row = unit.find(cr)
             state = unit.policy_state(cr) or {}

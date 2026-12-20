@@ -213,6 +213,39 @@ def log_decrypt(account: Mapping[str, Any], *, actor: str | None, purpose: str |
                     actor or "token_vault", ad_account or "-", after["purpose"], found.key_id, found.result)
 
 
+def log_channel_decrypt(channel: str, *, blob: Any, token: str | None, tenant_id: Any = None,
+                        account_ref: Any = None, actor: str | None = None, purpose: str | None = None,
+                        environ: Mapping[str, str] | None = None) -> None:
+    """Review D9 Q6: the token_vault.decrypt event for the other channels' decrypt calls (Zalo, Google, ESP, GSC,
+    GA4), with the D9 flag on only. Same fields as log_decrypt plus `channel`; never the token, the key or the blob.
+    A failure here is swallowed: logging never stops a decryption."""
+    try:
+        from ptt_meta.token_crypto import blob_key_id, rotation_enabled
+
+        if not rotation_enabled(environ):
+            return
+        try:
+            key_id = blob_key_id(blob) if isinstance(blob, (bytes, bytearray, memoryview)) else None
+        except Exception:
+            key_id = None
+        if not tenant_id:
+            from ptt_meta.tenant_scope import current_tenant_id
+
+            tenant_id = current_tenant_id()
+        tenant = str(tenant_id).strip() if tenant_id else None
+        ref = str(account_ref).strip() if account_ref not in (None, "") else None
+        found = TokenResolution(None, "encrypted", key_id, "present" if token else "undecryptable")
+        after = {"channel": channel, "purpose": purpose or "unspecified", "key_id": found.key_id,
+                 "result": found.result, "source": found.source, "process": os.getpid()}
+        record_audit(AuditEvent(action="token_vault.decrypt", actor=actor or "token_vault",
+                                object_ref=ref or f"{channel}_channel_account", tenant_id=tenant or None, after=after))
+        if tenant is None:
+            logger.info("token decrypt: channel=%s actor=%s account=%s purpose=%s key_id=%s result=%s", channel,
+                        actor or "token_vault", ref or "-", after["purpose"], key_id, found.result)
+    except Exception as exc:
+        logger.debug("token decrypt log failed: %s", exc.__class__.__name__)
+
+
 def resolve_meta_access_token_detail(account: dict[str, Any], *, purpose: str | None = None, actor: str | None = None,
                                      environ: Mapping[str, str] | None = None, audit: bool = True) -> TokenResolution:
     """D9 resolution (flag on). Same order as D8, never looser:

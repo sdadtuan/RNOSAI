@@ -27,6 +27,7 @@ from ptt_meta.change_requests import (
     _require_uuid,
     canonical_json,
     cr_core_enabled,
+    refuse_expired_rollback,
     run_policy_check,
 )
 
@@ -384,6 +385,7 @@ def run_policy_check_server(
         row = lock_cr_row(unit, cr)
         if row is None:
             raise ChangeRequestError("not_found")
+        refuse_expired_rollback(row, stage="create", actor_id=actor_id)
         items = cr_items(unit, cr)
         action = build_policy_action(row, items)
         ctx, _ = build_policy_context(row, items, fresh_facts=fresh_facts, stores=stores, now=moment)

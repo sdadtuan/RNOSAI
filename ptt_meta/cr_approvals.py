@@ -31,6 +31,7 @@ from ptt_meta.change_requests import (
     _require_uuid,
     canonical_json,
     cr_core_enabled,
+    refuse_expired_rollback,
     transition_in_unit,
     workflow_id_for,
 )
@@ -712,6 +713,7 @@ def _sign(
     with repo.unit(tenant) as unit:
         ops = _ops(unit)
         row = _locked(ops, cr)
+        refuse_expired_rollback(row, stage="approve", actor_id=actor)
         signatures = ops.approvals(cr)
         mine = [s for s in signatures if s.approver_id == actor]
         if mine:

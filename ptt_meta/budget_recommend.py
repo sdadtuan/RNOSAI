@@ -166,6 +166,25 @@ def fetch_budget_recommendations(
     return payload
 
 
+def publish_budget_recommendations_from_fetch(
+    store: Any,
+    tenant_id: str,
+    *,
+    client_id: str | None = None,
+    window_days: int = 7,
+) -> dict[str, Any]:
+    """Internal save path (review D9 Q-A2): the read-only GET never saves; a server job of this tenant calls this to
+    fetch and publish in one connection, so action.old is the daily budget of the tenant's latest structure snapshot
+    (None without one). Not wired to any route or worker; the D13 job is expected to call it per tenant."""
+    from ptt_meta.tenant_scope import tenant_context
+
+    tenant = str(tenant_id or "").strip()
+    if store is None or not tenant:
+        raise ValueError("store_and_tenant_required")
+    with tenant_context(tenant):
+        return fetch_budget_recommendations(client_id=client_id, window_days=window_days, store=store, tenant_id=tenant)
+
+
 def _recommendations(rows: list[Any], decrease_pct: float, increase_pct: float, cpl_over: float,
                      cpl_under: float) -> list[dict[str, Any]]:
     recommendations: list[dict[str, Any]] = []

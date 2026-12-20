@@ -30,6 +30,7 @@ from ptt_meta.change_requests import (
     _InMemoryUnit,
     _require_uuid,
     cr_core_enabled,
+    refuse_expired_rollback,
     transition_in_unit,
     workflow_id_for,
 )
@@ -427,6 +428,7 @@ def execute_change_request(
         status = row["status"]
         if status in _REPLAY_STATES or status not in ("SCHEDULED", "QUEUED", "EXECUTING"):
             return _stored(row, replayed=status in _REPLAY_STATES)
+        refuse_expired_rollback(row, stage="execute", actor_id=EXECUTOR_ACTOR, audit_sink=audit_sink)
         _pg_account_lock(unit, row)
         execution = _execution(row)
         if status == "SCHEDULED":
@@ -485,6 +487,7 @@ def _claim(repo: Any, tenant: str, cr: str, *, gate: Any, mock: Any, fresh_facts
         if row["status"] != "QUEUED":
             return _stored(row, replayed=False) if row["status"] != "EXECUTING" else ExecutionResult(
                 cr, "EXECUTING", "busy")
+        refuse_expired_rollback(row, stage="pre_execute", actor_id=EXECUTOR_ACTOR, audit_sink=audit_sink)
         _pg_account_lock(unit, row)
         items = cr_items(unit, cr)
         field_name = write_field(row)

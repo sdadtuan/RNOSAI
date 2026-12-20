@@ -20,6 +20,16 @@ def _meta_dict(account: dict[str, Any]) -> dict[str, Any]:
     return meta if isinstance(meta, dict) else {}
 
 
+def _log_decrypt(account: dict[str, Any], blob: Any, token: str | None, purpose: str) -> None:
+    try:
+        from ptt_meta.token_vault import log_channel_decrypt
+
+        log_channel_decrypt("zalo", blob=blob, token=token, tenant_id=account.get("tenant_id"),
+                            account_ref=account.get("external_account_id") or account.get("id"), purpose=purpose)
+    except Exception as exc:
+        logger.debug("zalo decrypt log failed: %s", exc.__class__.__name__)
+
+
 def resolve_zalo_refresh_token(account: dict[str, Any]) -> str | None:
     """
     Refresh token resolution:
@@ -29,14 +39,18 @@ def resolve_zalo_refresh_token(account: dict[str, Any]) -> str | None:
     meta = _meta_dict(account)
     enc_b64 = str(meta.get("refresh_token_encrypted") or "").strip()
     if enc_b64:
+        blob: bytes | None = None
+        tok = None
         try:
             from ptt_meta.token_crypto import decrypt_token
 
-            tok = decrypt_token(base64.b64decode(enc_b64))
-            if tok:
-                return tok
+            blob = base64.b64decode(enc_b64)
+            tok = decrypt_token(blob)
         except Exception as exc:
             logger.debug("zalo refresh decrypt failed: %s", exc)
+        _log_decrypt(account, blob, tok, "zalo_refresh_token")
+        if tok:
+            return tok
 
     tok = str(meta.get("refresh_token") or "").strip()
     return tok or None
@@ -55,6 +69,7 @@ def resolve_zalo_access_token(account: dict[str, Any]) -> str | None:
         from ptt_meta.token_crypto import decrypt_token
 
         tok = decrypt_token(enc)
+        _log_decrypt(account, enc, tok, "zalo_access_token")
         if tok:
             return tok
 

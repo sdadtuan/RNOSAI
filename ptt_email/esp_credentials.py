@@ -79,18 +79,30 @@ def resolve_esp_config(client_id: str, *, esp_provider: str | None = None) -> di
     }
 
 
+def _log_decrypt(account: dict[str, Any], blob: Any, token: str | None, provider: str) -> None:
+    try:
+        from ptt_meta.token_vault import log_channel_decrypt
+
+        log_channel_decrypt("email", blob=blob, token=token, tenant_id=account.get("tenant_id"),
+                            account_ref=account.get("id"), purpose=f"esp_api_key:{provider}")
+    except Exception as exc:
+        logger.debug("esp decrypt log failed: %s", exc.__class__.__name__)
+
+
 def _resolve_api_key(account: dict[str, Any] | None, provider: str) -> str | None:
     if account:
         enc = account.get("access_token_encrypted")
         if enc:
+            tok = None
             try:
                 from ptt_meta.token_crypto import decrypt_token
 
                 tok = decrypt_token(enc)
-                if tok:
-                    return tok.strip()
             except Exception as exc:
                 logger.debug("vault decrypt failed: %s", exc)
+            _log_decrypt(account, enc, tok, provider)
+            if tok:
+                return tok.strip()
 
         ref = str(account.get("credential_ref") or "").strip()
         if ref:
