@@ -388,6 +388,11 @@ def _step_matrix(action: dict[str, Any]) -> dict[str, Any]:
         return _check(5, "MATRIX", "FAIL", "Hành động không có trong ma trận nên bị từ chối.")
     if code == "create_draft" and str(action.get("status") or "PAUSED") != "PAUSED":
         return _check(5, "CREATE_PAUSED", "FAIL", "Đối tượng mới tạo phải ở trạng thái PAUSED.")
+    if code == "create_draft" and action.get("draft") is not None:
+        from ptt_meta.draft_gateway import find_non_paused
+
+        if find_non_paused(action["draft"]):
+            return _check(5, "CREATE_PAUSED", "FAIL", "Đối tượng mới tạo phải ở trạng thái PAUSED (cả trạng thái lồng trong campaign/ad set/ad).")
     return _check(5, "MATRIX", "PASS", "Hành động có trong ma trận.")
 
 

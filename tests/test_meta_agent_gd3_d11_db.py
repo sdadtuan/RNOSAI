@@ -162,3 +162,343 @@ class TestApproveWithServerFactsOnPostgres(_D11Case):
         self.assertEqual(self.call(cr, "p1", body={"caps": [DECIDE_CAP]})[0], 400)
         self.assertEqual(self.write_counts(), before)
         self.assertEqual(self.status(cr), "PENDING_APPROVAL")
+
+
+# --- Part B on Postgres: draft campaigns, pre-flight, executor, registry ------------------------------------------
+
+DRAFT_RO = ("creative_submissions", "meta_client_preflight_config", "meta_client_context", "meta_preflight_dictionaries",
+            "meta_object_pins")
+DRAFT_INSERT = ("meta_ad_creative_links", "meta_preflight_checks")
+TOKEN_REF = "PTT_D11_DB_TEST_WRITE_TOKEN"
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+LANDING = "https://shop.example.vn/khuyen-mai"
+
+
+class _DraftCase(_D11Case):
+    """Grants below are the deploy proposal of the report (app role: read the client config / creatives, insert the
+    pre-flight row and the creative link); they are revoked after the class."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        with cls.admin.cursor() as cur:
+            cur.execute(f"GRANT SELECT ON {', '.join(DRAFT_RO)} TO {d10.APP_ROLE}")
+            cur.execute(f"GRANT SELECT, INSERT ON {', '.join(DRAFT_INSERT)} TO {d10.APP_ROLE}")
+            cur.execute("INSERT INTO meta_client_preflight_config (id, tenant_id, client_id, industry, allowed_domains, "
+                        "allowed_locations, declared_by, approved_by, status) VALUES (%s, %s, %s, 'retail', %s::jsonb, "
+                        "%s::jsonb, 'am', 'ap', 'đã duyệt')",
+                        (str(uuid.uuid4()), TENANT_A, CLIENT_A, json.dumps(["example.vn"]), json.dumps(["VN", "US"])))
+            cur.execute("INSERT INTO meta_client_context (id, tenant_id, client_id, sac_categories, advertiser_country, "
+                        "declared_by, approved_by, status) VALUES (%s, %s, %s, '[]'::jsonb, 'VN', 'am', 'ap', 'đã duyệt')",
+                        (str(uuid.uuid4()), TENANT_A, CLIENT_A))
+            cur.execute("INSERT INTO meta_preflight_dictionaries (id, tenant_id, client_id, industry, term, severity) "
+                        "VALUES (%s, %s, %s, 'retail', 'chữa khỏi', 'BLOCK')", (str(uuid.uuid4()), TENANT_A, CLIENT_A))
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        with cls.admin.cursor() as cur:
+            cur.execute(f"REVOKE ALL ON {', '.join(DRAFT_RO + DRAFT_INSERT)} FROM {d10.APP_ROLE}")
+        super().tearDownClass()
+
+    def setUp(self) -> None:
+        import secrets
+        import shutil
+        import tempfile
+
+        from ptt_meta.circuit_breakers import PostgresCircuitBreakerStore
+        from ptt_meta.draft_campaigns import MAX_BYTES_ENV, ROOT_ENV, PgDraftData
+        from ptt_meta.kill_switches import PostgresKillSwitchStore
+        from ptt_meta.meta_draft_mock import MetaDraftMock
+        from ptt_meta.write_gateway import WriteQuotaGate
+
+        super().setUp()
+        self.token = "FAKE-" + secrets.token_hex(16)
+        self.root = tempfile.mkdtemp(prefix="d11-db-upload-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        with open(os.path.join(self.root, "ok.png"), "wb") as handle:
+            handle.write(PNG)
+        self.env = {**d10.ENV, d10.KS_FLAG: "1", d10.CB_FLAG: "1", "PTT_META_AGENT_DRAFT_CAMPAIGNS_ENABLED": "1",
+                    "PTT_META_AGENT_TOKEN_ROTATION_ENABLED": "1", "PTT_META_CAMPAIGN_WRITE_PILOT": "1",
+                    TOKEN_REF: self.token, ROOT_ENV: self.root, MAX_BYTES_ENV: "4096"}
+        patcher = umock.patch.dict(os.environ, {"PTT_META_AGENT_PREFLIGHT_ENABLED": "1"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.pks = PostgresKillSwitchStore(self.app_connect(), clock=self.clock)
+        self.pcb = PostgresCircuitBreakerStore(self.app_connect(), clock=self.clock)
+        self.fake = MetaDraftMock(clock=self.clock, kill_k0=lambda: self.env.get("PTT_META_AGENT_KILL_K0") == "1",
+                                  id_prefix=f"{uuid.uuid4().hex[:8]}_")
+        self.dgate = WriteQuotaGate(transport=self.fake, clock=self.clock, environ=self.env,
+                                    default_access_tier="limited", kill_switch_store=self.pks, breaker_store=self.pcb)
+        self.data = PgDraftData(self.app_connect())
+        self.acct = self.key(f"act-d-{uuid.uuid4().hex[:6]}")
+        self.exec("INSERT INTO client_channel_accounts (id, tenant_id, client_id, channel, external_account_id, meta, "
+                  "token_scopes, credential_ref, currency, timezone_name) VALUES (%s, %s, %s, 'meta', %s, '{}'::jsonb, "
+                  "ARRAY['ads_read', 'ads_management'], %s, 'VND', %s)",
+                  str(uuid.uuid4()), TENANT_A, CLIENT_A, self.acct, TOKEN_REF, d10.HCM)
+        self.creative = str(uuid.uuid4())
+        self.exec("INSERT INTO creative_submissions (id, client_id, title, asset_url, status) "
+                  "VALUES (%s, %s, 'Banner', 'ok.png', 'approved')", self.creative, CLIENT_A)
+
+    def dstores(self) -> dict[str, Any]:
+        return {"kill_switch_store": self.pks, "breaker_store": self.pcb, "write_gate": self.dgate}
+
+    def spec(self, name: str, **kw: Any) -> dict[str, Any]:
+        base = {"idempotency_key": self.key(f"draft-{name}"), "client_id": CLIENT_A, "external_account_id": self.acct,
+                "template_id": "re_traffic_warm", "campaign_name": f"D11 {name}", "adset_name": "as", "ad_name": "ad",
+                "daily_budget": 200000, "creative_submission_id": self.creative, "countries": ["VN"],
+                "landing_url": LANDING, "primary_text": "Giày chạy bộ", "headline": "Giảm giá", "keywords": ["giày"],
+                "landing_probe": {"url": LANDING, "measured_at": self.clock().isoformat(), "elapsed_seconds": 1,
+                                  "http_status": 200, "redirect_hosts": [], "body_text": "giày chạy bộ"}}
+        base.update(kw)
+        return base
+
+    def create(self, given: dict[str, Any], *, tenant: str = TENANT_A, actor: str = "m1") -> Any:
+        from ptt_meta.draft_campaigns import create_draft_request
+
+        return create_draft_request(self.repo(), self.data, tenant_id=tenant, actor=self.user(actor), spec=given,
+                                    request_id="d11-db-req", facts=fresh(), stores=self.dstores(), environ=self.env,
+                                    now=self.clock(), audit_sink=self.sink)
+
+    def approve(self, cr: str) -> str:
+        from ptt_meta.cr_approvals import approve_change_request
+        from ptt_meta.draft_campaigns import stored_preflight
+
+        row = {"action": "create_draft", "meta_response": json.loads(json.dumps(self.meta(cr)))}
+        approve_change_request(self.repo(), tenant_id=TENANT_A, cr_id=cr, actor_id=self.user("p1"), action={},
+                               context={**fresh(), "preflight": stored_preflight(row)}, environ=self.env,
+                               now=self.clock(), stores=self.dstores())
+        return self.status(cr)
+
+    def execute(self, cr: str, **kw: Any) -> Any:
+        from ptt_meta.executor import execute_change_request
+
+        return execute_change_request(self.repo(), tenant_id=kw.pop("tenant", TENANT_A), cr_id=cr, gate=self.dgate,
+                                      fresh_facts=fresh(), kill_switch_store=self.pks, breaker_store=self.pcb,
+                                      environ=self.env, now=self.clock(), draft_data=self.data,
+                                      audit_sink=self.sink, **kw)
+
+    def meta(self, cr: str) -> dict[str, Any]:
+        return self.one("SELECT meta_response FROM campaign_write_requests WHERE id = %s", cr)[0] or {}
+
+    def counts(self) -> tuple[int, int, int]:
+        return (self.one("SELECT COUNT(*) FROM campaign_write_requests WHERE tenant_id = %s", TENANT_A)[0],
+                self.one("SELECT COUNT(*) FROM change_request_items")[0],
+                self.one("SELECT COUNT(*) FROM meta_ad_creative_links WHERE client_id = %s", CLIENT_A)[0])
+
+    def links(self, ad_id: str) -> list[tuple[Any, ...]]:
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT creative_submission_id::text, link_source, is_active FROM meta_ad_creative_links "
+                        "WHERE client_id = %s AND external_ad_id = %s", (CLIENT_A, ad_id))
+            return cur.fetchall()
+
+    def assert_no_token_in_db(self) -> None:
+        for table in ("campaign_write_requests", "change_request_items", "meta_agent_audit_log", "meta_api_calls",
+                      "meta_preflight_checks", "meta_ad_creative_links", "meta_policy_evaluations"):
+            if self.one("SELECT to_regclass(%s)", f"public.{table}")[0] is None:
+                continue
+            found = self.one(f"SELECT COUNT(*) FROM {table} t WHERE t::text LIKE %s", f"%{self.token}%")[0]
+            self.assertEqual(found, 0, table)
+        self.assertNotIn(self.token, repr([(e.action, e.after) for e in self.sink.events]))
+
+
+class TestDraftOnPostgres(_DraftCase):
+    def test_full_flow_three_paused_objects_link_and_preflight_row(self) -> None:
+        checks = self.one("SELECT COUNT(*) FROM meta_preflight_checks WHERE tenant_id = %s", TENANT_A)[0]
+        out = self.create(self.spec("full"))
+        self.assertTrue(out.ok, out)
+        self.assertEqual(out.preflight["verdict"], "WARN", "industry restrictions have no DB source: WARN at best")
+        self.assertEqual(self.status(out.cr_id), "PENDING_APPROVAL")
+        self.assertEqual(self.one("SELECT change_type FROM campaign_write_requests WHERE id = %s", out.cr_id)[0],
+                         "create_campaign")
+        self.assertEqual(self.one("SELECT COUNT(*) FROM meta_preflight_checks WHERE tenant_id = %s", TENANT_A)[0],
+                         checks + 1)
+        self.assertEqual(self.approve(out.cr_id), "SCHEDULED")
+        result = self.execute(out.cr_id)
+        self.assertEqual(result.status, "SUCCESS", result)
+        created = self.meta(out.cr_id)["draft"]
+        self.assertEqual(created["status"], "PAUSED")
+        self.assertEqual({o["status"] for o in self.fake.created() if o["level"] != "creative"}, {"PAUSED"})
+        self.assertEqual(self.links(created["ad_id"]), [(self.creative, "campaign_write", True)])
+        self.assertEqual(self.execute(out.cr_id).outcome, "replayed")
+        self.assertEqual(len(self.fake.created()), 4)
+        self.assert_no_token_in_db()
+
+    def test_ac19_samples_block_with_zero_crs(self) -> None:
+        samples = {
+            "forbidden_word": self.spec("ac19-1", primary_text="Thuốc chữa khỏi bệnh"),
+            "missing_sac": self.spec("ac19-2", countries=["US"]),
+            "dead_url": self.spec("ac19-3", landing_probe={**self.spec("x")["landing_probe"], "http_status": 503}),
+            "foreign_domain": self.spec("ac19-4", landing_url="https://evil.example.com/a",
+                                        landing_probe={**self.spec("x")["landing_probe"],
+                                                       "url": "https://evil.example.com/a"}),
+            "out_of_geo": self.spec("ac19-5", countries=["TH"]),
+        }
+        for name, given in samples.items():
+            with self.subTest(sample=name):
+                before = self.counts()
+                out = self.create(given)
+                self.assertEqual((out.ok, out.error), (False, "E_PREFLIGHT_BLOCK"), out)
+                self.assertTrue(out.rule_ids)
+                self.assertEqual(self.counts(), before)
+        self.assertEqual(self.fake.calls, [])
+
+    def test_non_paused_refused_audited_and_nothing_written(self) -> None:
+        before = self.counts()
+        for name, extra in {"active": {"status": "ACTIVE"}, "case": {"STATUS": "ARCHIVED"},
+                            "json": {"headline": '{"effective_status": "ACTIVE"}'}}.items():
+            with self.subTest(name=name):
+                out = self.create(self.spec(f"bad-{name}", **extra))
+                self.assertEqual(out.error, "draft_status_not_paused")
+        self.assertEqual(self.counts(), before)
+        refused = [e for e in self.sink.events if e.action == "draft.refused"]
+        self.assertEqual(len(refused), 3)
+        self.assertEqual({e.tenant_id for e in refused}, {TENANT_A})
+        self.assertEqual(self.fake.calls, [])
+
+    def switch(self, level: str, scope: str | None) -> str:
+        sid = str(uuid.uuid4())
+        self.exec("INSERT INTO meta_kill_switches (id, tenant_id, level, scope_id, active, reason, actor, activated_at) "
+                  "VALUES (%s, %s, %s, %s, TRUE, 'test', 'a1', NOW())", sid, TENANT_A, level, scope)
+        self.addCleanup(self.exec, "UPDATE meta_kill_switches SET active = FALSE, deactivated_at = NOW() WHERE id = %s",
+                        sid)
+        return sid
+
+    def test_kill_switches_k1_to_k5_and_breaker_hold_without_transport(self) -> None:
+        """K1 tenant, K2 client, K3 ad account hold a draft. K4 (playbook) and K5 (object pin, agent/playbook sources
+        only) do not apply to a human draft by design of D3; the report lists this as a question."""
+        for level in ("K1", "K2", "K3", "K4", "K5"):
+            with self.subTest(level=level):
+                out = self.create(self.spec(f"ks-{level}"))
+                self.assertEqual(self.approve(out.cr_id), "SCHEDULED")
+                placeholder = self.one("SELECT external_object_id FROM campaign_write_requests WHERE id = %s",
+                                       out.cr_id)[0]
+                scope = {"K1": None, "K2": CLIENT_A, "K3": self.acct, "K4": "PB01", "K5": placeholder}[level]
+                sid = self.switch(level, scope)
+                calls = len(self.fake.calls)
+                result = self.execute(out.cr_id)
+                self.exec("UPDATE meta_kill_switches SET active = FALSE, deactivated_at = NOW() WHERE id = %s", sid)
+                if level in ("K1", "K2", "K3"):
+                    self.assertEqual(result.status, "ON_HOLD", (level, result))
+                    self.assertEqual(len(self.fake.calls), calls)
+                else:
+                    self.assertEqual(result.status, "SUCCESS", (level, result))
+        self.fake.calls.clear()
+        out = self.create(self.spec("k0"))
+        self.assertEqual(self.approve(out.cr_id), "SCHEDULED")
+        self.env["PTT_META_AGENT_KILL_K0"] = "1"
+        try:
+            self.assertEqual(self.execute(out.cr_id).status, "ON_HOLD")
+        finally:
+            self.env.pop("PTT_META_AGENT_KILL_K0")
+        from ptt_meta.circuit_breakers import open_breaker
+
+        out = self.create(self.spec("cb"))
+        self.assertEqual(self.approve(out.cr_id), "SCHEDULED")
+        # The account is new for every test, so the open breaker does not leak into other tests.
+        open_breaker(self.pcb, tenant_id=TENANT_A, code="CB-01", scope_id=self.acct, reason="test", environ=self.env,
+                     now=self.clock())
+        self.assertEqual(self.execute(out.cr_id).status, "ON_HOLD")
+        self.assertEqual(self.fake.calls, [])
+
+    def test_k3_engaged_midway_stops_before_the_next_call_and_leaves_paused(self) -> None:
+        out = self.create(self.spec("mid"))
+        self.assertEqual(self.approve(out.cr_id), "SCHEDULED")
+        original = self.fake.__class__.__call__
+
+        def engage_after_campaign(fake: Any, req: Any) -> Any:
+            answer = original(fake, req)
+            if req.field == "create_campaign":
+                self.switch("K3", self.acct)
+            return answer
+
+        with umock.patch.object(self.fake.__class__, "__call__", engage_after_campaign):
+            result = self.execute(out.cr_id)
+        self.assertEqual(result.status, "PARTIAL", result)
+        self.assertEqual([o["level"] for o in self.fake.created()], ["creative", "campaign"])
+        self.assertEqual(self.fake.created("campaign")[0]["status"], "PAUSED")
+        self.assertNotIn("adset_id", self.meta(out.cr_id)["draft"])
+
+    def test_read_only_token_refused_and_never_stored(self) -> None:
+        self.exec("UPDATE client_channel_accounts SET token_scopes = ARRAY['ads_read'] WHERE external_account_id = %s",
+                  self.acct)
+        out = self.create(self.spec("ro"))
+        self.assertEqual(self.approve(out.cr_id), "SCHEDULED")
+        result = self.execute(out.cr_id)
+        self.assertEqual((result.status, result.reason), ("ON_HOLD", "token_not_write_capable"))
+        self.assertEqual(self.fake.calls, [])
+        self.assert_no_token_in_db()
+
+    def test_idempotent_create_and_conflict(self) -> None:
+        first = self.create(self.spec("idem"))
+        again = self.create(self.spec("idem"))
+        self.assertEqual((again.cr_id, again.created), (first.cr_id, False))
+        other = self.create(self.spec("idem", daily_budget=300000))
+        self.assertEqual(other.error, "idempotency_conflict")
+
+    def test_registry_idempotent_conflict_and_tenant_isolation(self) -> None:
+        second = str(uuid.uuid4())
+        self.exec("INSERT INTO creative_submissions (id, client_id, title, asset_url, status) "
+                  "VALUES (%s, %s, 'B2', 'ok.png', 'approved')", second, CLIENT_A)
+        ad = self.key("ad-reg")
+        kw = dict(client_id=CLIENT_A, creative_id=self.creative, ad_id=ad, adset_id="as", campaign_id="c",
+                  creative_ext_id="cr", actor="t", note="n")
+        repo = self.repo()
+        with repo.unit(TENANT_A) as unit:
+            first = self.data.link(unit, **kw)
+        with repo.unit(TENANT_A) as unit:
+            again = self.data.link(unit, **kw)
+        self.assertEqual((first["created"], again["created"], again["id"]), (True, False, first["id"]))
+        from ptt_meta.draft_campaigns import DraftError
+
+        with self.assertRaises(DraftError) as caught:
+            with repo.unit(TENANT_A) as unit:
+                self.data.link(unit, **{**kw, "creative_id": second})
+        self.assertEqual(caught.exception.code, "creative_link_conflict")
+        with repo.unit(TENANT_B) as unit:
+            self.assertEqual(self.data.links(unit, CLIENT_A), [])
+        with self.assertRaises(DraftError):
+            with repo.unit(TENANT_B) as unit:
+                self.data.link(unit, **{**kw, "ad_id": self.key("ad-b")})
+        self.assertEqual(self.links(ad), [(self.creative, "campaign_write", True)])
+        self.assertEqual(self.links(self.key("ad-b")), [])
+
+    def test_tenant_b_sees_and_changes_nothing_of_tenant_a(self) -> None:
+        from ptt_meta.draft_campaigns import get_draft, validate_creative_upload
+        from ptt_meta.executor import ExecutorError
+
+        out = self.create(self.spec("iso"))
+        self.assertIsNone(get_draft(self.repo(), tenant_id=TENANT_B, cr_id=out.cr_id))
+        self.assertIsNotNone(get_draft(self.repo(), tenant_id=TENANT_A, cr_id=out.cr_id))
+        with self.assertRaises(ExecutorError):
+            self.execute(out.cr_id, tenant=TENANT_B)
+        self.assertEqual(self.create(self.spec("iso-b"), tenant=TENANT_B).error, "ad_account_not_in_client")
+        from ptt_meta.draft_campaigns import DraftError
+
+        with self.assertRaises(DraftError) as caught:
+            validate_creative_upload(self.repo(), self.data, tenant_id=TENANT_B, client_id=CLIENT_A,
+                                     creative_submission_id=self.creative, environ=self.env)
+        self.assertEqual(caught.exception.code, "creative_not_found")
+        checks_b = self.one("SELECT COUNT(*) FROM meta_preflight_checks WHERE tenant_id = %s AND client_id = %s",
+                            TENANT_B, CLIENT_A)[0]
+        self.assertEqual(checks_b, 0)
+        self.assertEqual(self.status(out.cr_id), "PENDING_APPROVAL")
+
+    def test_flag_off_creates_nothing_and_executor_keeps_old_behaviour(self) -> None:
+        from ptt_meta.draft_campaigns import DraftError
+
+        env = {k: v for k, v in self.env.items() if k != "PTT_META_AGENT_DRAFT_CAMPAIGNS_ENABLED"}
+        out = self.create(self.spec("off"))
+        self.assertEqual(self.approve(out.cr_id), "SCHEDULED")
+        before = self.counts()
+        from ptt_meta.draft_campaigns import create_draft_request
+        from ptt_meta.executor import ExecutorError, execute_change_request
+
+        with self.assertRaises(DraftError):
+            create_draft_request(self.repo(), self.data, tenant_id=TENANT_A, actor="m1", spec=self.spec("off2"),
+                                 environ=env)
+        with self.assertRaises(ExecutorError) as caught:
+            execute_change_request(self.repo(), tenant_id=TENANT_A, cr_id=out.cr_id, gate=self.dgate,
+                                   fresh_facts=fresh(), environ=env, now=self.clock())
+        self.assertEqual(caught.exception.code, "write_transport_not_allowed")
+        self.assertEqual(self.counts(), before)
+        self.assertEqual(self.fake.calls, [])

@@ -45,7 +45,8 @@ LEARNING_NO_TOUCH_STATUSES = frozenset({"LEARNING"})
 LEARNING_EXCEPTIONS = frozenset({"PB-01", "PB-07", "AUD-27"})
 BLACKOUT_ALLOW_PROTECTIVE = frozenset({"PB-01", "PB-07"})
 # Proposal: actions that carry new or edited ad content and must pass pre-flight (FR-10, AC-19).
-PREFLIGHT_CODES = frozenset({"ad_copy_apply", "content_publish_unreviewed", "sac_targeting_or_creative_change", "activate"})
+PREFLIGHT_CODES = frozenset({"ad_copy_apply", "content_publish_unreviewed", "sac_targeting_or_creative_change", "activate",
+                             "create_draft"})
 # Spec 4.9.5 / 4.8.4: these stop a write without rejecting the CR once it is past creation.
 HOLD_RULES_APPROVE = frozenset({"KILL_SWITCH", "WRITE_BREAKER", "WRITE_QUOTA", "BLACKOUT"})
 HOLD_RULES_PRE_EXECUTE = HOLD_RULES_APPROVE | {"EDIT_GAP_30S"}

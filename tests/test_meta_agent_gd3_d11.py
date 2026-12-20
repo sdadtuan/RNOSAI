@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import tempfile
 import unittest
 import uuid
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock as umock
 
 from ptt_meta.change_requests import ChangeItem
 from ptt_meta.cr_api import Deps, Identity, dispatch
@@ -154,6 +158,460 @@ class TestApproveWithServerFacts(FactsApiBase):
         status, body = self.call("POST", f"/change-requests/{cr}/approve", {}, deps=deps)
         self.assertEqual((status, body["error"]), (409, "approval_blocked_by_policy"))
         self.assertTrue(json.dumps(body).count("CAP"))
+
+
+# --- Part B: draft campaigns (always PAUSED), pre-flight, executor, upload, registry --------------------------------
+
+from ptt_meta import draft_campaigns as dc  # noqa: E402
+from ptt_meta.draft_gateway import (  # noqa: E402
+    E_STATUS_NOT_PAUSED,
+    DraftGateway,
+    DraftGatewayError,
+    find_non_paused,
+)
+from ptt_meta.executor import execute_change_request  # noqa: E402
+from tests.meta_agent_gd3_d7_support import ACT, DAY, OTHER, fresh  # noqa: E402
+from tests.meta_agent_gd3_d11_support import (  # noqa: E402
+    CREATIVE,
+    DRAFT,
+    JPEG,
+    DraftBase,
+    probe,
+    spec,
+    trusted,
+)
+
+
+class TestStatusScan(unittest.TestCase):
+    def test_every_non_paused_shape_is_found(self) -> None:
+        cases = {
+            "active": {"status": "ACTIVE"},
+            "archived": {"campaign": {"status": "ARCHIVED"}},
+            "nested_ad": {"adsets": [{"status": "PAUSED", "ads": [{"status": "PAUSED"}, {"status": "ACTIVE"}]}]},
+            "json_text": {"ad": {"creative": '{"object_story_spec": {"status": "ACTIVE"}}'}},
+            "key_case": {"Status": "ACTIVE"},
+            "configured": {"configured_status": "ACTIVE"},
+            "effective": {"EFFECTIVE_STATUS": "ACTIVE"},
+            "lower_paused": {"status": "paused"},
+            "unreadable_json": {"note": '{"status": ACTIVE'},
+            "none": {"status": None},
+        }
+        for name, payload in cases.items():
+            with self.subTest(name=name):
+                self.assertTrue(find_non_paused(payload), payload)
+        self.assertEqual(find_non_paused({"adsets": [{"ads": [{"status": "ACTIVE"}]}]}), ["$.adsets[0].ads[0].status"])
+        self.assertEqual(find_non_paused({"status": "PAUSED", "ad": {"status": "PAUSED"}}), [])
+
+    def test_policy_create_paused_checks_nested_statuses(self) -> None:
+        from ptt_meta.meta_policy import _step_matrix
+
+        self.assertEqual(_step_matrix({"code": "create_draft", "status": "ACTIVE"})["result"], "FAIL")
+        nested = {"code": "create_draft", "draft": {"adset": {"status": "PAUSED"}, "ad": {"status": "ACTIVE"}}}
+        self.assertEqual(_step_matrix(nested)["rule_id"], "CREATE_PAUSED")
+        self.assertEqual(_step_matrix(nested)["result"], "FAIL")
+        ok = {"code": "create_draft", "draft": {"adset": {"status": "PAUSED"}, "ad": {"status": "PAUSED"}}}
+        self.assertEqual(_step_matrix(ok)["result"], "PASS")
+
+
+class TestDraftFlagOff(DraftBase):
+    def test_off_keeps_the_old_stubs_and_writes_nothing(self) -> None:
+        from ptt_meta.change_requests import ChangeRequestError, change_type_for
+        from ptt_meta.creative_upload import upload_creative_link
+
+        env = {k: v for k, v in self.env.items() if k != DRAFT}
+        with self.assertRaises(dc.DraftError) as caught:
+            dc.create_draft_request(self.repo, self.data, tenant_id=TENANT, actor="m1", spec=spec(), environ=env)
+        self.assertEqual(caught.exception.code, "draft_campaigns_disabled")
+        with self.assertRaises(ChangeRequestError):
+            change_type_for("create_draft", env)
+        self.assertEqual(change_type_for("create_draft", self.env), "create_campaign")
+        old = upload_creative_link(client_id=CLIENT, creative_submission_id=CREATIVE, external_account_id=ACT,
+                                   stub=True)
+        self.assertEqual(old, upload_creative_link(client_id=CLIENT, creative_submission_id=CREATIVE,
+                                                   external_account_id=ACT, environ=env, stub=True))
+        self.assertTrue(old["stub"])
+        with self.assertRaises(DraftGatewayError):
+            DraftGateway(self.gate, environ=env).create(tenant_id=TENANT, ad_account_id=ACT, client_id=CLIENT,
+                                                        level="campaign", payload={"status": "PAUSED"},
+                                                        meta_call_key="k", actor="m1")
+        self.assertEqual((self.store.rows, self.fake.calls, self.data.checks), ({}, [], []))
+
+    def test_gateway_refuses_a_real_transport(self) -> None:
+        with self.assertRaises(DraftGatewayError) as caught:
+            DraftGateway(self.new_gate(), environ=self.env)
+        self.assertEqual(caught.exception.code, "write_transport_not_allowed")
+
+
+class DraftFlow(DraftBase):
+    def create(self, given: dict[str, Any] | None = None, **kw: Any) -> dc.DraftCreateResult:  # type: ignore[override]
+        return dc.create_draft_request(self.repo, self.data, tenant_id=kw.pop("tenant", TENANT), actor="m1",
+                                       spec=given or spec(), request_id="req-d11", facts=fresh(), environ=self.env,
+                                       now=DAY, **kw)
+
+    def approved(self, given: dict[str, Any] | None = None) -> str:
+        out = self.create(given)
+        self.assertTrue(out.ok, out)
+        self.assertEqual(out.status, "PENDING_APPROVAL")
+        self.walk(out.cr_id, "APPROVED", "SCHEDULED")
+        return str(out.cr_id)
+
+    def execute(self, cr: str, **kw: Any) -> Any:
+        return execute_change_request(self.repo, tenant_id=TENANT, cr_id=cr, gate=kw.pop("gate", self.gate),
+                                      fresh_facts=fresh(), environ=self.env, now=kw.pop("now", DAY),
+                                      draft_data=self.data, **kw)
+
+
+class TestDraftCreate(DraftFlow):
+    def test_three_paused_objects_and_a_link(self) -> None:
+        cr = self.approved()
+        out = self.execute(cr)
+        self.assertEqual(out.status, "SUCCESS", out)
+        objects = self.fake.created()
+        self.assertEqual(sorted(o["level"] for o in objects), ["ad", "adset", "campaign", "creative"])
+        self.assertEqual({o["status"] for o in objects if o["level"] != "creative"}, {"PAUSED"})
+        created = self.row(cr)["meta_response"]["draft"]
+        self.assertEqual(created["status"], "PAUSED")
+        self.assertTrue(created["image_hash"].startswith("fakehash_"))
+        self.assertEqual(set(created) >= {"campaign_id", "adset_id", "ad_id", "creative_id", "link_id"}, True)
+        keys = [k for k, _ in self.fake.calls]
+        self.assertEqual(len(set(keys)), 4)
+        self.assertEqual(len(self.data.link_rows), 1)
+        self.assertEqual(self.data.link_rows[0]["link_source"], "campaign_write")
+        self.assertTrue(self.fake.token_seen)
+        self.assertEqual({i["status"] for i in self.items(cr)}, {"applied"})
+        self.assertIsNone(self.row(cr).get("undo_until"))
+        self.assert_no_token()
+
+    def test_code_sets_paused_and_sac_ignoring_the_caller(self) -> None:
+        out = self.create(spec(special_ad_categories=["HOUSING"]))
+        self.assertEqual((out.ok, out.error), (False, "draft_invalid"))
+        self.assertIn("special_ad_categories_not_allowed", out.errors)
+        cr = self.approved()
+        draft = self.row(cr)["diff"]["draft"]
+        self.assertEqual([draft[k]["status"] for k in ("campaign", "adset", "ad")], ["PAUSED"] * 3)
+        self.assertEqual(draft["campaign"]["special_ad_categories"], [])
+        self.data.trusted_configs[(TENANT, CLIENT)] = trusted(sac_categories=["HOUSING"], allowed_locations=["VN", "US"])
+        vn_only = self.create(spec(key="draft-vn"))
+        self.assertEqual(self.row(vn_only.cr_id)["diff"]["draft"]["campaign"]["special_ad_categories"], [])
+        out = self.create(spec(key="draft-h", countries=["US"]))
+        self.assertTrue(out.ok, out)
+        self.assertEqual(out.preflight["verdict"], "WARN")
+        draft = self.row(out.cr_id)["diff"]["draft"]
+        self.assertEqual(draft["campaign"]["special_ad_categories"], ["HOUSING"])
+        self.assertEqual(draft["campaign"]["special_ad_category_country"], ["US"])
+        self.assertEqual(self.row(out.cr_id)["diff"]["sac_rule"], "restricted_country")
+
+    def test_non_paused_requests_are_refused_and_audited(self) -> None:
+        cases = {
+            "active": {"status": "ACTIVE"},
+            "archived": {"status": "ARCHIVED"},
+            "key_case": {"Status": "ACTIVE"},
+            "json_text": {"primary_text": '{"status": "ACTIVE"}'},
+            "probe_nested": {"landing_probe": probe(adsets=[{"ads": [{}, {"status": "ACTIVE"}]}])},
+        }
+        for name, extra in cases.items():
+            with self.subTest(name=name):
+                self.sink.events.clear()
+                out = self.create(spec(key=f"bad-{name}", **extra))
+                self.assertEqual((out.ok, out.error), (False, E_STATUS_NOT_PAUSED))
+                self.assertTrue(out.fields)
+                event = [e for e in self.sink.events if e.action == "draft.refused"][-1]
+                self.assertEqual((event.tenant_id, event.actor, event.after["request_id"]), (TENANT, "m1", "req-d11"))
+                self.assertEqual(event.after["fields"], list(out.fields))
+        self.assertEqual((self.store.rows, self.fake.calls, self.data.checks), ({}, [], []))
+
+    def test_gateway_refuses_nested_status_before_the_transport(self) -> None:
+        gateway = DraftGateway(self.gate, environ=self.env)
+        payloads = {
+            "adsets_ads": {"status": "PAUSED", "adsets": [{"status": "PAUSED", "ads": [{"status": "PAUSED"},
+                                                                                          {"status": "ACTIVE"}]}]},
+            "creative": {"status": "PAUSED", "creative": {"object_story_spec": '{"status":"ACTIVE"}'}},
+            "missing": {"name": "x"},
+        }
+        for name, payload in payloads.items():
+            with self.subTest(name=name):
+                out = gateway.create(tenant_id=TENANT, ad_account_id=ACT, client_id=CLIENT, level="campaign",
+                                     payload=payload, meta_call_key=f"k-{name}", actor="m1", request_id="r1")
+                self.assertEqual((out.ok, out.error), (False, E_STATUS_NOT_PAUSED))
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(self.gate.calls, [])
+
+    def test_readback_active_is_critical(self) -> None:
+        cr = self.approved()
+        self.fake.inject_fault("campaign", "returns_active")
+        out = self.execute(cr)
+        self.assertEqual(out.status, "PARTIAL", out)
+        self.assertIn("draft_gateway.readback_not_paused", self.audit_actions())
+        self.assertEqual(self.fake.created("adset"), [])
+        self.assertEqual(self.row(cr)["meta_response"]["execution"]["items"]["campaign"]["error"],
+                         "draft_readback_not_paused")
+
+    def test_idempotency_same_key(self) -> None:
+        first = self.create()
+        again = self.create()
+        self.assertEqual((again.ok, again.cr_id, again.created), (True, first.cr_id, False))
+        other = self.create(spec(daily_budget=300000))
+        self.assertFalse(other.ok)
+        self.assertEqual(other.error, "idempotency_conflict")
+        self.assertEqual(len(self.store.rows), 1)
+
+    def test_validation_errors(self) -> None:
+        cases = {
+            "template_unknown": spec(template_id="nope"),
+            "daily_budget_invalid": spec(daily_budget=0),
+            "targeting_countries_invalid": spec(countries=["vn"]),
+            "targeting_age_range_invalid": spec(age_min=40, age_max=20),
+        }
+        for code, given in cases.items():
+            with self.subTest(code=code):
+                out = self.create(given)
+                self.assertIn(code, out.errors)
+        self.assertEqual(self.create(spec(external_account_id="act_x")).error, "ad_account_not_in_client")
+        self.data.creatives[(TENANT, CLIENT, CREATIVE)]["status"] = "pending"
+        self.assertEqual(self.create().error, "creative_not_approved")
+        self.assertEqual(self.store.rows, {})
+
+    def test_budget_over_resolved_cap(self) -> None:
+        from ptt_meta.policy_params import ResolvedPolicy
+
+        capped = ResolvedPolicy(values={"new_campaign.daily_budget_r4_threshold": {"value": 100000, "currency": "VND"}},
+                                sources={})
+        with umock.patch("ptt_meta.policy_params.resolve_policy_params", return_value=capped):
+            self.assertEqual(self.create().error, "draft_budget_over_cap")
+        self.assertEqual(self.store.rows, {})
+
+
+class TestPreflightAc19(DraftFlow):
+    SAMPLES = {
+        "forbidden_word": (spec(key="ac19-1", primary_text="Thuốc chữa khỏi bệnh"), None),
+        "missing_sac": (spec(key="ac19-2"), trusted(advertiser_country=None, client_loaded=False)),
+        "dead_url": (spec(key="ac19-3", landing_probe=probe(http_status=503)), None),
+        "foreign_domain": (spec(key="ac19-4", landing_url="https://evil.example.com/x",
+                                landing_probe=probe(url="https://evil.example.com/x")), None),
+        "out_of_geo": (spec(key="ac19-5", countries=["TH"]), None),
+    }
+
+    def test_every_sample_blocks_with_zero_crs(self) -> None:
+        for name, (given, config) in self.SAMPLES.items():
+            with self.subTest(sample=name):
+                self.data.trusted_configs[(TENANT, CLIENT)] = config or trusted()
+                rows, items = len(self.store.rows), len(self.store.items)
+                out = self.create(given)
+                self.assertEqual((out.ok, out.error), (False, "E_PREFLIGHT_BLOCK"), out)
+                self.assertTrue(out.rule_ids)
+                self.assertEqual((len(self.store.rows), len(self.store.items)), (rows, items))
+        self.assertEqual(self.store.rows, {})
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(len(self.data.checks), 5)
+        self.assertEqual(self.audit_actions().count("draft.preflight_block"), 5)
+
+    def test_not_run_is_a_block(self) -> None:
+        with umock.patch.dict(os.environ, {"PTT_META_AGENT_PREFLIGHT_ENABLED": "0"}):
+            out = self.create()
+        self.assertEqual((out.error, out.rule_ids), ("E_PREFLIGHT_BLOCK", ("PREFLIGHT_NOT_RUN",)))
+        self.assertEqual(self.store.rows, {})
+
+    def test_warn_creates_a_cr_that_needs_a_person(self) -> None:
+        self.data.trusted_configs[(TENANT, CLIENT)] = trusted(restricted_industries=["retail"])
+        out = self.create()
+        self.assertTrue(out.ok, out)
+        self.assertEqual(out.preflight["verdict"], "WARN")
+        self.assertEqual(out.status, "PENDING_APPROVAL")
+        self.assertEqual(self.row(out.cr_id)["meta_response"]["preflight"]["verdict"], "WARN")
+        self.assertEqual(self.fake.calls, [])
+
+    def test_preflight_only_creates_nothing(self) -> None:
+        out = self.create(spec(idempotency_key=None), preflight_only=True)
+        self.assertTrue(out.ok, out)
+        self.assertEqual(out.preflight["verdict"], "PASS")
+        self.assertEqual((self.store.rows, self.fake.calls), ({}, []))
+
+
+class TestDraftExecution(DraftFlow):
+    def test_midway_failure_leaves_objects_paused_and_partial(self) -> None:
+        cr = self.approved()
+        self.fake.inject_fault("ad", "validation")
+        out = self.execute(cr)
+        self.assertEqual(out.status, "PARTIAL")
+        created = self.row(cr)["meta_response"]["draft"]
+        self.assertTrue(created["campaign_id"] and created["adset_id"])
+        self.assertNotIn("ad_id", created)
+        self.assertEqual({o["status"] for o in self.fake.created() if o["level"] != "creative"}, {"PAUSED"})
+        self.assertEqual(self.data.link_rows, [])
+        self.assertEqual(self.execute(cr).outcome, "replayed")
+
+    def test_first_step_failure_is_failed(self) -> None:
+        cr = self.approved()
+        self.fake.inject_fault("creative", "validation")
+        self.assertEqual(self.execute(cr).status, "FAILED")
+        self.assertEqual(self.fake.created(), [])
+
+    def test_timeout_and_5xx_are_unknown_without_retry(self) -> None:
+        for fault in ("timeout", "5xx"):
+            with self.subTest(fault=fault):
+                cr = self.approved(spec(key=f"t-{fault}"))
+                self.fake.inject_fault("adset", fault)
+                before = len(self.fake.calls)
+                out = self.execute(cr, now=DAY)
+                self.assertEqual((out.status, out.verify_required), ("PARTIAL", True))
+                adset_calls = [c for c in self.fake.calls[before:] if c[1] == "create_adset"]
+                self.assertEqual(len(adset_calls), 1)
+                self.assertEqual(self.row(cr)["meta_response"]["execution"]["items"]["adset"]["state"], "unknown")
+
+    def test_kill_switches_and_breaker_stop_before_the_transport(self) -> None:
+        cases = [("k0", {"PTT_META_AGENT_KILL_K0": "1"}),
+                 ("kill", {"PTT_META_AGENT_KILL_SWITCH_ENABLED": "1"}),
+                 ("breaker", {"PTT_META_AGENT_BREAKERS_ENABLED": "1"})]
+        for name, extra in cases:
+            with self.subTest(case=name):
+                cr = self.approved(spec(key=f"ks-{name}"))
+                self.env.update(extra)
+                out = self.execute(cr)
+                for key in extra:
+                    self.env.pop(key)
+                self.assertEqual(out.status, "ON_HOLD", out)
+        self.assertEqual(self.fake.calls, [])
+
+    def test_kill_switch_k1_in_store(self) -> None:
+        from ptt_meta.kill_switches import InMemoryKillSwitchStore, activate_kill_switch
+
+        cr = self.approved()
+        self.env["PTT_META_AGENT_KILL_SWITCH_ENABLED"] = "1"
+        store = InMemoryKillSwitchStore()
+        activate_kill_switch(store, tenant_id=TENANT, level="K1", actor="a1", reason="test", environ=self.env)
+        out = self.execute(cr, kill_switch_store=store)
+        self.assertEqual(out.status, "ON_HOLD")
+        self.assertEqual(self.fake.calls, [])
+
+    def test_read_only_token_is_refused(self) -> None:
+        self.data.accounts[(TENANT, CLIENT, ACT)]["token_scopes"] = ["ads_read"]
+        cr = self.approved()
+        out = self.execute(cr)
+        self.assertEqual((out.status, out.reason), ("ON_HOLD", "token_not_write_capable"))
+        self.assertEqual(self.fake.calls, [])
+        self.assert_no_token()
+
+    def test_on_hold_resumes_after_the_token_is_fixed(self) -> None:
+        self.data.accounts[(TENANT, CLIENT, ACT)]["token_scopes"] = ["ads_read"]
+        cr = self.approved()
+        self.assertEqual(self.execute(cr).status, "ON_HOLD")
+        self.data.accounts[(TENANT, CLIENT, ACT)]["token_scopes"] = ["ads_management"]
+        out = self.execute(cr)
+        self.assertEqual(out.status, "SUCCESS", out)
+
+    def test_meta_response_merge_keeps_protected_keys(self) -> None:
+        cr = self.approved()
+        self.store.rows[(TENANT, cr)]["meta_response"] = {**self.row(cr)["meta_response"],
+                                                         "cr_edits": {"x": 1}, "kill_switch_halt": {"y": 2}}
+        self.execute(cr)
+        meta = self.row(cr)["meta_response"]
+        self.assertEqual((meta["cr_edits"], meta["kill_switch_halt"]), ({"x": 1}, {"y": 2}))
+
+    def test_other_tenant_cannot_execute_or_read(self) -> None:
+        cr = self.approved()
+        from ptt_meta.executor import ExecutorError
+
+        with self.assertRaises(ExecutorError):
+            execute_change_request(self.repo, tenant_id=OTHER, cr_id=cr, gate=self.gate, fresh_facts=fresh(),
+                                   environ=self.env, now=DAY, draft_data=self.data)
+        self.assertIsNone(dc.get_draft(self.repo, tenant_id=OTHER, cr_id=cr))
+        self.assertIsNotNone(dc.get_draft(self.repo, tenant_id=TENANT, cr_id=cr))
+        self.assertEqual(self.create(tenant=OTHER).error, "ad_account_not_in_client")
+
+
+class TestCreativeFile(DraftBase):
+    def write(self, name: str, content: bytes) -> str:
+        path = os.path.join(self.root, name)
+        with open(path, "wb") as handle:
+            handle.write(content)
+        return path
+
+    def test_valid_files(self) -> None:
+        self.assertEqual(dc.read_creative_file("ok.png", self.env).format, "png")
+        self.write("a.jpg", JPEG)
+        found = dc.read_creative_file("a.jpg", self.env)
+        self.assertEqual((found.format, len(found.sha256)), ("jpeg", 64))
+
+    def test_refusals(self) -> None:
+        self.write("doc.gif", b"GIF89a" + b"\x00" * 10)
+        self.write("big.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 5000)
+        outside = tempfile.mkdtemp(prefix="d11-out-")
+        self.addCleanup(shutil.rmtree, outside, True)
+        with open(os.path.join(outside, "x.png"), "wb") as handle:
+            handle.write(b"\x89PNG\r\n\x1a\n")
+        os.symlink(os.path.join(outside, "x.png"), os.path.join(self.root, "link.png"))
+        os.mkdir(os.path.join(self.root, "dir.png"))
+        cases = {
+            "doc.gif": "creative_format_unsupported",
+            "big.png": "creative_too_large",
+            "../x.png": "creative_path_invalid",
+            "sub/../../x.png": "creative_path_invalid",
+            os.path.join(outside, "x.png"): "creative_path_outside_root",
+            "link.png": "creative_path_outside_root",
+            "dir.png": "creative_not_regular_file",
+            "https://cdn.example.vn/a.png": "creative_remote_url_unsupported",
+            "file:///etc/passwd": "creative_path_invalid",
+            "": "creative_asset_missing",
+            "missing.png": "creative_file_missing",
+        }
+        for path, code in cases.items():
+            with self.subTest(path=path):
+                with self.assertRaises(dc.DraftError) as caught:
+                    dc.read_creative_file(path, self.env)
+                self.assertEqual(caught.exception.code, code)
+        env = {k: v for k, v in self.env.items() if k != dc.ROOT_ENV}
+        with self.assertRaises(dc.DraftError) as caught:
+            dc.read_creative_file("ok.png", env)
+        self.assertEqual(caught.exception.code, "creative_upload_root_missing")
+
+
+class TestCreativeUpload(DraftFlow):
+    def test_upload_returns_hash_and_replays(self) -> None:
+        from ptt_meta.creative_upload import upload_creative_link
+
+        kw = dict(client_id=CLIENT, creative_submission_id=CREATIVE, external_account_id=ACT, tenant_id=TENANT,
+                  repo=self.repo, gate=self.gate, draft_data=self.data, actor="m1", environ=self.env)
+        first = upload_creative_link(**kw)
+        self.assertTrue(first["ok"], first)
+        self.assertTrue(first["image_hash"].startswith("fakehash_"))
+        too_soon = upload_creative_link(**kw)
+        self.assertEqual(too_soon["error"], "E_EDIT_TOO_SOON")
+        self.clock.advance(seconds=31)
+        again = upload_creative_link(**kw)
+        self.assertEqual((again["image_hash"], again["replayed"]), (first["image_hash"], True))
+        self.assertEqual(len(self.fake.created("creative")), 1)
+        no_gate = upload_creative_link(**{**kw, "gate": None})
+        self.assertEqual(no_gate["error"], "write_transport_not_allowed")
+        other = upload_creative_link(**{**kw, "tenant_id": OTHER})
+        self.assertEqual(other["error"], "creative_not_found")
+        self.assert_no_token()
+
+    def test_validate_upload_never_calls_meta(self) -> None:
+        out = dc.validate_creative_upload(self.repo, self.data, tenant_id=TENANT, client_id=CLIENT,
+                                          creative_submission_id=CREATIVE, environ=self.env)
+        self.assertEqual(out["format"], "png")
+        self.assertEqual(self.fake.calls, [])
+
+
+class TestRegistry(DraftBase):
+    def test_link_idempotent_conflict_and_tenant_isolation(self) -> None:
+        second = "d1100000-0000-4000-8000-0000000000c2"
+        self.data.creatives[(TENANT, CLIENT, second)] = {"id": second, "client_id": CLIENT, "status": "approved",
+                                                        "asset_url": "ok.png"}
+        kw = dict(client_id=CLIENT, creative_id=CREATIVE, ad_id="ad_1", adset_id="as_1", campaign_id="c_1",
+                  creative_ext_id="cr_1", actor="t", note="n")
+        with self.repo.unit(TENANT) as unit:
+            first = self.data.link(unit, **kw)
+            again = self.data.link(unit, **kw)
+            self.assertEqual((first["created"], again["created"], again["id"]), (True, False, first["id"]))
+            with self.assertRaises(dc.DraftError) as caught:
+                self.data.link(unit, **{**kw, "creative_id": second})
+            self.assertEqual(caught.exception.code, "creative_link_conflict")
+        with self.repo.unit(OTHER) as unit:
+            self.assertEqual(self.data.links(unit, CLIENT), [])
+            with self.assertRaises(dc.DraftError):
+                self.data.link(unit, **kw)
+        self.assertEqual(len(self.data.link_rows), 1)
 
 
 if __name__ == "__main__":

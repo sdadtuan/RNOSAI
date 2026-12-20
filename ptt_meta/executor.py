@@ -416,12 +416,26 @@ def execute_change_request(
     environ: Mapping[str, str] | None = None,
     now: datetime | None = None,
     audit_sink: AuditSink | None = None,
+    draft_data: Any = None,
 ) -> ExecutionResult:
     """Drive one CR as far as it can go now. SCHEDULED (due) -> QUEUED; QUEUED -> pre_execute -> pilot gate ->
     EXECUTING (or ON_HOLD); EXECUTING -> items in order through the gate -> SUCCESS / PARTIAL / FAILED / DRAFT.
     A finished CR returns its stored outcome (replayed). An EXECUTING CR whose lease is held by another live worker
     is left alone (busy); after the lease it is resumed with the same meta_call_keys."""
     require_executor(environ)
+    from ptt_meta.draft_gateway import draft_campaigns_enabled
+
+    if draft_campaigns_enabled(environ):
+        from ptt_meta import draft_campaigns
+
+        tenant = _require_uuid("tenant_id", tenant_id)
+        cr = _require_uuid("cr_id", cr_id)
+        assert tenant is not None and cr is not None
+        if draft_campaigns.is_draft_cr(repo, tenant, cr):
+            return draft_campaigns.execute_draft_change_request(
+                repo, tenant_id=tenant, cr_id=cr, gate=gate, draft_data=draft_data, fresh_facts=fresh_facts,
+                kill_switch_store=kill_switch_store, breaker_store=breaker_store, worker_id=worker_id, lease=lease,
+                environ=environ, now=now, audit_sink=audit_sink)
     mock = _mock_of(gate)
     tenant = _require_uuid("tenant_id", tenant_id)
     cr = _require_uuid("cr_id", cr_id)

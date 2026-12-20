@@ -70,11 +70,16 @@ def server_facts(unit: Any, row: Mapping[str, Any], *, actor: str, client_scope:
     from ptt_meta.cr_approvals import _ops
 
     roles = _ops(unit).roles(actor)
-    return {
+    out = {
         "caps": caps_for_roles(roles),
         "in_client_scope": in_client_scope(client_scope, row.get("client_id")),
         "data_age_minutes": newest_snapshot_age(unit, row, now),
     }
+    if str(row.get("action") or "") == "create_draft":
+        from ptt_meta.draft_campaigns import stored_preflight
+
+        out["preflight"] = stored_preflight(row)
+    return out
 
 
 def cr_api_facts(call: Any, row: Mapping[str, Any]) -> dict[str, Any]:

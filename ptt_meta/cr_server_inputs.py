@@ -191,6 +191,11 @@ def build_policy_action(cr_row: Mapping[str, Any], items: Sequence[Mapping[str, 
         action["playbook_code"] = str(playbook)
     if code == "activate" and diff.get("daily_budget") is not None:
         action["daily_budget"] = diff["daily_budget"]
+    if action_name == "create_draft" and isinstance(diff.get("draft"), Mapping):
+        action["draft"] = diff["draft"]
+        adset = diff["draft"].get("adset")
+        if isinstance(adset, Mapping) and adset.get("daily_budget") is not None:
+            action["daily_budget"] = adset["daily_budget"]
     if str(cr_row.get("source") or "") == "rollback":
         action["rollback"] = True
     return action

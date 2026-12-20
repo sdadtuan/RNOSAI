@@ -414,6 +414,10 @@ class WriteQuotaGate:
         self._seq = itertools.count()
 
     # -- helpers -------------------------------------------------------------
+    @property
+    def transport(self) -> WriteTransport | None:
+        return self._transport
+
     def now(self) -> datetime:
         return as_utc("clock", self._clock())
 

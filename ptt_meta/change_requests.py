@@ -156,7 +156,12 @@ def check_transition(from_state: str, to_state: str) -> None:
         raise InvalidTransitionError(from_state, to_state)
 
 
-def change_type_for(action: str) -> str:
+def change_type_for(action: str, environ: Mapping[str, str] | None = None) -> str:
+    if action == "create_draft":
+        from ptt_meta.draft_gateway import draft_campaigns_enabled
+
+        if draft_campaigns_enabled(environ):
+            return "create_campaign"
     try:
         return CHANGE_TYPE_BY_ACTION[action]
     except KeyError:
@@ -354,7 +359,7 @@ def create_change_request(
             raise ChangeRequestError("object_level_invalid")
         if not str(item.object_id or "").strip():
             raise ChangeRequestError("object_id_required")
-    change_type = change_type_for(action)
+    change_type = change_type_for(action, environ)
     header_level = object_level or items[0].object_level
     header_object = external_object_id or items[0].object_id
     if header_level not in OBJECT_LEVELS:
