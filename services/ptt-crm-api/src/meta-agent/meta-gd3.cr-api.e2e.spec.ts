@@ -1,0 +1,326 @@
+import { execFileSync, spawn, type ChildProcess } from 'child_process';
+import { randomBytes } from 'crypto';
+import net from 'net';
+import path from 'path';
+import { INestApplication, UnauthorizedException } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { Pool } from 'pg';
+import request from 'supertest';
+import { ClientOffboardService } from '../agency/client-offboard.service';
+import { AppConfigService } from '../config/app-config.service';
+import { PortalAuthService } from '../portal/portal-auth.service';
+import { StaffAuthService } from '../staff-auth/staff-auth.service';
+import { staffJwt } from './meta-agent-testkit-spec';
+import { GD3_FLAGS } from './meta-gd3-routes';
+import { Gd3AutonomyController, Gd3CrController, Gd3PortalController, Gd3RiskController } from './meta-gd3.controllers';
+import { MetaGd3Module, metaGd3Imports } from './meta-gd3.module';
+import { MetaGd3Service } from './meta-gd3.service';
+import { MetaPrincipalService } from './meta-principal.service';
+import { StaffOnlyGuard } from './staff-only.guard';
+
+/**
+ * GĐ3 D14 B7 (NFR-R.5 end to end): the GĐ3 routes of the main Nest app with the REAL MetaGd3Service and
+ * MetaPrincipalService (real SQL on the temporary database) sign each request and call the REAL ptt_meta.cr_api
+ * process (one Flask process on 127.0.0.1, test mode, application role without BYPASSRLS, random signing key).
+ * Only the session lookups are fixed tokens, as in the other pg specs. Needs PTT_META_GD3_E2E_TEST_DATABASE_URL
+ * (database name with "test", port other than 5432/5433), prepared like the D10 database.
+ */
+const DB = (process.env.PTT_META_GD3_E2E_TEST_DATABASE_URL ?? '').trim();
+const PYTHON = (process.env.PTT_META_GD3_E2E_PYTHON ?? 'python3').trim();
+const ROOT = path.resolve(__dirname, '../../../..');
+
+function safe(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return /test/.test(parsed.pathname) && parsed.port !== '' && !['5432', '5433'].includes(parsed.port);
+  } catch {
+    return false;
+  }
+}
+const maybe = safe(DB) ? describe : describe.skip;
+
+function seed<T = Record<string, unknown>>(...args: string[]): T {
+  const out = execFileSync(PYTHON, ['-m', 'tests.gd3_e2e_seed', args[0], DB, ...args.slice(1)], {
+    cwd: ROOT,
+    env: { PATH: process.env.PATH ?? '' },
+    encoding: 'utf8',
+  });
+  return JSON.parse(out.trim().split('\n').pop() as string) as T;
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const port = (probe.address() as net.AddressInfo).port;
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+type Seeded = {
+  app_url: string;
+  tenant_a: string;
+  client_a: string;
+  client_b: string;
+  users: Record<'approver_a' | 'admin_a' | 'buyer_a' | 'am_a' | 'approver_b', string>;
+  crs: Record<'api_r2' | 'direct_r2' | 'api_r3' | 'direct_r3' | 'reject' | 'portal' | 'hidden', string>;
+  account: string;
+  flags: Record<string, string>;
+};
+type State = {
+  status: string;
+  risk_level: string;
+  approvals: [string, string][];
+  audit: [string, string, string, string][];
+  evaluations: [string, string][];
+};
+
+maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgres', () => {
+  let s: Seeded;
+  let python: ChildProcess | undefined;
+  let app: INestApplication | undefined;
+  let admin: Pool | undefined;
+  let base = '';
+  const saved: Record<string, string | undefined> = {};
+  const ENV_NAMES = ['PTT_META_GD3_API_SIGNING_KEY', 'PTT_META_GD3_API_INTERNAL_URL', ...Object.values(GD3_FLAGS)];
+
+  const setFlags = (on: Record<string, string>) => {
+    for (const flag of Object.values(GD3_FLAGS)) delete process.env[flag];
+    for (const [name, value] of Object.entries(on)) if (Object.values(GD3_FLAGS).includes(name as never)) process.env[name] = value;
+  };
+
+  beforeAll(async () => {
+    for (const name of ENV_NAMES) saved[name] = process.env[name];
+    s = seed<Seeded>('prepare');
+    const key = randomBytes(32).toString('hex');
+    const port = await freePort();
+    base = `http://127.0.0.1:${port}`;
+    python = spawn(PYTHON, ['-m', 'ptt_meta.cr_api'], {
+      cwd: ROOT,
+      env: {
+        PATH: process.env.PATH ?? '',
+        ...s.flags,
+        PTT_META_GD3_API_TEST_MODE: '1',
+        PTT_META_TENANT_TEST_DATABASE_URL: s.app_url,
+        DATABASE_URL: s.app_url,
+        PTT_META_GD3_API_SIGNING_KEY: key,
+        PTT_META_GD3_API_HOST: '127.0.0.1',
+        PTT_META_GD3_API_PORT: String(port),
+        PTT_META_CAMPAIGN_WRITE_STUB: '1',
+      },
+      stdio: 'ignore',
+    });
+    let up = false;
+    for (let i = 0; i < 150 && !up; i += 1) {
+      up = await fetch(`${base}/health`).then((res) => res.ok).catch(() => false);
+      if (!up) await new Promise((done) => setTimeout(done, 100));
+    }
+    if (!up) throw new Error('ptt_meta.cr_api did not start');
+    process.env.PTT_META_GD3_API_SIGNING_KEY = key;
+    process.env.PTT_META_GD3_API_INTERNAL_URL = base;
+    setFlags(s.flags);
+
+    const sessions: Record<string, string> = {
+      'staff-approver-a': s.users.approver_a,
+      'staff-admin-a': s.users.admin_a,
+      'staff-am-a': s.users.am_a,
+      'staff-approver-b': s.users.approver_b,
+    };
+    const portals: Record<string, { sub: string; email: string; client_id: string; role: 'viewer'; iat: number; exp: number }> = {
+      'portal-a': { sub: 'portal-user-a', email: '', client_id: s.client_a, role: 'viewer', iat: 1, exp: 9999999999 },
+      'portal-b': { sub: 'portal-user-b', email: '', client_id: s.client_b, role: 'viewer', iat: 1, exp: 9999999999 },
+    };
+    const moduleRef = await Test.createTestingModule({
+      controllers: [Gd3CrController, Gd3AutonomyController, Gd3RiskController, Gd3PortalController],
+      providers: [
+        MetaGd3Service,
+        MetaPrincipalService,
+        StaffOnlyGuard,
+        {
+          provide: StaffAuthService,
+          useValue: {
+            verifyAccessToken: jest.fn(async (token: string) => {
+              if (sessions[token]) return staffJwt(sessions[token]);
+              throw new UnauthorizedException({ error: 'Unauthorized' });
+            }),
+          },
+        },
+        {
+          provide: PortalAuthService,
+          useValue: {
+            verifyTokenAsync: jest.fn(async (token: string) => {
+              if (portals[token]) return portals[token];
+              throw new UnauthorizedException({ error: 'Unauthorized' });
+            }),
+            liveUserRole: jest.fn(async () => 'viewer'),
+          },
+        },
+        { provide: ClientOffboardService, useValue: { assertPortalTenantActive: jest.fn(async () => undefined) } },
+        { provide: AppConfigService, useValue: { databaseUrl: DB, internalKey: 'k', authDisabled: false } },
+      ],
+    }).compile();
+    app = moduleRef.createNestApplication();
+    await app.init();
+    admin = new Pool({ connectionString: DB, max: 1 });
+  }, 60_000);
+
+  afterAll(async () => {
+    await app?.close().catch(() => undefined);
+    await admin?.end().catch(() => undefined);
+    if (python && python.exitCode === null) {
+      const exited = new Promise((done) => python?.once('exit', done));
+      python.kill('SIGTERM');
+      await Promise.race([exited, new Promise((done) => setTimeout(done, 5000))]);
+      if (python.exitCode === null) python.kill('SIGKILL');
+    }
+    for (const name of ENV_NAMES) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+    if (s) seed('cleanup');
+  }, 30_000);
+
+  const server = () => app!.getHttpServer();
+  const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
+  const state = (cr: string) => seed<State>('state', cr);
+
+  it('the Python process refuses an unsigned call even with forged identity headers', async () => {
+    const res = await fetch(`${base}/api/v1/meta-gd3/change-requests`, {
+      headers: { 'x-gd3-tenant': s.tenant_a, 'x-gd3-actor': s.users.admin_a, 'x-gd3-kind': 'staff' },
+    });
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: 'signature_required' });
+  });
+
+  it('(a) flags off: 404 *_disabled from Nest, nothing changes', async () => {
+    setFlags({});
+    try {
+      const list = await request(server()).get('/api/v1/meta-agent/change-requests').set(bearer('staff-approver-a'));
+      expect([list.status, list.body.error]).toEqual([404, 'gd3_cr_disabled']);
+      const approve = await request(server()).post(`/api/v1/meta-agent/change-requests/${s.crs.hidden}/approve`).set(bearer('staff-approver-a')).send({});
+      expect(approve.status).toBe(404);
+      const portal = await request(server()).get('/api/v1/portal/meta/changes').set(bearer('portal-a'));
+      expect([portal.status, portal.body.error]).toEqual([404, 'portal_summary_disabled']);
+      expect(state(s.crs.hidden).status).toBe('PENDING_APPROVAL');
+    } finally {
+      setFlags(s.flags);
+    }
+  });
+
+  it('(b) list and detail; R2 and R3 approvals through Nest answer exactly like the direct D6 call', async () => {
+    const list = await request(server()).get('/api/v1/meta-agent/change-requests').set(bearer('staff-approver-a')).expect(200);
+    expect(list.body.rows.map((row: { id: string }) => row.id)).toEqual(expect.arrayContaining([s.crs.api_r2, s.crs.direct_r2]));
+    const detail = await request(server()).get(`/api/v1/meta-agent/change-requests/${s.crs.api_r2}`).set(bearer('staff-approver-a')).expect(200);
+    expect(detail.body.change_request.id).toBe(s.crs.api_r2);
+    expect(JSON.stringify(detail.body)).not.toMatch(/access_token|credential_ref|vault:/);
+    for (const [api, twin, signers] of [
+      [s.crs.api_r2, s.crs.direct_r2, [['staff-approver-a', s.users.approver_a]]],
+      [s.crs.api_r3, s.crs.direct_r3, [['staff-approver-a', s.users.approver_a], ['staff-admin-a', s.users.admin_a]]],
+    ] as const) {
+      for (const [token, user] of signers) {
+        const rid = `e2e-d14-${randomBytes(6).toString('hex')}`;
+        const viaNest = await request(server())
+          .post(`/api/v1/meta-agent/change-requests/${api}/approve`)
+          .set({ ...bearer(token), 'X-Request-Id': rid })
+          .send({ comment: 'ok' });
+        expect(viaNest.headers['x-request-id']).toBe(rid);
+        const direct = seed<{ states?: string[]; risk_level?: string; on_hold?: boolean; error?: string }>('direct', twin, user);
+        if (direct.error) expect([viaNest.status, viaNest.body.error]).toEqual([409, direct.error]);
+        else expect([viaNest.body.states, viaNest.body.risk_level, viaNest.body.on_hold]).toEqual([direct.states, direct.risk_level, direct.on_hold]);
+        const a = state(api);
+        const b = state(twin);
+        expect([a.status, a.approvals.length, a.evaluations.map((e) => e[1])]).toEqual([b.status, b.approvals.length, b.evaluations.map((e) => e[1])]);
+      }
+    }
+    // No server-side facts provider in build_deps yet: the approve-stage policy sees no caps and blocks (fail closed).
+    expect(state(s.crs.api_r2)).toMatchObject({ status: 'PENDING_APPROVAL', approvals: [] });
+    expect(state(s.crs.api_r2).evaluations).toEqual([['approve', expect.stringMatching(/^DENY\(CAP\)/)]]);
+  });
+
+  it('(b) a reject through Nest is written once with the server actor and the X-Request-Id on the audit chain', async () => {
+    const rid = `e2e-rej-${randomBytes(6).toString('hex')}`;
+    const res = await request(server())
+      .post(`/api/v1/meta-agent/change-requests/${s.crs.hidden}/reject`)
+      .set({ ...bearer('staff-approver-a'), 'X-Request-Id': rid })
+      .send({ reason: 'không cần' });
+    expect([res.status, res.body.status, res.headers['x-request-id']]).toEqual([200, 'REJECTED', rid]);
+    expect(state(s.crs.hidden)).toMatchObject({
+      status: 'REJECTED',
+      audit: [['gd3_api.cr.reject', rid, s.users.approver_a, s.tenant_a]],
+    });
+  });
+
+  it('(b) K3 on and off with a reason; the row, the actor and the request id are the server ones', async () => {
+    const body = { level: 'K3', scope_id: s.account, client_id: s.client_a, reason: 'kiểm thử đầu-cuối' };
+    const missing = await request(server()).post('/api/v1/meta-agent/kill-switches/activate').set(bearer('staff-approver-a')).send({ ...body, reason: '' });
+    expect([missing.status, missing.body.error]).toEqual([400, 'reason_required']);
+    const rid = `e2e-k3-${randomBytes(6).toString('hex')}`;
+    const on = await request(server())
+      .post('/api/v1/meta-agent/kill-switches/activate')
+      .set({ ...bearer('staff-approver-a'), 'X-Request-Id': rid })
+      .send(body);
+    expect(on.status).toBe(200);
+    let kills = seed<{ rows: [string, boolean, string, string, string][]; audit: [string, string, string][] }>('kills', s.account);
+    expect(kills.rows).toEqual([['K3', true, 'kiểm thử đầu-cuối', s.users.approver_a, s.tenant_a]]);
+    expect(kills.audit).toContainEqual(['gd3_api.kill.activate', rid, s.users.approver_a]);
+    const k0 = await request(server()).post('/api/v1/meta-agent/kill-switches/activate').set(bearer('staff-admin-a')).send({ level: 'K0', reason: 'x' });
+    expect([k0.status, k0.body.error]).toEqual([403, 'k0_not_via_api']);
+    const off = await request(server()).post('/api/v1/meta-agent/kill-switches/deactivate').set(bearer('staff-approver-a')).send({ ...body, reason: 'xong' });
+    expect(off.status).toBe(200);
+    kills = seed('kills', s.account);
+    expect(kills.rows.map((row) => row[1])).toEqual([false]);
+  });
+
+  it('(c) tenant B gets 404 for tenant A rows; forged actor / tenant in the body is 400 and changes nothing', async () => {
+    const other = await request(server()).get(`/api/v1/meta-agent/change-requests/${s.crs.reject}`).set(bearer('staff-approver-b'));
+    expect(other.status).toBe(404);
+    const otherReject = await request(server()).post(`/api/v1/meta-agent/change-requests/${s.crs.reject}/reject`).set(bearer('staff-approver-b')).send({ reason: 'x' });
+    expect(otherReject.status).toBe(404);
+    const listB = await request(server()).get('/api/v1/meta-agent/change-requests').set(bearer('staff-approver-b')).expect(200);
+    expect(JSON.stringify(listB.body)).not.toContain(s.crs.reject);
+    const forged = await request(server())
+      .post(`/api/v1/meta-agent/change-requests/${s.crs.reject}/reject`)
+      .set({ ...bearer('staff-approver-a'), 'X-Tenant-Id': s.tenant_a, 'X-Actor': s.users.admin_a })
+      .send({ reason: 'x', actor: s.users.admin_a, tenant_id: s.tenant_a });
+    expect([forged.status, forged.body.error]).toEqual([400, 'unknown_fields']);
+    const am = await request(server()).post(`/api/v1/meta-agent/change-requests/${s.crs.reject}/approve`).set(bearer('staff-am-a')).send({});
+    expect([am.status, am.body.error]).toEqual([403, 'role_forbidden']);
+    expect(state(s.crs.reject)).toMatchObject({ status: 'PENDING_APPROVAL', approvals: [] });
+  });
+
+  it('(d) portal: safe columns only, other client sees nothing, tenant switch off hides the section', async () => {
+    const mine = await request(server()).get('/api/v1/portal/meta/changes').set(bearer('portal-a')).expect(200);
+    const row = mine.body.rows.find((r: { id: string }) => r.id === s.crs.portal);
+    expect(row).toBeDefined();
+    expect(Object.keys(row).sort()).toEqual(
+      ['action', 'currency', 'executed_at', 'id', 'new_value', 'object_level', 'old_value', 'parent_cr_id', 'source', 'status'].sort(),
+    );
+    const theirs = await request(server()).get('/api/v1/portal/meta/changes').set(bearer('portal-b')).expect(200);
+    expect(JSON.stringify(theirs.body)).not.toContain(s.crs.portal);
+    await admin!.query('UPDATE meta_tenant_portal_settings SET portal_summary_enabled = FALSE WHERE tenant_id = $1', [s.tenant_a]);
+    try {
+      const off = await request(server()).get('/api/v1/portal/meta/changes').set(bearer('portal-a')).expect(200);
+      expect(off.body).toEqual({ ok: false, error: 'portal_summary_not_enabled' });
+    } finally {
+      await admin!.query('UPDATE meta_tenant_portal_settings SET portal_summary_enabled = TRUE WHERE tenant_id = $1', [s.tenant_a]);
+    }
+  });
+
+  it('(d) only the portal flag on: the module is loaded and routes answer by their own flags (no 404 for a missing module)', async () => {
+    setFlags({ [GD3_FLAGS.portal]: '1' });
+    try {
+      expect(metaGd3Imports()).toEqual([MetaGd3Module]);
+      const portal = await request(server()).get('/api/v1/portal/meta/changes').set(bearer('portal-a'));
+      expect([portal.status, portal.body.error]).toEqual([404, 'gd3_cr_disabled']);
+      const staff = await request(server()).get('/api/v1/meta-agent/change-requests').set(bearer('staff-approver-a'));
+      expect([staff.status, staff.body.error]).toEqual([404, 'gd3_cr_disabled']);
+      setFlags({ [GD3_FLAGS.portal]: '1', [GD3_FLAGS.cr_core]: '1' });
+      const on = await request(server()).get('/api/v1/portal/meta/changes').set(bearer('portal-a')).expect(200);
+      expect(on.body.rows.map((r: { id: string }) => r.id)).toContain(s.crs.portal);
+    } finally {
+      setFlags(s.flags);
+    }
+  });
+});

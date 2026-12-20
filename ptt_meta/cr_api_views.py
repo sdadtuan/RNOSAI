@@ -132,8 +132,9 @@ def list_crs(unit: Any, *, filters: Mapping[str, Any], client_ids: Iterable[str]
         if after is not None:
             where.append("(created_at, id) < (%(after_at)s, %(after_id)s::uuid)")
             params.update(after_at=after[0], after_id=after[1])
+        keyset = tuple(columns) + tuple(c for c in ("created_at", "id") if c not in columns)
         unit.cur.execute(
-            f"SELECT {_sql_columns(columns)} FROM campaign_write_requests WHERE {' AND '.join(where)} "
+            f"SELECT {_sql_columns(keyset)} FROM campaign_write_requests WHERE {' AND '.join(where)} "
             "ORDER BY created_at DESC, id DESC LIMIT %(limit)s", params)
         page = _dict_rows(unit.cur)
     more = len(page) > limit
