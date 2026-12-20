@@ -11,7 +11,7 @@ import { StaffAuthService } from '../staff-auth/staff-auth.service';
 import { CLIENT_A1, CLIENT_A2, CLIENT_B1, TENANT_A, TENANT_B, USER_A, USER_B, fakePool, principal, staffJwt } from './meta-agent-testkit-spec';
 import { GD3_FLAGS, GD3_ROUTES, anyGd3RouteEnabled } from './meta-gd3-routes';
 import { GD3_HEADERS, gd3Canonical, signGd3Request } from './meta-gd3-signature';
-import { Gd3AutonomyController, Gd3CrController, Gd3PortalController, Gd3RiskController } from './meta-gd3.controllers';
+import { Gd3AutonomyController, Gd3CrController, Gd3DraftController, Gd3PortalController, Gd3RiskController } from './meta-gd3.controllers';
 import { MetaGd3Service } from './meta-gd3.service';
 import { MetaPrincipalService } from './meta-principal.service';
 import { StaffOnlyGuard } from './staff-only.guard';
@@ -108,7 +108,7 @@ describe('GĐ3 D13 routes on the main Nest app', () => {
       'portal-a1': { sub: 'portal-user-a1', email: '', client_id: CLIENT_A1, role: 'viewer', iat: 1, exp: 9999999999 },
     };
     const moduleRef = await Test.createTestingModule({
-      controllers: [Gd3CrController, Gd3AutonomyController, Gd3RiskController, Gd3PortalController],
+      controllers: [Gd3CrController, Gd3AutonomyController, Gd3RiskController, Gd3DraftController, Gd3PortalController],
       providers: [
         MetaGd3Service,
         StaffOnlyGuard,
@@ -323,13 +323,58 @@ describe('GĐ3 D13 routes on the main Nest app', () => {
     expect(seen.headers[GD3_HEADERS.tenant]).toBe(TENANT_A);
   });
 
+  it('D11 draft routes: draft flag first (404, nothing touched), the draft flag alone loads the module', async () => {
+    expect(anyGd3RouteEnabled({ PTT_META_AGENT_DRAFT_CAMPAIGNS_ENABLED: '1' })).toBe(true);
+    process.env.PTT_META_AGENT_CR_CORE_ENABLED = '1';
+    const cases: Array<[string, string]> = [
+      ['post', '/api/v1/meta-agent/draft-campaigns'],
+      ['post', '/api/v1/meta-agent/draft-campaigns/preflight'],
+      ['get', `/api/v1/meta-agent/draft-campaigns/${CR}`],
+      ['post', '/api/v1/meta-agent/creatives/upload'],
+    ];
+    for (const [method, path] of cases) {
+      const res = await (request(server()) as unknown as Record<string, (p: string) => request.Test>)[method](path).set(bearer('staff-a')).send({});
+      expect([path, res.status, res.body.error]).toEqual([path, 404, 'gd3_draft_campaigns_disabled']);
+    }
+    expect(resolve).not.toHaveBeenCalled();
+    expect(api.seen).toHaveLength(0);
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it('D11 draft routes: account manager may ask, identity fields refused, the body is forwarded as is', async () => {
+    allOn();
+    for (const field of ['actor', 'tenant_id', 'role', 'caps']) {
+      const res = await request(server()).post('/api/v1/meta-agent/draft-campaigns').set(bearer('staff-am')).send({ client_id: CLIENT_A1, [field]: 'x' });
+      expect([field, res.status, res.body.error]).toEqual([field, 400, 'unknown_fields']);
+    }
+    let res = await request(server()).post('/api/v1/meta-agent/draft-campaigns').set(bearer('staff-am')).send({ client_id: CLIENT_A2 });
+    expect([res.status, res.body.error]).toEqual([403, 'client_scope_denied']);
+    expect(api.seen).toHaveLength(0);
+    answer = () => ({ status: 200, body: { ok: true, cr_id: CR, status: 'PENDING_APPROVAL' } });
+    const spec = { client_id: CLIENT_A1, external_account_id: 'act_1', status: 'PAUSED', idempotency_key: 'k1' };
+    res = await request(server()).post('/api/v1/meta-agent/draft-campaigns').set(bearer('staff-am')).send(spec);
+    expect([res.status, res.body.cr_id]).toEqual([200, CR]);
+    expect(res.headers['cache-control']).toBe('no-store');
+    res = await request(server()).post('/api/v1/meta-agent/creatives/upload').set(bearer('staff-am'))
+      .send({ client_id: CLIENT_A1, creative_submission_id: 'cs1' });
+    expect(res.status).toBe(200);
+    res = await request(server()).get(`/api/v1/meta-agent/draft-campaigns/${CR}`).set(bearer('staff-am'));
+    expect(res.status).toBe(200);
+    expect(api.seen.map((s) => [s.method, s.path, s.headers[GD3_HEADERS.actor], s.valid])).toEqual([
+      ['POST', '/api/v1/meta-gd3/draft-campaigns', USER_AM, true],
+      ['POST', '/api/v1/meta-gd3/creatives/upload', USER_AM, true],
+      ['GET', `/api/v1/meta-gd3/draft-campaigns/${CR}`, USER_AM, true],
+    ]);
+    expect(JSON.parse(api.seen[0].body)).toEqual(spec);
+  });
+
   it('route table matches the Python one (names and flags) and the signature matches the Python vector', () => {
     expect(GD3_ROUTES.map((r) => r.name)).toEqual([
       'cr.list', 'cr.detail', 'cr.approve', 'cr.edit_approve', 'cr.reject', 'cr.cancel', 'cr.rollback', 'cr.undo',
       'policy.effective', 'autonomy.l2_gate', 'autonomy.l3_gate', 'autonomy.ledger', 'autonomy.request', 'autonomy.confirm',
       'autonomy.promote_l3', 'autonomy.fact', 'autonomy.demote', 'autonomy.lift_freeze', 'kill.list', 'kill.activate',
       'kill.deactivate', 'breakers.list', 'breakers.reset', 'audit.list', 'token.decrypt_log', 'token.metadata',
-      'token.full_access', 'portal.changes',
+      'token.full_access', 'portal.changes', 'draft.create', 'draft.preflight', 'draft.detail', 'creative.upload',
     ]);
     const headers = signGd3Request(
       'vector-key',

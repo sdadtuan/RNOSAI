@@ -44,6 +44,7 @@ FLAGS = {
     "l3": "PTT_META_AGENT_L3_PLAYBOOKS_ENABLED",
     "token": "PTT_META_AGENT_TOKEN_ROTATION_ENABLED",
     "portal": "PTT_META_AGENT_PORTAL_SUMMARY_ENABLED",
+    "draft": "PTT_META_AGENT_DRAFT_CAMPAIGNS_ENABLED",
 }
 DISABLED = {
     "cr_core": "gd3_cr_disabled",
@@ -57,12 +58,14 @@ DISABLED = {
     "l3": "gd3_l3_disabled",
     "token": "gd3_token_disabled",
     "portal": "portal_summary_disabled",
+    "draft": "gd3_draft_campaigns_disabled",
 }
 # Who may call a route (tenant_role_assignments.role_code). Proposal; the D6/D10 functions keep the final say.
 VIEW = frozenset({"admin_tenant", "approver", "media_buyer", "account_manager"})
 DECIDE = frozenset({"admin_tenant", "approver", "media_buyer"})
 PROMOTE = frozenset({"admin_tenant", "approver"})
 ADMIN = frozenset({"admin_tenant"})
+DRAFT_CREATE = frozenset({"admin_tenant", "approver", "media_buyer", "account_manager"})  # D11 proposal
 KILL_ACTIVATE = {"K1": PROMOTE, "K2": DECIDE, "K3": DECIDE, "K4": DECIDE, "K5": DECIDE}
 KILL_DEACTIVATE = {"K1": ADMIN, "K2": PROMOTE, "K3": PROMOTE, "K4": PROMOTE, "K5": PROMOTE}
 
@@ -122,6 +125,7 @@ class Deps:
     # D11 A1: facts built from the signed identity and the tenant's database (cr_api_facts); `facts` wins when set.
     server_facts: Callable[["Call", Mapping[str, Any]], Mapping[str, Any] | None] | None = None
     clock: Callable[[], datetime] | None = None
+    draft_data: Any = None  # D11: MemoryDraftData in tests; PgDraftData(connect) otherwise
     outbox: MemoryOutbox | None = None
     notices: list[dict[str, Any]] = field(default_factory=list)
 
@@ -690,11 +694,95 @@ def portal_changes(c: Call) -> dict[str, Any]:
         raise ApiError(400, "cursor_invalid") from exc
 
 
+# --- D11 draft campaigns (always PAUSED) -----------------------------------------------------------------------------
+
+DRAFT_ERRORS = {"draft_status_not_paused": 400, "draft_invalid": 400, "ad_account_not_in_client": 404,
+                "creative_not_found": 404, "creative_not_approved": 409, "E_PREFLIGHT_BLOCK": 409,
+                "idempotency_conflict": 409, "draft_budget_over_cap": 409, "draft_budget_currency_mismatch": 409}
+
+
+def _draft_data(c: Call) -> Any:
+    from ptt_meta.draft_campaigns import PgDraftData, data_for
+
+    if c.deps.draft_data is not None:
+        return c.deps.draft_data
+    if c.deps.connect is not None:
+        return PgDraftData(c.deps.connect)
+    return data_for(c.deps.repo)
+
+
+def _draft_create(c: Call, *, preflight_only: bool) -> dict[str, Any]:
+    from ptt_meta.draft_campaigns import DraftError, create_draft_request, refuse_status
+
+    c.require_client(str(c.body.get("client_id") or ""))
+    refused = refuse_status(c.body, tenant_id=c.who.tenant, actor=c.who.actor, request_id=c.who.request_id,
+                            prefix="gd3_api.draft")
+    if refused is None:
+        try:
+            refused = create_draft_request(
+                c.deps.repo, _draft_data(c), tenant_id=c.who.tenant, actor=c.who.actor, spec=c.body,
+                request_id=c.who.request_id, facts=lambda row, _items: _facts(c, row) or {}, stores=_stores(c),
+                preflight_only=preflight_only, environ=c.deps.environ, now=c.now)
+        except DraftError as exc:
+            raise ApiError(_error_status(exc.code), exc.code) from None
+    out = refused.body()
+    if not refused.ok:
+        code = str(out.pop("error"))
+        out.pop("ok", None)
+        raise ApiError(DRAFT_ERRORS.get(code, _error_status(code)), code, **jsonable(out))
+    out.pop("ok", None)
+    return jsonable(out)
+
+
+def draft_create(c: Call) -> dict[str, Any]:
+    return _draft_create(c, preflight_only=False)
+
+
+def draft_preflight(c: Call) -> dict[str, Any]:
+    return _draft_create(c, preflight_only=True)
+
+
+def draft_get(c: Call) -> dict[str, Any]:
+    from ptt_meta.draft_campaigns import get_draft
+
+    cr_id = c.params["cr_id"]
+    if not UUID_RE.fullmatch(cr_id):
+        raise ApiError(400, "cr_id_invalid")
+    found = get_draft(c.deps.repo, tenant_id=c.who.tenant, cr_id=cr_id.lower())
+    if found is None:
+        raise ApiError(404, "not_found")
+    client = str(found.get("client_id") or "").lower()
+    if not c.tenant_wide and client not in {x.lower() for x in c.who.client_scope}:
+        raise ApiError(403, "client_scope_denied")
+    return {"draft": jsonable(found), "cr_id": found["id"], "status": found["status"]}
+
+
+def creative_upload(c: Call) -> dict[str, Any]:
+    """Checks the approved creative and its file (tenant, root, magic bytes, size, sha256). The upload to Meta runs
+    only in the executor through the draft gateway; this API never writes to Meta."""
+    from ptt_meta.draft_campaigns import DraftError, validate_creative_upload
+
+    client = c.require_client(str(c.body.get("client_id") or ""))
+    try:
+        out = validate_creative_upload(c.deps.repo, _draft_data(c), tenant_id=c.who.tenant, client_id=client,
+                                       creative_submission_id=str(c.body.get("creative_submission_id") or ""),
+                                       environ=c.deps.environ)
+    except DraftError as exc:
+        raise ApiError(DRAFT_ERRORS.get(exc.code, 400 if exc.code.startswith("creative_") else 409), exc.code) from None
+    return {**out, "status": "checked"}
+
+
 # --- route table ----------------------------------------------------------------------------------------------------
 
 _ID = r"(?P<cr_id>[^/]+)"
 _ACC = r"(?P<ad_account_id>[^/]+)"
 CR_QUERY = frozenset({"status", "client_id", "risk_level", "source", "ad_account_id", "cursor", "limit"})
+# The draft spec fields; "status" is accepted only so a non-PAUSED value is refused and audited (never applied).
+DRAFT_BODY = frozenset({
+    "idempotency_key", "client_id", "external_account_id", "template_id", "campaign_name", "adset_name", "ad_name",
+    "daily_budget", "creative_submission_id", "countries", "age_min", "age_max", "landing_url", "primary_text",
+    "headline", "keywords", "landing_probe", "status",
+})
 ROUTES: tuple[Route, ...] = (
     Route("GET", re.compile(r"^/change-requests$"), "cr.list", ("cr_core",), VIEW, cr_list, query=CR_QUERY),
     Route("GET", re.compile(rf"^/change-requests/{_ID}$"), "cr.detail", ("cr_core",), VIEW, cr_get),
@@ -746,6 +834,13 @@ ROUTES: tuple[Route, ...] = (
     Route("GET", re.compile(r"^/tokens/full-access$"), "token.full_access", ("token",), PROMOTE, full_access),
     Route("GET", re.compile(r"^/portal/changes$"), "portal.changes", ("portal", "cr_core"), frozenset(), portal_changes,
           query=frozenset({"cursor", "limit"}), kind="client"),
+    Route("POST", re.compile(r"^/draft-campaigns$"), "draft.create", ("draft", "cr_core"), DRAFT_CREATE, draft_create,
+          body=DRAFT_BODY),
+    Route("POST", re.compile(r"^/draft-campaigns/preflight$"), "draft.preflight", ("draft", "cr_core"), DRAFT_CREATE,
+          draft_preflight, body=DRAFT_BODY),
+    Route("GET", re.compile(rf"^/draft-campaigns/{_ID}$"), "draft.detail", ("draft", "cr_core"), VIEW, draft_get),
+    Route("POST", re.compile(r"^/creatives/upload$"), "creative.upload", ("draft",), DRAFT_CREATE, creative_upload,
+          body=frozenset({"client_id", "creative_submission_id"})),
 )
 
 

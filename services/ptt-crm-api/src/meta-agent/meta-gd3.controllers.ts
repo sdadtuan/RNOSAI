@@ -215,6 +215,37 @@ export class Gd3RiskController {
   }
 }
 
+/**
+ * D11 draft campaigns (always PAUSED) and the creative upload check. Creating a draft only makes a change request;
+ * nothing reaches Meta from this API (the executor does it after approval). No UI in D11.
+ */
+@Controller('api/v1/meta-agent')
+@UseGuards(StaffOnlyGuard)
+@UseFilters(MetaGd3ErrorFilter)
+export class Gd3DraftController {
+  constructor(private readonly gd3: MetaGd3Service) {}
+
+  @Post('draft-campaigns')
+  async create(@StaffUser() staff: Staff, @Query() query: Q, @Body() body: unknown, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return reply(res, await this.gd3.staff(staff, 'POST', '/draft-campaigns', query, body, rid(req)));
+  }
+
+  @Post('draft-campaigns/preflight')
+  async preflight(@StaffUser() staff: Staff, @Query() query: Q, @Body() body: unknown, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return reply(res, await this.gd3.staff(staff, 'POST', '/draft-campaigns/preflight', query, body, rid(req)));
+  }
+
+  @Get('draft-campaigns/:id')
+  async detail(@StaffUser() staff: Staff, @Param('id') id: string, @Query() query: Q, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return reply(res, await this.gd3.staff(staff, 'GET', `/draft-campaigns/${seg(id)}`, query, undefined, rid(req)));
+  }
+
+  @Post('creatives/upload')
+  async upload(@StaffUser() staff: Staff, @Query() query: Q, @Body() body: unknown, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return reply(res, await this.gd3.staff(staff, 'POST', '/creatives/upload', query, body, rid(req)));
+  }
+}
+
 /** Portal: executed changes of the signed-in client only, read only, no internal field. */
 @Controller('api/v1/portal/meta')
 @UseGuards(PortalJwtGuard)

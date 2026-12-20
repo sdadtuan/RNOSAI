@@ -53,13 +53,22 @@ PY_PATTERNS = (
     "budget_recommend_job*.py",
     # GĐ3 D14: Postgres store for meta_recommendations used by the per-tenant job.
     "recommendation_pg_store*.py",
+    # GĐ3 D11: PAUSED draft campaigns, creative upload, the draft gateway / fake and the server-side facts.
+    "ads_ops*.py",
+    "creative_upload*.py",
+    "draft_gateway*.py",
+    "draft_campaigns*.py",
+    "meta_draft_mock*.py",
+    "cr_api_facts*.py",
 )
 D10_MODULES = ("autonomy", "autonomy_grant", "autonomy_promotion", "autonomy_repo", "trust_score", "backtest",
                "l2_gate", "l3_gate", "playbook_l3")
 D13_MODULES = ("cr_api", "cr_api_signature", "cr_api_views", "gd3_notify", "budget_recommend_job")
 D14_MODULES = ("recommendation_pg_store",)
+D11_MODULES = ("ads_ops", "creative_upload", "draft_gateway", "draft_campaigns", "meta_draft_mock", "cr_api_facts")
 # GĐ3 D14 safety suite and the e2e seed: test code that drives the write path must not reach a model either.
-D14_TEST_MODULES = ("tests.test_meta_agent_gd3_safety", "tests.gd3_e2e_seed")
+D14_TEST_MODULES = ("tests.test_meta_agent_gd3_safety", "tests.gd3_e2e_seed", "tests.gd3_e2e_draft_seed",
+                    "tests.meta_agent_gd3_d11_support")
 TS_PATTERN = re.compile(r"(executor|workflow|meta-write|write-gateway|change-request|approval|meta-gd3)", re.I)
 TS_DIRS = (TS_DIR, ROOT / "services/ptt-crm-api/src/campaign-writes", ROOT / "services/ptt-crm-api/src/meta-intelligence")
 
@@ -181,7 +190,7 @@ class TestNoLlmOnWritePath(unittest.TestCase):
         self.assertIn("ptt_meta.cr_rollback", modules)
         for module in ("token_crypto", "token_vault", "gateway", "token_reencrypt", "full_access_counter"):
             self.assertIn(f"ptt_meta.{module}", modules)
-        for module in D10_MODULES + D13_MODULES + D14_MODULES:
+        for module in D10_MODULES + D13_MODULES + D14_MODULES + D11_MODULES:
             self.assertIn(f"ptt_meta.{module}", modules)
 
     def test_no_python_write_path_module_reaches_an_llm(self) -> None:
@@ -196,7 +205,7 @@ class TestNoLlmOnWritePath(unittest.TestCase):
         self.assertEqual(llm_paths("ptt_meta.gateway"), [])
         for module in ("token_crypto", "token_vault", "token_reencrypt", "full_access_counter"):
             self.assertEqual(llm_paths(f"ptt_meta.{module}"), [], module)
-        for module in D10_MODULES + D13_MODULES + D14_MODULES:
+        for module in D10_MODULES + D13_MODULES + D14_MODULES + D11_MODULES:
             self.assertEqual(llm_paths(f"ptt_meta.{module}"), [], module)
 
     def test_d14_safety_and_e2e_test_code_reaches_no_llm(self) -> None:

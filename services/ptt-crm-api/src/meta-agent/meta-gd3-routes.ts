@@ -16,6 +16,7 @@ export const GD3_FLAGS = {
   l3: 'PTT_META_AGENT_L3_PLAYBOOKS_ENABLED',
   token: 'PTT_META_AGENT_TOKEN_ROTATION_ENABLED',
   portal: 'PTT_META_AGENT_PORTAL_SUMMARY_ENABLED',
+  draft: 'PTT_META_AGENT_DRAFT_CAMPAIGNS_ENABLED',
 } as const;
 export type Gd3Flag = keyof typeof GD3_FLAGS;
 
@@ -31,12 +32,21 @@ export const GD3_DISABLED: Record<Gd3Flag, string> = {
   l3: 'gd3_l3_disabled',
   token: 'gd3_token_disabled',
   portal: 'portal_summary_disabled',
+  draft: 'gd3_draft_campaigns_disabled',
 };
 
 const VIEW = ['admin_tenant', 'approver', 'media_buyer', 'account_manager'] as const;
 const DECIDE = ['admin_tenant', 'approver', 'media_buyer'] as const;
 const PROMOTE = ['admin_tenant', 'approver'] as const;
 const ADMIN = ['admin_tenant'] as const;
+/** D11 proposal: who may ask for a draft campaign or check a creative upload (clients never). */
+const DRAFT_CREATE = ['admin_tenant', 'approver', 'media_buyer', 'account_manager'] as const;
+/** "status" is accepted only so a non-PAUSED value is refused and audited by the Python side (never applied). */
+const DRAFT_BODY = [
+  'idempotency_key', 'client_id', 'external_account_id', 'template_id', 'campaign_name', 'adset_name', 'ad_name',
+  'daily_budget', 'creative_submission_id', 'countries', 'age_min', 'age_max', 'landing_url', 'primary_text',
+  'headline', 'keywords', 'landing_probe', 'status',
+] as const;
 
 export interface Gd3Route {
   name: string;
@@ -102,6 +112,13 @@ export const GD3_ROUTES: readonly Gd3Route[] = [
   { name: 'token.full_access', method: 'GET', pattern: /^\/tokens\/full-access$/, flags: ['token'], roles: PROMOTE },
   { name: 'portal.changes', method: 'GET', pattern: /^\/portal\/changes$/, flags: ['portal', 'cr_core'], roles: [],
     query: ['cursor', 'limit'], kind: 'client' },
+  { name: 'draft.create', method: 'POST', pattern: /^\/draft-campaigns$/, flags: ['draft', 'cr_core'], roles: DRAFT_CREATE,
+    body: DRAFT_BODY },
+  { name: 'draft.preflight', method: 'POST', pattern: /^\/draft-campaigns\/preflight$/, flags: ['draft', 'cr_core'],
+    roles: DRAFT_CREATE, body: DRAFT_BODY },
+  { name: 'draft.detail', method: 'GET', pattern: new RegExp(`^/draft-campaigns/${ID}$`), flags: ['draft', 'cr_core'], roles: VIEW },
+  { name: 'creative.upload', method: 'POST', pattern: /^\/creatives\/upload$/, flags: ['draft'], roles: DRAFT_CREATE,
+    body: ['client_id', 'creative_submission_id'] },
 ];
 
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);

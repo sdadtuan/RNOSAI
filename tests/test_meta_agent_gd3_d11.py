@@ -614,5 +614,86 @@ class TestRegistry(DraftBase):
         self.assertEqual(len(self.data.link_rows), 1)
 
 
+class TestDraftApi(DraftFlow):
+    """Part C1: the four D11 routes of cr_api (flag first, strict body, roles, scope, audit with request id)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.deps = Deps(repo=self.repo, environ=self.env, write_gate=self.gate, facts=lambda row: fresh(),
+                         clock=self.clock, draft_data=self.data)
+
+    def api(self, method: str, path: str, body: Any = None, *, actor: str = "m1", scope: Any = "*",
+            tenant: str = TENANT, deps: Deps | None = None, rid: str = "req-d11-api") -> tuple[int, dict[str, Any]]:
+        who = Identity(tenant=tenant, actor=actor, kind="staff", request_id=rid, client_scope=scope)
+        raw = b"" if body is None else json.dumps(body).encode()
+        return dispatch(deps or self.deps, who, method, path, {}, raw)
+
+    def test_flag_off_404_without_database(self) -> None:
+        from tests.test_meta_agent_gd3_d13_api import NoDatabase
+
+        env = {k: v for k, v in self.env.items() if k != DRAFT}
+        deps = Deps(repo=NoDatabase(), environ=env)
+        for method, path in (("POST", "/draft-campaigns"), ("POST", "/draft-campaigns/preflight"),
+                             ("GET", f"/draft-campaigns/{uuid.uuid4()}"), ("POST", "/creatives/upload")):
+            with self.subTest(path=path):
+                self.assertEqual(self.api(method, path, {}, deps=deps),
+                                 (404, {"error": "gd3_draft_campaigns_disabled"}))
+
+    def test_identity_fields_in_the_body_are_refused(self) -> None:
+        for field_name in ("actor", "tenant_id", "role", "caps"):
+            with self.subTest(field=field_name):
+                status, body = self.api("POST", "/draft-campaigns", {**spec(), field_name: "x"})
+                self.assertEqual((status, body["error"], body["fields"]), (400, "unknown_fields", [field_name]))
+        self.assertEqual(self.store.rows, {})
+
+    def test_roles_and_scope(self) -> None:
+        self.assertEqual(self.api("POST", "/draft-campaigns", spec(), actor="nobody")[0], 403)
+        self.assertEqual(self.api("POST", "/draft-campaigns", spec(), scope=frozenset({OTHER_CLIENT}))[1]["error"],
+                         "client_scope_denied")
+        # Route RBAC only: the facts here are injected; with server facts an account manager has no decide cap and
+        # the D5 policy rejects the draft (meta-gd3.cr-api.e2e.spec.ts, case h).
+        status, body = self.api("POST", "/draft-campaigns", spec(), actor="x1")
+        self.assertEqual((status, body["status"]), (200, "PENDING_APPROVAL"), body)
+
+    def test_create_audit_detail_and_isolation(self) -> None:
+        self.sink.events.clear()
+        status, body = self.api("POST", "/draft-campaigns", spec(), rid="req-d11-create")
+        self.assertEqual(status, 200, body)
+        cr = body["cr_id"]
+        self.assertIn("gd3_api.draft.create", self.audit_actions())
+        self.assertEqual({e.request_id for e in self.sink.events if e.action.startswith("gd3_api.")}, {"req-d11-create"})
+        status, detail = self.api("GET", f"/draft-campaigns/{cr}", actor="x1")
+        self.assertEqual((status, detail["draft"]["draft"]["campaign"]["status"]), (200, "PAUSED"))
+        self.assertEqual(self.api("GET", f"/draft-campaigns/{cr}", scope=frozenset({OTHER_CLIENT}))[1]["error"],
+                         "client_scope_denied")
+        self.store.role_assignments.append((OTHER, "p9", "approver"))
+        self.assertEqual(self.api("GET", f"/draft-campaigns/{cr}", actor="p9", tenant=OTHER)[0], 404)
+        self.assertEqual(self.fake.calls, [])
+
+    def test_non_paused_refused_with_audit(self) -> None:
+        self.sink.events.clear()
+        status, body = self.api("POST", "/draft-campaigns", spec(status="ACTIVE"), rid="req-d11-active")
+        self.assertEqual((status, body["error"], body["fields"]), (400, "draft_status_not_paused", ["$.status"]))
+        event = [e for e in self.sink.events if e.action == "gd3_api.draft.refused"][0]
+        self.assertEqual((event.request_id, event.tenant_id, event.actor), ("req-d11-active", TENANT, "m1"))
+        self.assertEqual(self.store.rows, {})
+
+    def test_preflight_route_and_block(self) -> None:
+        status, body = self.api("POST", "/draft-campaigns/preflight", spec(idempotency_key=None))
+        self.assertEqual((status, body["preflight"]["verdict"]), (200, "PASS"), body)
+        status, body = self.api("POST", "/draft-campaigns", spec(primary_text="Thuốc chữa khỏi"))
+        self.assertEqual((status, body["error"]), (409, "E_PREFLIGHT_BLOCK"))
+        self.assertIn("FR-10.10", body["rule_ids"])
+        self.assertEqual(self.store.rows, {})
+
+    def test_creative_upload_check_never_calls_meta(self) -> None:
+        status, body = self.api("POST", "/creatives/upload", {"client_id": CLIENT, "creative_submission_id": CREATIVE})
+        self.assertEqual((status, body["format"], len(body["sha256"])), (200, "png", 64), body)
+        self.data.creatives[(TENANT, CLIENT, CREATIVE)]["asset_url"] = "https://cdn.example.vn/a.png"
+        status, body = self.api("POST", "/creatives/upload", {"client_id": CLIENT, "creative_submission_id": CREATIVE})
+        self.assertEqual((status, body["error"]), (400, "creative_remote_url_unsupported"))
+        self.assertEqual(self.fake.calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

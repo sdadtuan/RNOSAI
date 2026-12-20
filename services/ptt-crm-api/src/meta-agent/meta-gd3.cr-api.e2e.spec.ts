@@ -1,6 +1,8 @@
 import { execFileSync, spawn, type ChildProcess } from 'child_process';
 import { randomBytes } from 'crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import net from 'net';
+import os from 'os';
 import path from 'path';
 import { INestApplication, UnauthorizedException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -12,7 +14,7 @@ import { PortalAuthService } from '../portal/portal-auth.service';
 import { StaffAuthService } from '../staff-auth/staff-auth.service';
 import { staffJwt } from './meta-agent-testkit-spec';
 import { GD3_FLAGS } from './meta-gd3-routes';
-import { Gd3AutonomyController, Gd3CrController, Gd3PortalController, Gd3RiskController } from './meta-gd3.controllers';
+import { Gd3AutonomyController, Gd3CrController, Gd3DraftController, Gd3PortalController, Gd3RiskController } from './meta-gd3.controllers';
 import { MetaGd3Module, metaGd3Imports } from './meta-gd3.module';
 import { MetaGd3Service } from './meta-gd3.service';
 import { MetaPrincipalService } from './meta-principal.service';
@@ -40,7 +42,16 @@ function safe(url: string): boolean {
 const maybe = safe(DB) ? describe : describe.skip;
 
 function seed<T = Record<string, unknown>>(...args: string[]): T {
-  const out = execFileSync(PYTHON, ['-m', 'tests.gd3_e2e_seed', args[0], DB, ...args.slice(1)], {
+  return runSeed<T>('tests.gd3_e2e_seed', args);
+}
+
+/** D11 C2: the draft campaign part (grants, client pre-flight config, creative, executor with the fake transport). */
+function draftSeed<T = Record<string, unknown>>(...args: string[]): T {
+  return runSeed<T>('tests.gd3_e2e_draft_seed', args);
+}
+
+function runSeed<T>(module: string, args: string[]): T {
+  const out = execFileSync(PYTHON, ['-m', module, args[0], DB, ...args.slice(1)], {
     cwd: ROOT,
     env: { PATH: process.env.PATH ?? '' },
     encoding: 'utf8',
@@ -82,6 +93,18 @@ type State = {
   holds: string[][];
 };
 type Direct = { states?: string[]; risk_level?: string; on_hold?: boolean; error?: string; facts: Record<string, unknown> };
+type DraftSeeded = { account: string; creative: string; file: string; env: Record<string, string> };
+type DraftState = {
+  status: string;
+  change_type: string;
+  action: string;
+  preflight: string | null;
+  draft_status: string | null;
+  links: [string, string, boolean][];
+  audit: [string, string, string][];
+};
+/** Smallest PNG header the creative check accepts (magic bytes); no real image. */
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64)]);
 
 maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgres', () => {
   let s: Seeded;
@@ -89,6 +112,9 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
   let app: INestApplication | undefined;
   let admin: Pool | undefined;
   let base = '';
+  let d: DraftSeeded;
+  let root = '';
+  let flagsOn: Record<string, string> = {};
   const saved: Record<string, string | undefined> = {};
   const ENV_NAMES = ['PTT_META_GD3_API_SIGNING_KEY', 'PTT_META_GD3_API_INTERNAL_URL', ...Object.values(GD3_FLAGS)];
 
@@ -100,6 +126,10 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
   beforeAll(async () => {
     for (const name of ENV_NAMES) saved[name] = process.env[name];
     s = seed<Seeded>('prepare');
+    d = draftSeed<DraftSeeded>('prepare');
+    flagsOn = { ...s.flags, ...d.env };
+    root = mkdtempSync(path.join(os.tmpdir(), 'gd3-d11-e2e-upload-'));
+    writeFileSync(path.join(root, d.file), PNG);
     const key = randomBytes(32).toString('hex');
     const port = await freePort();
     base = `http://127.0.0.1:${port}`;
@@ -107,7 +137,8 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
       cwd: ROOT,
       env: {
         PATH: process.env.PATH ?? '',
-        ...s.flags,
+        ...flagsOn,
+        PTT_META_CREATIVE_UPLOAD_ROOT: root,
         PTT_META_GD3_API_TEST_MODE: '1',
         PTT_META_TENANT_TEST_DATABASE_URL: s.app_url,
         DATABASE_URL: s.app_url,
@@ -126,7 +157,7 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
     if (!up) throw new Error('ptt_meta.cr_api did not start');
     process.env.PTT_META_GD3_API_SIGNING_KEY = key;
     process.env.PTT_META_GD3_API_INTERNAL_URL = base;
-    setFlags(s.flags);
+    setFlags(flagsOn);
 
     const sessions: Record<string, string> = {
       'staff-approver-a': s.users.approver_a,
@@ -141,7 +172,7 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
       'portal-b': { sub: 'portal-user-b', email: '', client_id: s.client_b, role: 'viewer', iat: 1, exp: 9999999999 },
     };
     const moduleRef = await Test.createTestingModule({
-      controllers: [Gd3CrController, Gd3AutonomyController, Gd3RiskController, Gd3PortalController],
+      controllers: [Gd3CrController, Gd3AutonomyController, Gd3RiskController, Gd3DraftController, Gd3PortalController],
       providers: [
         MetaGd3Service,
         MetaPrincipalService,
@@ -188,6 +219,7 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
       else process.env[name] = saved[name];
     }
     if (s) seed('cleanup');
+    if (root) rmSync(root, { recursive: true, force: true });
   }, 30_000);
 
   const server = () => app!.getHttpServer();
@@ -213,7 +245,7 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
       expect([portal.status, portal.body.error]).toEqual([404, 'portal_summary_disabled']);
       expect(state(s.crs.hidden).status).toBe('PENDING_APPROVAL');
     } finally {
-      setFlags(s.flags);
+      setFlags(flagsOn);
     }
   });
 
@@ -379,7 +411,7 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
       const on = await request(server()).get('/api/v1/portal/meta/changes').set(bearer('portal-a')).expect(200);
       expect(on.body.rows.map((r: { id: string }) => r.id)).toContain(s.crs.portal);
     } finally {
-      setFlags(s.flags);
+      setFlags(flagsOn);
     }
   });
 
@@ -401,5 +433,122 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
         .send({ level: 'K1', reason: 'xong D11' });
       expect(off.status).toBe(200);
     }
+  });
+
+  const draftSpec = (name: string, extra: Record<string, unknown> = {}) => ({
+    idempotency_key: `e2e-draft-${name}-${randomBytes(4).toString('hex')}`,
+    client_id: s.client_a,
+    external_account_id: d.account,
+    template_id: 're_traffic_warm',
+    campaign_name: `E2E D11 ${name}`,
+    adset_name: 'as',
+    ad_name: 'ad',
+    daily_budget: 200000,
+    creative_submission_id: d.creative,
+    countries: ['VN'],
+    landing_url: 'https://shop.example.vn/khuyen-mai',
+    primary_text: 'Giày chạy bộ',
+    headline: 'Giảm giá',
+    keywords: ['giày'],
+    landing_probe: {
+      url: 'https://shop.example.vn/khuyen-mai',
+      measured_at: new Date().toISOString(),
+      elapsed_seconds: 1,
+      http_status: 200,
+      redirect_hosts: [],
+      body_text: 'giày chạy bộ',
+    },
+    ...extra,
+  });
+  const counts = () => draftSeed<{ crs: number; links: number }>('counts');
+
+  it('(g) D11 draft flag off: the four draft routes answer 404 gd3_draft_campaigns_disabled and change nothing', async () => {
+    const before = counts();
+    setFlags(s.flags);
+    try {
+      for (const [method, url] of [
+        ['post', '/api/v1/meta-agent/draft-campaigns'],
+        ['post', '/api/v1/meta-agent/draft-campaigns/preflight'],
+        ['get', `/api/v1/meta-agent/draft-campaigns/${s.crs.hidden}`],
+        ['post', '/api/v1/meta-agent/creatives/upload'],
+      ] as const) {
+        const res = await (request(server()) as unknown as Record<string, (p: string) => request.Test>)[method](url)
+          .set(bearer('staff-am-a'))
+          .send(method === 'post' ? draftSpec('off') : undefined);
+        expect([url, res.status, res.body.error]).toEqual([url, 404, 'gd3_draft_campaigns_disabled']);
+      }
+    } finally {
+      setFlags(flagsOn);
+    }
+    expect(counts()).toEqual(before);
+  });
+
+  it('(g) D11 creative check, pre-flight, non-PAUSED refused with audit, AC-19 block and forged fields: no CR', async () => {
+    const before = counts();
+    const upload = await request(server())
+      .post('/api/v1/meta-agent/creatives/upload')
+      .set(bearer('staff-am-a'))
+      .send({ client_id: s.client_a, creative_submission_id: d.creative });
+    expect([upload.status, upload.body.format, String(upload.body.sha256).length]).toEqual([200, 'png', 64]);
+    const pre = await request(server()).post('/api/v1/meta-agent/draft-campaigns/preflight').set(bearer('staff-buyer-a')).send(draftSpec('pre'));
+    expect([pre.status, pre.body.preflight?.verdict]).toEqual([200, 'WARN']);
+    const rid = `e2e-d11-active-${randomBytes(6).toString('hex')}`;
+    const active = await request(server())
+      .post('/api/v1/meta-agent/draft-campaigns')
+      .set({ ...bearer('staff-buyer-a'), 'X-Request-Id': rid })
+      .send(draftSpec('active', { status: 'ACTIVE' }));
+    expect([active.status, active.body.error]).toEqual([400, 'draft_status_not_paused']);
+    expect(draftSeed<{ rows: string[][] }>('audit', rid).rows).toEqual([['gd3_api.draft.refused', s.users.buyer_a, s.tenant_a]]);
+    const block = await request(server()).post('/api/v1/meta-agent/draft-campaigns').set(bearer('staff-buyer-a'))
+      .send(draftSpec('block', { primary_text: 'Thuốc chữa khỏi bệnh' }));
+    expect([block.status, block.body.error]).toEqual([409, 'E_PREFLIGHT_BLOCK']);
+    for (const field of ['actor', 'tenant_id', 'role', 'caps']) {
+      const forged = await request(server()).post('/api/v1/meta-agent/draft-campaigns').set(bearer('staff-buyer-a'))
+        .send(draftSpec('forged', { [field]: 'x' }));
+      expect([field, forged.status, forged.body.error]).toEqual([field, 400, 'unknown_fields']);
+    }
+    const outside = await request(server()).post('/api/v1/meta-agent/draft-campaigns').set(bearer('staff-buyer-a'))
+      .send(draftSpec('outside', { client_id: s.client_c }));
+    expect([outside.status, outside.body.error]).toEqual([403, 'client_scope_denied']);
+    expect(counts()).toEqual(before);
+  });
+
+  it('(h) D11: an account manager may ask, but without the decide cap the D5 policy rejects the draft (fail closed)', async () => {
+    const created = await request(server()).post('/api/v1/meta-agent/draft-campaigns').set(bearer('staff-am-a')).send(draftSpec('am'));
+    expect(created.status).toBe(200);
+    const st = draftSeed<DraftState>('state', String(created.body.cr_id));
+    expect([st.status, st.change_type, st.draft_status, st.links]).toEqual(['REJECTED_BY_POLICY', 'create_campaign', null, []]);
+  });
+
+  it('(h) D11 draft end to end: buyer asks, approver signs, the executor (fake transport) creates PAUSED objects and the link', async () => {
+    const rid = `e2e-d11-draft-${randomBytes(6).toString('hex')}`;
+    const created = await request(server())
+      .post('/api/v1/meta-agent/draft-campaigns')
+      .set({ ...bearer('staff-buyer-a'), 'X-Request-Id': rid })
+      .send(draftSpec('flow'));
+    expect(created.status).toBe(200);
+    const cr = String(created.body.cr_id);
+    expect([created.body.preflight?.verdict, created.headers['x-request-id']]).toEqual(['WARN', rid]);
+    let st = draftSeed<DraftState>('state', cr);
+    expect([st.status, st.change_type, st.action, st.preflight]).toEqual(['PENDING_APPROVAL', 'create_campaign', 'create_draft', 'WARN']);
+    expect(draftSeed<{ rows: string[][] }>('audit', rid).rows).toContainEqual(['gd3_api.draft.create', s.users.buyer_a, s.tenant_a]);
+    const detail = await request(server()).get(`/api/v1/meta-agent/draft-campaigns/${cr}`).set(bearer('staff-am-a')).expect(200);
+    expect(detail.body.draft.draft.campaign.status).toBe('PAUSED');
+    expect(JSON.stringify(detail.body)).not.toMatch(/access_token|credential_ref|FAKE-/);
+    const am = await request(server()).post(`/api/v1/meta-agent/change-requests/${cr}/approve`).set(bearer('staff-am-a')).send({});
+    expect([am.status, am.body.error]).toEqual([403, 'role_forbidden']);
+    const approve = await request(server()).post(`/api/v1/meta-agent/change-requests/${cr}/approve`).set(bearer('staff-approver-a')).send({});
+    expect(approve.status).toBe(200);
+    st = draftSeed<DraftState>('state', cr);
+    expect(['SCHEDULED', 'ON_HOLD']).toContain(st.status);
+    const run = draftSeed<{ status: string; created: [string, string | null][]; token_rows: number }>('execute', cr, root);
+    expect(run.status).toBe('SUCCESS');
+    expect(run.created.map((o) => o[0])).toEqual(['creative', 'campaign', 'adset', 'ad']);
+    expect(run.created.filter((o) => o[0] !== 'creative').map((o) => o[1])).toEqual(['PAUSED', 'PAUSED', 'PAUSED']);
+    expect(run.token_rows).toBe(0);
+    st = draftSeed<DraftState>('state', cr);
+    expect([st.draft_status, st.links]).toEqual(['PAUSED', [[d.creative, 'campaign_write', true]]]);
+    const replay = draftSeed<{ outcome: string; created: unknown[] }>('execute', cr, root);
+    expect([replay.outcome, replay.created]).toEqual(['replayed', []]);
   });
 });
