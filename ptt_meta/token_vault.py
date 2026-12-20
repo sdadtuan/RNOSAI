@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 import logging
 import os
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Mapping
 
 from ptt_meta.agent_flags import flag_enabled
 from ptt_meta.audit_stub import AuditEvent, record_audit
@@ -47,7 +48,19 @@ def _reject_unencrypted(code: str) -> None:
     raise StrictTokenVaultError(code)
 
 
-def resolve_meta_access_token(account: dict[str, Any]) -> str | None:
+def resolve_meta_access_token(account: dict[str, Any], *, purpose: str | None = None, actor: str | None = None,
+                              environ: Mapping[str, str] | None = None) -> str | None:
+    """The D8 resolution below while PTT_META_AGENT_TOKEN_ROTATION_ENABLED is off (purpose / actor unused). With
+    the D9 flag on: resolve_meta_access_token_detail plus one token_vault.decrypt audit event per call."""
+    from ptt_meta.token_crypto import rotation_enabled
+
+    if not rotation_enabled(environ):
+        return _resolve_d8(account)
+    found = resolve_meta_access_token_detail(account, purpose=purpose, actor=actor, environ=environ)
+    return found.token
+
+
+def _resolve_d8(account: dict[str, Any]) -> str | None:
     """
     Token resolution order when the strict flag is off:
     1. access_token_encrypted (AES-GCM vault)
@@ -113,3 +126,190 @@ def normalize_ad_account_id(raw: str) -> str:
         return text
     digits = "".join(ch for ch in text if ch.isdigit())
     return f"act_{digits}" if digits else text
+
+
+# --- GĐ3 D9: decrypt log, no raw fallback in production, read / write tokens --------------------------------------
+
+# Deployment name, first one set wins (proposal). Anything not explicitly non-production counts as production
+# (fail closed), including nothing set.
+DEPLOY_ENV_VARS = ("PTT_ENV", "SENTRY_ENVIRONMENT", "NODE_ENV")
+NON_PRODUCTION = frozenset({"development", "dev", "local", "test", "testing", "staging", "stage"})
+PRODUCTION_CODES = ("raw_token_refused_in_production", "encrypted_token_undecryptable", "encrypted_token_required")
+WRITE_SCOPE = "ads_management"
+READ_SCOPE = "ads_read"
+SCOPE_WRITE_CAPABLE = "write_capable"
+SCOPE_READ_ONLY = "read_only"
+SCOPE_UNKNOWN = "unknown"
+WRITE_TOKEN_CODES = ("token_rotation_disabled", "write_not_enabled_for_account", "token_not_write_capable",
+                     "token_missing")
+
+
+class ProductionTokenVaultError(StrictTokenVaultError):
+    """Refusal by the D9 production rule. The message is an error code, never a token."""
+
+    def __init__(self, code: str) -> None:
+        safe = code if code in PRODUCTION_CODES else "raw_token_refused_in_production"
+        Exception.__init__(self, safe)
+        self.code = safe
+
+
+class WriteTokenError(Exception):
+    def __init__(self, code: str) -> None:
+        safe = code if code in WRITE_TOKEN_CODES else "token_not_write_capable"
+        super().__init__(safe)
+        self.code = safe
+
+
+@dataclass(frozen=True)
+class TokenResolution:
+    token: str | None
+    source: str | None  # encrypted / credential_ref / global_env / jsonb
+    key_id: str | None
+    result: str  # present / missing / undecryptable / unknown_key_id / refused
+
+    def __repr__(self) -> str:
+        return f"TokenResolution(source={self.source!r}, key_id={self.key_id!r}, result={self.result!r})"
+
+    __str__ = __repr__
+
+
+def deployment_environment(environ: Mapping[str, str] | None = None) -> str:
+    env = os.environ if environ is None else environ
+    for name in DEPLOY_ENV_VARS:
+        value = (env.get(name) or "").strip().lower()
+        if value:
+            return value
+    return ""
+
+
+def is_production(environ: Mapping[str, str] | None = None) -> bool:
+    return deployment_environment(environ) not in NON_PRODUCTION
+
+
+def _raw_jsonb_token(account: Mapping[str, Any]) -> str:
+    meta = account.get("meta") or {}
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except json.JSONDecodeError:
+            meta = {}
+    return str(meta.get("access_token") or "").strip() if isinstance(meta, Mapping) else ""
+
+
+def log_decrypt(account: Mapping[str, Any], *, actor: str | None, purpose: str | None, found: TokenResolution,
+                action: str = "token_vault.decrypt", extra: Mapping[str, Any] | None = None) -> None:
+    """FR-9.16 / NFR-S.2: who (actor + process), which ad account, tenant, purpose, key_id, result. Never the token,
+    the key or the blob. meta_agent_audit_log needs a tenant: without one the event only reaches the default sink
+    and this log line."""
+    ad_account = normalize_ad_account_id(str(account.get("external_account_id") or ""))
+    raw_tenant = account.get("tenant_id")
+    tenant = str(raw_tenant).strip() if raw_tenant else None
+    after = {"purpose": purpose or "unspecified", "key_id": found.key_id, "result": found.result,
+             "source": found.source, "process": os.getpid(), **dict(extra or {})}
+    record_audit(AuditEvent(action=action, actor=actor or "token_vault", object_ref=ad_account or "meta_channel_account",
+                            tenant_id=tenant, after=after))
+    if tenant is None:
+        logger.info("token decrypt: actor=%s ad_account=%s purpose=%s key_id=%s result=%s",
+                    actor or "token_vault", ad_account or "-", after["purpose"], found.key_id, found.result)
+
+
+def resolve_meta_access_token_detail(account: dict[str, Any], *, purpose: str | None = None, actor: str | None = None,
+                                     environ: Mapping[str, str] | None = None, audit: bool = True) -> TokenResolution:
+    """D9 resolution (flag on). Same order as D8, never looser:
+    - the strict vault flag (B2) keeps its meaning: encrypted token only;
+    - production (is_production): no meta.access_token JSONB, and an account holding access_token_encrypted never
+      falls back to credential_ref / the global env token when it does not decrypt;
+    - elsewhere: the D8 fallbacks.
+    A refusal is audited (result refused) and raised with an error code only."""
+    from ptt_meta.token_crypto import decrypt_token_versioned
+
+    env = os.environ if environ is None else environ
+    strict = flag_enabled(STRICT_FLAG, environ)
+    production = is_production(environ)
+
+    def done(found: TokenResolution) -> TokenResolution:
+        if audit:
+            log_decrypt(account, actor=actor, purpose=purpose, found=found)
+        return found
+
+    def refuse(error: StrictTokenVaultError, key_id: str | None = None) -> None:
+        done(TokenResolution(None, "encrypted" if account.get("access_token_encrypted") else None, key_id, "refused"))
+        record_audit(AuditEvent(action="token_vault.production_reject" if isinstance(error, ProductionTokenVaultError)
+                                else "token_vault.strict_reject", actor="token_vault",
+                                object_ref="meta_channel_account", tenant_id=_tenant(account),
+                                after={"error": error.code}))
+        logger.warning("token vault rejected: %s", error.code)
+        raise error
+
+    enc = account.get("access_token_encrypted")
+    if enc:
+        dec = decrypt_token_versioned(enc, environ=environ)
+        if dec.token:
+            return done(TokenResolution(dec.token, "encrypted", dec.key_id, "present"))
+        if strict:
+            refuse(StrictTokenVaultError("encrypted_token_undecryptable"), dec.key_id)
+        if production:
+            refuse(ProductionTokenVaultError("encrypted_token_undecryptable"), dec.key_id)
+    elif strict:
+        refuse(StrictTokenVaultError("encrypted_token_required"))
+
+    ref = str(account.get("credential_ref") or "").strip()
+    if ref:
+        tok = (env.get(ref) or "").strip()
+        if tok:
+            return done(TokenResolution(tok, "credential_ref", None, "present"))
+    global_tok = (env.get("PTT_META_ACCESS_TOKEN") or env.get("META_ACCESS_TOKEN") or "").strip()
+    if global_tok:
+        return done(TokenResolution(global_tok, "global_env", None, "present"))
+    raw = _raw_jsonb_token(account)
+    if raw and production:
+        refuse(ProductionTokenVaultError("raw_token_refused_in_production"))
+    if raw:
+        return done(TokenResolution(raw, "jsonb", None, "present"))
+    return done(TokenResolution(None, None, None, "missing"))
+
+
+def _tenant(account: Mapping[str, Any]) -> str | None:
+    raw = account.get("tenant_id")
+    return str(raw).strip() if raw else None
+
+
+def classify_token_scopes(scopes: Any) -> str:
+    """FR-9.17 from client_channel_accounts.token_scopes: ads_management -> write_capable; ads_read only ->
+    read_only; empty / unknown -> unknown, which never counts as write-capable."""
+    if isinstance(scopes, str):
+        scopes = [s for s in scopes.strip("{}").replace(" ", "").split(",") if s]
+    values = {str(s).strip().lower() for s in (scopes or []) if str(s).strip()}
+    if WRITE_SCOPE in values:
+        return SCOPE_WRITE_CAPABLE
+    if READ_SCOPE in values:
+        return SCOPE_READ_ONLY
+    return SCOPE_UNKNOWN
+
+
+def write_enabled_for_account(account: Mapping[str, Any], environ: Mapping[str, str] | None = None) -> bool:
+    """Writing is on for this account under the existing pilot gate: PTT_META_CAMPAIGN_WRITE_PILOT on and, when the
+    list is set, the client in PTT_META_CAMPAIGN_WRITE_PILOT_CLIENTS (stub mode needs no token)."""
+    env = os.environ if environ is None else environ
+    if (env.get("PTT_META_CAMPAIGN_WRITE_PILOT") or "0").strip().lower() not in {"1", "true", "yes", "on"}:
+        return False
+    clients = {c.strip() for c in (env.get("PTT_META_CAMPAIGN_WRITE_PILOT_CLIENTS") or "").split(",") if c.strip()}
+    return not clients or str(account.get("client_id") or "").strip() in clients
+
+
+def resolve_meta_write_token(account: dict[str, Any], *, purpose: str = "write", actor: str | None = None,
+                             environ: Mapping[str, str] | None = None) -> str:
+    """The token for a write (FR-9.17): only a write-capable token (ads_management) of an account where writing is
+    enabled; otherwise WriteTokenError with a code. Reads keep resolve_meta_access_token and never need it."""
+    from ptt_meta.token_crypto import rotation_enabled
+
+    if not rotation_enabled(environ):
+        raise WriteTokenError("token_rotation_disabled")
+    if not write_enabled_for_account(account, environ):
+        raise WriteTokenError("write_not_enabled_for_account")
+    if classify_token_scopes(account.get("token_scopes")) != SCOPE_WRITE_CAPABLE:
+        raise WriteTokenError("token_not_write_capable")
+    found = resolve_meta_access_token_detail(account, purpose=purpose, actor=actor, environ=environ)
+    if not found.token:
+        raise WriteTokenError("token_missing")
+    return found.token

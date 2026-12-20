@@ -78,7 +78,7 @@ def apply_daily_budget(
     if not allowed:
         return {"ok": False, "error": reason or "not_allowed"}
 
-    token = resolve_meta_access_token(account)
+    token = resolve_meta_access_token(account, purpose="campaign_write", actor="campaign_write")
     if not token:
         return {"ok": False, "error": "missing_access_token"}
 

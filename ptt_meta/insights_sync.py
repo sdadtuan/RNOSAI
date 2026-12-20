@@ -432,7 +432,7 @@ def sync_account_insights(
                 account=account,
                 level=level,
             )
-        token = resolve_meta_access_token(account)
+        token = resolve_meta_access_token(account, purpose="insights_sync", actor="insights_sync")
         if not token:
             return [], "missing_access_token"
         return fetch_campaign_insights(

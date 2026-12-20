@@ -218,7 +218,7 @@ def alert_expiring_tokens(*, dry_run: bool = False) -> dict[str, Any]:
     candidates: list[dict[str, Any]] = []
 
     for row in list_meta_accounts_for_maintenance():
-        token = resolve_meta_access_token(row)
+        token = resolve_meta_access_token(row, purpose="token_refresh", actor="token_refresh")
         if not token:
             continue
 
@@ -272,7 +272,7 @@ def refresh_account_token(row: dict[str, Any], *, stub: bool = False) -> dict[st
     client_id = str(row.get("client_id") or "")
     external_id = str(row.get("external_account_id") or "")
 
-    current = resolve_meta_access_token(row)
+    current = resolve_meta_access_token(row, purpose="token_refresh", actor="token_refresh")
     if not current:
         return {"ok": False, "account_id": account_uuid, "external_account_id": external_id, "error": "no_token"}
 
@@ -335,7 +335,7 @@ def refresh_due_tokens(*, dry_run: bool = False, force: bool = False) -> dict[st
     results: list[dict[str, Any]] = []
 
     for row in list_meta_accounts_for_maintenance():
-        token = resolve_meta_access_token(row)
+        token = resolve_meta_access_token(row, purpose="token_refresh", actor="token_refresh")
         if not token:
             skipped += 1
             continue
