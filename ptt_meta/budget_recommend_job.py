@@ -3,9 +3,9 @@ ptt-worker, systemd or any timer, no Meta call, no model.
 
 Each active tenant gets one publish_budget_recommendations_from_fetch run inside its own tenant_context, so
 action.old comes from that tenant's latest structure snapshot. A failure in one tenant is recorded and the next
-tenant still runs. Rows are saved into the store the caller passes (RecommendationStore is in memory; no persistent
-store writes meta_recommendations yet, see the D13 report), and save_recommendation keeps one row per idempotency
-key, so a re-run does not duplicate. The read-only GET path (fetch_budget_recommendations(store=None)) is unchanged.
+tenant still runs. Rows are saved into the store the caller passes (RecommendationStore in memory, or
+PostgresRecommendationStore via run_budget_recommendations_to_postgres since D14), and save_recommendation keeps one
+row per idempotency key, so a re-run does not duplicate. The read-only GET path (fetch_budget_recommendations(store=None)) is unchanged.
 """
 from __future__ import annotations
 
@@ -54,3 +54,18 @@ def run_budget_recommendations_per_tenant(
         except Exception as exc:  # one tenant never stops the others
             out.errors.append((tenant, exc.__class__.__name__))
     return out
+
+
+def run_budget_recommendations_to_postgres(
+    connect: Callable[[], Any],
+    *,
+    tenants: Iterable[str] | None = None,
+    client_id: str | None = None,
+    window_days: int = 7,
+) -> BudgetPublishRun:
+    """D14 A6: the same per-tenant run, saving into meta_recommendations through PostgresRecommendationStore (one
+    store per tenant). Still a plain function: not wired to any worker or timer; the read-only GET is unchanged."""
+    from ptt_meta.recommendation_pg_store import pg_store_for
+
+    return run_budget_recommendations_per_tenant(pg_store_for(connect), connect=connect, tenants=tenants,
+                                                 client_id=client_id, window_days=window_days)

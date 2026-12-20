@@ -346,6 +346,40 @@ export function crButtons(cr: Pick<CrDetail, 'status' | 'undo_until' | 'undo_ope
   };
 }
 
+export const UNDO_CLOSED_TEXT = 'Đã hết thời gian hoàn tác nhanh (24 giờ).';
+
+export type UndoExpiredHint = { text: string; pointToRollback: boolean };
+
+/**
+ * Hết cửa sổ hoàn tác nhanh (undo_until đã qua, hoặc máy chủ trả undo_window_closed): chỉ dẫn sang nút Hoàn tác
+ * (rollback thường, cần lý do và qua duyệt / chốt chặn C6). Không tự gọi rollback.
+ */
+export function undoExpiredHint(
+  cr: Pick<CrDetail, 'status' | 'undo_until' | 'undo_open'>,
+  roles: readonly string[] | undefined,
+  now: Date,
+  serverSaidClosed = false,
+): UndoExpiredHint | null {
+  const passed = Boolean(cr.undo_until && new Date(cr.undo_until).getTime() <= now.getTime());
+  if (!passed && !serverSaidClosed) return null;
+  if (crButtons(cr, roles, now).rollback) {
+    return {
+      text: `${UNDO_CLOSED_TEXT} Dùng nút Hoàn tác (rollback thường, cần nhập lý do và qua duyệt).`,
+      pointToRollback: true,
+    };
+  }
+  if (cr.status === 'MONITORING') {
+    return {
+      text: `${UNDO_CLOSED_TEXT} Vai trò của bạn không tạo được rollback thường; hãy báo người có quyền duyệt.`,
+      pointToRollback: false,
+    };
+  }
+  return {
+    text: `${UNDO_CLOSED_TEXT} CR không còn ở trạng thái theo dõi kết quả nên không tạo rollback từ đây được.`,
+    pointToRollback: false,
+  };
+}
+
 /** Từ chối, hoàn tác, hạ mức, đặt lại cầu dao: không có lý do thì không gửi. */
 export function reasonReady(reason: string): boolean {
   return reason.trim().length > 0;
@@ -378,7 +412,7 @@ const GD3_ERROR_TEXT: Record<string, string> = {
   edits_required: 'Cần nhập giá trị mới.',
   unknown_fields: 'Có trường không được phép gửi lên.',
   status_conflict: 'Trạng thái CR đã đổi. Tải lại để xem trạng thái mới.',
-  undo_window_closed: 'Đã hết thời gian hoàn tác nhanh (24 giờ).',
+  undo_window_closed: UNDO_CLOSED_TEXT,
   undo_not_available: 'CR này không có cửa sổ hoàn tác.',
   reader_unavailable: 'Chưa có bộ đọc lại trạng thái Meta nên chưa hoàn tác được.',
   rollback_forbidden: 'Chỉ người tạo CR hoặc admin được yêu cầu hoàn tác.',

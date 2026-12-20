@@ -3,15 +3,8 @@
 import { useEffect, useState } from 'react';
 import { PortalPageShell } from '@/components/PortalPageShell';
 import { API_BASE } from '@/lib/api';
-import { fmtDateTime as formatDateTime } from '@/lib/format';
-import {
-  changeErrorText,
-  changeStatusText,
-  changeText,
-  portalChangesEnabled,
-  type PortalChange,
-  type PortalChangesReply,
-} from '@/lib/portal/meta-changes';
+import { PortalMetaChangesView } from '@/components/PortalMetaChanges';
+import { changesStateFrom, portalChangesEnabled, type ChangesState, type PortalChangesReply } from '@/lib/portal/meta-changes';
 
 const TRUTHY = ['1', 'true', 'yes', 'on'];
 const SECTION_LABEL: Record<string, string> = {
@@ -105,12 +98,6 @@ function SummaryBody({ token }: { token: string }) {
   );
 }
 
-type ChangesState =
-  | { kind: 'loading' }
-  | { kind: 'ready'; rows: PortalChange[] }
-  | { kind: 'off' }
-  | { kind: 'error'; text: string };
-
 /** GĐ3 D13: thay đổi đã thực hiện trên quảng cáo của chính khách này. Chỉ đọc. */
 function ChangesSection({ token }: { token: string }) {
   const [state, setState] = useState<ChangesState>({ kind: 'loading' });
@@ -119,14 +106,8 @@ function ChangesSection({ token }: { token: string }) {
     let alive = true;
     fetch(`${API_BASE}/api/v1/portal/meta/changes`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' })
       .then(async (res) => {
-        const body = (await res.json().catch(() => ({}))) as Partial<PortalChangesReply> & { error?: string };
-        if (!alive) return;
-        if (!res.ok) {
-          const text = changeErrorText(res.status, body.error);
-          setState(text === 'off' ? { kind: 'off' } : { kind: 'error', text });
-          return;
-        }
-        setState({ kind: 'ready', rows: body.rows ?? [] });
+        const body = (await res.json().catch(() => ({}))) as Partial<PortalChangesReply> & { ok?: boolean; error?: string };
+        if (alive) setState(changesStateFrom(res.status, body));
       })
       .catch(() => alive && setState({ kind: 'error', text: 'Không tải được danh sách thay đổi. Kiểm tra kết nối rồi thử lại.' }));
     return () => {
@@ -134,26 +115,7 @@ function ChangesSection({ token }: { token: string }) {
     };
   }, [token]);
 
-  if (state.kind === 'off') return null;
-  return (
-    <div className="card" data-testid="portal-agent-changes">
-      <h2>Thay đổi đã thực hiện</h2>
-      {state.kind === 'loading' ? <p>Đang tải…</p> : null}
-      {state.kind === 'error' ? <p className="error">{state.text}</p> : null}
-      {state.kind === 'ready' && state.rows.length === 0 ? <p className="muted">Chưa có thay đổi nào.</p> : null}
-      {state.kind === 'ready' && state.rows.length > 0 ? (
-        <ul>
-          {state.rows.map((row) => (
-            <li key={row.id} style={{ marginBottom: '0.5rem', overflowWrap: 'anywhere' }}>
-              <b>{changeStatusText(row.status)}</b> · {changeText(row)}
-              {row.executed_at ? <span className="muted"> · {formatDateTime(row.executed_at)}</span> : null}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      <p className="muted">Mỗi thay đổi đều được đội ngũ duyệt trước khi hệ thống thực hiện.</p>
-    </div>
-  );
+  return <PortalMetaChangesView state={state} />;
 }
 
 export default function AgentSummaryPage() {

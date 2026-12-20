@@ -24,7 +24,8 @@ PORTAL_STATES = ("SUCCESS", "PARTIAL", "MONITORING", "VERIFIED", "ROLLED_BACK")
 PORTAL_COLUMNS = ("id", "status", "source", "action", "object_level", "old_value", "new_value", "currency",
                   "executed_at", "parent_cr_id")
 GD3_AUDIT_PREFIXES = ("gd3_api.", "change_request", "cr.", "approval", "kill_switch", "breaker", "circuit_breaker", "autonomy",
-                      "playbook", "token_vault", "rollback", "executor", "policy")
+                      "playbook", "token_vault", "gateway.", "rollback", "executor", "policy")
+DECRYPT_ACTIONS = ("token_vault.decrypt", "gateway.decrypt")
 CURSOR_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T[0-9:.+\-Z]+)\|([0-9a-fA-F-]{36})$")
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
@@ -202,16 +203,16 @@ def k0_row_active(unit: Any) -> bool:
     return bool(row and row[0])
 
 
-def audit_rows(unit: Any, *, action: str | None, object_ref: str | None, before_seq: int | None, limit: int,
-               prefixes: Sequence[str] = GD3_AUDIT_PREFIXES) -> dict[str, Any]:
+def audit_rows(unit: Any, *, action: str | Sequence[str] | None, object_ref: str | None, before_seq: int | None,
+               limit: int, prefixes: Sequence[str] = GD3_AUDIT_PREFIXES) -> dict[str, Any]:
     if _memory(unit):
         return {"rows": [], "next_cursor": None}
     legacy_rls(unit.cur, unit.tenant)
     where = ["tenant_id = %(tenant_id)s", "action LIKE ANY(%(prefixes)s)"]
     params: dict[str, Any] = {"tenant_id": unit.tenant, "limit": limit + 1, "prefixes": [p + "%" for p in prefixes]}
     if action:
-        where.append("action = %(action)s")
-        params["action"] = action
+        where.append("action = ANY(%(actions)s)")
+        params["actions"] = [action] if isinstance(action, str) else list(action)
     if object_ref:
         where.append("object_ref = %(object_ref)s")
         params["object_ref"] = object_ref

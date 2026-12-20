@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, Card, Input, Table } from '@rnosai/ui';
 import {
   conditionView,
@@ -15,6 +15,8 @@ import {
   riskTone,
   scopeClassView,
   showJson,
+  UNDO_CLOSED_TEXT,
+  undoExpiredHint,
   whenText,
   type AuditRow,
   type BreakerReply,
@@ -107,6 +109,13 @@ export function CrDetailView({
   const [value, setValue] = useState('');
   const [inputError, setInputError] = useState('');
   const anyButton = Object.values(buttons).some(Boolean);
+  const undoHint = undoExpiredHint(cr, roles, now, Boolean(error?.startsWith(UNDO_CLOSED_TEXT)));
+  const rollbackRef = useRef<HTMLSpanElement>(null);
+  const pointToRollback = Boolean(undoHint?.pointToRollback);
+
+  useEffect(() => {
+    if (pointToRollback) rollbackRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [pointToRollback]);
 
   function submit() {
     if ((mode === 'reject' || mode === 'rollback') && !reasonReady(text)) {
@@ -191,6 +200,11 @@ export function CrDetailView({
           </li>
         ))}
       </ul>
+      {undoHint ? (
+        <div className="maa-callout maa-callout--info" role="status" data-testid="gd3-undo-expired">
+          {undoHint.text}
+        </div>
+      ) : null}
       {cr.missing_steps.length > 0 ? (
         <p className="maa-sm" data-testid="gd3-missing">
           Còn thiếu chữ ký: {cr.missing_steps.map((step) => step.join(' hoặc ')).join('; ')}
@@ -223,9 +237,11 @@ export function CrDetailView({
             </Button>
           ) : null}
           {buttons.rollback ? (
-            <Button variant="danger" size="sm" disabled={busy} onClick={() => setMode('rollback')}>
-              Hoàn tác
-            </Button>
+            <span ref={rollbackRef} className={pointToRollback ? 'maa-highlight' : undefined} data-testid="gd3-rollback">
+              <Button variant="danger" size="sm" disabled={busy} onClick={() => setMode('rollback')}>
+                Hoàn tác
+              </Button>
+            </span>
           ) : null}
           {buttons.undo ? (
             <Button variant="secondary" size="sm" disabled={busy} onClick={() => setMode('undo')}>

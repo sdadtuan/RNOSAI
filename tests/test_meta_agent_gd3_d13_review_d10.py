@@ -60,12 +60,20 @@ class TestRollbackPassPages(RollbackBase):
             row.update({"source": "rollback", "parent_cr_id": closed[-1], "status": status})
             rollbacks.append(closed[i])
         states = ("SCHEDULED", "QUEUED", "EXECUTING", "SUCCESS", "PARTIAL", "DRAFT", "FAILED", "CANCELLED")
+        # D14 A4: the FAILED / DRAFT rollback CRs of a parent that is no longer MONITORING are settled for good.
+        live = [rollbacks[0], rollbacks[3]]
         for size in (1, 3, 100):
             with self.subTest(size=size):
                 pages = _rollback_pages(self.repo, TENANT, states, size)
                 flat = [cr for page in pages for cr in page]
-                self.assertEqual(flat, rollbacks)
+                self.assertEqual(flat, live)
                 self.assertTrue(all(len(p) <= size for p in pages))
+        parent = self.row(closed[-1])
+        parent.update({"status": "MONITORING", "meta_response": {"rollback": {"cr_id": rollbacks[1]}}})
+        flat = [cr for page in _rollback_pages(self.repo, TENANT, states, 1) for cr in page]
+        self.assertEqual(flat, [rollbacks[0], rollbacks[1], rollbacks[3]])
+        parent["meta_response"] = {"rollback": {"cr_id": rollbacks[1], "result": "failed"}}
+        self.assertEqual([cr for page in _rollback_pages(self.repo, TENANT, states, 2) for cr in page], live)
         with self.repo.unit(TENANT_B) as unit:
             self.assertEqual(_rollback_page(unit, states, None, 100), [])
 

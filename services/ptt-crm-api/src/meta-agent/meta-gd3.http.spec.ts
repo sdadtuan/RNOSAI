@@ -146,10 +146,28 @@ describe('GĐ3 D13 routes on the main Nest app', () => {
   const server = () => app.getHttpServer();
   const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
 
-  it('module is not loaded while every GĐ3 flag is off; one flag loads it', () => {
+  it('module is not loaded while every GĐ3 flag is off; one flag (the portal flag too) loads it', () => {
     expect(anyGd3RouteEnabled({})).toBe(false);
-    expect(anyGd3RouteEnabled({ PTT_META_AGENT_PORTAL_SUMMARY_ENABLED: '1' })).toBe(false);
+    expect(anyGd3RouteEnabled({ PTT_META_AGENT_PORTAL_SUMMARY_ENABLED: '0' })).toBe(false);
+    expect(anyGd3RouteEnabled({ PTT_META_AGENT_PORTAL_SUMMARY_ENABLED: '1' })).toBe(true);
     expect(anyGd3RouteEnabled({ PTT_META_AGENT_CR_CORE_ENABLED: '1' })).toBe(true);
+  });
+
+  it('only the portal flag on: staff routes stay 404 by their own flags, the portal route answers by its flags', async () => {
+    process.env.PTT_META_AGENT_PORTAL_SUMMARY_ENABLED = '1';
+    for (const path of ['/api/v1/meta-agent/change-requests', '/api/v1/meta-agent/kill-switches', '/api/v1/meta-agent/tokens']) {
+      const res = await request(server()).get(path).set(bearer('staff-a'));
+      expect([path, res.status, String(res.body.error)]).toEqual([path, 404, expect.stringMatching(/^gd3_\w+_disabled$/)]);
+    }
+    let res = await request(server()).get('/api/v1/portal/meta/changes').set(bearer('portal-a1'));
+    expect([res.status, res.body.error]).toEqual([404, 'gd3_cr_disabled']);
+    expect(api.seen).toHaveLength(0);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(fake.calls).toHaveLength(0);
+    process.env.PTT_META_AGENT_CR_CORE_ENABLED = '1';
+    res = await request(server()).get('/api/v1/portal/meta/changes').set(bearer('portal-a1'));
+    expect(res.status).toBe(200);
+    expect(api.seen).toHaveLength(1);
   });
 
   it('flag off: 404 *_disabled before the principal, the database or the internal API is touched', async () => {

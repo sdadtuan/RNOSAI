@@ -17,6 +17,8 @@ import {
   listChangeRequests,
   reasonReady,
   scopeClassView,
+  UNDO_CLOSED_TEXT,
+  undoExpiredHint,
   type CrDetail,
 } from './gd3';
 
@@ -269,5 +271,33 @@ describe('GĐ3 D13: menu', () => {
     const on = (buildMetaAgentNav(user)?.children ?? []).map((c) => c.id);
     expect(on).toContain('maa-gd3-safety');
     expect(on).toContain('maa-gd3-autonomy');
+  });
+});
+
+describe('GĐ3 D14: hết cửa sổ hoàn tác nhanh 24 giờ', () => {
+  const noop = () => undefined;
+  const expired = (over: Partial<CrDetail> = {}) => cr({ status: 'MONITORING', undo_until: ago, undo_open: true, ...over });
+
+  it('nút Hoàn tác đang hiện: chỉ dẫn sang rollback thường và làm nổi bật nút', () => {
+    const hint = undoExpiredHint(expired(), ['media_buyer'], NOW);
+    expect(hint).toEqual({ text: expect.stringContaining('Dùng nút Hoàn tác (rollback thường'), pointToRollback: true });
+    const out = renderToStaticMarkup(createElement(CrDetailView, { cr: expired(), roles: ['media_buyer'], now: NOW, onAction: noop }));
+    expect(out).toContain('gd3-undo-expired');
+    expect(out).toContain('maa-highlight');
+    expect(out).not.toContain('Hoàn tác nhanh</button>');
+    expect(undoExpiredHint(cr({ status: 'MONITORING', undo_until: in24h, undo_open: true }), ['media_buyer'], NOW)).toBeNull();
+    expect(undoExpiredHint(cr({ status: 'MONITORING', undo_until: in24h, undo_open: true }), ['media_buyer'], NOW, true)?.pointToRollback).toBe(true);
+  });
+
+  it('nút Hoàn tác không hiện (vai trò hoặc trạng thái): chỉ giải thích, không nổi bật nút nào', () => {
+    const am = undoExpiredHint(expired(), ['account_manager'], NOW);
+    expect(am).toEqual({ text: expect.stringContaining('báo người có quyền duyệt'), pointToRollback: false });
+    const done = undoExpiredHint(expired({ status: 'VERIFIED' }), ['approver'], NOW);
+    expect(done).toEqual({ text: expect.stringContaining('không còn ở trạng thái theo dõi'), pointToRollback: false });
+    const out = renderToStaticMarkup(createElement(CrDetailView, { cr: expired(), roles: ['account_manager'], now: NOW, onAction: noop }));
+    expect(out).toContain('gd3-undo-expired');
+    expect(out).not.toContain('maa-highlight');
+    expect(out).not.toContain('gd3-rollback');
+    expect(gd3ErrorText(new ConsoleApiError('conflict', 'undo_window_closed', 409))).toContain(UNDO_CLOSED_TEXT);
   });
 });

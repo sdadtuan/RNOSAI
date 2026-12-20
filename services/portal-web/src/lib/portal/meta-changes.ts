@@ -62,8 +62,27 @@ export function changeText(row: PortalChange): string {
   return `${action} ${level}${amount}${rollback}`;
 }
 
+/** Câu cuối mục: đúng cả khi thay đổi được tự áp dụng ở mức tự chủ đã duyệt trước (đề xuất D14). */
+export const CHANGES_NOTE =
+  'Các thay đổi được thực hiện sau khi đội ngũ duyệt, hoặc tự động trong phạm vi và mức tự chủ đã được duyệt trước.';
+
+const OFF_CODES = new Set(['portal_summary_disabled', 'gd3_cr_disabled', 'portal_summary_not_enabled']);
+
+export type ChangesState =
+  | { kind: 'loading' }
+  | { kind: 'ready'; rows: PortalChange[] }
+  | { kind: 'off' }
+  | { kind: 'error'; text: string };
+
+/** Tenant tắt portal_summary_enabled: máy chủ trả 200 { ok: false, error: 'portal_summary_not_enabled' } → ẩn hẳn mục. */
+export function changesStateFrom(status: number, body: { ok?: boolean; error?: string; rows?: PortalChange[] }): ChangesState {
+  if (status >= 200 && status < 300 && body.ok !== false) return { kind: 'ready', rows: Array.isArray(body.rows) ? body.rows : [] };
+  const text = changeErrorText(status, body.error);
+  return text === 'off' ? { kind: 'off' } : { kind: 'error', text };
+}
+
 export function changeErrorText(status: number, code: string | undefined): string | 'off' {
-  if (status === 404 && (code === 'portal_summary_disabled' || code === 'gd3_cr_disabled')) return 'off';
+  if (OFF_CODES.has(String(code ?? '')) && (status === 404 || status === 200)) return 'off';
   if (status === 401) return 'Phiên đăng nhập đã hết. Đăng nhập lại.';
   return 'Không tải được danh sách thay đổi. Thử lại sau.';
 }

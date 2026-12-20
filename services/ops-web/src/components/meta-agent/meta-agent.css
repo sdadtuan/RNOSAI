@@ -76,6 +76,7 @@
 .maa-callout--info { background: var(--win-info-bg, #eff6ff); border-color: #bfdbfe; color: #1e3a8a; }
 .maa-callout--danger { background: var(--win-sod-bg, #fef2f2); border-color: #fecaca; color: #991b1b; }
 .maa-callout--warn { background: var(--win-warn-bg, #fffbeb); border-color: #fde68a; color: #92400e; }
+.maa-highlight { display: inline-flex; border-radius: 8px; outline: 2px solid #f59e0b; outline-offset: 2px; }
 .maa-callout--ok { background: var(--win-success-bg, #ecfdf5); border-color: #a7f3d0; color: #065f46; }
 
 /* Thanh tiến độ / SLA */

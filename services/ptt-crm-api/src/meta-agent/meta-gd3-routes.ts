@@ -110,9 +110,12 @@ export function gd3FlagOn(flag: Gd3Flag, env: NodeJS.ProcessEnv = process.env): 
   return TRUTHY.has((env[GD3_FLAGS[flag]] ?? '').trim().toLowerCase());
 }
 
-/** The module is loaded only when at least one GĐ3 route flag is on; otherwise every route is a plain 404. */
+/**
+ * The module is loaded when at least one GĐ3 flag is on, the portal flag included (each route still answers 404
+ * *_disabled by its own flags); with every flag off every route is a plain 404.
+ */
 export function anyGd3RouteEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return (Object.keys(GD3_FLAGS) as Gd3Flag[]).filter((f) => f !== 'portal').some((flag) => gd3FlagOn(flag, env));
+  return (Object.keys(GD3_FLAGS) as Gd3Flag[]).some((flag) => gd3FlagOn(flag, env));
 }
 
 export function findGd3Route(method: string, path: string): Gd3Route | undefined {

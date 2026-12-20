@@ -585,27 +585,47 @@ def expire_rollback_proposals(repo: Any, *, tenant_id: str, environ: Mapping[str
 
 
 PASS_STATES = ("SCHEDULED", "QUEUED", "EXECUTING", "SUCCESS", "PARTIAL", "DRAFT") + tuple(sorted(FAILED_ENDS))
+# Ended rollback CRs (failed ends, DRAFT) are only work while settle_rollback can still record them: the original CR
+# is MONITORING, its meta_response.rollback points at this rollback CR and has no result yet (review D13). Read only.
+SETTLE_STATES = ("DRAFT",) + tuple(sorted(FAILED_ENDS))
 ROLLBACK_PAGE_SQL = """
-SELECT id::text, created_at FROM campaign_write_requests
-WHERE tenant_id = %(tenant_id)s AND source = 'rollback' AND parent_cr_id IS NOT NULL
-  AND status = ANY(%(states)s::text[])
-  AND (%(after_id)s::uuid IS NULL OR (created_at, id) > (%(after_at)s::timestamptz, %(after_id)s::uuid))
-ORDER BY created_at, id
+SELECT c.id::text, c.created_at FROM campaign_write_requests c
+WHERE c.tenant_id = %(tenant_id)s AND c.source = 'rollback' AND c.parent_cr_id IS NOT NULL
+  AND c.status = ANY(%(states)s::text[])
+  AND (c.status <> ALL(%(settle_states)s::text[]) OR EXISTS (
+        SELECT 1 FROM campaign_write_requests p
+        WHERE p.tenant_id = c.tenant_id AND p.id = c.parent_cr_id AND p.status = 'MONITORING'
+          AND p.meta_response -> 'rollback' ->> 'cr_id' = c.id::text
+          AND COALESCE(p.meta_response -> 'rollback' -> 'result', 'null'::jsonb) = 'null'::jsonb))
+  AND (%(after_id)s::uuid IS NULL OR (c.created_at, c.id) > (%(after_at)s::timestamptz, %(after_id)s::uuid))
+ORDER BY c.created_at, c.id
 LIMIT %(limit)s
 """
+
+
+def _settle_pending(row: Mapping[str, Any], parent: Mapping[str, Any] | None, cr: str) -> bool:
+    if row["status"] not in SETTLE_STATES:
+        return True
+    if parent is None or parent.get("status") != "MONITORING":
+        return False
+    info = _rollback_info(parent)
+    return info.get("cr_id") == cr and info.get("result") is None
 
 
 def _rollback_page(unit: Any, states: Sequence[str], after: tuple[Any, str] | None,
                    limit: int) -> list[tuple[Any, str]]:
     """(created_at, id) of rollback CRs (source 'rollback' with a parent) in `states` after the cursor, oldest first."""
     if isinstance(unit, _InMemoryUnit):
-        rows = sorted((str(row.get("created_at") or ""), cr) for (tenant, cr), row in unit.store.rows.items()
+        store = unit.store.rows
+        rows = sorted((str(row.get("created_at") or ""), cr) for (tenant, cr), row in store.items()
                       if tenant == unit.tenant and row["status"] in states and row.get("source") == "rollback"
-                      and row.get("parent_cr_id"))
+                      and row.get("parent_cr_id")
+                      and _settle_pending(row, store.get((tenant, str(row["parent_cr_id"]))), cr))
         start = (str(after[0]), after[1]) if after is not None else None
         return [r for r in rows if start is None or r > start][:limit]
     legacy_rls(unit.cur, unit.tenant)
     unit.cur.execute(ROLLBACK_PAGE_SQL, {"tenant_id": unit.tenant, "states": list(states),
+                                         "settle_states": list(SETTLE_STATES),
                                          "after_at": after[0] if after else None,
                                          "after_id": after[1] if after else None, "limit": limit})
     return [(r[1], str(r[0])) for r in unit.cur.fetchall()]

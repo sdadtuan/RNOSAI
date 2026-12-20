@@ -24,7 +24,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 from ptt_meta.audit_stub import audit_request
 from ptt_meta.change_requests import ChangeRequestError
@@ -623,7 +623,7 @@ def breaker_reset(c: Call) -> dict[str, Any]:
 # --- audit and tokens -----------------------------------------------------------------------------------------------
 
 
-def _audit_page(c: Call, action: str | None) -> dict[str, Any]:
+def _audit_page(c: Call, action: str | Sequence[str] | None) -> dict[str, Any]:
     from ptt_meta.cr_api_views import audit_rows
 
     cursor = c.query.get("cursor")
@@ -643,7 +643,9 @@ def audit(c: Call) -> dict[str, Any]:
 
 
 def decrypt_log(c: Call) -> dict[str, Any]:
-    return _audit_page(c, "token_vault.decrypt")
+    from ptt_meta.cr_api_views import DECRYPT_ACTIONS
+
+    return _audit_page(c, DECRYPT_ACTIONS)
 
 
 def tokens(c: Call) -> dict[str, Any]:
