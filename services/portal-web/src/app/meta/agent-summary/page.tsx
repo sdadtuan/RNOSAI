@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { PortalPageShell } from '@/components/PortalPageShell';
 import { API_BASE } from '@/lib/api';
+import { PortalAgentSummaryCounts } from '@/components/PortalAgentSummaryCounts';
 import { PortalMetaChangesView } from '@/components/PortalMetaChanges';
 import { changesStateFrom, portalChangesEnabled, type ChangesState, type PortalChangesReply } from '@/lib/portal/meta-changes';
 
@@ -76,13 +77,7 @@ function SummaryBody({ token }: { token: string }) {
   const { sections, counts } = state.data;
   return (
     <>
-      <div className="card">
-        <h2>Tháng này</h2>
-        <p data-testid="portal-agent-summary-counts">
-          Đề xuất đã duyệt và làm: <b>{counts.accepted}</b> · Đang xem xét: <b>{counts.pending}</b>
-        </p>
-        <p className="muted">Mọi thay đổi trên quảng cáo đều do đội ngũ duyệt và làm; agent chỉ đề xuất.</p>
-      </div>
+      <PortalAgentSummaryCounts counts={counts} />
       <div className="card">
         <h2>Tóm tắt</h2>
         <dl data-testid="portal-agent-summary-sections">

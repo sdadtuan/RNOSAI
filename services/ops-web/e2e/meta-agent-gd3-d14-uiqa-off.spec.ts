@@ -11,6 +11,8 @@ for (const screen of SCREENS.filter((s) => s.key !== 'cr-detail')) {
     if (screen.key === 'approvals-cr') {
       await page.getByRole('tab', { name: 'CR ads R3/R4' }).click();
       await expect(page.getByTestId('maa-cr-empty')).toBeVisible();
+      await expect(page.getByTestId('maa-not-executed')).toContainText('Đề xuất, chưa thực thi');
+      await expect(page.getByTestId('maa-not-executed')).toContainText('Agent chỉ đề xuất.');
     } else {
       await expect(page.getByTestId('maa-feature-off')).toBeVisible();
       await expect(page.getByTestId('maa-feature-off')).toContainText('Tính năng đang tắt');

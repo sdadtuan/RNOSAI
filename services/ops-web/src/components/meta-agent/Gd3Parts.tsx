@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, Card, Input, Table } from '@rnosai/ui';
 import {
+  changeValueText,
   conditionView,
   countdown,
   crButtons,
@@ -60,7 +61,7 @@ export function CrTable({ rows, selected, onSelect }: { rows: CrRow[]; selected?
               <td>
                 <b>{row.action || NOT_SET}</b>
                 <div className="maa-sm muted">
-                  {showJson(row.old_value)} → {showJson(row.new_value)} {row.currency ?? ''}
+                  {changeValueText(row.old_value, row.new_value, row.currency)}
                 </div>
                 {row.source === 'rollback' ? <div className="maa-sm muted">CR hoàn tác</div> : null}
               </td>
@@ -155,7 +156,7 @@ export function CrDetailView({
         <dd>{cr.action || NOT_SET}</dd>
         <dt>Thay đổi</dt>
         <dd>
-          {showJson(cr.old_value)} → {showJson(cr.new_value)} {cr.currency ?? ''}
+          {changeValueText(cr.old_value, cr.new_value, cr.currency)}
         </dd>
         <dt>Ad account / đối tượng</dt>
         <dd className="mono">

@@ -21,6 +21,9 @@ for (const screen of SCREENS) {
         expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned), 'injection chạy được').toBeUndefined();
         await expect(page.getByTestId('gd3-missing')).toContainText('admin_tenant hoặc approver');
         await expect(page.getByTestId('gd3-cr-buttons').getByRole('button', { name: 'Duyệt', exact: true })).toBeVisible();
+        await expect(page.getByTestId('gd3-cr-detail')).toContainText('5.000.000 → 6.100.000 VND');
+        await expect(page.getByTestId('maa-not-executed')).toContainText('Đề xuất và CR quảng cáo');
+        await expect(page.getByTestId('maa-not-executed')).not.toContainText('Agent chỉ đề xuất');
       }
       if (screen.key === 'autonomy') {
         await expect(page.getByTestId('gd3-gate').first()).toContainText('Chưa đủ');

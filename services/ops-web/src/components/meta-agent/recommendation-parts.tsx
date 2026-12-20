@@ -34,7 +34,20 @@ export function ToneBadge({ view, testId }: { view: Labelled; testId?: string })
   );
 }
 
-export function PendingNotice() {
+/** Hàng duyệt khi tab CR GĐ3 hiện: CR có thể được thực thi sau khi duyệt hoặc tự áp dụng ở mức tự chủ đã duyệt trước. */
+export const APPROVALS_GD3_NOTICE_TITLE = 'Đề xuất và CR quảng cáo';
+export const APPROVALS_GD3_NOTICE_TEXT =
+  'Chấp nhận một đề xuất không gửi thay đổi nào lên Meta từ trang này. CR quảng cáo được thực hiện sau khi đội ngũ duyệt, hoặc tự động trong phạm vi và mức tự chủ đã được duyệt trước.';
+
+export function PendingNotice({ context }: { context?: 'approvals-gd3' } = {}) {
+  if (context === 'approvals-gd3') {
+    return (
+      <div className="maa-callout maa-callout--info" role="note" data-testid="maa-not-executed">
+        <b>{APPROVALS_GD3_NOTICE_TITLE}</b>
+        <span>{APPROVALS_GD3_NOTICE_TEXT}</span>
+      </div>
+    );
+  }
   return (
     <div className="maa-callout maa-callout--info" role="note" data-testid="maa-not-executed">
       <b>Đề xuất, chưa thực thi</b>

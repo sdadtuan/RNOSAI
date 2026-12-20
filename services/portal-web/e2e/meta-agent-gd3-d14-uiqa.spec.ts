@@ -14,6 +14,8 @@ test('luồng chính 1440/390: chỉ cột an toàn, chữ cho khách, không g�
   await expect(changes).toContainText('Tạm dừng nhóm quảng cáo');
   await expect(changes).toContainText('(hoàn tác thay đổi trước)');
   await expect(changes).toContainText('tự động trong phạm vi và mức tự chủ đã được duyệt trước');
+  await expect(page.getByTestId('portal-agent-summary-note')).toContainText('tự động trong phạm vi và mức tự chủ đã được duyệt trước');
+  await expect(page.locator('body')).not.toContainText('agent chỉ đề xuất');
   await expectSafe(page);
   expect([...new Set(s.calls.map((c) => c.path))].sort()).toEqual(['/api/v1/portal/meta/agent-summary', '/api/v1/portal/meta/changes']);
   expect(s.calls.every((c) => c.query === '' && c.forged.length === 0)).toBe(true);

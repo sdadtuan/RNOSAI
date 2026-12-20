@@ -119,6 +119,8 @@ class Deps:
     write_gate: Any = None  # D4 WriteQuotaGate for the policy quota check; None holds the CR (fail closed)
     reader: Any = None  # D8 reader for rollback; None until a real reader exists (rollback answers 503)
     facts: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None  # server-side fresh facts
+    # D11 A1: facts built from the signed identity and the tenant's database (cr_api_facts); `facts` wins when set.
+    server_facts: Callable[["Call", Mapping[str, Any]], Mapping[str, Any] | None] | None = None
     clock: Callable[[], datetime] | None = None
     outbox: MemoryOutbox | None = None
     notices: list[dict[str, Any]] = field(default_factory=list)
@@ -261,7 +263,12 @@ def _cr(c: Call) -> dict[str, Any]:
 
 
 def _facts(c: Call, row: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    return c.deps.facts(row) if c.deps.facts else None
+    """Never reads c.body or c.query: identity comes from the signed headers, the rest from the database."""
+    if c.deps.facts:
+        return c.deps.facts(row)
+    if c.deps.server_facts:
+        return c.deps.server_facts(c, row)
+    return None
 
 
 def _stores(c: Call) -> dict[str, Any]:
@@ -883,11 +890,13 @@ def database_url() -> str:
 
 
 def build_deps(environ: Mapping[str, str] | None = None) -> Deps:
-    """Postgres stores on the application role. No reader and no facts provider exist yet (see report)."""
+    """Postgres stores on the application role and the server-side facts provider (D11 A1). No reader and no write
+    gate exist yet: rollback answers 503 and, with the write gateway flag on, the quota check holds an approved CR."""
     import psycopg2
 
     from ptt_meta.change_requests import PostgresChangeRequestRepository
     from ptt_meta.circuit_breakers import PostgresCircuitBreakerStore
+    from ptt_meta.cr_api_facts import cr_api_facts
     from ptt_meta.kill_switches import PostgresKillSwitchStore
 
     url = database_url()
@@ -897,7 +906,7 @@ def build_deps(environ: Mapping[str, str] | None = None) -> Deps:
 
     return Deps(repo=PostgresChangeRequestRepository(connect), environ=dict(os.environ if environ is None else environ),
                 kill_store=PostgresKillSwitchStore(connect), breaker_store=PostgresCircuitBreakerStore(connect),
-                connect=connect)
+                connect=connect, server_facts=cr_api_facts)
 
 
 def _window() -> int:

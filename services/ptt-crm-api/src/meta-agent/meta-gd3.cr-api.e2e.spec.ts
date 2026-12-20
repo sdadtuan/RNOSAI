@@ -64,8 +64,12 @@ type Seeded = {
   tenant_a: string;
   client_a: string;
   client_b: string;
-  users: Record<'approver_a' | 'admin_a' | 'buyer_a' | 'am_a' | 'approver_b', string>;
-  crs: Record<'api_r2' | 'direct_r2' | 'api_r3' | 'direct_r3' | 'reject' | 'portal' | 'hidden', string>;
+  client_c: string;
+  users: Record<'approver_a' | 'admin_a' | 'buyer_a' | 'am_a' | 'buyer_gone' | 'approver_b', string>;
+  crs: Record<
+    'api_r2' | 'direct_r2' | 'api_r3' | 'direct_r3' | 'reject' | 'portal' | 'hidden' | 'buyer' | 'gone' | 'killed' | 'outside',
+    string
+  >;
   account: string;
   flags: Record<string, string>;
 };
@@ -75,7 +79,9 @@ type State = {
   approvals: [string, string][];
   audit: [string, string, string, string][];
   evaluations: [string, string][];
+  holds: string[][];
 };
+type Direct = { states?: string[]; risk_level?: string; on_hold?: boolean; error?: string; facts: Record<string, unknown> };
 
 maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgres', () => {
   let s: Seeded;
@@ -126,6 +132,8 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
       'staff-approver-a': s.users.approver_a,
       'staff-admin-a': s.users.admin_a,
       'staff-am-a': s.users.am_a,
+      'staff-buyer-a': s.users.buyer_a,
+      'staff-buyer-gone': s.users.buyer_gone,
       'staff-approver-b': s.users.approver_b,
     };
     const portals: Record<string, { sub: string; email: string; client_id: string; role: 'viewer'; iat: number; exp: number }> = {
@@ -215,28 +223,79 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
     const detail = await request(server()).get(`/api/v1/meta-agent/change-requests/${s.crs.api_r2}`).set(bearer('staff-approver-a')).expect(200);
     expect(detail.body.change_request.id).toBe(s.crs.api_r2);
     expect(JSON.stringify(detail.body)).not.toMatch(/access_token|credential_ref|vault:/);
+    const scoped = JSON.stringify([s.client_a]);
     for (const [api, twin, signers] of [
       [s.crs.api_r2, s.crs.direct_r2, [['staff-approver-a', s.users.approver_a]]],
-      [s.crs.api_r3, s.crs.direct_r3, [['staff-approver-a', s.users.approver_a], ['staff-admin-a', s.users.admin_a]]],
+      [s.crs.api_r3, s.crs.direct_r3, [['staff-approver-a', s.users.approver_a], ['staff-buyer-a', s.users.buyer_a]]],
     ] as const) {
       for (const [token, user] of signers) {
-        const rid = `e2e-d14-${randomBytes(6).toString('hex')}`;
+        const rid = `e2e-d11-${randomBytes(6).toString('hex')}`;
         const viaNest = await request(server())
           .post(`/api/v1/meta-agent/change-requests/${api}/approve`)
           .set({ ...bearer(token), 'X-Request-Id': rid })
           .send({ comment: 'ok' });
         expect(viaNest.headers['x-request-id']).toBe(rid);
-        const direct = seed<{ states?: string[]; risk_level?: string; on_hold?: boolean; error?: string }>('direct', twin, user);
-        if (direct.error) expect([viaNest.status, viaNest.body.error]).toEqual([409, direct.error]);
-        else expect([viaNest.body.states, viaNest.body.risk_level, viaNest.body.on_hold]).toEqual([direct.states, direct.risk_level, direct.on_hold]);
+        if (api === s.crs.api_r3 && user === s.users.approver_a) {
+          expect([viaNest.body.status, viaNest.body.missing_steps]).toEqual(['PENDING_APPROVAL', [['media_buyer']]]);
+          const replay = await request(server()).post(`/api/v1/meta-agent/change-requests/${api}/approve`).set(bearer(token)).send({});
+          expect([replay.status, replay.body.replayed, replay.body.status]).toEqual([200, true, 'PENDING_APPROVAL']);
+          expect(state(api).approvals).toEqual([[user, 'approve']]);
+        }
+        const direct = seed<Direct>('direct', twin, user, scoped);
+        expect(direct.error).toBeUndefined();
+        expect(direct.facts).toMatchObject({ caps: ['meta_agent_rec:decide'], in_client_scope: true, data_age_minutes: null });
+        expect(viaNest.status).toBe(200);
+        expect([viaNest.body.states, viaNest.body.risk_level, viaNest.body.on_hold]).toEqual([direct.states, direct.risk_level, direct.on_hold]);
         const a = state(api);
         const b = state(twin);
-        expect([a.status, a.approvals.length, a.evaluations.map((e) => e[1])]).toEqual([b.status, b.approvals.length, b.evaluations.map((e) => e[1])]);
+        expect([a.status, a.approvals.length, a.evaluations.map((e) => e[1]), a.holds]).toEqual([
+          b.status,
+          b.approvals.length,
+          b.evaluations.map((e) => e[1]),
+          b.holds,
+        ]);
       }
     }
-    // No server-side facts provider in build_deps yet: the approve-stage policy sees no caps and blocks (fail closed).
-    expect(state(s.crs.api_r2)).toMatchObject({ status: 'PENDING_APPROVAL', approvals: [] });
-    expect(state(s.crs.api_r2).evaluations).toEqual([['approve', expect.stringMatching(/^DENY\(CAP\)/)]]);
+    // D11 A1: caps / client scope come from the server, so the CAP step passes. R2 is approved by one signer.
+    const r2 = state(s.crs.api_r2);
+    expect(r2.approvals).toEqual([[s.users.approver_a, 'approve']]);
+    expect(r2.evaluations).toEqual([['approve', expect.stringMatching(/^REQUIRE_APPROVAL\(R2\)/)]]);
+    // With the write gateway flag on and no write gate in cr_api, the quota step holds the approved CR (fail closed).
+    expect([r2.status, r2.holds]).toEqual(['ON_HOLD', [['WRITE_QUOTA']]]);
+    // R3: the first signer is not enough, the same person again is a replay, a second different person completes it.
+    const r3 = state(s.crs.api_r3);
+    expect(r3.approvals.map((x) => x[0]).sort()).toEqual([s.users.approver_a, s.users.buyer_a].sort());
+    expect(r3.status).toBe('ON_HOLD');
+    expect(r3.evaluations.map((e) => e[0])).toEqual(['approve', 'approve']);
+  });
+
+  it('(c) D11: a media buyer inside the client scope approves; signing again is a replay without a new signature', async () => {
+    const res = await request(server()).post(`/api/v1/meta-agent/change-requests/${s.crs.buyer}/approve`).set(bearer('staff-buyer-a')).send({});
+    expect([res.status, res.body.states.slice(0, 2)]).toEqual([200, ['APPROVED', 'SCHEDULED']]);
+    const again = await request(server()).post(`/api/v1/meta-agent/change-requests/${s.crs.buyer}/approve`).set(bearer('staff-buyer-a')).send({});
+    expect([again.status, again.body.replayed]).toEqual([200, true]);
+    expect(state(s.crs.buyer).approvals).toEqual([[s.users.buyer_a, 'approve']]);
+  });
+
+  it('(c) D11: staff outside the client scope gets 403 and signs nothing; a removed role cannot approve', async () => {
+    const outside = await request(server()).post(`/api/v1/meta-agent/change-requests/${s.crs.outside}/approve`).set(bearer('staff-approver-a')).send({});
+    expect([outside.status, outside.body.error]).toEqual([403, 'client_scope_denied']);
+    expect(state(s.crs.outside)).toMatchObject({ status: 'PENDING_APPROVAL', approvals: [], evaluations: [] });
+    await admin!.query('DELETE FROM tenant_role_assignments WHERE user_ref = $1', [s.users.buyer_gone]);
+    const gone = await request(server()).post(`/api/v1/meta-agent/change-requests/${s.crs.gone}/approve`).set(bearer('staff-buyer-gone')).send({});
+    expect(gone.status).toBe(403);
+    expect(state(s.crs.gone)).toMatchObject({ status: 'PENDING_APPROVAL', approvals: [], evaluations: [] });
+  });
+
+  it('(e) D11: caps / in_client_scope / data_age_minutes / actor in the body are 400 and change nothing', async () => {
+    for (const key of ['caps', 'in_client_scope', 'data_age_minutes', 'actor']) {
+      const res = await request(server())
+        .post(`/api/v1/meta-agent/change-requests/${s.crs.gone}/approve`)
+        .set(bearer('staff-approver-a'))
+        .send({ [key]: key === 'caps' ? ['meta_agent_rec:decide'] : true });
+      expect([res.status, res.body.error]).toEqual([400, 'unknown_fields']);
+    }
+    expect(state(s.crs.gone)).toMatchObject({ status: 'PENDING_APPROVAL', approvals: [], evaluations: [] });
   });
 
   it('(b) a reject through Nest is written once with the server actor and the X-Request-Id on the audit chain', async () => {
@@ -321,6 +380,26 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
       expect(on.body.rows.map((r: { id: string }) => r.id)).toContain(s.crs.portal);
     } finally {
       setFlags(s.flags);
+    }
+  });
+
+  it('(f) D11: with K1 on, an approval signed with server facts still ends ON_HOLD on the kill switch', async () => {
+    const on = await request(server())
+      .post('/api/v1/meta-agent/kill-switches/activate')
+      .set(bearer('staff-approver-a'))
+      .send({ level: 'K1', reason: 'kiểm thử D11' });
+    expect(on.status).toBe(200);
+    try {
+      const res = await request(server()).post(`/api/v1/meta-agent/change-requests/${s.crs.killed}/approve`).set(bearer('staff-approver-a')).send({});
+      expect([res.status, res.body.on_hold, res.body.status]).toEqual([200, true, 'ON_HOLD']);
+      const after = state(s.crs.killed);
+      expect(after.holds[0]).toEqual(expect.arrayContaining(['KILL_SWITCH']));
+    } finally {
+      const off = await request(server())
+        .post('/api/v1/meta-agent/kill-switches/deactivate')
+        .set(bearer('staff-admin-a'))
+        .send({ level: 'K1', reason: 'xong D11' });
+      expect(off.status).toBe(200);
     }
   });
 });

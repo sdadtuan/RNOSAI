@@ -314,6 +314,20 @@ export function showJson(value: unknown): string {
   }
 }
 
+const viMoney = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 });
+
+function moneySide(value: unknown): string {
+  const numeric = typeof value === 'number' || (typeof value === 'string' && /^-?\d+(\.\d+)?$/.test(value.trim()));
+  if (numeric && Number.isFinite(Number(value))) return viMoney.format(Number(value));
+  return showJson(value);
+}
+
+/** "5.000.000 → 6.100.000 VND" khi CR có tiền tệ; giá trị không phải số (status, tên...) hiện như showJson. */
+export function changeValueText(oldValue: unknown, newValue: unknown, currency?: string | null): string {
+  const side = currency ? moneySide : showJson;
+  return `${side(oldValue)} → ${side(newValue)}${currency ? ` ${currency}` : ''}`;
+}
+
 /** "còn 12 phút 05 giây", "còn 3 giờ 20 phút" hoặc "đã qua". Không có mốc thì "Chưa chốt". */
 export function countdown(target: string | null | undefined, now: Date): string {
   if (!target) return NOT_SET;

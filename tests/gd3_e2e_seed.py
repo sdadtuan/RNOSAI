@@ -3,7 +3,7 @@
 -> temporary Postgres). Not a pytest module.
 
     python -m tests.gd3_e2e_seed prepare <admin_url>
-    python -m tests.gd3_e2e_seed direct <admin_url> <cr_id> <actor>
+    python -m tests.gd3_e2e_seed direct <admin_url> <cr_id> <actor> [<client_scope json>]
     python -m tests.gd3_e2e_seed state <admin_url> <cr_id>
     python -m tests.gd3_e2e_seed kills <admin_url> <scope_id>
     python -m tests.gd3_e2e_seed cleanup <admin_url>
@@ -27,6 +27,7 @@ TENANT_A = "d1000000-0000-4000-8000-00000000000a"
 TENANT_B = "d1000000-0000-4000-8000-00000000000b"
 CLIENT_A = "d1000000-0000-4000-8000-0000000000ca"
 CLIENT_B = "d1000000-0000-4000-8000-0000000000cb"
+CLIENT_C = "d1000000-0000-4000-8000-0000000000cc"  # D11: a second client of tenant A, outside the scoped users
 HCM = "Asia/Ho_Chi_Minh"
 REQUIRED_VERSIONS = ("gd3-d1-cr-core", "gd3-d2-cr-workflow", "gd3-d3-k0-function", "b4-tenant-rbac", "b5-gateway")
 USERS = {
@@ -34,6 +35,7 @@ USERS = {
     "admin_a": ("e2e00000-0000-4000-8000-00000000a002", TENANT_A, "admin_tenant", []),
     "buyer_a": ("e2e00000-0000-4000-8000-00000000a003", TENANT_A, "media_buyer", [CLIENT_A]),
     "am_a": ("e2e00000-0000-4000-8000-00000000a004", TENANT_A, "account_manager", [CLIENT_A]),
+    "buyer_gone": ("e2e00000-0000-4000-8000-00000000a005", TENANT_A, "media_buyer", [CLIENT_A]),
     "approver_b": ("e2e00000-0000-4000-8000-00000000b001", TENANT_B, "approver", [CLIENT_B]),
 }
 FLAGS_ON = {
@@ -89,13 +91,13 @@ def _repo(url: str) -> Any:
     return PostgresChangeRequestRepository(lambda: psycopg2.connect(target))
 
 
-def _pending(url: str, run: str, name: str, risk: str) -> str:
+def _pending(url: str, run: str, name: str, risk: str, client: str = CLIENT_A) -> str:
     from ptt_meta.change_requests import ChangeItem, create_change_request, transition_change_request
 
     repo = _repo(url)
     env = {"PTT_META_AGENT_CR_CORE_ENABLED": "1"}
     cr = create_change_request(
-        repo, tenant_id=TENANT_A, client_id=CLIENT_A, submitted_by="e2e-creator", source="human",
+        repo, tenant_id=TENANT_A, client_id=client, submitted_by="e2e-creator", source="human",
         idempotency_key=f"e2e-{run}-{name}", items=[ChangeItem("adset", f"e2e-{run}-obj-{name}", 100, 95)],
         action="decrease_budget", account_timezone=HCM, ad_account_id=f"act_e2e_{run}", currency="VND",
         risk_level=risk, environ=env,
@@ -115,6 +117,8 @@ def prepare(url: str) -> dict[str, Any]:
         if len(cur.fetchall()) != len(REQUIRED_VERSIONS):
             raise SystemExit("apply the gateway, tenant RBAC, D1, D2 and D3 migrations first")
         cur.execute(SEED_SQL.read_text(encoding="utf-8"))
+        cur.execute("INSERT INTO clients (id, code, name, tenant_id) VALUES (%s, 'D11C', 'd11 client c', %s) "
+                    "ON CONFLICT (id) DO NOTHING", (CLIENT_C, TENANT_A))
         cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (APP_ROLE,))
         if cur.fetchone() is None:
             cur.execute(f"CREATE ROLE {APP_ROLE} LOGIN NOSUPERUSER NOBYPASSRLS")
@@ -146,23 +150,27 @@ def prepare(url: str) -> dict[str, Any]:
     run = uuid.uuid4().hex[:8]
     crs = {name: _pending(url, run, name, risk) for name, risk in
            (("api_r2", "R2"), ("direct_r2", "R2"), ("api_r3", "R3"), ("direct_r3", "R3"), ("reject", "R2"),
-            ("portal", "R2"), ("hidden", "R2"))}
+            ("portal", "R2"), ("hidden", "R2"), ("buyer", "R2"), ("gone", "R2"), ("killed", "R2"))}
+    crs["outside"] = _pending(url, run, "outside", "R2", client=CLIENT_C)
     with conn.cursor() as cur:
         cur.execute("UPDATE campaign_write_requests SET status = 'MONITORING', executed_at = NOW() WHERE id = %s",
                     (crs["portal"],))
     conn.close()
     return {"app_url": app_url(url), "tenant_a": TENANT_A, "tenant_b": TENANT_B, "client_a": CLIENT_A,
-            "client_b": CLIENT_B, "users": {k: v[0] for k, v in USERS.items()}, "crs": crs, "account": f"act_e2e_{run}",
-            "flags": FLAGS_ON}
+            "client_b": CLIENT_B, "client_c": CLIENT_C, "users": {k: v[0] for k, v in USERS.items()}, "crs": crs,
+            "account": f"act_e2e_{run}", "flags": FLAGS_ON}
 
 
-def direct(url: str, cr: str, actor: str) -> dict[str, Any]:
-    """The D6 call with what build_deps gives the cr_api process (Postgres stores, no gate, no facts provider)."""
+def direct(url: str, cr: str, actor: str, scope: str = '"*"') -> dict[str, Any]:
+    """The D6 call with what build_deps gives the cr_api process: Postgres stores, no write gate and the D11
+    server-side facts read on the application role for this actor and client scope."""
     import psycopg2
 
     from ptt_meta.change_requests import ChangeRequestError
     from ptt_meta.circuit_breakers import PostgresCircuitBreakerStore
-    from ptt_meta.cr_approvals import approve_change_request
+    from ptt_meta.cr_api_facts import server_facts
+    from ptt_meta.cr_api_views import cr_row
+    from ptt_meta.cr_approvals import approve_change_request, server_now
     from ptt_meta.kill_switches import PostgresKillSwitchStore
 
     target = app_url(url)
@@ -170,13 +178,19 @@ def direct(url: str, cr: str, actor: str) -> dict[str, Any]:
     def connect() -> Any:
         return psycopg2.connect(target)
 
+    raw_scope = json.loads(scope)
+    client_scope = raw_scope if raw_scope == "*" else frozenset(raw_scope)
+    repo = _repo(url)
+    now = server_now()
+    with repo.unit(TENANT_A) as unit:
+        facts = server_facts(unit, cr_row(unit, cr) or {}, actor=actor, client_scope=client_scope, now=now)
     stores = {"kill_switch_store": PostgresKillSwitchStore(connect), "breaker_store": PostgresCircuitBreakerStore(connect)}
     try:
-        result = approve_change_request(_repo(url), tenant_id=TENANT_A, cr_id=cr, actor_id=actor, action={},
-                                        context=None, environ=FLAGS_ON, stores=stores)
+        result = approve_change_request(repo, tenant_id=TENANT_A, cr_id=cr, actor_id=actor, action={},
+                                        context=facts, environ=FLAGS_ON, stores=stores, now=now)
     except ChangeRequestError as exc:
-        return {"error": exc.code}
-    return {"states": list(result.states), "risk_level": result.risk_level, "on_hold": result.on_hold}
+        return {"error": exc.code, "facts": facts}
+    return {"states": list(result.states), "risk_level": result.risk_level, "on_hold": result.on_hold, "facts": facts}
 
 
 def state(url: str, cr: str) -> dict[str, Any]:
@@ -189,10 +203,15 @@ def state(url: str, cr: str) -> dict[str, Any]:
         cur.execute("SELECT action, request_id, actor, tenant_id::text FROM meta_agent_audit_log WHERE object_ref = %s "
                     "AND action LIKE 'gd3_api.%%' ORDER BY id", (cr,))
         audit = [list(r) for r in cur.fetchall()]
-        cur.execute("SELECT stage, decision FROM meta_policy_evaluations WHERE cr_id = %s ORDER BY evaluated_at", (cr,))
-        evaluations = [list(r) for r in cur.fetchall()]
+        cur.execute("SELECT stage, decision, checks FROM meta_policy_evaluations WHERE cr_id = %s ORDER BY evaluated_at",
+                    (cr,))
+        rows = cur.fetchall()
     conn.close()
-    return {"status": status, "risk_level": risk, "approvals": approvals, "audit": audit, "evaluations": evaluations}
+    evaluations = [[stage, decision] for stage, decision, _ in rows]
+    holds = [sorted({c.get("rule_id") for c in (checks or []) if isinstance(c, dict) and c.get("on_hold")})
+             for _, _, checks in rows]
+    return {"status": status, "risk_level": risk, "approvals": approvals, "audit": audit, "evaluations": evaluations,
+            "holds": holds}
 
 
 def kills(url: str, scope_id: str) -> dict[str, Any]:

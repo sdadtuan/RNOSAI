@@ -98,7 +98,7 @@ function Body() {
 
   return (
     <>
-      <PendingNotice />
+      <PendingNotice context={metaAgentGd3Enabled() ? 'approvals-gd3' : undefined} />
       <Tabs
         className="maa-tabs"
         value={tab}
