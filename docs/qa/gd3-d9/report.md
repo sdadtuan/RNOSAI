@@ -4,7 +4,7 @@ Nhánh `feat/meta-agent-gd3-d9`, base `feat/meta-agent-gd3-d8` (`17241437`). Ba 
 
 1. `8a5652c5` — Phần A: các điểm chốt sau review D8.
 2. `a678df49` — Phần B: key_id / envelope, job mã hoá lại, log giải mã, bỏ fallback token thô ở production, tách token đọc / ghi.
-3. (commit này) — Phần C: bộ đếm 500 lệnh gọi / 15 ngày, AC-29, test Postgres tạm, báo cáo; kèm 2 sửa lỗi mà test Postgres của Phần C tìm ra (xem mục A.4).
+3. `5946c633` — Phần C: bộ đếm 500 lệnh gọi / 15 ngày, AC-29, test Postgres tạm, báo cáo; kèm 2 sửa lỗi mà test Postgres của Phần C tìm ra (xem mục A.4).
 
 Mọi thứ mới nằm sau cờ `PTT_META_AGENT_TOKEN_ROTATION_ENABLED` (mặc định TẮT). Không migration, không route, không worker / timer, không gọi Meta / LLM thật, không dùng khoá hay token thật.
 
