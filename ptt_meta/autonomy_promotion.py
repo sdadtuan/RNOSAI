@@ -407,6 +407,27 @@ def _kill_switch_blocked(ctx: Mapping[str, Any], action: Mapping[str, Any], envi
     return (decision.level or decision.reason_code or "unknown") if decision.blocked else None
 
 
+def _breaker_demote(unit: Any, client: str, account: str, code: str, playbook: str | None, since: datetime | None, *,
+                    level: str, reason: str, now: datetime, audit_sink: AuditSink | None) -> dict[str, Any] | None:
+    """Write the breaker demotion once: take the ledger lock first, read the ledger again and demote only while the
+    ledger level of this key is still L2 or above (two CR transactions may both have read the old level)."""
+    from ptt_meta.change_requests import _InMemoryUnit
+    from ptt_meta.cr_server_inputs import legacy_rls
+
+    if not isinstance(unit, _InMemoryUnit):
+        legacy_rls(unit.cur, unit.tenant)
+        unit.cur.execute(LEDGER_LOCK_SQL, {"key": f"meta_autonomy:{unit.tenant}:{account}"})
+    records = ledger_records(unit, client, account)
+    current, _ = granted(records, action_type=code, since=since)
+    if playbook:
+        pb_level, _ = granted(records, playbook=playbook, since=since)
+        current = pb_level if RANK.get(pb_level, 0) > RANK.get(current, 0) else current
+    if RANK.get(current, 0) < 2:
+        return None
+    return demote_in_unit(unit, client_id=client, ad_account_id=account, level=level, actor_id=SYSTEM_ACTOR,
+                          reason=reason, at=now, audit_sink=audit_sink)
+
+
 def resolve_grant(unit: Any, row: Mapping[str, Any], action: Mapping[str, Any], ctx: Mapping[str, Any], *,
                   environ: Mapping[str, str] | None, now: datetime, params: Any = None,
                   audit_sink: AuditSink | None = None) -> AutonomyGrant | None:
@@ -464,8 +485,8 @@ def resolve_grant(unit: Any, row: Mapping[str, Any], action: Mapping[str, Any], 
         level = lower(level, downgrade)
         reasons.append("breaker:" + ",".join(codes or ["state"]))
         if RANK.get(granted_level, 0) >= 2 and codes:
-            demote_in_unit(unit, client_id=client, ad_account_id=account, level=lower("L1", downgrade),
-                           actor_id=SYSTEM_ACTOR, reason="breaker:" + ",".join(codes), at=now, audit_sink=audit_sink)
+            _breaker_demote(unit, client, account, code, playbook, since, level=lower("L1", downgrade),
+                            reason="breaker:" + ",".join(codes), now=now, audit_sink=audit_sink)
     if code in FROZEN_CODES and freeze_state(records) is not None:
         level = lower(level, "L1")
         reasons.append("pb07_freeze")

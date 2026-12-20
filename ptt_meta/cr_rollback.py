@@ -52,7 +52,6 @@ from ptt_meta.cr_verify import (
     _positive_int,
     _server_now,
     active_rollback,
-    crs_in_states,
     human_approved,
     action_code,
     item_plan,
@@ -585,6 +584,49 @@ def expire_rollback_proposals(repo: Any, *, tenant_id: str, environ: Mapping[str
     return out
 
 
+PASS_STATES = ("SCHEDULED", "QUEUED", "EXECUTING", "SUCCESS", "PARTIAL", "DRAFT") + tuple(sorted(FAILED_ENDS))
+ROLLBACK_PAGE_SQL = """
+SELECT id::text, created_at FROM campaign_write_requests
+WHERE tenant_id = %(tenant_id)s AND source = 'rollback' AND parent_cr_id IS NOT NULL
+  AND status = ANY(%(states)s::text[])
+  AND (%(after_id)s::uuid IS NULL OR (created_at, id) > (%(after_at)s::timestamptz, %(after_id)s::uuid))
+ORDER BY created_at, id
+LIMIT %(limit)s
+"""
+
+
+def _rollback_page(unit: Any, states: Sequence[str], after: tuple[Any, str] | None,
+                   limit: int) -> list[tuple[Any, str]]:
+    """(created_at, id) of rollback CRs (source 'rollback' with a parent) in `states` after the cursor, oldest first."""
+    if isinstance(unit, _InMemoryUnit):
+        rows = sorted((str(row.get("created_at") or ""), cr) for (tenant, cr), row in unit.store.rows.items()
+                      if tenant == unit.tenant and row["status"] in states and row.get("source") == "rollback"
+                      and row.get("parent_cr_id"))
+        start = (str(after[0]), after[1]) if after is not None else None
+        return [r for r in rows if start is None or r > start][:limit]
+    legacy_rls(unit.cur, unit.tenant)
+    unit.cur.execute(ROLLBACK_PAGE_SQL, {"tenant_id": unit.tenant, "states": list(states),
+                                         "after_at": after[0] if after else None,
+                                         "after_id": after[1] if after else None, "limit": limit})
+    return [(r[1], str(r[0])) for r in unit.cur.fetchall()]
+
+
+def _rollback_pages(repo: Any, tenant: str, states: Sequence[str], page: int) -> list[list[str]]:
+    """Every rollback CR of the tenant in `states`, `page` per transaction. Closed CRs of other sources (and settled
+    rollback CRs) must not hide a due rollback CR behind a fixed LIMIT (review D10 A1)."""
+    pages: list[list[str]] = []
+    after: tuple[Any, str] | None = None
+    size = max(1, int(page))
+    while True:
+        with repo.unit(tenant) as unit:
+            rows = _rollback_page(unit, states, after, size)
+        if rows:
+            pages.append([cr for _, cr in rows])
+        if len(rows) < size:
+            return pages
+        after = rows[-1]
+
+
 def run_rollback_pass(
     repo: Any,
     *,
@@ -613,13 +655,13 @@ def run_rollback_pass(
     assert tenant is not None
     moment = _server_now(now)
     out = RollbackPass()
-    with repo.unit(tenant) as unit:
-        candidates = []
-        for cr in crs_in_states(unit, ("SCHEDULED", "QUEUED", "EXECUTING", "SUCCESS", "PARTIAL", "DRAFT")
-                                + tuple(FAILED_ENDS), limit * 4):
-            row = lock_cr_row(unit, cr)
-            if row is not None and row.get("source") == "rollback" and row.get("parent_cr_id"):
-                candidates.append((cr, row["status"], _rollback_items(row, cr_items(unit, cr))))
+    candidates = []
+    for page in _rollback_pages(repo, tenant, PASS_STATES, limit):
+        with repo.unit(tenant) as unit:
+            for cr in page:
+                row = lock_cr_row(unit, cr)
+                if row is not None and row.get("source") == "rollback" and row.get("parent_cr_id"):
+                    candidates.append((cr, row["status"], _rollback_items(row, cr_items(unit, cr))))
     for cr, status, items in candidates:
         try:
             if status in ("SCHEDULED", "QUEUED"):
