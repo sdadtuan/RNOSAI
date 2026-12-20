@@ -73,7 +73,7 @@ CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 STATUS_RE = re.compile(r"^[A-Z_]{2,32}$")
 BREAKER_RE = re.compile(r"^CB-\d{2}$")
 SCOPE_ID_RE = re.compile(r"^[A-Za-z0-9_.:\-]{1,128}$")
-ACTION_RE = re.compile(r"^[a-z_]+(\.[a-z_]+)*$")
+ACTION_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}(\.[a-z0-9_]{1,64}){0,4}$")
 TEXT_MAX = 1000
 CANCELLABLE_BY_EXECUTOR = ("SCHEDULED", "QUEUED", "ON_HOLD")
 
@@ -365,6 +365,8 @@ def cr_cancel(c: Call) -> dict[str, Any]:
                                        reason=reason, environ=c.deps.environ)
         return {"cr_id": result.change_request.id, "status": result.states[-1] if result.states else "CANCELLED"}
     if status in CANCELLABLE_BY_EXECUTOR:
+        if not _on(FLAGS["executor"], c.deps.environ):
+            raise ApiError(404, DISABLED["executor"])
         out = cancel_scheduled_change_request(c.deps.repo, tenant_id=c.who.tenant, cr_id=str(row["id"]),
                                               actor_id=c.who.actor, reason=reason, environ=c.deps.environ)
         return {"cr_id": out.cr_id, "status": out.status, "outcome": out.outcome}
@@ -832,6 +834,8 @@ def dispatch(deps: Deps, who: Identity, method: str, path: str, query: Mapping[s
                 _audit_write(route, who, params, out)
         except Exception as exc:  # noqa: BLE001 - mapped to an HTTP answer or re-raised
             return _exception_answer(exc)
+    if who.kind == "staff":
+        return 200, {"ok": True, **out, "access": {"roles": sorted(roles)}}
     return 200, {"ok": True, **out}
 
 

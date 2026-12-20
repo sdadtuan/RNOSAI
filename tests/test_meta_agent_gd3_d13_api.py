@@ -98,7 +98,8 @@ class TestRolesAndInput(ApiBase):
 
     def test_account_manager_reads_but_does_not_approve(self) -> None:
         cr = self.pending_cr()
-        self.assertEqual(self.call("GET", f"/change-requests/{cr}", actor="x1")[0], 200)
+        status, body = self.call("GET", f"/change-requests/{cr}", actor="x1")
+        self.assertEqual((status, body["access"]), (200, {"roles": ["account_manager"]}))
         self.assertEqual(self.call("POST", f"/change-requests/{cr}/approve", {}, actor="x1")[1]["error"], "role_forbidden")
         self.assertEqual(self.row(cr)["status"], "PENDING_APPROVAL")
 
@@ -185,6 +186,10 @@ class TestChangeRequests(ApiBase):
         self.assertEqual(self.call("POST", f"/change-requests/{cr}/cancel", {}, actor="m1")[1]["error"], "cancel_forbidden")
         self.assertEqual(self.call("POST", f"/change-requests/{cr}/cancel", {}, actor="a1")[1]["status"], "CANCELLED")
         scheduled = self.scheduled(key="s1")
+        no_executor = Deps(**{**self.deps.__dict__, "environ": {k: v for k, v in self.deps.environ.items()
+                                                                 if k != FLAGS["executor"]}})
+        self.assertEqual(self.call("POST", f"/change-requests/{scheduled}/cancel", {}, actor="a1", deps=no_executor),
+                         (404, {"error": "gd3_executor_disabled"}))
         status, body = self.call("POST", f"/change-requests/{scheduled}/cancel", {"reason": "x"}, actor="a1")
         self.assertEqual((status, body["status"]), (200, "CANCELLED"))
         self.assertEqual(self.call("POST", f"/change-requests/{scheduled}/cancel", {}, actor="a1")[0], 409)
@@ -314,6 +319,9 @@ class TestSafety(ApiBase):
             self.assertEqual(self.call("GET", path, actor="m1")[1]["error"], "role_forbidden")
             self.assertEqual(self.call("GET", path, actor="a1")[0], 200)
         self.assertEqual(self.call("GET", "/tokens/full-access", actor="a1"), (503, {"error": "database_unavailable"}))
+        self.assertEqual(self.call("GET", "/audit", actor="a1", query={"action": "gd3_api.cr.reject"})[0], 200)
+        for bad in ("Drop", "a;b", "x." * 6 + "y"):
+            self.assertEqual(self.call("GET", "/audit", actor="a1", query={"action": bad})[1]["error"], "action_invalid")
 
 
 class TestPortal(ApiBase):
@@ -323,6 +331,7 @@ class TestPortal(ApiBase):
         self.pending_cr(oid="as-2")
         status, body = self.call("GET", "/portal/changes", kind="client", client=CLIENT, actor="portal:u1")
         self.assertEqual((status, [r["id"] for r in body["rows"]]), (200, [done]))
+        self.assertNotIn("access", body)
         self.assertEqual(set(body["rows"][0]), {"id", "status", "source", "action", "object_level", "old_value",
                                                 "new_value", "currency", "executed_at", "parent_cr_id"})
         other = self.call("GET", "/portal/changes", kind="client", client=OTHER_CLIENT, actor="portal:u2")

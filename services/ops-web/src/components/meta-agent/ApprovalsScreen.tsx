@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { Button, Card, Input, Tabs, Table } from '@rnosai/ui';
-import { metaAgentApprovalsEnabled } from '@/lib/meta-agent/flags';
+import { metaAgentApprovalsEnabled, metaAgentGd3Enabled } from '@/lib/meta-agent/flags';
 import {
   actionSummary,
   canAcceptRow,
@@ -26,6 +26,7 @@ import {
 import { getAccessToken } from '@/lib/auth';
 import { MetaAgentPageShell } from './MetaAgentPageShell';
 import { ScrollFrame } from './console-parts';
+import { CrQueue } from './Gd3Screens';
 import { PendingNotice, ToneBadge, useRecommendationData } from './recommendation-parts';
 
 type TabId = 'rec' | 'ca' | 'cr';
@@ -114,7 +115,8 @@ function Body() {
           <p>Chưa có mục nào. Hàng duyệt nội dung có từ GĐC1.</p>
         </Card>
       ) : null}
-      {tab === 'cr' ? (
+      {tab === 'cr' && metaAgentGd3Enabled() ? <CrQueue /> : null}
+      {tab === 'cr' && !metaAgentGd3Enabled() ? (
         <Card data-testid="maa-cr-empty">
           <h3>Duyệt CR ads R3/R4</h3>
           <p>Chưa có CR nào. Hàng duyệt CR ads có từ GĐ3.</p>

@@ -21,7 +21,23 @@ export class ConsoleApiError extends Error {
 }
 
 const BASE = '/api/v1/meta-agent';
-const FLAG_OFF_CODES = new Set([
+/** GĐ3 D13: máy chủ trả 404 với các mã này khi cờ nhóm route tắt, trước khi đọc DB. */
+export const GD3_FLAG_OFF_CODES = [
+  'gd3_cr_disabled',
+  'gd3_approval_disabled',
+  'gd3_executor_disabled',
+  'gd3_rollback_disabled',
+  'gd3_kill_switch_disabled',
+  'gd3_breakers_disabled',
+  'gd3_policy_disabled',
+  'gd3_l2_disabled',
+  'gd3_l3_disabled',
+  'gd3_token_disabled',
+  'portal_summary_disabled',
+] as const;
+
+const FLAG_OFF_CODES = new Set<string>([
+  ...GD3_FLAG_OFF_CODES,
   'settings_disabled',
   'llm_disabled',
   'preflight_disabled',

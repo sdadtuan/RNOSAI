@@ -47,10 +47,15 @@ PY_PATTERNS = (
     "playbook*.py",
     "l2_*.py",
     "l3_*.py",
+    # GĐ3 D13: internal GĐ3 API (signature, views), notifications and the per-tenant recommendation job.
+    "cr_api*.py",
+    "gd3_notify*.py",
+    "budget_recommend_job*.py",
 )
 D10_MODULES = ("autonomy", "autonomy_grant", "autonomy_promotion", "autonomy_repo", "trust_score", "backtest",
                "l2_gate", "l3_gate", "playbook_l3")
-TS_PATTERN = re.compile(r"(executor|workflow|meta-write|write-gateway|change-request|approval)", re.I)
+D13_MODULES = ("cr_api", "cr_api_signature", "cr_api_views", "gd3_notify", "budget_recommend_job")
+TS_PATTERN = re.compile(r"(executor|workflow|meta-write|write-gateway|change-request|approval|meta-gd3)", re.I)
 TS_DIRS = (TS_DIR, ROOT / "services/ptt-crm-api/src/campaign-writes", ROOT / "services/ptt-crm-api/src/meta-intelligence")
 
 FORBIDDEN_MODULES = re.compile(
@@ -171,7 +176,7 @@ class TestNoLlmOnWritePath(unittest.TestCase):
         self.assertIn("ptt_meta.cr_rollback", modules)
         for module in ("token_crypto", "token_vault", "gateway", "token_reencrypt", "full_access_counter"):
             self.assertIn(f"ptt_meta.{module}", modules)
-        for module in D10_MODULES:
+        for module in D10_MODULES + D13_MODULES:
             self.assertIn(f"ptt_meta.{module}", modules)
 
     def test_no_python_write_path_module_reaches_an_llm(self) -> None:
@@ -186,7 +191,7 @@ class TestNoLlmOnWritePath(unittest.TestCase):
         self.assertEqual(llm_paths("ptt_meta.gateway"), [])
         for module in ("token_crypto", "token_vault", "token_reencrypt", "full_access_counter"):
             self.assertEqual(llm_paths(f"ptt_meta.{module}"), [], module)
-        for module in D10_MODULES:
+        for module in D10_MODULES + D13_MODULES:
             self.assertEqual(llm_paths(f"ptt_meta.{module}"), [], module)
 
     def test_no_ts_write_path_file_imports_an_llm(self) -> None:
@@ -199,6 +204,8 @@ class TestNoLlmOnWritePath(unittest.TestCase):
         self.assertIn("change-requests.ts", scanned)
         self.assertIn("change-requests.repository.ts", scanned)
         self.assertIn("meta-cr-approval.util.ts", scanned)
+        for name in ("meta-gd3.service.ts", "meta-gd3-signature.ts", "meta-gd3-routes.ts", "meta-gd3.controllers.ts"):
+            self.assertIn(name, scanned)
 
     def test_checker_catches_direct_relative_and_transitive_imports(self) -> None:
         fake = {
