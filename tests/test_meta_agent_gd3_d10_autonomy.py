@@ -82,7 +82,7 @@ class L2Base(RollbackBase):
                            now=self.clock())
 
     def promote(self, action_type: str = DEC) -> dict[str, Any]:
-        self.facts(action_type)
+        self.facts(action_type)["trust"]["score_date"] = self.clock().date()
         self.record_test()
         asked = request_promotion(self.repo, tenant_id=TENANT, client_id=CLIENT, ad_account_id=ACT,
                                   action_type=action_type, actor_id="a1", environ=self.env, now=self.clock())

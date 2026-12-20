@@ -35,7 +35,9 @@ KIND_DEMOTED = "demoted"
 KIND_FACT = "fact"
 KIND_FREEZE = "freeze"
 KIND_UNFREEZE = "unfreeze"
-KINDS = (KIND_PENDING, KIND_PENDING_CLOSED, KIND_PROMOTED, KIND_DEMOTED, KIND_FACT, KIND_FREEZE, KIND_UNFREEZE)
+KIND_PLAYBOOK_RUN = "playbook_run"
+KINDS = (KIND_PENDING, KIND_PENDING_CLOSED, KIND_PROMOTED, KIND_DEMOTED, KIND_FACT, KIND_FREEZE, KIND_UNFREEZE,
+         KIND_PLAYBOOK_RUN)
 
 DEMOTE_ROLES = frozenset({"admin_tenant", "approver", "media_buyer"})
 # 4.7.6: PB-01 / PB-07 protect spend or measurement and run without the pre-execute delay.
