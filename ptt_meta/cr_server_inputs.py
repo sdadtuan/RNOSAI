@@ -31,6 +31,8 @@ from ptt_meta.change_requests import (
     refuse_expired_rollback,
     run_policy_check,
 )
+from ptt_meta.experiments import CTX_KEY as EXPERIMENT_CTX_KEY
+from ptt_meta.experiments import attach_lock as attach_experiment_lock
 
 EXECUTOR_FLAG = "PTT_META_AGENT_EXECUTOR_ENABLED"
 
@@ -61,9 +63,9 @@ IDENTITY_KEYS = frozenset({"tenant_id", "client_id", "source", "ad_account_id", 
                            "campaign_id", "playbook_code"})
 STORE_KEYS = ("kill_switch_store", "breaker_store", "write_gate")
 # Keys a fact provider may never set: identity comes from the CR, stores from the executor, time from the server,
-# the autonomy grant (D10) from the promotion ledger.
+# the autonomy grant (D10) from the promotion ledger, the experiment lock (D12) from the experiment ledger.
 FORBIDDEN_FACT_KEYS = IDENTITY_KEYS | frozenset(STORE_KEYS) | frozenset({"policy_store", "environ", "stage",
-                                                                         GRANT_CTX_KEY})
+                                                                         GRANT_CTX_KEY, EXPERIMENT_CTX_KEY})
 
 ERROR_CODES = ("executor_disabled", "write_field_unknown")
 
@@ -398,6 +400,7 @@ def run_policy_check_server(
         action = build_policy_action(row, items)
         ctx, _ = build_policy_context(row, items, fresh_facts=fresh_facts, stores=stores, now=moment)
         params = server_params(unit, row, action, environ)
+        attach_experiment_lock(unit, row, items, ctx, environ)
     from ptt_meta.autonomy_promotion import AutonomyHook
 
     return run_policy_check(repo, tenant_id=tenant, cr_id=cr, action=action, context=ctx, actor_id=actor_id,

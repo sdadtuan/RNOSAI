@@ -156,12 +156,21 @@ def check_transition(from_state: str, to_state: str) -> None:
         raise InvalidTransitionError(from_state, to_state)
 
 
-def change_type_for(action: str, environ: Mapping[str, str] | None = None) -> str:
-    if action == "create_draft":
-        from ptt_meta.draft_gateway import draft_campaigns_enabled
+# GĐ3 D12: actions that exist only with their flag on, mapped onto the existing change_type CHECK (never widened).
+GD3_FLAGGED_CHANGE_TYPES: Mapping[str, tuple[str, str]] = {
+    "create_draft": ("PTT_META_AGENT_DRAFT_CAMPAIGNS_ENABLED", "create_campaign"),
+    "ab_test": ("PTT_META_AGENT_EXPERIMENTS_ENABLED", "create_adset"),
+    "create_audience_rule": ("PTT_META_AGENT_AUDIENCES_ENABLED", "create_adset"),
+    "create_lookalike": ("PTT_META_AGENT_AUDIENCES_ENABLED", "create_adset"),
+    "customer_list_upload": ("PTT_META_AGENT_AUDIENCES_ENABLED", "create_adset"),
+    "bandit_add_creative": ("PTT_META_AGENT_BANDIT_ENABLED", "update_ad_creative"),
+}
 
-        if draft_campaigns_enabled(environ):
-            return "create_campaign"
+
+def change_type_for(action: str, environ: Mapping[str, str] | None = None) -> str:
+    flagged = GD3_FLAGGED_CHANGE_TYPES.get(action)
+    if flagged is not None and flag_enabled(flagged[0], environ):
+        return flagged[1]
     try:
         return CHANGE_TYPE_BY_ACTION[action]
     except KeyError:

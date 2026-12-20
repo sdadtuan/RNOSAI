@@ -34,10 +34,12 @@ from ptt_meta.change_requests import (
     transition_in_unit,
     workflow_id_for,
 )
+from ptt_meta.experiments import note_contamination
 from ptt_meta.kill_switches import HOLD_MAX_DURATION
 from ptt_meta.cr_server_inputs import (
     EXECUTOR_FLAG,
     ExecutorDisabled,
+    attach_experiment_lock,
     build_policy_action,
     build_policy_context,
     cr_items,
@@ -348,6 +350,7 @@ def _pre_execute(unit: Any, row: Mapping[str, Any], items: Sequence[Mapping[str,
     ctx, _ = build_policy_context(row, items, fresh_facts=facts, stores={**stores, "write_gate": gate}, now=moment,
                                   environ=environ)
     params = server_params(unit, row, action, environ)
+    attach_experiment_lock(unit, row, items, ctx, environ)
     grant = resolve_grant(unit, row, action, ctx, environ=environ, now=moment, params=params)
     if grant is not None:
         ctx[GRANT_CTX_KEY] = grant
@@ -355,6 +358,8 @@ def _pre_execute(unit: Any, row: Mapping[str, Any], items: Sequence[Mapping[str,
     evaluation_id = unit.record_policy_evaluation(evaluation_row(
         tenant_id=unit.tenant, cr_id=str(row["id"]), recommendation_id=row.get("recommendation_id"), result=result))
     proceed = list(result.get("cr_path") or []) == ["EXECUTING"]
+    if proceed:
+        note_contamination(unit, row, ctx, action, now=moment, environ=environ)
     decision_code = str(result.get("decision_code"))
     reasons = tuple(result.get("reason_codes") or ())
     dropped = auto_recheck(row, result)
@@ -417,14 +422,29 @@ def execute_change_request(
     now: datetime | None = None,
     audit_sink: AuditSink | None = None,
     draft_data: Any = None,
+    audience_source: Any = None,
 ) -> ExecutionResult:
     """Drive one CR as far as it can go now. SCHEDULED (due) -> QUEUED; QUEUED -> pre_execute -> pilot gate ->
     EXECUTING (or ON_HOLD); EXECUTING -> items in order through the gate -> SUCCESS / PARTIAL / FAILED / DRAFT.
     A finished CR returns its stored outcome (replayed). An EXECUTING CR whose lease is held by another live worker
     is left alone (busy); after the lease it is resumed with the same meta_call_keys."""
     require_executor(environ)
+    from ptt_meta.audiences import audiences_enabled
     from ptt_meta.draft_gateway import draft_campaigns_enabled
 
+    if audiences_enabled(environ):
+        from ptt_meta import audiences
+
+        tenant = _require_uuid("tenant_id", tenant_id)
+        cr = _require_uuid("cr_id", cr_id)
+        assert tenant is not None and cr is not None
+        with repo.unit(tenant) as unit:
+            found = lock_cr_row(unit, cr)
+        if found is not None and audiences.is_audience_cr(found):
+            return audiences.execute_audience_change_request(
+                repo, tenant_id=tenant, cr_id=cr, gate=gate, source=audience_source, data=draft_data,
+                fresh_facts=fresh_facts, kill_switch_store=kill_switch_store, breaker_store=breaker_store,
+                environ=environ, now=now, audit_sink=audit_sink)
     if draft_campaigns_enabled(environ):
         from ptt_meta import draft_campaigns
 

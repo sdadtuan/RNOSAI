@@ -681,6 +681,7 @@ def _policy_inputs(unit: Any, row: Mapping[str, Any], cr: str, *, action: Mappin
     items = server.cr_items(unit, cr)
     built = server.build_policy_action(row, items, edits=edits)
     ctx, audit = server.build_policy_context(row, items, fresh_facts=context, stores=stores, now=moment, environ=environ)
+    server.attach_experiment_lock(unit, row, items, ctx, environ)
     audit.update(server.caller_action_audit(action, built) or {})
     if params is not None:
         audit["caller_params_ignored"] = True

@@ -293,6 +293,19 @@ GD3_POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
     _row("autonomy.undo_window_hours", 24, "Phụ lục A, 4.7.6", STATUS_MD),
     _row("caps.daily_spend_per_client", None, "Phụ lục A, PB-01", STATUS_UNSET),
     _row("caps.daily_spend_per_ad_account", None, "Phụ lục A, PB-01", STATUS_UNSET),
+    # GĐ3 D12: read by experiments (FR-6.14, FR-6.15) and creative_bandit (FR-6.21, FR-6.23).
+    _row("incrementality.min_test_days", 14, "FR-6.14", STATUS_MD),
+    _row("incrementality.max_test_days", 28, "FR-6.14", STATUS_MD),
+    _row("incrementality.alpha", None, "FR-6.15", STATUS_UNSET),
+    _row("incrementality.power", None, "FR-6.15", STATUS_UNSET),
+    _row("incrementality.mde_relative", None, "FR-6.15", STATUS_UNSET),
+    _row("incrementality.holdout_share", None, "FR-6.15", STATUS_UNSET),
+    _row("creative_bandit.algorithm", "thompson_sampling", "FR-6.21", STATUS_MD),
+    # null: use PB-03.min_impressions (FR-6.23).
+    _row("creative_bandit.min_impressions_per_arm", None, "FR-6.23", STATUS_MD),
+    # Proposal: a creative whose posterior probability of being best is below this is proposed for pause; null: only
+    # the PB-03 fatigue trigger proposes a pause.
+    _row("creative_bandit.pause_below_prob_best", None, "FR-6.21 (đề xuất)", STATUS_UNSET),
 )
 
 

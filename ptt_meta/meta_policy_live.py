@@ -572,6 +572,9 @@ def _live_guards(action: Mapping[str, Any], ctx: Mapping[str, Any], p: ResolvedP
     subs.extend(_resubmit(action, ctx, p, automated=automated))
     subs.extend(_warmup(action, ctx, p))
     subs.extend(_new_campaign(action, ctx, p))
+    from ptt_meta.experiments import policy_checks as experiment_checks
+
+    subs.extend(experiment_checks(action, ctx, environ, _check))
     if breakers_enabled(environ):
         subs.append(_check(12, "ACCOUNT_HEALTH", "PASS", "Sức khoẻ tài khoản theo CB-08/CB-09 đã xét ở bước 2."))
     else:
