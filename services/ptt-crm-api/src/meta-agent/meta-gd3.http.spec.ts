@@ -341,18 +341,22 @@ describe('GĐ3 D13 routes on the main Nest app', () => {
     expect(fake.calls).toHaveLength(0);
   });
 
-  it('D11 draft routes: account manager may ask, identity fields refused, the body is forwarded as is', async () => {
+  it('D11 draft routes (D12 A1): account manager 403 for a draft, identity fields refused, the body is forwarded as is', async () => {
     allOn();
+    const spec = { client_id: CLIENT_A1, external_account_id: 'act_1', status: 'PAUSED', idempotency_key: 'k1' };
+    for (const path of ['/api/v1/meta-agent/draft-campaigns', '/api/v1/meta-agent/draft-campaigns/preflight']) {
+      const am = await request(server()).post(path).set(bearer('staff-am')).send(spec);
+      expect([path, am.status, am.body.error]).toEqual([path, 403, 'role_forbidden']);
+    }
     for (const field of ['actor', 'tenant_id', 'role', 'caps']) {
-      const res = await request(server()).post('/api/v1/meta-agent/draft-campaigns').set(bearer('staff-am')).send({ client_id: CLIENT_A1, [field]: 'x' });
+      const res = await request(server()).post('/api/v1/meta-agent/draft-campaigns').set(bearer('staff-a')).send({ client_id: CLIENT_A1, [field]: 'x' });
       expect([field, res.status, res.body.error]).toEqual([field, 400, 'unknown_fields']);
     }
-    let res = await request(server()).post('/api/v1/meta-agent/draft-campaigns').set(bearer('staff-am')).send({ client_id: CLIENT_A2 });
+    let res = await request(server()).post('/api/v1/meta-agent/draft-campaigns').set(bearer('staff-a')).send({ client_id: CLIENT_A2 });
     expect([res.status, res.body.error]).toEqual([403, 'client_scope_denied']);
     expect(api.seen).toHaveLength(0);
     answer = () => ({ status: 200, body: { ok: true, cr_id: CR, status: 'PENDING_APPROVAL' } });
-    const spec = { client_id: CLIENT_A1, external_account_id: 'act_1', status: 'PAUSED', idempotency_key: 'k1' };
-    res = await request(server()).post('/api/v1/meta-agent/draft-campaigns').set(bearer('staff-am')).send(spec);
+    res = await request(server()).post('/api/v1/meta-agent/draft-campaigns').set(bearer('staff-a')).send(spec);
     expect([res.status, res.body.cr_id]).toEqual([200, CR]);
     expect(res.headers['cache-control']).toBe('no-store');
     res = await request(server()).post('/api/v1/meta-agent/creatives/upload').set(bearer('staff-am'))
@@ -361,7 +365,7 @@ describe('GĐ3 D13 routes on the main Nest app', () => {
     res = await request(server()).get(`/api/v1/meta-agent/draft-campaigns/${CR}`).set(bearer('staff-am'));
     expect(res.status).toBe(200);
     expect(api.seen.map((s) => [s.method, s.path, s.headers[GD3_HEADERS.actor], s.valid])).toEqual([
-      ['POST', '/api/v1/meta-gd3/draft-campaigns', USER_AM, true],
+      ['POST', '/api/v1/meta-gd3/draft-campaigns', USER_A, true],
       ['POST', '/api/v1/meta-gd3/creatives/upload', USER_AM, true],
       ['GET', `/api/v1/meta-gd3/draft-campaigns/${CR}`, USER_AM, true],
     ]);

@@ -132,8 +132,10 @@ def counts(url: str) -> dict[str, Any]:
         crs = cur.fetchone()[0]
         cur.execute("SELECT COUNT(*) FROM meta_ad_creative_links WHERE client_id = %s", (CLIENT_A,))
         links = cur.fetchone()[0]
+        cur.execute("SELECT COUNT(*) FROM meta_preflight_checks WHERE tenant_id = %s", (TENANT_A,))
+        checks = cur.fetchone()[0]
     conn.close()
-    return {"crs": crs, "links": links}
+    return {"crs": crs, "links": links, "preflight_checks": checks}
 
 
 def main(argv: list[str]) -> None:

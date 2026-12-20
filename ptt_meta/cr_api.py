@@ -65,7 +65,10 @@ VIEW = frozenset({"admin_tenant", "approver", "media_buyer", "account_manager"})
 DECIDE = frozenset({"admin_tenant", "approver", "media_buyer"})
 PROMOTE = frozenset({"admin_tenant", "approver"})
 ADMIN = frozenset({"admin_tenant"})
-DRAFT_CREATE = frozenset({"admin_tenant", "approver", "media_buyer", "account_manager"})  # D11 proposal
+# D12 A1: the account manager has no CAP (cr_api_facts.caps_for_roles), so a draft it asks for could only end
+# REJECTED_BY_POLICY; it is refused at the route instead. creative.upload only checks a file and keeps it.
+DRAFT_CREATE = DECIDE
+CREATIVE_UPLOAD = frozenset({"admin_tenant", "approver", "media_buyer", "account_manager"})  # D11 proposal
 KILL_ACTIVATE = {"K1": PROMOTE, "K2": DECIDE, "K3": DECIDE, "K4": DECIDE, "K5": DECIDE}
 KILL_DEACTIVATE = {"K1": ADMIN, "K2": PROMOTE, "K3": PROMOTE, "K4": PROMOTE, "K5": PROMOTE}
 
@@ -839,7 +842,7 @@ ROUTES: tuple[Route, ...] = (
     Route("POST", re.compile(r"^/draft-campaigns/preflight$"), "draft.preflight", ("draft", "cr_core"), DRAFT_CREATE,
           draft_preflight, body=DRAFT_BODY),
     Route("GET", re.compile(rf"^/draft-campaigns/{_ID}$"), "draft.detail", ("draft", "cr_core"), VIEW, draft_get),
-    Route("POST", re.compile(r"^/creatives/upload$"), "creative.upload", ("draft",), DRAFT_CREATE, creative_upload,
+    Route("POST", re.compile(r"^/creatives/upload$"), "creative.upload", ("draft",), CREATIVE_UPLOAD, creative_upload,
           body=frozenset({"client_id", "creative_submission_id"})),
 )
 

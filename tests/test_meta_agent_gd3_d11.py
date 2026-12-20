@@ -650,10 +650,10 @@ class TestDraftApi(DraftFlow):
         self.assertEqual(self.api("POST", "/draft-campaigns", spec(), actor="nobody")[0], 403)
         self.assertEqual(self.api("POST", "/draft-campaigns", spec(), scope=frozenset({OTHER_CLIENT}))[1]["error"],
                          "client_scope_denied")
-        # Route RBAC only: the facts here are injected; with server facts an account manager has no decide cap and
-        # the D5 policy rejects the draft (meta-gd3.cr-api.e2e.spec.ts, case h).
-        status, body = self.api("POST", "/draft-campaigns", spec(), actor="x1")
-        self.assertEqual((status, body["status"]), (200, "PENDING_APPROVAL"), body)
+        # D12 A1: the account manager is refused at the route (it has no decide cap), before any CR or pre-flight.
+        for path in ("/draft-campaigns", "/draft-campaigns/preflight"):
+            self.assertEqual(self.api("POST", path, spec(), actor="x1"), (403, {"error": "role_forbidden"}))
+        self.assertEqual((self.store.rows, self.data.checks), ({}, []))
 
     def test_create_audit_detail_and_isolation(self) -> None:
         self.sink.events.clear()

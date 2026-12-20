@@ -460,7 +460,7 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
     },
     ...extra,
   });
-  const counts = () => draftSeed<{ crs: number; links: number }>('counts');
+  const counts = () => draftSeed<{ crs: number; links: number; preflight_checks: number }>('counts');
 
   it('(g) D11 draft flag off: the four draft routes answer 404 gd3_draft_campaigns_disabled and change nothing', async () => {
     const before = counts();
@@ -510,14 +510,17 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
     const outside = await request(server()).post('/api/v1/meta-agent/draft-campaigns').set(bearer('staff-buyer-a'))
       .send(draftSpec('outside', { client_id: s.client_c }));
     expect([outside.status, outside.body.error]).toEqual([403, 'client_scope_denied']);
-    expect(counts()).toEqual(before);
+    const after = counts();
+    expect([after.crs, after.links]).toEqual([before.crs, before.links]);
   });
 
-  it('(h) D11: an account manager may ask, but without the decide cap the D5 policy rejects the draft (fail closed)', async () => {
-    const created = await request(server()).post('/api/v1/meta-agent/draft-campaigns').set(bearer('staff-am-a')).send(draftSpec('am'));
-    expect(created.status).toBe(200);
-    const st = draftSeed<DraftState>('state', String(created.body.cr_id));
-    expect([st.status, st.change_type, st.draft_status, st.links]).toEqual(['REJECTED_BY_POLICY', 'create_campaign', null, []]);
+  it('(h) D12 A1: an account manager gets 403 role_forbidden for a draft or its pre-flight; no CR, no pre-flight row', async () => {
+    const before = counts();
+    for (const url of ['/api/v1/meta-agent/draft-campaigns', '/api/v1/meta-agent/draft-campaigns/preflight']) {
+      const res = await request(server()).post(url).set(bearer('staff-am-a')).send(draftSpec('am'));
+      expect([url, res.status, res.body.error]).toEqual([url, 403, 'role_forbidden']);
+    }
+    expect(counts()).toEqual(before);
   });
 
   it('(h) D11 draft end to end: buyer asks, approver signs, the executor (fake transport) creates PAUSED objects and the link', async () => {

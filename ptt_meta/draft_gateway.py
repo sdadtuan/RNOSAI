@@ -34,7 +34,7 @@ E_READBACK_NOT_PAUSED = "draft_readback_not_paused"
 E_TRANSPORT_NOT_ALLOWED = "write_transport_not_allowed"
 E_LEVEL_INVALID = "draft_level_invalid"
 
-_STATUS_TEXT = re.compile(r"""["']?\s*(configured_|effective_)?status\s*["']?\s*[:=]""", re.IGNORECASE)
+_STATUS_TEXT = re.compile(r"""[\\"']*\s*(configured_|effective_)?status\s*[\\"']*\s*[:=]""", re.IGNORECASE)
 
 
 class DraftGatewayError(Exception):
@@ -64,8 +64,10 @@ def find_non_paused(payload: Any, path: str = "$", _depth: int = 0) -> list[str]
         for index, value in enumerate(payload):
             found.extend(find_non_paused(value, f"{path}[{index}]", _depth + 1))
     elif isinstance(payload, str):
+        # A JSON text may decode to another JSON text (double / triple encoding): each layer is scanned again and
+        # counts toward MAX_DEPTH.
         text = payload.strip()
-        if text[:1] in ("{", "[") or _STATUS_TEXT.search(text):
+        if text[:1] in ("{", "[", '"') or _STATUS_TEXT.search(text):
             try:
                 parsed = json.loads(text)
             except ValueError:

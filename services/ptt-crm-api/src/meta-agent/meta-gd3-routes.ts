@@ -39,8 +39,10 @@ const VIEW = ['admin_tenant', 'approver', 'media_buyer', 'account_manager'] as c
 const DECIDE = ['admin_tenant', 'approver', 'media_buyer'] as const;
 const PROMOTE = ['admin_tenant', 'approver'] as const;
 const ADMIN = ['admin_tenant'] as const;
-/** D11 proposal: who may ask for a draft campaign or check a creative upload (clients never). */
-const DRAFT_CREATE = ['admin_tenant', 'approver', 'media_buyer', 'account_manager'] as const;
+/** D12 A1: drafts need CAP, which the account manager does not have (403 instead of REJECTED_BY_POLICY). */
+const DRAFT_CREATE = DECIDE;
+/** D11 proposal: who may check a creative upload (clients never). */
+const CREATIVE_UPLOAD = ['admin_tenant', 'approver', 'media_buyer', 'account_manager'] as const;
 /** "status" is accepted only so a non-PAUSED value is refused and audited by the Python side (never applied). */
 const DRAFT_BODY = [
   'idempotency_key', 'client_id', 'external_account_id', 'template_id', 'campaign_name', 'adset_name', 'ad_name',
@@ -117,7 +119,7 @@ export const GD3_ROUTES: readonly Gd3Route[] = [
   { name: 'draft.preflight', method: 'POST', pattern: /^\/draft-campaigns\/preflight$/, flags: ['draft', 'cr_core'],
     roles: DRAFT_CREATE, body: DRAFT_BODY },
   { name: 'draft.detail', method: 'GET', pattern: new RegExp(`^/draft-campaigns/${ID}$`), flags: ['draft', 'cr_core'], roles: VIEW },
-  { name: 'creative.upload', method: 'POST', pattern: /^\/creatives\/upload$/, flags: ['draft'], roles: DRAFT_CREATE,
+  { name: 'creative.upload', method: 'POST', pattern: /^\/creatives\/upload$/, flags: ['draft'], roles: CREATIVE_UPLOAD,
     body: ['client_id', 'creative_submission_id'] },
 ];
 
