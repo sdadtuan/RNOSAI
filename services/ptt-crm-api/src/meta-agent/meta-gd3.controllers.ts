@@ -246,6 +246,77 @@ export class Gd3DraftController {
   }
 }
 
+/**
+ * D12 A/B tests, audiences and the creative bandit. Every output is a proposal or a change request that people
+ * approve; nothing reaches Meta from this API. No UI in D12.
+ */
+@Controller('api/v1/meta-agent')
+@UseGuards(StaffOnlyGuard)
+@UseFilters(MetaGd3ErrorFilter)
+export class Gd3GrowthController {
+  constructor(private readonly gd3: MetaGd3Service) {}
+
+  @Post('experiments')
+  async experimentCreate(@StaffUser() staff: Staff, @Query() query: Q, @Body() body: unknown, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return reply(res, await this.gd3.staff(staff, 'POST', '/experiments', query, body, rid(req)));
+  }
+
+  @Post('experiments/:id/start')
+  async experimentStart(@StaffUser() staff: Staff, @Param('id') id: string, @Query() query: Q, @Body() body: unknown, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return reply(res, await this.gd3.staff(staff, 'POST', `/experiments/${seg(id)}/start`, query, body, rid(req)));
+  }
+
+  @Post('experiments/:id/stop')
+  async experimentStop(@StaffUser() staff: Staff, @Param('id') id: string, @Query() query: Q, @Body() body: unknown, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return reply(res, await this.gd3.staff(staff, 'POST', `/experiments/${seg(id)}/stop`, query, body, rid(req)));
+  }
+
+  @Get('experiments/:id')
+  async experimentDetail(@StaffUser() staff: Staff, @Param('id') id: string, @Query() query: Q, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return reply(res, await this.gd3.staff(staff, 'GET', `/experiments/${seg(id)}`, query, undefined, rid(req)));
+  }
+
+  @Get('experiments')
+  async experimentList(@StaffUser() staff: Staff, @Query() query: Q, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return reply(res, await this.gd3.staff(staff, 'GET', '/experiments', query, undefined, rid(req)));
+  }
+
+  @Post('audiences/consents')
+  async audienceConsent(@StaffUser() staff: Staff, @Query() query: Q, @Body() body: unknown, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return reply(res, await this.gd3.staff(staff, 'POST', '/audiences/consents', query, body, rid(req)));
+  }
+
+  @Post('audiences')
+  async audienceCreate(@StaffUser() staff: Staff, @Query() query: Q, @Body() body: unknown, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return reply(res, await this.gd3.staff(staff, 'POST', '/audiences', query, body, rid(req)));
+  }
+
+  @Post('audiences/:id/refresh')
+  async audienceRefresh(@StaffUser() staff: Staff, @Param('id') id: string, @Query() query: Q, @Body() body: unknown, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return reply(res, await this.gd3.staff(staff, 'POST', `/audiences/${seg(id)}/refresh`, query, body, rid(req)));
+  }
+
+  @Get('audiences/:id')
+  async audienceDetail(@StaffUser() staff: Staff, @Param('id') id: string, @Query() query: Q, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return reply(res, await this.gd3.staff(staff, 'GET', `/audiences/${seg(id)}`, query, undefined, rid(req)));
+  }
+
+  @Get('audiences')
+  async audienceList(@StaffUser() staff: Staff, @Query() query: Q, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return reply(res, await this.gd3.staff(staff, 'GET', '/audiences', query, undefined, rid(req)));
+  }
+
+  @Post('bandit/runs')
+  async banditRun(@StaffUser() staff: Staff, @Query() query: Q, @Body() body: unknown, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return reply(res, await this.gd3.staff(staff, 'POST', '/bandit/runs', query, body, rid(req)));
+  }
+
+  @Get('bandit/runs/:id')
+  async banditDetail(@StaffUser() staff: Staff, @Param('id') id: string, @Query() query: Q, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return reply(res, await this.gd3.staff(staff, 'GET', `/bandit/runs/${seg(id)}`, query, undefined, rid(req)));
+  }
+}
+
 /** Portal: executed changes of the signed-in client only, read only, no internal field. */
 @Controller('api/v1/portal/meta')
 @UseGuards(PortalJwtGuard)

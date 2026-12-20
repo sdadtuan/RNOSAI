@@ -14,7 +14,14 @@ import { PortalAuthService } from '../portal/portal-auth.service';
 import { StaffAuthService } from '../staff-auth/staff-auth.service';
 import { staffJwt } from './meta-agent-testkit-spec';
 import { GD3_FLAGS } from './meta-gd3-routes';
-import { Gd3AutonomyController, Gd3CrController, Gd3DraftController, Gd3PortalController, Gd3RiskController } from './meta-gd3.controllers';
+import {
+  Gd3AutonomyController,
+  Gd3CrController,
+  Gd3DraftController,
+  Gd3GrowthController,
+  Gd3PortalController,
+  Gd3RiskController,
+} from './meta-gd3.controllers';
 import { MetaGd3Module, metaGd3Imports } from './meta-gd3.module';
 import { MetaGd3Service } from './meta-gd3.service';
 import { MetaPrincipalService } from './meta-principal.service';
@@ -48,6 +55,11 @@ function seed<T = Record<string, unknown>>(...args: string[]): T {
 /** D11 C2: the draft campaign part (grants, client pre-flight config, creative, executor with the fake transport). */
 function draftSeed<T = Record<string, unknown>>(...args: string[]): T {
   return runSeed<T>('tests.gd3_e2e_draft_seed', args);
+}
+
+/** D12 C2: experiments / audiences / bandit (test account policy, meta_entities, ad rows, fake audience executor). */
+function growthSeed<T = Record<string, unknown>>(...args: string[]): T {
+  return runSeed<T>('tests.gd3_e2e_growth_seed', args);
 }
 
 function runSeed<T>(module: string, args: string[]): T {
@@ -103,6 +115,26 @@ type DraftState = {
   links: [string, string, boolean][];
   audit: [string, string, string][];
 };
+type GrowthSeeded = {
+  account: string;
+  adsets: Record<'arm_a' | 'arm_b' | 'ok' | 'ok2' | 'learn', string>;
+  campaign: string;
+  env: Record<string, string>;
+  list_file: string;
+};
+type GrowthState = {
+  status: string;
+  risk_level: string;
+  change_type: string;
+  action: string;
+  source: string;
+  proposed_by: string | null;
+  approvals: number;
+};
+/** FAKE customer rows (marked); these canaries must never appear in a table, an answer or the audit. */
+const CANARY_EMAIL = 'FAKE.canary.e2e.d12@example.invalid';
+const CANARY_PHONE = '0900001299';
+const CANARY_NAME = 'FAKECANARYE2E';
 /** Smallest PNG header the creative check accepts (magic bytes); no real image. */
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64)]);
 
@@ -113,6 +145,7 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
   let admin: Pool | undefined;
   let base = '';
   let d: DraftSeeded;
+  let g: GrowthSeeded;
   let root = '';
   let flagsOn: Record<string, string> = {};
   const saved: Record<string, string | undefined> = {};
@@ -127,9 +160,12 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
     for (const name of ENV_NAMES) saved[name] = process.env[name];
     s = seed<Seeded>('prepare');
     d = draftSeed<DraftSeeded>('prepare');
-    flagsOn = { ...s.flags, ...d.env };
+    g = growthSeed<GrowthSeeded>('prepare');
+    flagsOn = { ...s.flags, ...d.env, ...g.env };
     root = mkdtempSync(path.join(os.tmpdir(), 'gd3-d11-e2e-upload-'));
     writeFileSync(path.join(root, d.file), PNG);
+    writeFileSync(path.join(root, g.list_file),
+      `email,phone,first_name\n${CANARY_EMAIL},${CANARY_PHONE},${CANARY_NAME}\nFAKE.two.e2e.d12@example.invalid,,\n`);
     const key = randomBytes(32).toString('hex');
     const port = await freePort();
     base = `http://127.0.0.1:${port}`;
@@ -139,6 +175,7 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
         PATH: process.env.PATH ?? '',
         ...flagsOn,
         PTT_META_CREATIVE_UPLOAD_ROOT: root,
+        PTT_META_AUDIENCE_LIST_ROOT: root,
         PTT_META_GD3_API_TEST_MODE: '1',
         PTT_META_TENANT_TEST_DATABASE_URL: s.app_url,
         DATABASE_URL: s.app_url,
@@ -172,7 +209,8 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
       'portal-b': { sub: 'portal-user-b', email: '', client_id: s.client_b, role: 'viewer', iat: 1, exp: 9999999999 },
     };
     const moduleRef = await Test.createTestingModule({
-      controllers: [Gd3CrController, Gd3AutonomyController, Gd3RiskController, Gd3DraftController, Gd3PortalController],
+      controllers: [Gd3CrController, Gd3AutonomyController, Gd3RiskController, Gd3DraftController, Gd3GrowthController,
+        Gd3PortalController],
       providers: [
         MetaGd3Service,
         MetaPrincipalService,
@@ -553,5 +591,146 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
     expect([st.draft_status, st.links]).toEqual(['PAUSED', [[d.creative, 'campaign_write', true]]]);
     const replay = draftSeed<{ outcome: string; created: unknown[] }>('execute', cr, root);
     expect([replay.outcome, replay.created]).toEqual(['replayed', []]);
+  });
+
+  const growthCounts = () => growthSeed<{ crs: number; ledger: number }>('counts');
+  const experimentSpec = (extra: Record<string, unknown> = {}) => ({
+    client_id: s.client_a,
+    ad_account_id: g.account,
+    campaign_id: g.campaign,
+    hypothesis: 'FAKE: hook mới tăng CTR',
+    variable: 'creative',
+    primary_metric: 'ctr',
+    baseline_rate: 0.05,
+    expected_daily_traffic_per_arm: 1000,
+    arms: [{ name: 'A', adset_id: g.adsets.arm_a }, { name: 'B', adset_id: g.adsets.arm_b }],
+    ...extra,
+  });
+
+  it('(i) D12: each D12 flag off answers 404 *_disabled from Nest and changes nothing', async () => {
+    const before = growthCounts();
+    const cases = [
+      ['PTT_META_AGENT_EXPERIMENTS_ENABLED', 'gd3_experiments_disabled', 'post', '/api/v1/meta-agent/experiments'],
+      ['PTT_META_AGENT_EXPERIMENTS_ENABLED', 'gd3_experiments_disabled', 'get', '/api/v1/meta-agent/experiments'],
+      ['PTT_META_AGENT_AUDIENCES_ENABLED', 'gd3_audiences_disabled', 'post', '/api/v1/meta-agent/audiences'],
+      ['PTT_META_AGENT_AUDIENCES_ENABLED', 'gd3_audiences_disabled', 'post', '/api/v1/meta-agent/audiences/consents'],
+      ['PTT_META_AGENT_BANDIT_ENABLED', 'gd3_bandit_disabled', 'post', '/api/v1/meta-agent/bandit/runs'],
+      ['PTT_META_AGENT_BANDIT_ENABLED', 'gd3_bandit_disabled', 'get', `/api/v1/meta-agent/bandit/runs/${s.crs.hidden}`],
+    ] as const;
+    for (const [flag, code, method, url] of cases) {
+      const off = { ...flagsOn };
+      delete off[flag];
+      setFlags(off);
+      try {
+        const res = await (request(server()) as unknown as Record<string, (p: string) => request.Test>)[method](url)
+          .set(bearer('staff-admin-a'))
+          .send(method === 'post' ? { client_id: s.client_a } : undefined);
+        expect([url, res.status, res.body.error]).toEqual([url, 404, code]);
+      } finally {
+        setFlags(flagsOn);
+      }
+    }
+    expect(growthCounts()).toEqual(before);
+  });
+
+  it('(j) D12 A/B: start locks the arms (CR on an arm REJECTED_BY_POLICY, E_EXPERIMENT_ACTIVE), stop unlocks', async () => {
+    const created = await request(server()).post('/api/v1/meta-agent/experiments').set(bearer('staff-buyer-a')).send(experimentSpec());
+    expect([created.status, created.body.status]).toEqual([200, 'DRAFT']);
+    const id = String(created.body.experiment_id);
+    const rid = `e2e-d12-start-${randomBytes(6).toString('hex')}`;
+    const start = await request(server()).post(`/api/v1/meta-agent/experiments/${id}/start`)
+      .set({ ...bearer('staff-approver-a'), 'X-Request-Id': rid }).send({});
+    expect([start.status, start.body.status]).toEqual([200, 'RUNNING']);
+    expect(draftSeed<{ rows: string[][] }>('audit', rid).rows).toContainEqual(['gd3_api.experiment.start', s.users.approver_a, s.tenant_a]);
+    const locked = growthSeed<{ status: string; locked: boolean; reason_code: string | null }>('lock', g.account, g.adsets.arm_a, 'on');
+    expect([locked.status, locked.locked, locked.reason_code]).toEqual(['REJECTED_BY_POLICY', true, 'E_EXPERIMENT_ACTIVE']);
+    const noReason = await request(server()).post(`/api/v1/meta-agent/experiments/${id}/stop`).set(bearer('staff-approver-a')).send({});
+    expect([noReason.status, noReason.body.error]).toEqual([400, 'reason_required']);
+    const stop = await request(server()).post(`/api/v1/meta-agent/experiments/${id}/stop`).set(bearer('staff-approver-a'))
+      .send({ reason: 'FAKE: dừng thử' });
+    expect([stop.status, stop.body.status]).toEqual([200, 'ENDED']);
+    const free = growthSeed<{ status: string; locked: boolean; fails: string[] }>('lock', g.account, g.adsets.arm_a, 'off');
+    expect([free.locked, free.fails]).toEqual([false, []]);
+    expect(free.status).not.toBe('REJECTED_BY_POLICY');
+  });
+
+  it('(k) D12 CRM list: admin consent, R3 CR, two approvers, fake create, no raw or hashed PII anywhere', async () => {
+    const amConsent = await request(server()).post('/api/v1/meta-agent/audiences/consents').set(bearer('staff-buyer-a'))
+      .send({ client_id: s.client_a, ad_account_id: g.account, reference: 'HĐ-FAKE-E2E' });
+    expect([amConsent.status, amConsent.body.error]).toEqual([403, 'role_forbidden']);
+    const consent = await request(server()).post('/api/v1/meta-agent/audiences/consents').set(bearer('staff-admin-a'))
+      .send({ client_id: s.client_a, ad_account_id: g.account, reference: 'HĐ-FAKE-E2E' });
+    expect(consent.status).toBe(200);
+    const created = await request(server()).post('/api/v1/meta-agent/audiences').set(bearer('staff-admin-a')).send({
+      idempotency_key: `e2e-d12-crm-${randomBytes(4).toString('hex')}`, client_id: s.client_a, ad_account_id: g.account,
+      type: 'crm_list', name: 'FAKE khách cũ', source_ref: g.list_file, consent_id: consent.body.consent_id,
+    });
+    expect([created.status, created.body.risk_level, created.body.action, created.body.row_count]).toEqual([200, 'R3', 'customer_list_upload', 2]);
+    const cr = String(created.body.cr_id);
+    let st = growthSeed<GrowthState>('state', cr);
+    expect([st.status, st.change_type]).toEqual(['PENDING_APPROVAL', 'create_adset']);
+    const first = await request(server()).post(`/api/v1/meta-agent/change-requests/${cr}/approve`).set(bearer('staff-buyer-a')).send({});
+    expect(first.status).toBe(200);
+    expect(growthSeed<GrowthState>('state', cr).status).toBe('PENDING_APPROVAL');
+    const second = await request(server()).post(`/api/v1/meta-agent/change-requests/${cr}/approve`).set(bearer('staff-approver-a')).send({});
+    expect(second.status).toBe(200);
+    st = growthSeed<GrowthState>('state', cr);
+    // Without a write gate in cr_api the quota step may hold the approved CR (as in (a)); the executor resumes it.
+    expect([['SCHEDULED', 2], ['ON_HOLD', 2]]).toContainEqual([st.status, st.approvals]);
+    const run = growthSeed<{ status: string; calls: number; rows: number[]; token_rows: number }>('execute_audience', cr, root);
+    expect([run.status, run.calls, run.rows, run.token_rows]).toEqual(['SUCCESS', 1, [2], 0]);
+    const detail = await request(server()).get(`/api/v1/meta-agent/audiences/${created.body.audience_id}`).set(bearer('staff-am-a'));
+    expect([detail.status, detail.body.audience.list.row_count]).toEqual([200, 2]);
+    const answers = JSON.stringify([created.body, detail.body, first.body, second.body]);
+    const hashed = (await import('crypto')).createHash('sha256').update(CANARY_EMAIL.toLowerCase()).digest('hex');
+    for (const canary of [CANARY_EMAIL, CANARY_EMAIL.toLowerCase(), CANARY_PHONE, '84900001299', CANARY_NAME, CANARY_NAME.toLowerCase(), hashed]) {
+      expect(answers).not.toContain(canary);
+    }
+    expect(growthSeed<{ rows: number; tables: string[] }>('pii', CANARY_EMAIL, CANARY_EMAIL.toLowerCase(), CANARY_PHONE,
+      '84900001299', CANARY_NAME, CANARY_NAME.toLowerCase(), hashed)).toEqual({ rows: 0, tables: [] });
+  });
+
+  it('(l) D12 bandit: LEARNING ad set skipped, the same seed gives the same draws, pauses are CRs people approve', async () => {
+    const run = async (key: string, adset: string) => request(server()).post('/api/v1/meta-agent/bandit/runs').set(bearer('staff-buyer-a')).send({
+      idempotency_key: `${key}-${randomBytes(4).toString('hex')}`, client_id: s.client_a, ad_account_id: g.account, seed: 2026,
+      adsets: [{ adset_id: adset }, { adset_id: g.adsets.learn }],
+    });
+    const one = await run('e2e-d12-b1', g.adsets.ok);
+    expect(one.status).toBe(200);
+    const byId = (body: { decisions: { adset_id: string; skipped: string | null; prob_best?: Record<string, number> }[] }) =>
+      Object.fromEntries(body.decisions.map((d) => [d.adset_id, d]));
+    expect(byId(one.body)[g.adsets.learn].skipped).toBe('bandit_skip_learning');
+    expect(byId(one.body)[g.adsets.ok].skipped).toBeNull();
+    const two = await run('e2e-d12-b2', g.adsets.ok2);
+    const draws = (body: typeof one.body, adset: string) => Object.values(byId(body)[adset].prob_best ?? {});
+    expect(draws(two.body, g.adsets.ok2)).toEqual(draws(one.body, g.adsets.ok));
+    expect(one.body.crs.length).toBe(1);
+    const st = growthSeed<GrowthState>('state', String(one.body.crs[0].cr_id));
+    expect([st.action, st.source, st.proposed_by]).toEqual(['pause_ad', 'human', 'creative_bandit']);
+    expect(['PENDING_APPROVAL', 'REJECTED_BY_POLICY']).toContain(st.status);
+    const view = await request(server()).get(`/api/v1/meta-agent/bandit/runs/${one.body.run_id}`).set(bearer('staff-am-a'));
+    expect([view.status, view.body.run.seed]).toEqual([200, 2026]);
+  });
+
+  it('(m) D12: account manager 403, tenant B 404, forged keys 400, outside scope 403; nothing changes', async () => {
+    const before = growthCounts();
+    const am = await request(server()).post('/api/v1/meta-agent/experiments').set(bearer('staff-am-a')).send(experimentSpec());
+    expect([am.status, am.body.error]).toEqual([403, 'role_forbidden']);
+    const amBandit = await request(server()).post('/api/v1/meta-agent/bandit/runs').set(bearer('staff-am-a'))
+      .send({ idempotency_key: 'x', client_id: s.client_a, ad_account_id: g.account, seed: 1, adsets: [{ adset_id: g.adsets.ok }] });
+    expect([amBandit.status, amBandit.body.error]).toEqual([403, 'role_forbidden']);
+    for (const field of ['actor', 'tenant_id', 'role', 'status', 'risk_level']) {
+      const forged = await request(server()).post('/api/v1/meta-agent/experiments').set(bearer('staff-buyer-a')).send(experimentSpec({ [field]: 'x' }));
+      expect([field, forged.status, forged.body.error]).toEqual([field, 400, 'unknown_fields']);
+    }
+    const outside = await request(server()).post('/api/v1/meta-agent/experiments').set(bearer('staff-buyer-a'))
+      .send(experimentSpec({ client_id: s.client_c }));
+    expect([outside.status, outside.body.error]).toEqual([403, 'client_scope_denied']);
+    expect(growthCounts()).toEqual(before);
+    const created = await request(server()).post('/api/v1/meta-agent/experiments').set(bearer('staff-buyer-a')).send(experimentSpec());
+    const other = await request(server()).get(`/api/v1/meta-agent/experiments/${created.body.experiment_id}`).set(bearer('staff-approver-b'));
+    expect(other.status).toBe(404);
+    const list = await request(server()).get('/api/v1/meta-agent/experiments').set(bearer('staff-approver-b'));
+    expect([list.status, list.body.items]).toEqual([200, []]);
   });
 });

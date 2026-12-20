@@ -51,6 +51,9 @@ THRESHOLDS = {
     "autonomy": {"max_level": "L2"},
     "trust_score": {"min_acceptance_rate": 0.6, "min_improvement_72h_rate": 0.5, "worsen_tolerance_pct": 10},
     "backtest": {"min_agreement_rate": 0.8, "max_false_positive_rate": 0.1},
+    # The default 00:00-06:00 account-time blackout would hold every CR when the suite runs at night; no window keeps
+    # the end-to-end run independent of the wall clock (blackout itself is covered by the D5 tests).
+    "blackout.windows_ad_account_tz": [],
 }
 RW = ("campaign_write_requests", "change_request_items", "meta_cr_object_locks", "meta_workflow_state",
       "meta_workflow_steps", "meta_workflow_jobs", "meta_workflow_timers", "meta_policies", "meta_policy_evaluations")

@@ -379,6 +379,9 @@ describe('GĐ3 D13 routes on the main Nest app', () => {
       'autonomy.promote_l3', 'autonomy.fact', 'autonomy.demote', 'autonomy.lift_freeze', 'kill.list', 'kill.activate',
       'kill.deactivate', 'breakers.list', 'breakers.reset', 'audit.list', 'token.decrypt_log', 'token.metadata',
       'token.full_access', 'portal.changes', 'draft.create', 'draft.preflight', 'draft.detail', 'creative.upload',
+      'experiment.create', 'experiment.start', 'experiment.stop', 'experiment.detail', 'experiment.list',
+      'audience.consent', 'audience.create', 'audience.refresh', 'audience.detail', 'audience.list', 'bandit.run',
+      'bandit.detail',
     ]);
     const headers = signGd3Request(
       'vector-key',

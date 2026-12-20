@@ -71,7 +71,8 @@ class TestFlagsFirst(ApiBase):
         deps = Deps(repo=NoDatabase(), environ={})
         for route in ROUTES:
             path = route.pattern.pattern.strip("^$")
-            for name, value in (("cr_id", CLIENT), ("ad_account_id", ACT), ("pending_id", CLIENT)):
+            for name, value in (("cr_id", CLIENT), ("ad_account_id", ACT), ("pending_id", CLIENT),
+                                ("experiment_id", CLIENT), ("audience_id", CLIENT), ("run_id", CLIENT)):
                 path = path.replace(f"(?P<{name}>[^/]+)", value)
             with self.subTest(route=route.name):
                 status, body = self.call(route.method, path, {}, deps=deps,

@@ -7,6 +7,7 @@ import {
   Gd3AutonomyController,
   Gd3CrController,
   Gd3DraftController,
+  Gd3GrowthController,
   Gd3PortalController,
   Gd3RiskController,
 } from './meta-gd3.controllers';
@@ -17,7 +18,8 @@ import { StaffOnlyGuard } from './staff-only.guard';
 /** GĐ3 D13 routes (CR, policy / autonomy, kill switch / breakers / audit / tokens, portal changes). Loaded only when a GĐ3 flag is on. */
 @Module({
   imports: [StaffAuthModule, PortalModule, forwardRef(() => AgencyModule)],
-  controllers: [Gd3CrController, Gd3AutonomyController, Gd3RiskController, Gd3DraftController, Gd3PortalController],
+  controllers: [Gd3CrController, Gd3AutonomyController, Gd3RiskController, Gd3DraftController, Gd3GrowthController,
+    Gd3PortalController],
   providers: [MetaPrincipalService, StaffOnlyGuard, MetaGd3Service],
 })
 export class MetaGd3Module {}

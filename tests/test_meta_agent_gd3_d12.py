@@ -21,7 +21,7 @@ from ptt_meta import creative_bandit as cb
 from ptt_meta import experiments as ex
 from ptt_meta.agent_flags import CATALOG, flag_enabled, kill_k0_engaged
 from ptt_meta.change_requests import ChangeItem, ChangeRequestError, change_type_for
-from ptt_meta.cr_api import DECIDE, ROUTES, Deps, Identity, dispatch
+from ptt_meta.cr_api import ADMIN, DECIDE, ROUTES, VIEW, Deps, Identity, dispatch
 from ptt_meta.cr_approvals import CrApprovalError as ApprovalError
 from ptt_meta.cr_approvals import approve_change_request
 from ptt_meta.cr_server_inputs import run_policy_check_server
@@ -30,7 +30,7 @@ from ptt_meta.executor import execute_change_request
 from ptt_meta.gd3_ledger import EXPERIMENT_KEY, KEYS, LedgerError, append, records
 from ptt_meta.meta_audience_mock import MetaAudienceMock
 from ptt_meta.meta_policy import simulate_policy
-from ptt_meta.policy_params import resolve_policy_params
+from ptt_meta.policy_params import PolicyDocument, resolve_policy_params
 from ptt_meta.write_gateway import WriteQuotaGate
 from tests.meta_agent_gd3_d7_support import ACT, CLIENT, DAY, OTHER, TENANT, fresh
 from tests.meta_agent_gd3_d11_support import CREATIVE, DraftBase, spec, trusted
@@ -797,6 +797,155 @@ class TestB4BanditRun(DraftBase):
                                   now=self.clock())
                 self.assertEqual(caught.exception.code, code)
         self.assertEqual((self.store.rows, self.store.policies), ({}, []))
+
+
+# --- Part C1: cr_api routes -----------------------------------------------------------------------------------------
+
+D12_ROUTES = ("experiment.create", "experiment.start", "experiment.stop", "experiment.detail", "experiment.list",
+              "audience.consent", "audience.create", "audience.refresh", "audience.detail", "audience.list",
+              "bandit.run", "bandit.detail")
+FORGED = ("actor", "tenant_id", "role", "status", "risk_level", "autonomy_level", "grant", "params")
+
+
+class GrowthApiBase(DraftApiBase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.env.update({name: "1" for name in D12_FLAGS})
+        self.deps.audience_source = au.MemoryListSource({"list-1": FAKE_LIST})
+        self.adsets = {"as-g1": adset("as-g1"), "as-g2": adset("as-g2"), "as-learn": adset("as-learn", "LEARNING")}
+        self.deps.bandit_inputs = lambda unit, specs, now: [self.adsets[s["adset_id"]] for s in specs]
+        self.store.role_assignments.append((TENANT, "m2", "media_buyer"))
+        self.store.policies.append((TENANT, PolicyDocument(
+            id=str(uuid.uuid4()), scope="tenant", scope_id=None, version=1, active=True, created_at=DAY,
+            document={**PARAMS, **{k: v for k, v in BANDIT_PARAMS.items() if k.startswith("creative_bandit.")}})))
+
+    def experiment(self, **kw: Any) -> str:
+        status, body = self.api("POST", "/experiments", exp_spec(**kw))
+        self.assertEqual(status, 200, body)
+        return body["experiment_id"]
+
+
+class TestC1Routes(GrowthApiBase):
+    def test_route_table_flags_and_roles(self) -> None:
+        routes = {r.name: r for r in ROUTES}
+        flags = {"experiment": ("experiments",), "audience": ("audiences",), "bandit": ("bandit",)}
+        for name in D12_ROUTES:
+            route = routes[name]
+            with self.subTest(route=name):
+                self.assertEqual(route.flags[0], flags[name.split(".")[0]][0])
+                self.assertEqual("cr_core" in route.flags, name in ("audience.create", "audience.refresh", "bandit.run"))
+                expected = VIEW if name.endswith((".detail", ".list")) else ADMIN if name == "audience.consent" else DECIDE
+                self.assertEqual(route.roles, expected)
+                self.assertEqual(route.kind, "staff")
+
+    def test_each_flag_off_is_404_before_the_database(self) -> None:
+        for flag, code, path in ((EXPERIMENTS, "gd3_experiments_disabled", "/experiments"),
+                                 (AUDIENCES, "gd3_audiences_disabled", "/audiences"),
+                                 (BANDIT, "gd3_bandit_disabled", f"/bandit/runs/{uuid.uuid4()}")):
+            with self.subTest(flag=flag):
+                deps = Deps(repo=None, environ={k: v for k, v in self.env.items() if k != flag})
+                who = Identity(tenant=TENANT, actor="m1", kind="staff", request_id="req-off")
+                self.assertEqual(dispatch(deps, who, "GET", path, {}, b""), (404, {"error": code}))
+
+    def test_forged_keys_roles_and_scope(self) -> None:
+        for key in FORGED:
+            with self.subTest(key=key):
+                status, body = self.api("POST", "/experiments", {**exp_spec(), key: "x"})
+                self.assertEqual((status, body["error"]), (400, "unknown_fields"))
+                self.assertEqual(self.api("POST", "/bandit/runs", {"client_id": CLIENT, key: 1})[1]["error"],
+                                 "unknown_fields")
+        self.assertEqual(self.api("POST", "/experiments", exp_spec(), actor="x1"), (403, {"error": "role_forbidden"}))
+        self.assertEqual(self.api("POST", "/audiences/consents", {"client_id": CLIENT, "ad_account_id": ACT,
+                                                                  "reference": "HĐ"}, actor="m1")[0], 403)
+        self.assertEqual(self.api("POST", "/experiments", exp_spec(), scope=frozenset())[1]["error"],
+                         "client_scope_denied")
+        exp_id = self.experiment()
+        self.assertEqual(self.api("GET", f"/experiments/{exp_id}", actor="x1")[0], 200)
+        self.assertEqual(self.api("GET", f"/experiments/{exp_id}", scope=frozenset())[0], 403)
+        self.assertEqual(self.api("GET", f"/experiments/{exp_id}", tenant=OTHER)[0], 403)
+        self.assertEqual(self.api("GET", "/experiments", scope=frozenset())[1]["items"], [])
+        who = Identity(tenant=TENANT, actor="c1", kind="client", request_id="req-client", client=CLIENT)
+        self.assertEqual(dispatch(self.deps, who, "GET", "/experiments", {}, b"")[0], 404)
+        self.assertEqual(self.store.rows, {})
+
+    def test_tenant_b_gets_404(self) -> None:
+        self.store.role_assignments.append((OTHER, "m1", "media_buyer"))
+        exp_id = self.experiment()
+        self.assertEqual(self.api("GET", f"/experiments/{exp_id}", tenant=OTHER), (404, {"error": "not_found"}))
+        self.assertEqual(self.api("POST", f"/experiments/{exp_id}/start", tenant=OTHER)[0], 404)
+        self.assertEqual(self.api("GET", "/experiments", tenant=OTHER)[1]["items"], [])
+
+    def test_ab_start_locks_and_stop_unlocks_with_audit(self) -> None:
+        exp_id = self.experiment()
+        self.sink.events.clear()
+        status, body = self.api("POST", f"/experiments/{exp_id}/start", rid="req-d12-start")
+        self.assertEqual((status, body["status"]), (200, "RUNNING"), body)
+        event = [e for e in self.sink.events if e.action == "gd3_api.experiment.start"][0]
+        self.assertEqual((event.request_id, event.object_ref), ("req-d12-start", exp_id))
+        cr = self.create([ChangeItem("adset", "as-1", 100, 95)], key="api-lock", source="human", submitted_by="m1")
+        run_policy_check_server(self.repo, tenant_id=TENANT, cr_id=cr, fresh_facts=fresh(),
+                                stores={"write_gate": self.gate}, environ=self.env, now=self.clock())
+        self.assertEqual(self.row(cr)["status"], "REJECTED_BY_POLICY")
+        self.assertEqual(self.api("POST", f"/experiments/{exp_id}/stop", {})[1]["error"], "reason_required")
+        status, body = self.api("POST", f"/experiments/{exp_id}/stop", {"reason": "FAKE dừng"})
+        self.assertEqual((status, body["status"]), (200, "ENDED"), body)
+        cr2 = self.create([ChangeItem("adset", "as-1", 100, 95)], key="api-free", source="human", submitted_by="m1")
+        run_policy_check_server(self.repo, tenant_id=TENANT, cr_id=cr2, fresh_facts=fresh(),
+                                stores={"write_gate": self.gate}, environ=self.env, now=self.clock())
+        self.assertNotEqual(self.row(cr2)["status"], "REJECTED_BY_POLICY")
+
+    def test_start_needs_policy_live(self) -> None:
+        exp_id = self.experiment()
+        self.env.pop("PTT_META_AGENT_POLICY_LIVE_ENABLED")
+        self.assertEqual(self.api("POST", f"/experiments/{exp_id}/start"), (404, {"error": "policy_live_required"}))
+
+    def test_crm_list_via_api_is_r3_and_has_no_pii(self) -> None:
+        self.sink.events.clear()
+        status, consent = self.api("POST", "/audiences/consents", {"client_id": CLIENT, "ad_account_id": ACT,
+                                                                   "reference": "HĐ-FAKE-API"}, actor="a1")
+        self.assertEqual(status, 200, consent)
+        spec_ = {"idempotency_key": "api-crm", "client_id": CLIENT, "ad_account_id": ACT, "type": "crm_list",
+                 "name": "FAKE", "source_ref": "list-1", "consent_id": consent["consent_id"]}
+        status, body = self.api("POST", "/audiences", spec_, actor="a1", rid="req-d12-aud")
+        self.assertEqual((status, body["risk_level"], body["action"], body["status"]),
+                         (200, "R3", "customer_list_upload", "PENDING_APPROVAL"), body)
+        self.assertEqual(self.api("POST", "/audiences", spec_, actor="a1")[1]["cr_id"], body["cr_id"])
+        status, view = self.api("GET", f"/audiences/{body['audience_id']}", actor="x1")
+        self.assertEqual((status, view["audience"]["list"]["row_count"]), (200, 3))
+        self.assertEqual(len(self.api("GET", "/audiences")[1]["items"]), 1)
+        refresh = f"/audiences/{body['audience_id']}/refresh"
+        self.assertEqual(self.api("POST", refresh, {"idempotency_key": "api-crm-2"}), (409, {"error": "object_locked"}))
+        self.walk(body["cr_id"], "CANCELLED")
+        status, again = self.api("POST", refresh, {"idempotency_key": "api-crm-2"})
+        self.assertEqual((status, again["action"]), (200, "customer_list_upload"), again)
+        self.assertEqual(self.api("POST", "/audiences", {**spec_, "idempotency_key": "x", "consent_id": "consent:no"},
+                                  actor="a1")[1]["error"], "audience_consent_missing")
+        event = [e for e in self.sink.events if e.action == "gd3_api.audience.create"][0]
+        self.assertEqual((event.request_id, event.after["risk_level"]), ("req-d12-aud", "R3"))
+        text = repr((self.store.rows, self.store.items, self.store.policies, self.store.evaluations, view,
+                     [(e.action, e.before, e.after) for e in self.sink.events]))
+        for canary in (CANARY_EMAIL, CANARY_EMAIL.lower(), CANARY_PHONE, "84900000012", CANARY_NAME):
+            self.assertNotIn(canary, text)
+
+    def test_bandit_run_via_api(self) -> None:
+        body = {"idempotency_key": "api-b1", "client_id": CLIENT, "ad_account_id": ACT, "seed": 77,
+                "adsets": [{"adset_id": "as-g1"}, {"adset_id": "as-learn"}]}
+        status, out = self.api("POST", "/bandit/runs", body)
+        self.assertEqual(status, 200, out)
+        self.assertEqual({d["adset_id"]: d["skipped"] for d in out["decisions"]},
+                         {"as-g1": None, "as-learn": "bandit_skip_learning"})
+        self.assertEqual(self.api("POST", "/bandit/runs", body)[1]["replayed"], True)
+        status, other = self.api("POST", "/bandit/runs", {**body, "idempotency_key": "api-b2",
+                                                          "adsets": [{"adset_id": "as-g2"}, {"adset_id": "as-learn"}]})
+        self.assertEqual([d["prob_best"] for d in other["decisions"] if d["adset_id"] == "as-g2"],
+                         [{k.replace("as-g1", "as-g2"): v for k, v in out["decisions"][0]["prob_best"].items()}])
+        self.assertEqual(self.api("POST", "/bandit/runs", {**body, "idempotency_key": "x", "seed": None})[1]["error"],
+                         "bandit_seed_required")
+        status, view = self.api("GET", f"/bandit/runs/{out['run_id']}", actor="x1")
+        self.assertEqual((status, view["run"]["seed"]), (200, 77))
+        self.assertEqual(self.api("POST", "/bandit/runs", body, actor="x1")[0], 403)
+        self.assertTrue(all(self.row(c["cr_id"])["status"] in ("PENDING_APPROVAL", "REJECTED_BY_POLICY")
+                            for c in out["crs"]))
 
 
 if __name__ == "__main__":

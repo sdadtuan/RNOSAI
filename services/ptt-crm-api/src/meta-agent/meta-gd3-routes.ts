@@ -17,6 +17,9 @@ export const GD3_FLAGS = {
   token: 'PTT_META_AGENT_TOKEN_ROTATION_ENABLED',
   portal: 'PTT_META_AGENT_PORTAL_SUMMARY_ENABLED',
   draft: 'PTT_META_AGENT_DRAFT_CAMPAIGNS_ENABLED',
+  experiments: 'PTT_META_AGENT_EXPERIMENTS_ENABLED',
+  audiences: 'PTT_META_AGENT_AUDIENCES_ENABLED',
+  bandit: 'PTT_META_AGENT_BANDIT_ENABLED',
 } as const;
 export type Gd3Flag = keyof typeof GD3_FLAGS;
 
@@ -33,6 +36,9 @@ export const GD3_DISABLED: Record<Gd3Flag, string> = {
   token: 'gd3_token_disabled',
   portal: 'portal_summary_disabled',
   draft: 'gd3_draft_campaigns_disabled',
+  experiments: 'gd3_experiments_disabled',
+  audiences: 'gd3_audiences_disabled',
+  bandit: 'gd3_bandit_disabled',
 };
 
 const VIEW = ['admin_tenant', 'approver', 'media_buyer', 'account_manager'] as const;
@@ -49,6 +55,15 @@ const DRAFT_BODY = [
   'daily_budget', 'creative_submission_id', 'countries', 'age_min', 'age_max', 'landing_url', 'primary_text',
   'headline', 'keywords', 'landing_probe', 'status',
 ] as const;
+/** D12: experiment design / audience / bandit run fields (forged keys such as actor, tenant_id, status: 400). */
+const EXPERIMENT_BODY = [
+  'client_id', 'ad_account_id', 'campaign_id', 'hypothesis', 'variable', 'primary_metric', 'arms', 'baseline_rate',
+  'expected_daily_traffic_per_arm', 'duration_days',
+] as const;
+const AUDIENCE_BODY = [
+  'idempotency_key', 'client_id', 'ad_account_id', 'type', 'name', 'rule', 'lookalike', 'source_ref', 'consent_id',
+] as const;
+const BANDIT_BODY = ['idempotency_key', 'client_id', 'ad_account_id', 'seed', 'adsets'] as const;
 
 export interface Gd3Route {
   name: string;
@@ -121,6 +136,25 @@ export const GD3_ROUTES: readonly Gd3Route[] = [
   { name: 'draft.detail', method: 'GET', pattern: new RegExp(`^/draft-campaigns/${ID}$`), flags: ['draft', 'cr_core'], roles: VIEW },
   { name: 'creative.upload', method: 'POST', pattern: /^\/creatives\/upload$/, flags: ['draft'], roles: CREATIVE_UPLOAD,
     body: ['client_id', 'creative_submission_id'] },
+  { name: 'experiment.create', method: 'POST', pattern: /^\/experiments$/, flags: ['experiments'], roles: DECIDE,
+    body: EXPERIMENT_BODY },
+  { name: 'experiment.start', method: 'POST', pattern: new RegExp(`^/experiments/${ID}/start$`), flags: ['experiments'],
+    roles: DECIDE, body: [] },
+  { name: 'experiment.stop', method: 'POST', pattern: new RegExp(`^/experiments/${ID}/stop$`), flags: ['experiments'],
+    roles: DECIDE, body: ['reason'] },
+  { name: 'experiment.detail', method: 'GET', pattern: new RegExp(`^/experiments/${ID}$`), flags: ['experiments'], roles: VIEW },
+  { name: 'experiment.list', method: 'GET', pattern: /^\/experiments$/, flags: ['experiments'], roles: VIEW },
+  { name: 'audience.consent', method: 'POST', pattern: /^\/audiences\/consents$/, flags: ['audiences'], roles: ADMIN,
+    body: ['client_id', 'ad_account_id', 'reference'] },
+  { name: 'audience.create', method: 'POST', pattern: /^\/audiences$/, flags: ['audiences', 'cr_core'], roles: DECIDE,
+    body: AUDIENCE_BODY },
+  { name: 'audience.refresh', method: 'POST', pattern: new RegExp(`^/audiences/${ID}/refresh$`), flags: ['audiences', 'cr_core'],
+    roles: DECIDE, body: ['idempotency_key', 'source_ref', 'consent_id'] },
+  { name: 'audience.detail', method: 'GET', pattern: new RegExp(`^/audiences/${ID}$`), flags: ['audiences'], roles: VIEW },
+  { name: 'audience.list', method: 'GET', pattern: /^\/audiences$/, flags: ['audiences'], roles: VIEW },
+  { name: 'bandit.run', method: 'POST', pattern: /^\/bandit\/runs$/, flags: ['bandit', 'cr_core'], roles: DECIDE,
+    body: BANDIT_BODY },
+  { name: 'bandit.detail', method: 'GET', pattern: new RegExp(`^/bandit/runs/${ID}$`), flags: ['bandit'], roles: VIEW },
 ];
 
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);

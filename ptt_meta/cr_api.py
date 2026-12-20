@@ -45,6 +45,9 @@ FLAGS = {
     "token": "PTT_META_AGENT_TOKEN_ROTATION_ENABLED",
     "portal": "PTT_META_AGENT_PORTAL_SUMMARY_ENABLED",
     "draft": "PTT_META_AGENT_DRAFT_CAMPAIGNS_ENABLED",
+    "experiments": "PTT_META_AGENT_EXPERIMENTS_ENABLED",
+    "audiences": "PTT_META_AGENT_AUDIENCES_ENABLED",
+    "bandit": "PTT_META_AGENT_BANDIT_ENABLED",
 }
 DISABLED = {
     "cr_core": "gd3_cr_disabled",
@@ -59,6 +62,9 @@ DISABLED = {
     "token": "gd3_token_disabled",
     "portal": "portal_summary_disabled",
     "draft": "gd3_draft_campaigns_disabled",
+    "experiments": "gd3_experiments_disabled",
+    "audiences": "gd3_audiences_disabled",
+    "bandit": "gd3_bandit_disabled",
 }
 # Who may call a route (tenant_role_assignments.role_code). Proposal; the D6/D10 functions keep the final say.
 VIEW = frozenset({"admin_tenant", "approver", "media_buyer", "account_manager"})
@@ -129,6 +135,8 @@ class Deps:
     server_facts: Callable[["Call", Mapping[str, Any]], Mapping[str, Any] | None] | None = None
     clock: Callable[[], datetime] | None = None
     draft_data: Any = None  # D11: MemoryDraftData in tests; PgDraftData(connect) otherwise
+    audience_source: Any = None  # D12: MemoryListSource in tests; FileListSource(environ) otherwise
+    bandit_inputs: Any = None  # D12: (unit, adsets, now) -> inputs in tests; meta_entities / daily_performance otherwise
     outbox: MemoryOutbox | None = None
     notices: list[dict[str, Any]] = field(default_factory=list)
 
@@ -775,6 +783,228 @@ def creative_upload(c: Call) -> dict[str, Any]:
     return {**out, "status": "checked"}
 
 
+# --- D12 experiments / audiences / creative bandit (proposals and CRs only; no transport here) -----------------------
+
+D12_ERRORS = {"experiment_invalid": 400, "experiment_data_invalid": 400, "experiment_params_unset": 409,
+              "experiment_underpowered": 409, "experiment_status_conflict": 409, "experiment_objects_conflict": 409,
+              "reason_required": 400, "audience_invalid": 400, "audience_list_invalid": 400,
+              "audience_consent_missing": 409, "audience_lookalike_sac_restricted": 409,
+              "audience_source_not_found": 404, "audience_source_missing": 404, "audience_list_too_large": 400,
+              "audience_list_format_invalid": 400, "audience_path_invalid": 400, "audience_path_outside_root": 400,
+              "audience_list_root_missing": 503, "ad_account_not_in_client": 404, "idempotency_conflict": 409,
+              "reference_required": 400, "bandit_invalid": 400, "bandit_seed_required": 400,
+              "bandit_algorithm_unsupported": 409, "bandit_inputs_unavailable": 503, "ledger_unreadable": 503}
+
+
+def _d12_error(exc: Exception) -> ApiError:
+    code = str(getattr(exc, "code", "") or "error")
+    extra = {k: jsonable(v) for k, v in (getattr(exc, "extra", None) or {}).items()}
+    return ApiError(D12_ERRORS.get(code, _error_status(code)), code, **extra)
+
+
+def _scoped(c: Call, found: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    """Tenant B (or an unknown id) gets 404; a client outside the signed scope gets 403."""
+    if found is None:
+        raise ApiError(404, "not_found")
+    client = str(found.get("client_id") or "").lower()
+    if not c.tenant_wide and client not in {x.lower() for x in c.who.client_scope}:
+        raise ApiError(403, "client_scope_denied")
+    return found
+
+
+def _account_of_client(c: Call, unit: Any, client: str, account: Any) -> str:
+    if not isinstance(account, str) or not AD_ACCOUNT_RE.fullmatch(account):
+        raise ApiError(400, "ad_account_id_invalid")
+    if _draft_data(c).account(unit, client, account) is None:
+        raise ApiError(404, "ad_account_not_in_client")
+    return account
+
+
+def _resolved(unit: Any, c: Call, client: str, account: str) -> Any:
+    from ptt_meta.policy_params import resolve_policy_params
+
+    return resolve_policy_params(tenant_id=c.who.tenant, client_id=client, ad_account_id=account, playbook_code=None,
+                                 documents=list(unit.active_policies()), environ=c.deps.environ)
+
+
+def _id_param(c: Call, name: str) -> str:
+    value = c.params[name]
+    if not SCOPE_ID_RE.fullmatch(value):
+        raise ApiError(400, f"{name}_invalid")
+    return value
+
+
+def experiment_create(c: Call) -> dict[str, Any]:
+    from ptt_meta.experiments import ExperimentError, design_experiment
+
+    client = c.require_client(str(c.body.get("client_id") or ""))
+    try:
+        with c.deps.repo.unit(c.who.tenant) as unit:
+            account = _account_of_client(c, unit, client, c.body.get("ad_account_id"))
+            exp = design_experiment(unit, spec={**c.body, "client_id": client}, actor=c.who.actor,
+                                    params=_resolved(unit, c, client, account), now=c.now, environ=c.deps.environ,
+                                    request_id=c.who.request_id)
+    except ExperimentError as exc:
+        raise _d12_error(exc) from None
+    return {"experiment": jsonable(exp), "experiment_id": exp["id"], "status": exp["status"]}
+
+
+def _experiment_metrics(unit: Any, state: Mapping[str, Any]) -> Any:
+    from ptt_meta.change_requests import _InMemoryUnit
+    from ptt_meta.experiments import RUNNING, _iso, arm_metrics_pg
+
+    started = _iso(state.get("started_at"))
+    if state.get("status") != RUNNING or started is None or isinstance(unit, _InMemoryUnit):
+        return None
+    return arm_metrics_pg(unit.cur, unit.tenant, [a["adset_id"] for a in state.get("arms") or []], started)
+
+
+def experiment_transition(c: Call, *, start: bool) -> dict[str, Any]:
+    from ptt_meta.experiments import ExperimentError, get_experiment, start_experiment, stop_experiment
+
+    exp_id = _id_param(c, "experiment_id")
+    try:
+        with c.deps.repo.unit(c.who.tenant) as unit:
+            state = _scoped(c, get_experiment(unit, exp_id))
+            if start:
+                out = start_experiment(unit, exp_id, actor=c.who.actor, now=c.now, environ=c.deps.environ,
+                                       request_id=c.who.request_id)
+            else:
+                out = stop_experiment(unit, exp_id, actor=c.who.actor, reason=str(c.body.get("reason") or ""),
+                                      now=c.now, metrics=_experiment_metrics(unit, state), environ=c.deps.environ,
+                                      request_id=c.who.request_id)
+    except ExperimentError as exc:
+        raise _d12_error(exc) from None
+    return {"experiment": jsonable(out), "experiment_id": exp_id, "status": out["status"]}
+
+
+def experiment_start(c: Call) -> dict[str, Any]:
+    return experiment_transition(c, start=True)
+
+
+def experiment_stop(c: Call) -> dict[str, Any]:
+    return experiment_transition(c, start=False)
+
+
+def experiment_get(c: Call) -> dict[str, Any]:
+    from ptt_meta.experiments import get_experiment
+
+    exp_id = _id_param(c, "experiment_id")
+    with c.deps.repo.unit(c.who.tenant) as unit:
+        found = _scoped(c, get_experiment(unit, exp_id))
+    return {"experiment": jsonable(found), "experiment_id": exp_id, "status": found["status"]}
+
+
+def experiment_list(c: Call) -> dict[str, Any]:
+    from ptt_meta.experiments import list_experiments
+
+    with c.deps.repo.unit(c.who.tenant) as unit:
+        found = list_experiments(unit, client_ids=c.scope_ids())
+    return {"items": jsonable(sorted(found, key=lambda e: str(e.get("created_at"))))}
+
+
+def _audience_source(c: Call) -> Any:
+    from ptt_meta.audiences import FileListSource
+
+    return c.deps.audience_source if c.deps.audience_source is not None else FileListSource(c.deps.environ)
+
+
+def _audience_request(c: Call, spec: Mapping[str, Any], refresh_of: str | None) -> dict[str, Any]:
+    from ptt_meta.audiences import AudienceError, create_audience_request
+
+    try:
+        out = create_audience_request(c.deps.repo, _draft_data(c), tenant_id=c.who.tenant, actor=c.who.actor,
+                                      spec=spec, source=_audience_source(c), refresh_of=refresh_of,
+                                      request_id=c.who.request_id, facts=lambda row, _items: _facts(c, row) or {},
+                                      stores=_stores(c), environ=c.deps.environ, now=c.now)
+    except AudienceError as exc:
+        raise _d12_error(exc) from None
+    return jsonable(out)
+
+
+def audience_create(c: Call) -> dict[str, Any]:
+    client = c.require_client(str(c.body.get("client_id") or ""))
+    return _audience_request(c, {**c.body, "client_id": client}, None)
+
+
+def audience_refresh(c: Call) -> dict[str, Any]:
+    from ptt_meta.audiences import get_audience
+
+    audience_id = _id_param(c, "audience_id")
+    with c.deps.repo.unit(c.who.tenant) as unit:
+        _scoped(c, get_audience(unit, audience_id))
+    return _audience_request(c, dict(c.body), audience_id)
+
+
+def _audience_view(found: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: jsonable(v) for k, v in found.items()}
+
+
+def audience_get(c: Call) -> dict[str, Any]:
+    from ptt_meta.audiences import get_audience
+
+    audience_id = _id_param(c, "audience_id")
+    with c.deps.repo.unit(c.who.tenant) as unit:
+        found = _scoped(c, get_audience(unit, audience_id))
+    return {"audience": _audience_view(found), "audience_id": audience_id}
+
+
+def audience_list(c: Call) -> dict[str, Any]:
+    from ptt_meta.audiences import list_audiences
+
+    with c.deps.repo.unit(c.who.tenant) as unit:
+        found = list_audiences(unit, client_ids=c.scope_ids())
+    return {"items": [_audience_view(a) for a in sorted(found, key=lambda a: str(a.get("requested_at")))]}
+
+
+def audience_consent(c: Call) -> dict[str, Any]:
+    from ptt_meta.audiences import AudienceError, record_consent
+
+    client = c.require_client(str(c.body.get("client_id") or ""))
+    try:
+        with c.deps.repo.unit(c.who.tenant) as unit:
+            account = _account_of_client(c, unit, client, c.body.get("ad_account_id"))
+            out = record_consent(unit, client_id=client, ad_account_id=account,
+                                 reference=c.body.get("reference"), actor=c.who.actor, now=c.now,  # type: ignore[arg-type]
+                                 environ=c.deps.environ, request_id=c.who.request_id)
+    except AudienceError as exc:
+        raise _d12_error(exc) from None
+    return jsonable(out)
+
+
+def _bandit_inputs(c: Call) -> Any:
+    from ptt_meta.creative_bandit import load_inputs_pg
+
+    if c.deps.bandit_inputs is not None:
+        return c.deps.bandit_inputs
+    if c.deps.connect is not None:
+        return lambda unit, adsets, now: load_inputs_pg(unit.cur, unit.tenant, adsets, now)
+    raise ApiError(503, "bandit_inputs_unavailable")
+
+
+def bandit_run(c: Call) -> dict[str, Any]:
+    from ptt_meta.creative_bandit import BanditError, run_bandit
+
+    client = c.require_client(str(c.body.get("client_id") or ""))
+    try:
+        out = run_bandit(c.deps.repo, _draft_data(c), tenant_id=c.who.tenant, actor=c.who.actor,
+                         spec={**c.body, "client_id": client}, inputs=_bandit_inputs(c), request_id=c.who.request_id,
+                         facts=lambda row, _items: _facts(c, row) or {}, stores=_stores(c), environ=c.deps.environ,
+                         now=c.now)
+    except BanditError as exc:
+        raise _d12_error(exc) from None
+    return jsonable(out)
+
+
+def bandit_get(c: Call) -> dict[str, Any]:
+    from ptt_meta.creative_bandit import get_run
+
+    run_id = _id_param(c, "run_id")
+    with c.deps.repo.unit(c.who.tenant) as unit:
+        found = _scoped(c, get_run(unit, run_id))
+    return {"run": jsonable(found), "run_id": run_id}
+
+
 # --- route table ----------------------------------------------------------------------------------------------------
 
 _ID = r"(?P<cr_id>[^/]+)"
@@ -786,6 +1016,14 @@ DRAFT_BODY = frozenset({
     "daily_budget", "creative_submission_id", "countries", "age_min", "age_max", "landing_url", "primary_text",
     "headline", "keywords", "landing_probe", "status",
 })
+_EXP = r"(?P<experiment_id>[^/]+)"
+_AUD = r"(?P<audience_id>[^/]+)"
+_RUN = r"(?P<run_id>[^/]+)"
+EXPERIMENT_BODY = frozenset({"client_id", "ad_account_id", "campaign_id", "hypothesis", "variable", "primary_metric",
+                             "arms", "baseline_rate", "expected_daily_traffic_per_arm", "duration_days"})
+AUDIENCE_BODY = frozenset({"idempotency_key", "client_id", "ad_account_id", "type", "name", "rule", "lookalike",
+                           "source_ref", "consent_id"})
+BANDIT_BODY = frozenset({"idempotency_key", "client_id", "ad_account_id", "seed", "adsets"})
 ROUTES: tuple[Route, ...] = (
     Route("GET", re.compile(r"^/change-requests$"), "cr.list", ("cr_core",), VIEW, cr_list, query=CR_QUERY),
     Route("GET", re.compile(rf"^/change-requests/{_ID}$"), "cr.detail", ("cr_core",), VIEW, cr_get),
@@ -844,6 +1082,25 @@ ROUTES: tuple[Route, ...] = (
     Route("GET", re.compile(rf"^/draft-campaigns/{_ID}$"), "draft.detail", ("draft", "cr_core"), VIEW, draft_get),
     Route("POST", re.compile(r"^/creatives/upload$"), "creative.upload", ("draft",), CREATIVE_UPLOAD, creative_upload,
           body=frozenset({"client_id", "creative_submission_id"})),
+    Route("POST", re.compile(r"^/experiments$"), "experiment.create", ("experiments",), DECIDE, experiment_create,
+          body=EXPERIMENT_BODY),
+    Route("POST", re.compile(rf"^/experiments/{_EXP}/start$"), "experiment.start", ("experiments",), DECIDE,
+          experiment_start),
+    Route("POST", re.compile(rf"^/experiments/{_EXP}/stop$"), "experiment.stop", ("experiments",), DECIDE,
+          experiment_stop, body=frozenset({"reason"})),
+    Route("GET", re.compile(rf"^/experiments/{_EXP}$"), "experiment.detail", ("experiments",), VIEW, experiment_get),
+    Route("GET", re.compile(r"^/experiments$"), "experiment.list", ("experiments",), VIEW, experiment_list),
+    Route("POST", re.compile(r"^/audiences/consents$"), "audience.consent", ("audiences",), ADMIN, audience_consent,
+          body=frozenset({"client_id", "ad_account_id", "reference"})),
+    Route("POST", re.compile(r"^/audiences$"), "audience.create", ("audiences", "cr_core"), DECIDE, audience_create,
+          body=AUDIENCE_BODY),
+    Route("POST", re.compile(rf"^/audiences/{_AUD}/refresh$"), "audience.refresh", ("audiences", "cr_core"), DECIDE,
+          audience_refresh, body=frozenset({"idempotency_key", "source_ref", "consent_id"})),
+    Route("GET", re.compile(rf"^/audiences/{_AUD}$"), "audience.detail", ("audiences",), VIEW, audience_get),
+    Route("GET", re.compile(r"^/audiences$"), "audience.list", ("audiences",), VIEW, audience_list),
+    Route("POST", re.compile(r"^/bandit/runs$"), "bandit.run", ("bandit", "cr_core"), DECIDE, bandit_run,
+          body=BANDIT_BODY),
+    Route("GET", re.compile(rf"^/bandit/runs/{_RUN}$"), "bandit.detail", ("bandit",), VIEW, bandit_get),
 )
 
 
@@ -947,14 +1204,17 @@ def dispatch(deps: Deps, who: Identity, method: str, path: str, query: Mapping[s
 
 
 AUDIT_KEYS = ("cr_id", "status", "rollback_cr_id", "rollback_status", "outcome", "level", "scope_id", "code", "state",
-              "record_id", "pending_id", "already_active")
+              "record_id", "pending_id", "already_active", "experiment_id", "audience_id", "run_id", "consent_id",
+              "risk_level", "row_count", "seed")
 
 
 def _audit_write(route: Route, who: Identity, params: Mapping[str, str], out: Mapping[str, Any]) -> None:
     """One gd3_api.* event per successful write, on the B4 chain, with the request id (set by audit_request)."""
     from ptt_meta.audit_stub import AuditEvent, record_audit
 
-    ref = params.get("cr_id") or params.get("ad_account_id") or route.name
+    ref = (params.get("cr_id") or params.get("ad_account_id") or params.get("experiment_id") or params.get("audience_id")
+           or out.get("experiment_id") or out.get("audience_id") or out.get("run_id") or out.get("consent_id")
+           or route.name)
     record_audit(AuditEvent(action=f"gd3_api.{route.name}", actor=who.actor, object_ref=str(ref), tenant_id=who.tenant,
                             after={k: jsonable(out[k]) for k in AUDIT_KEYS if k in out}))
 
