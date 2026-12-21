@@ -1,3 +1,5 @@
+import { buildLibraryQuoteContext } from '../p13/catalog/catalog-library-quote';
+import { stripQuoteSheetRow } from '../p13/catalog/catalog-library-quote';
 import {
   assembleQuoteSheet,
   defaultStaffId,
@@ -6,8 +8,12 @@ import {
   parseQuoteServiceCodes,
   quoteCommercial,
   quoteLineAmount,
+  quoteRowSellAmount,
+  quoteSheetRowDetail,
+  quoteSheetRoleLabel,
   quoteUnitLabel,
   readStoredQuoteSheet,
+  stripQuoteSheetView,
   type QuoteSheetItem,
   type QuoteSheetStaff,
 } from './quote-sheet.util';
@@ -71,7 +77,7 @@ describe('quote sheet money', () => {
       staff,
       items: [item()],
       selectedServiceCodes: ['WEB'],
-      overrides: [],
+      overrides: [{ item_code: 'WEB-01-01', staff_id: 7, hours: 2, included: true }],
     });
     const row = view.groups[0]?.rows[0];
     expect(row?.staff_id).toBe(7);
@@ -102,7 +108,7 @@ describe('quote sheet money', () => {
       staff,
       items: [item()],
       selectedServiceCodes: ['WEB'],
-      overrides: [],
+      overrides: [{ item_code: 'WEB-01-01', staff_id: 7, hours: 2, included: true }],
       promoPercent: 10,
       vatPercent: 8,
     });
@@ -131,12 +137,272 @@ describe('quote sheet money', () => {
       staff,
       items: [item(), item({ code: 'WEB-01-02', task: 'Khách duyệt', client_only: true, role_code: 'client' })],
       selectedServiceCodes: ['WEB'],
-      overrides: [],
+      overrides: [{ item_code: 'WEB-01-01', staff_id: 7, hours: 2, included: true }],
     });
     const plan = implementationPlanFromSheet(view);
     expect(plan).toHaveLength(1);
     expect(plan[0]?.lines.map((line) => line.task)).toEqual(['Tiếp nhận handover']);
     expect(plan[0]?.lines[0]).not.toHaveProperty('staff_name');
+  });
+
+  it('uses library est_hours not inflated planned_hours for BOT-01-01 sell', () => {
+    const library = buildLibraryQuoteContext(
+      { management_fee_pct: '0.08', target_margin_pct: '0.40' },
+      [
+        {
+          code: 'BOT-01-01',
+          task: 'Handover',
+          quote_role_id: 'AE',
+          role_name: 'Account Executive',
+          est_hours: '4.5',
+          default_sell_price: '1215000',
+        },
+      ],
+      [{ role_id: 'AE', applied_hourly: '150000' }],
+    );
+    const view = assembleQuoteSheet({
+      editable: true,
+      services: [{ code: 'BOT', name: 'Bot', item_count: 1 }],
+      staff: [],
+      items: [
+        {
+          code: 'BOT-01-01',
+          service_code: 'BOT',
+          service_name: 'Bot',
+          phase_code: 'setup',
+          phase_name: 'Setup',
+          task: 'Handover',
+          subtask: '',
+          role_code: 'AE',
+          role_name: 'Account Executive',
+          est_hours: 4.5,
+          qty: 1,
+          unit: 'times',
+          billable: true,
+          client_only: false,
+        },
+      ],
+      selectedServiceCodes: ['BOT'],
+      overrides: [{ item_code: 'BOT-01-01', staff_id: null, hours: 4.5, qty: 1, included: true }],
+      library,
+      libraryTasks: library.tasks,
+    });
+    const row = view.groups[0]?.rows[0];
+    expect(row?.amount_vnd).toBe(1_215_000);
+    expect(row?.role_label).toBe('Account Executive');
+    expect(view.missing_staff_count).toBe(0);
+  });
+
+  it('attaches library sell pricing snapshot on unticked rows without staff', () => {
+    const library = buildLibraryQuoteContext(
+      { management_fee_pct: '0.08', target_margin_pct: '0.40' },
+      [
+        {
+          code: 'BOT-01-01',
+          task: 'Handover',
+          quote_role_id: 'AE',
+          role_name: 'Account Executive',
+          est_hours: '4.5',
+          default_sell_price: '1336500',
+        },
+      ],
+      [{ role_id: 'AE', applied_hourly: '150000' }],
+    );
+    const view = assembleQuoteSheet({
+      editable: true,
+      services: [{ code: 'BOT', name: 'Bot', item_count: 1 }],
+      staff: [],
+      items: [
+        {
+          code: 'BOT-01-01',
+          service_code: 'BOT',
+          service_name: 'Bot',
+          phase_code: 'setup',
+          phase_name: 'Setup',
+          task: 'Handover',
+          subtask: '',
+          role_code: 'AE',
+          role_name: 'Account Executive',
+          est_hours: 4.5,
+          qty: 1,
+          unit: 'times',
+          billable: true,
+          client_only: false,
+        },
+      ],
+      selectedServiceCodes: ['BOT'],
+      overrides: [{ item_code: 'BOT-01-01', staff_id: null, hours: 4.5, qty: 1, included: false }],
+      library: library,
+      libraryTasks: library.tasks,
+    });
+    const row = view.groups[0]?.rows[0];
+    expect(row?.included).toBe(false);
+    expect(row?.amount_vnd).toBe(0);
+    expect(Number(row?.pricing_snapshot?.sell_unit_vnd ?? 0)).toBe(1_336_500);
+    expect(quoteRowSellAmount({ ...row!, included: true })).toBe(1_336_500);
+  });
+
+  it('prices BOT-07-02 from stored default sell × qty', () => {
+    const library = buildLibraryQuoteContext(
+      { management_fee_pct: '0.08', target_margin_pct: '0.40' },
+      [
+        {
+          code: 'BOT-07-02',
+          task: 'Bot support',
+          quote_role_id: 'AE',
+          role_name: 'Account Executive',
+          est_hours: '2',
+          default_sell_price: '1215000',
+        },
+      ],
+      [{ role_id: 'AE', applied_hourly: '150000' }],
+    );
+    const view = assembleQuoteSheet({
+      editable: true,
+      services: [{ code: 'BOT', name: 'Bot', item_count: 1 }],
+      staff: [],
+      items: [
+        {
+          code: 'BOT-07-02',
+          service_code: 'BOT',
+          service_name: 'Bot',
+          phase_code: 'run',
+          phase_name: 'Run',
+          task: 'Bot support',
+          subtask: '',
+          role_code: 'AE',
+          role_name: 'Account Executive',
+          est_hours: 2,
+          qty: 1,
+          unit: 'times',
+          billable: true,
+          client_only: false,
+        },
+      ],
+      selectedServiceCodes: ['BOT'],
+      overrides: [{ item_code: 'BOT-07-02', staff_id: null, hours: 2, qty: 1, included: true }],
+      library,
+      libraryTasks: library.tasks,
+    });
+    expect(view.groups[0]?.rows[0]?.amount_vnd).toBe(1_215_000);
+    expect(quoteRowSellAmount(view.groups[0]!.rows[0]!)).toBe(1_215_000);
+  });
+
+  it('strips internal quote sheet money for non-privileged viewers', () => {
+    const library = buildLibraryQuoteContext(
+      { management_fee_pct: '0.08', target_margin_pct: '0.40' },
+      [
+        {
+          code: 'BOT-01-02',
+          task: 'Bot task',
+          quote_role_id: 'AE',
+          role_name: 'Account Executive',
+          est_hours: '2.5',
+        },
+      ],
+      [{ role_id: 'AE', applied_hourly: '150000' }],
+    );
+    const view = assembleQuoteSheet({
+      editable: true,
+      services: [{ code: 'BOT', name: 'Bot', item_count: 1 }],
+      staff: [],
+      items: [
+        {
+          code: 'BOT-01-02',
+          service_code: 'BOT',
+          service_name: 'Bot',
+          phase_code: 'setup',
+          phase_name: 'Setup',
+          task: 'Bot task',
+          subtask: '',
+          role_code: 'AE',
+          role_name: 'Account Executive',
+          est_hours: 2.5,
+          qty: 1,
+          unit: 'times',
+          billable: true,
+          client_only: false,
+        },
+      ],
+      selectedServiceCodes: ['BOT'],
+      overrides: [{ item_code: 'BOT-01-02', staff_id: null, hours: 2.5, qty: 1, included: true }],
+      library,
+      libraryTasks: library.tasks,
+    });
+    const stripped = stripQuoteSheetView(view, false);
+    const row = stripped.groups[0]?.rows[0] as Record<string, unknown>;
+    expect(row?.hourly_vnd).toBeUndefined();
+    expect(row?.amount_vnd).toBeGreaterThan(0);
+    expect(stripQuoteSheetRow(row, false).monthly_salary_vnd).toBeUndefined();
+  });
+
+  it('prices included rows from the pricing library (BOT-01-02)', () => {
+    const library = buildLibraryQuoteContext(
+      { management_fee_pct: '0.08', target_margin_pct: '0.40' },
+      [
+        {
+          code: 'BOT-01-02',
+          task: 'Bot task',
+          quote_role_id: 'AE',
+          role_name: 'Account Executive',
+          est_hours: '2.5',
+        },
+      ],
+      [{ role_id: 'AE', applied_hourly: '150000' }],
+    );
+    const view = assembleQuoteSheet({
+      editable: true,
+      services: [{ code: 'BOT', name: 'Bot', item_count: 1 }],
+      staff: [],
+      items: [
+        {
+          code: 'BOT-01-02',
+          service_code: 'BOT',
+          service_name: 'Bot',
+          phase_code: 'setup',
+          phase_name: 'Setup',
+          task: 'Bot task',
+          subtask: '',
+          role_code: 'AE',
+          role_name: 'Account Executive',
+          est_hours: 2.5,
+          qty: 1,
+          unit: 'times',
+          billable: true,
+          client_only: false,
+        },
+      ],
+      selectedServiceCodes: ['BOT'],
+      overrides: [{ item_code: 'BOT-01-02', staff_id: null, hours: 2.5, qty: 1, included: true }],
+      library,
+      libraryTasks: library.tasks,
+    });
+    const row = view.groups[0]?.rows[0];
+    expect(row?.amount_vnd).toBe(675000);
+    expect(row?.role_label).toBe('Account Executive');
+    expect(quoteSheetRoleLabel({ role_code: 'ae', role_name: 'Account Executive' })).toBe('Account Executive');
+    expect(row?.pricing_snapshot?.price_snapshot_json.labor_cost).toBe('375000');
+  });
+
+  it('fills export description from task_description when subtask is empty', () => {
+    expect(
+      quoteSheetRowDetail('', 'Gửi danh sách đầu vào (mục Client inputs)', 'Biên bản handover'),
+    ).toBe('Gửi danh sách đầu vào (mục Client inputs)');
+    const view = assembleQuoteSheet({
+      editable: false,
+      services: [],
+      staff,
+      items: [
+        {
+          ...item(),
+          subtask: '',
+          task_description: 'Crawl toàn site theo hạng mục spec',
+        },
+      ],
+      selectedServiceCodes: ['WEB'],
+      overrides: [{ item_code: 'WEB-01-01', staff_id: 7, hours: 2, included: true }],
+    });
+    expect(view.groups[0]?.rows[0]?.subtask).toBe('Crawl toàn site theo hạng mục spec');
   });
 
   it('translates quantity units and the AM role to Vietnamese labels', () => {

@@ -12,6 +12,7 @@ import { StaffKeycloakGroupsRepository } from './staff-keycloak-groups.repositor
 import { StaffSessionsRepository } from './staff-sessions.repository';
 import { StaffAvatarStorage } from './staff-avatar.storage';
 import { StaffJwtGuard } from './staff-jwt.guard';
+import { StaffJwtOrInternalKeyStrictGuard } from './staff-jwt-or-internal-key-strict.guard';
 import { StaffOrInternalKeyGuard } from './staff-or-internal-key.guard';
 
 @Module({
@@ -31,6 +32,7 @@ import { StaffOrInternalKeyGuard } from './staff-or-internal-key.guard';
     StaffAvatarStorage,
     StaffJwtGuard,
     StaffOrInternalKeyGuard,
+    StaffJwtOrInternalKeyStrictGuard,
   ],
   exports: [
     StaffAuthService,
@@ -38,6 +40,7 @@ import { StaffOrInternalKeyGuard } from './staff-or-internal-key.guard';
     StaffAvatarStorage,
     StaffJwtGuard,
     StaffOrInternalKeyGuard,
+    StaffJwtOrInternalKeyStrictGuard,
   ],
 })
 export class StaffAuthModule {}

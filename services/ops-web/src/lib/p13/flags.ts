@@ -33,6 +33,12 @@ export function canViewP13Cost(user: StoredStaffUser | null): boolean {
   return p13Enabled(user) && hasCap(user, 'p13_pricing', 'cost.view');
 }
 
+/** T436: Bảng giá thư viện — chỉ CEO và Super-Admin */
+export function canViewCatalogLibraryPricing(user: StoredStaffUser | null): boolean {
+  const code = String(user?.position_code ?? '').trim().toUpperCase();
+  return p13Enabled(user) && (code === 'CEO' || code === 'SUPER-ADMIN');
+}
+
 export function canActivateP13Pricing(user: StoredStaffUser | null): boolean {
   return p13Enabled(user) && hasCap(user, 'p13_pricing', 'activate');
 }

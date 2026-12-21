@@ -8,4 +8,10 @@ export async function ensureCrmStaffReceiveColumns(db: Db): Promise<void> {
     `ALTER TABLE crm_staff
      ADD COLUMN IF NOT EXISTS can_receive_solution BOOLEAN NOT NULL DEFAULT FALSE`,
   );
+  await db.query(
+    `ALTER TABLE crm_staff
+     ADD COLUMN IF NOT EXISTS can_receive_project BOOLEAN NOT NULL DEFAULT FALSE`,
+  );
+  await db.query(`ALTER TABLE crm_staff ADD COLUMN IF NOT EXISTS quote_role_id VARCHAR(64)`);
+  await db.query(`ALTER TABLE crm_staff ADD COLUMN IF NOT EXISTS monthly_salary_vnd BIGINT`);
 }

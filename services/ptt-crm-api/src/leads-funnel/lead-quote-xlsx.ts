@@ -1,7 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
-import type { QuoteSheetView } from './quote-sheet.util';
+import {
+  applyQuoteSheetSellAmounts,
+  quoteRowExportDescription,
+  quoteRowExportUnitPrice,
+  quoteRowSellAmount,
+  type QuoteSheetView,
+} from './quote-sheet.util';
 
 const TEMPLATE_FILE = 'bao-gia-mau.xlsx';
 const SHEET_NAME = 'BÁO GIÁ PTT ADS';
@@ -67,12 +73,6 @@ export function resolveBaoGiaTemplatePath(): string | null {
 function formatPercent(value: number): string {
   const amount = Number.isFinite(value) ? value : 0;
   return new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 }).format(amount);
-}
-
-function unitPrice(amount: number, qty: number): number {
-  if (!Number.isFinite(amount)) return 0;
-  if (!Number.isFinite(qty) || qty <= 0) return Math.round(amount);
-  return Math.round(amount / qty);
 }
 
 type PaintOpts = {
@@ -431,6 +431,7 @@ export async function renderLeadQuoteXlsx(
   leadLabel: string,
   campaignTargets?: QuoteCampaignKpiCells | null,
 ): Promise<Buffer> {
+  view = applyQuoteSheetSellAmounts(view);
   const templatePath = resolveBaoGiaTemplatePath();
   if (!templatePath) {
     throw new Error('Thiếu mẫu báo giá Excel (bao-gia-mau.xlsx).');
@@ -479,16 +480,17 @@ export async function renderLeadQuoteXlsx(
       let stt = 1;
       for (const row of group.lines) {
         const qty = Number.isFinite(row.qty) && row.qty > 0 ? row.qty : 1;
+        const sellAmount = quoteRowSellAmount(row);
         body.push({
           kind: 'item',
           stt,
           channel: group.channel,
           task: row.task.trim() || '—',
-          subtask: row.subtask.trim() || '—',
+          subtask: quoteRowExportDescription(row),
           unit: row.unit.trim() || 'gói',
           qty,
-          price: unitPrice(row.amount_vnd, qty),
-          amount: row.amount_vnd,
+          price: quoteRowExportUnitPrice(row),
+          amount: sellAmount,
           zebra,
         });
         zebra += 1;

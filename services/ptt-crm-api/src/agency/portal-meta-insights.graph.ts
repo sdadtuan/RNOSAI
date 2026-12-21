@@ -9,8 +9,8 @@ import {
   NormalizedInsightRow,
 } from './portal-meta-insights.util';
 import { noteGraphError, noteGraphHeaders, recordGraphCall, shouldPauseGraph } from '../portal/portal-graph-usage';
+import { getGraphVersion } from '../meta-agent/graph-version';
 
-const GRAPH_VER = 'v21.0';
 const BASE_FIELDS =
   'spend,impressions,reach,frequency,clicks,inline_link_clicks,ctr,cpc,cpm,cpp,actions,action_values,cost_per_action_type,conversions,purchase_roas,campaign_id,campaign_name,adset_id,adset_name,ad_id,ad_name,date_start,date_stop';
 
@@ -73,12 +73,17 @@ async function fetchPagedInsights(
     limit: '500',
     ...extraParams,
   });
-  let url = `https://graph.facebook.com/${GRAPH_VER}/${act}/insights?${params.toString()}`;
+  let version = '';
+  let url: string | null = null;
   const rows: NormalizedInsightRow[] = [];
 
-  for (let hop = 0; hop < 200 && url; hop += 1) {
+  for (let hop = 0; hop < 200 && url !== ''; hop += 1) {
     if (shouldPauseGraph()) {
       return { ok: false, error: 'Facebook tam dung goi API vi gan dat gioi han.', retryable: true };
+    }
+    if (url === null) {
+      version = getGraphVersion();
+      url = `https://graph.facebook.com/${version}/${act}/insights?${params.toString()}`;
     }
     const response = await graphGet(url, accessToken);
     const body = (await response.json().catch(() => ({}))) as {
@@ -100,7 +105,7 @@ async function fetchPagedInsights(
       if (msg.includes('inline_link_clicks') || msg.includes('video_')) {
         const slim = BASE_FIELDS.replace(/inline_link_clicks,?/, '').replace(/,?cpp/, '');
         params.set('fields', slim);
-        url = `https://graph.facebook.com/${GRAPH_VER}/${act}/insights?${params.toString()}`;
+        url = `https://graph.facebook.com/${version}/${act}/insights?${params.toString()}`;
         continue;
       }
       return { ok: false, error: err, retryable };
@@ -158,13 +163,18 @@ async function fetchPagedInsightsRaw(
     limit: '500',
     ...extraParams,
   });
-  let url = `https://graph.facebook.com/${GRAPH_VER}/${act}/insights?${params.toString()}`;
+  let version = '';
+  let url: string | null = null;
   const rawRows: Array<Record<string, unknown>> = [];
   const normalized: NormalizedInsightRow[] = [];
 
-  for (let hop = 0; hop < 200 && url; hop += 1) {
+  for (let hop = 0; hop < 200 && url !== ''; hop += 1) {
     if (shouldPauseGraph()) {
       return { ok: false, error: 'Facebook tam dung goi API vi gan dat gioi han.', retryable: true };
+    }
+    if (url === null) {
+      version = getGraphVersion();
+      url = `https://graph.facebook.com/${version}/${act}/insights?${params.toString()}`;
     }
     const response = await graphGet(url, accessToken);
     const body = (await response.json().catch(() => ({}))) as {

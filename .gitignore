@@ -21,3 +21,23 @@ __pycache__/
 *.pyc
 *.tsbuildinfo
 .local-vps-deploy-look.py
+
+# --- Local cleanup 2026-12-17: runtime logs, broken/backup builds, temp configs, runtime data ---
+*.log
+*.log.err
+*.log.out
+*.err.log
+*.log.bak-*
+_ops_start*.log*
+.next.broken*/
+dist.bak*/
+dist.prev*/
+dist-t*/
+tmp-qa124-*
+tmp-side-compile-*
+tmp-patch-one.json
+*.bak
+*.bak-*
+services/ptt-crm-api/data/
+data/cp-weave-export/
+archive/sqlite

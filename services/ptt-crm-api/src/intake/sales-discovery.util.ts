@@ -1,3 +1,5 @@
+import { groupLibraryBriefServices } from '../p13/catalog/library-brief-options';
+
 /** Sales Discovery brief ? option lists are easy to edit in the constants below. */
 
 export type BudgetAuthority = 'direct' | 'needs_approval' | 'unknown';
@@ -88,47 +90,6 @@ export const DISCOVERY_JOB_TITLE_FALLBACK: DiscoveryOption[] = [
   { value: 'hr_manager', label: 'Trưởng phòng Nhân sự' },
   { value: 'mkt_manager', label: 'Trưởng phòng Marketing' },
   { value: 'other', label: 'Khác' },
-];
-
-/** Main groups (picker headings) and catalog slugs (sub-services with +). Easy to edit. */
-export const DISCOVERY_SERVICE_GROUPS: Array<{ key: string; title: string; slugs: string[] }> = [
-  {
-    key: 'brand',
-    title: 'Truyền thông thương hiệu',
-    slugs: ['nhan-dien-thuong-hieu', 'tiep-thi-noi-dung', 'thiet-ke-landing-page'],
-  },
-  {
-    key: 'acquire',
-    title: 'Thu hút khách hàng tiềm năng',
-    slugs: ['quang-cao-facebook', 'dich-vu-seo-tong-the', 'lead-gen', 'van-hanh-tmdt', 'media-planning-ooh'],
-  },
-  {
-    key: 'nurture',
-    title: 'Nuôi dưỡng & Tạo chuyển đổi',
-    slugs: [
-      'nuoi-duong-khach-hang',
-      'marketing-automation-nurture',
-      'marketing-automation-setup',
-      'thiet-lap-crm',
-      'email-sms-zalo-marketing',
-    ],
-  },
-  {
-    key: 'ai',
-    title: 'AI System & Intelligence',
-    slugs: ['ai-chatbot-ban-hang', 'ai-system-intelligence', 'dashboard-bao-cao-ai', 'phan-tich-thi-truong'],
-  },
-  {
-    key: 'produce',
-    title: 'PR, sản xuất & activation',
-    slugs: [
-      'pr-booking-bao-chi',
-      'san-xuat-video-tvc',
-      'kol-koc-booking',
-      'su-kien-activation-btl',
-      'trade-marketing-posm',
-    ],
-  },
 ];
 
 export const DISCOVERY_BRIEF_KEY = 'discovery_brief';
@@ -543,43 +504,37 @@ export function discoveryClientBriefPatch(brief: SalesDiscoveryBrief): {
 }
 
 
-export type DiscoveryServiceChild = { slug: string; name: string };
+export type DiscoveryServiceChild = { slug: string; name: string; code?: string };
 export type DiscoveryCatalogService = { slug: string; name: string; children?: DiscoveryServiceChild[] };
 
-/** Attach Phạm vi (scope) rows from Danh mục dịch vụ as selectable children. */
-export function attachServiceScopeChildren(
-  services: Array<{ slug: string; name: string }>,
-  rows: Array<{ service_slug: string; scope_id: number | string; feature: string }>,
+/** Attach active library tasks (item:<id>) as selectable children under each brief group. */
+export function attachServiceItemChildren(
+  services: DiscoveryCatalogService[],
+  rows: Array<{ service_code: string; item_id: number | string; item_code: string; task_name: string }>,
 ): DiscoveryCatalogService[] {
   const byParent = new Map<string, DiscoveryServiceChild[]>();
   for (const row of rows) {
-    const name = String(row.feature ?? '').trim();
-    if (!name) continue;
-    const slug = `scope:${row.scope_id}`;
-    const list = byParent.get(String(row.service_slug)) ?? [];
-    list.push({ slug, name });
-    byParent.set(String(row.service_slug), list);
+    const parent = String(row.service_code ?? '').trim().toUpperCase();
+    const itemId = Number(row.item_id);
+    const itemCode = String(row.item_code ?? '').trim();
+    const name = String(row.task_name ?? '').trim();
+    if (!parent || !Number.isFinite(itemId) || itemId < 1 || !itemCode || !name) continue;
+    const slug = `item:${Math.trunc(itemId)}`;
+    const list = byParent.get(parent) ?? [];
+    list.push({ slug, name, code: itemCode });
+    byParent.set(parent, list);
   }
   return services.map((svc) => {
-    const children = byParent.get(svc.slug) ?? [];
+    const children = byParent.get(String(svc.slug ?? '').trim().toUpperCase()) ?? [];
     return children.length ? { ...svc, children } : { slug: svc.slug, name: svc.name };
   });
 }
 
+/** @deprecated Use attachServiceItemChildren — name kept for gradual import updates. */
+export const attachServicePhaseChildren = attachServiceItemChildren;
+
 export function groupCatalogServices<T extends { slug: string; name: string }>(
   services: T[],
 ): Array<{ key: string; title: string; services: T[] }> {
-  const bySlug = new Map(services.map((row) => [row.slug, row]));
-  const used = new Set<string>();
-  const groups: Array<{ key: string; title: string; services: T[] }> = [];
-  for (const group of DISCOVERY_SERVICE_GROUPS) {
-    const items = group.slugs.map((slug) => bySlug.get(slug)).filter((row): row is T => Boolean(row));
-    for (const item of items) used.add(item.slug);
-    if (items.length) groups.push({ key: group.key, title: group.title, services: items });
-  }
-  const leftover = services.filter((row) => !used.has(row.slug));
-  if (leftover.length) {
-    groups.push({ key: 'other', title: 'Dịch vụ khác', services: leftover });
-  }
-  return groups;
+  return groupLibraryBriefServices(services);
 }

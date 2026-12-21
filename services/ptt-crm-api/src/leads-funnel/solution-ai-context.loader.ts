@@ -1,4 +1,5 @@
 import { Pool } from 'pg';
+import { EXPAND_BRIEF_CODES_TO_SERVICES_SQL } from '../p13/catalog/library-brief-options';
 import { parseSalesKitPdf } from '../intake/sales-kit-ingest.util';
 import {
   budgetLabel,
@@ -121,63 +122,113 @@ async function loadLatestSession(
 }
 
 async function resolveServiceLines(pool: Pool, services: string[]): Promise<SolutionAiServiceLine[]> {
-  const slugs: string[] = [];
-  const scopeIds: number[] = [];
-  for (const raw of services) {
-    const token = String(raw ?? '').trim();
-    if (!token) continue;
-    const scopeMatch = /^scope:(\d+)$/i.exec(token);
-    if (scopeMatch) {
-      scopeIds.push(Number(scopeMatch[1]));
+  const raw = [...new Set(services.map((value) => String(value ?? '').trim()).filter(Boolean))];
+  if (!raw.length) return [];
+  const expanded = await pool.query<{ service_code: string }>(EXPAND_BRIEF_CODES_TO_SERVICES_SQL, [raw]);
+  const parentCodes = [
+    ...new Set(
+      expanded.rows
+        .map((row) => String(row.service_code ?? '').trim().toUpperCase())
+        .filter(Boolean),
+    ),
+  ];
+  if (!parentCodes.length) return [];
+  const groupResult = await pool.query(
+    `SELECT upper(trim(g.code)) AS code, g.name
+       FROM crm_service_groups g
+      WHERE g.is_active AND upper(trim(g.code)) = ANY($1::text[])`,
+    [parentCodes],
+  );
+  const names = new Map<string, string>();
+  for (const row of groupResult.rows as Array<{ code: string; name: string }>) {
+    names.set(String(row.code), String(row.name ?? row.code));
+  }
+  const picksByParent = new Map<string, Array<{ id: number; name: string }>>();
+  let pickId = 0;
+  const itemPicks: number[] = [];
+  const phasePicks: Array<{ parent: string; phaseCode: string }> = [];
+  for (const code of raw) {
+    if (/^scope:\d+$/i.test(code)) continue;
+    const itemMatch = /^item:(\d+)$/i.exec(code);
+    if (itemMatch) {
+      const itemId = Number(itemMatch[1]);
+      if (Number.isFinite(itemId) && itemId > 0) itemPicks.push(Math.trunc(itemId));
       continue;
     }
-    slugs.push(token);
+    const phaseMatch = /^phase:([^:]+):([^:]+)$/i.exec(code);
+    if (!phaseMatch) continue;
+    phasePicks.push({ parent: phaseMatch[1].trim().toUpperCase(), phaseCode: phaseMatch[2].trim() });
   }
-  const names = new Map<string, string>();
-  if (slugs.length) {
-    const result = await pool.query(
-      `SELECT slug, name FROM crm_catalog_services
-        WHERE slug = ANY($1::text[])`,
-      [slugs],
+  if (itemPicks.length) {
+    const byId = await pool.query(
+      `SELECT upper(trim(g.code)) AS group_code, i.code, i.task
+         FROM crm_service_items i
+         JOIN crm_services s ON s.id = i.service_id AND s.is_active
+         JOIN crm_service_groups g ON g.id = s.group_id AND g.is_active
+        WHERE i.is_active AND i.id = ANY($1::bigint[])`,
+      [itemPicks],
     );
-    for (const row of result.rows as Array<{ slug: string; name: string }>) {
-      names.set(String(row.slug), String(row.name ?? row.slug));
+    for (const row of byId.rows as Array<{ group_code: string; code: string; task: string }>) {
+      const parent = String(row.group_code ?? '').trim().toUpperCase();
+      if (!parent) continue;
+      const label = `${String(row.code ?? '').trim()} — ${String(row.task ?? '').trim()}`.replace(/ — $/, '');
+      const list = picksByParent.get(parent) ?? [];
+      list.push({ id: ++pickId, name: label || row.code });
+      picksByParent.set(parent, list);
     }
   }
-  const scopesBySlug = new Map<string, Array<{ id: number; name: string }>>();
-  if (scopeIds.length) {
-    const result = await pool.query(
-      `SELECT r.id AS scope_id,
-              r.feature,
-              s.slug AS service_slug,
-              s.name AS service_name
-         FROM crm_service_scope_rows r
-         JOIN crm_services cs
-           ON cs.id = r.service_id
-         JOIN crm_catalog_services s
-           ON lower(trim(cs.name)) = lower(trim(s.name))
-        WHERE r.id = ANY($1::int[])`,
-      [scopeIds],
+  for (const pick of phasePicks) {
+    const taskResult = await pool.query(
+      `SELECT i.code, i.task
+         FROM crm_service_groups g
+         JOIN crm_services s ON s.group_id = g.id AND s.is_active
+         JOIN crm_service_items i ON i.service_id = s.id AND i.is_active
+        WHERE upper(trim(g.code)) = $1 AND i.phase_code = $2
+        ORDER BY i.sort_order, i.code`,
+      [pick.parent, pick.phaseCode],
     );
-    for (const row of result.rows as Array<{
-      scope_id: number | string;
-      feature: string;
-      service_slug: string;
-      service_name: string;
-    }>) {
-      const slug = String(row.service_slug);
-      if (!names.has(slug)) names.set(slug, String(row.service_name ?? slug));
-      const list = scopesBySlug.get(slug) ?? [];
-      list.push({ id: Number(row.scope_id), name: String(row.feature ?? '').trim() || `scope:${row.scope_id}` });
-      scopesBySlug.set(slug, list);
-      if (!slugs.includes(slug)) slugs.push(slug);
+    const list = picksByParent.get(pick.parent) ?? [];
+    if (taskResult.rows.length) {
+      for (const row of taskResult.rows as Array<{ code: string; task: string }>) {
+        const label = `${String(row.code ?? '').trim()} — ${String(row.task ?? '').trim()}`.replace(/ — $/, '');
+        list.push({ id: ++pickId, name: label || row.code });
+      }
+    } else {
+      const phaseResult = await pool.query(`SELECT ph.name FROM crm_service_phases ph WHERE ph.code = $1 LIMIT 1`, [
+        pick.phaseCode,
+      ]);
+      const phaseName = String(phaseResult.rows[0]?.name ?? pick.phaseCode).trim() || pick.phaseCode;
+      list.push({ id: ++pickId, name: phaseName });
     }
+    picksByParent.set(pick.parent, list);
   }
-  return slugs.map((slug) => ({
-    slug,
-    name: names.get(slug) || slug,
-    scopes: scopesBySlug.get(slug) ?? [],
-  }));
+  const taskResult = await pool.query(
+    `SELECT upper(trim(g.code)) AS group_code,
+            i.code AS task_code,
+            i.task
+       FROM crm_service_groups g
+       JOIN crm_services s ON s.group_id = g.id AND s.is_active
+       JOIN crm_service_items i ON i.service_id = s.id AND i.is_active AND i.quote_role_id IS NOT NULL
+      WHERE g.is_active AND upper(trim(g.code)) = ANY($1::text[])
+      ORDER BY g.sort_order, s.sort_order, i.sort_order, i.code`,
+    [parentCodes],
+  );
+  const tasksByCode = new Map<string, Array<{ id: number; name: string }>>();
+  for (const row of taskResult.rows as Array<{ group_code: string; task_code: string; task: string }>) {
+    const key = String(row.group_code);
+    const list = tasksByCode.get(key) ?? [];
+    list.push({ id: list.length + 1, name: String(row.task ?? row.task_code).trim() || row.task_code });
+    tasksByCode.set(key, list);
+  }
+  return parentCodes.map((code) => {
+    const picked = picksByParent.get(code) ?? [];
+    const catalog = tasksByCode.get(code) ?? [];
+    return {
+      slug: code,
+      name: names.get(code) || code,
+      scopes: picked.length ? picked : catalog,
+    };
+  });
 }
 
 function planFiles(

@@ -1,18 +1,17 @@
 import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
 import { Request } from 'express';
 import { AppConfigService } from '../config/app-config.service';
+import { internalKeyMatches, readInternalKeyHeader } from '../staff-auth/internal-key-header.util';
 
+/** Internal-key-only routes (cron/workers); never allows access when key is unset. */
 @Injectable()
 export class InternalKeyGuard implements CanActivate {
   constructor(private readonly config: AppConfigService) {}
 
   canActivate(context: ExecutionContext): boolean {
-    if (this.config.authDisabled || !this.config.internalKey) {
-      return true;
-    }
     const req = context.switchToHttp().getRequest<Request>();
-    const key = String(req.headers['x-ptt-internal-key'] ?? '').trim();
-    if (key !== this.config.internalKey) {
+    const key = readInternalKeyHeader(req.headers as Record<string, unknown>);
+    if (!internalKeyMatches(key, this.config.internalKey)) {
       throw new UnauthorizedException({ error: 'Unauthorized' });
     }
     return true;

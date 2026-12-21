@@ -21,6 +21,7 @@ import { SalesModule } from './sales/sales.module';
 import { CustomersModule } from './customers/customers.module';
 import { IntakeModule } from './intake/intake.module';
 import { CeoCommandModule } from './ceo-command/ceo-command.module';
+import { AiOrchestratorModule } from './ai-orchestrator/ai-orchestrator.module';
 import { CsdModule } from './csd/csd.module';
 import { AmModule } from './am/am.module';
 import { AeTeamModule } from './ae-team/ae-team.module';
@@ -56,6 +57,7 @@ import { VideoSopModule } from './video-sop/video-sop.module';
 import { OpsModule } from './ops/ops.module';
 import { SpcModule } from './spc/spc.module';
 import { MarketingPlansModule } from './marketing-plans/marketing-plans.module';
+import { MarketingExecutionModule } from './marketing-execution/marketing-execution.module';
 import { StrategyPacksModule } from './strategy-packs/strategy-packs.module';
 import { ServiceLifecycleModule } from './service-lifecycle/service-lifecycle.module';
 import { SvcFinanceModule } from './svc-finance/svc-finance.module';
@@ -157,6 +159,7 @@ import { P13Module } from './p13/p13.module';
     CustomersModule,
     IntakeModule,
     CeoCommandModule,
+    AiOrchestratorModule,
     CsdModule,
     AmModule,
     AeTeamModule,
@@ -185,6 +188,7 @@ import { P13Module } from './p13/p13.module';
     DeliveryProjectsModule,
     BrandModule,
     MarketingPlansModule,
+    MarketingExecutionModule,
     StrategyPacksModule,
     MarketingAiPlannerModule,
     ContentMarketingModule,

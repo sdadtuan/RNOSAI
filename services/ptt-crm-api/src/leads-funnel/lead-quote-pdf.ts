@@ -1,7 +1,13 @@
 import { existsSync } from 'fs';
 import { join } from 'path';
 import PDFDocument from 'pdfkit';
-import type { QuoteSheetGroup, QuoteSheetRow, QuoteSheetView } from './quote-sheet.util';
+import {
+  applyQuoteSheetSellAmounts,
+  quoteRowExportDescription,
+  type QuoteSheetGroup,
+  type QuoteSheetRow,
+  type QuoteSheetView,
+} from './quote-sheet.util';
 
 type Doc = InstanceType<typeof PDFDocument>;
 
@@ -83,9 +89,8 @@ function shownTask(task: string): string {
   return text || '—';
 }
 
-function shownDetail(subtask: string): string {
-  const text = (subtask ?? '').trim();
-  return text || '—';
+function shownDetail(row: Pick<QuoteSheetRow, 'subtask' | 'task_description' | 'deliverable'>): string {
+  return quoteRowExportDescription(row);
 }
 
 function groupLabel(group: QuoteSheetGroup): string {
@@ -351,6 +356,7 @@ function includedSections(view: QuoteSheetView): Array<{ label: string; rows: Qu
 }
 
 export function renderLeadQuotePdf(view: QuoteSheetView, leadLabel: string): Promise<Buffer> {
+  view = applyQuoteSheetSellAmounts(view);
   const doc = new PDFDocument({
     size: 'A4',
     margins: { top: 44, bottom: 44, left: MARGIN_X, right: MARGIN_X },
@@ -384,7 +390,7 @@ export function renderLeadQuotePdf(view: QuoteSheetView, leadLabel: string): Pro
       const firstH = rowContentHeight(
         doc,
         shownTask(first.task),
-        shownDetail(first.subtask),
+        shownDetail(first),
         vnd(first.amount_vnd),
         geom,
       );
@@ -392,7 +398,7 @@ export function renderLeadQuotePdf(view: QuoteSheetView, leadLabel: string): Pro
       y = paintGroup(doc, y, section.label, geom);
       for (const row of section.rows) {
         const task = shownTask(row.task);
-        const detail = shownDetail(row.subtask);
+        const detail = shownDetail(row);
         const amount = vnd(row.amount_vnd);
         const height = rowContentHeight(doc, task, detail, amount, geom);
         y = ensure(doc, y, height, client, geom, true);

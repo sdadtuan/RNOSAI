@@ -26,6 +26,16 @@ export interface CrmStaffRow {
   has_login?: boolean;
   can_receive_leads?: boolean;
   can_receive_solution?: boolean;
+  can_receive_project?: boolean;
+  quote_role_id?: string | null;
+  monthly_salary_vnd?: number | null;
+}
+
+export interface CrmQuoteRoleOption {
+  role_id: string;
+  role_name: string;
+  position_code: string | null;
+  applied_hourly: number | null;
 }
 
 export interface CrmStaffSummaryMeta {
@@ -42,6 +52,9 @@ export interface PatchCrmStaffBody {
   job_title?: string;
   can_receive_leads?: boolean;
   can_receive_solution?: boolean;
+  can_receive_project?: boolean;
+  quote_role_id?: string | null;
+  monthly_salary_vnd?: number | null;
   /** null clears the manager; omit to leave unchanged */
   reports_to_id?: number | null;
 }
@@ -101,7 +114,10 @@ export function isValidEmail(email: string): boolean {
   return EMAIL_RE.test(email);
 }
 
-export function staffRowForApi(row: Record<string, unknown>): CrmStaffRow {
+export function staffRowForApi(
+  row: Record<string, unknown>,
+  opts?: { includeMonthlySalary?: boolean },
+): CrmStaffRow {
   const loginEnabled = Number(row.login_enabled ?? 0);
   const loginUsername = String(row.login_username ?? '').trim();
   return {
@@ -132,5 +148,15 @@ export function staffRowForApi(row: Record<string, unknown>): CrmStaffRow {
     has_login: loginEnabled === 1 && loginUsername.length > 0,
     can_receive_leads: Boolean(row.can_receive_leads === true || row.can_receive_leads === 1),
     can_receive_solution: Boolean(row.can_receive_solution === true || row.can_receive_solution === 1),
+    can_receive_project: Boolean(row.can_receive_project === true || row.can_receive_project === 1),
+    quote_role_id: row.quote_role_id != null ? String(row.quote_role_id) : null,
+    ...(opts?.includeMonthlySalary
+      ? {
+          monthly_salary_vnd:
+            row.monthly_salary_vnd != null && row.monthly_salary_vnd !== ''
+              ? Number(row.monthly_salary_vnd)
+              : null,
+        }
+      : {}),
   };
 }

@@ -15,7 +15,13 @@ import {
   WidthType,
   type ITableCellBorders,
 } from 'docx';
-import type { QuoteSheetGroup, QuoteSheetView } from './quote-sheet.util';
+import {
+  applyQuoteSheetSellAmounts,
+  quoteRowExportDescription,
+  type QuoteSheetGroup,
+  type QuoteSheetRow,
+  type QuoteSheetView,
+} from './quote-sheet.util';
 import { fillPttMarketingContract, buildPttContractFillInput, loadPttContractTemplate, type LeadContractPartyInput } from './ptt-contract-template';
 
 const FONT = 'Calibri';
@@ -80,9 +86,8 @@ function shownTask(task: string): string {
   return text || '—';
 }
 
-function shownDetail(subtask: string): string {
-  const text = (subtask ?? '').trim();
-  return text || '—';
+function shownDetail(row: Pick<QuoteSheetRow, 'subtask' | 'task_description' | 'deliverable'>): string {
+  return quoteRowExportDescription(row);
 }
 
 function groupLabel(group: QuoteSheetGroup): string {
@@ -156,7 +161,7 @@ function includedSections(view: QuoteSheetView): Array<{
       lines.push({
         stt,
         task: shownTask(row.task),
-        detail: shownDetail(row.subtask),
+        detail: shownDetail(row),
         amount: vnd(row.amount_vnd),
       });
       stt += 1;
@@ -274,6 +279,7 @@ function commercialTable(view: QuoteSheetView): Table {
 }
 
 export async function renderLeadQuoteDocx(view: QuoteSheetView, leadLabel: string): Promise<Buffer> {
+  view = applyQuoteSheetSellAmounts(view);
   const client = clientLabel(leadLabel);
   const doc = new Document({
     title: 'Báo giá',

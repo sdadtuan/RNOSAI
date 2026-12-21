@@ -1,4 +1,5 @@
 import { resetGraphUsageForTests } from './portal-graph-usage';
+import { GraphVersionError } from '../meta-agent/graph-version';
 import {
   commentHasPhone,
   commentsToAutoHide,
@@ -20,8 +21,23 @@ function jsonFetcher(payload: unknown, status = 200): GraphFetcher {
   });
 }
 
+const GRAPH_VERSION = 'v22.0';
+const previousGraphEnv = {
+  ptt: process.env.PTT_META_GRAPH_VERSION,
+  crm: process.env.CRM_FACEBOOK_GRAPH_VERSION,
+};
+
 beforeEach(() => {
   resetGraphUsageForTests();
+  process.env.PTT_META_GRAPH_VERSION = GRAPH_VERSION;
+  delete process.env.CRM_FACEBOOK_GRAPH_VERSION;
+});
+
+afterEach(() => {
+  if (previousGraphEnv.ptt === undefined) delete process.env.PTT_META_GRAPH_VERSION;
+  else process.env.PTT_META_GRAPH_VERSION = previousGraphEnv.ptt;
+  if (previousGraphEnv.crm === undefined) delete process.env.CRM_FACEBOOK_GRAPH_VERSION;
+  else process.env.CRM_FACEBOOK_GRAPH_VERSION = previousGraphEnv.crm;
 });
 
 describe('parseCommentPermissionError', () => {
@@ -140,7 +156,15 @@ describe('pullFacebookComments (mocked Graph)', () => {
         },
       ],
     });
-    const pulled = await pullFacebookComments(pageId, 'tok', { fetcher });
+    const seen: string[] = [];
+    const recording = fetcher;
+    const wrapped: GraphFetcher = async (url, init) => {
+      seen.push(url);
+      return recording(url, init);
+    };
+    const pulled = await pullFacebookComments(pageId, 'tok', { fetcher: wrapped });
+    expect(seen[0]).toContain(`https://graph.facebook.com/${GRAPH_VERSION}/${pageId}/published_posts?`);
+    expect(seen[0]).not.toContain('v21.0');
     expect(pulled.permissionError).toBe('');
     expect(pulled.posts).toHaveLength(1);
     expect(pulled.comments).toHaveLength(2);
@@ -170,6 +194,8 @@ describe('write helpers (mocked — never hit real comments)', () => {
     };
     const result = await hideFacebookComment('123', 'tok', true, { fetcher });
     expect(result.ok).toBe(true);
+    expect(calls[0].url).toContain(`https://graph.facebook.com/${GRAPH_VERSION}/123?`);
+    expect(calls[0].url).not.toContain('v21.0');
     expect(calls[0].init?.method).toBe('POST');
     expect(String(calls[0].init?.body)).toContain('is_hidden');
   });
@@ -183,8 +209,20 @@ describe('write helpers (mocked — never hit real comments)', () => {
     const pub = await replyFacebookComment('123', 'tok', 'Xin chào', 'public', { fetcher });
     const priv = await replyFacebookComment('123', 'tok', 'Xin chào', 'private', { fetcher });
     expect(pub.ok && priv.ok).toBe(true);
-    expect(paths[0]).toContain('/comments');
-    expect(paths[1]).toContain('/private_replies');
+    expect(paths[0]).toContain(`https://graph.facebook.com/${GRAPH_VERSION}/123/comments`);
+    expect(paths[1]).toContain(`https://graph.facebook.com/${GRAPH_VERSION}/123/private_replies`);
+    expect(paths.join('\n')).not.toContain('v21.0');
+  });
+
+  it('throws graph_version_unset and does not call Graph when the version is missing', async () => {
+    delete process.env.PTT_META_GRAPH_VERSION;
+    delete process.env.CRM_FACEBOOK_GRAPH_VERSION;
+    const fetcher = jest.fn();
+    await expect(pullFacebookComments('111', 'tok', { fetcher })).rejects.toMatchObject({
+      code: 'graph_version_unset',
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+    await expect(hideFacebookComment('123', 'tok', true, { fetcher })).rejects.toBeInstanceOf(GraphVersionError);
   });
 
   it('does not call Graph when the reply text is empty', async () => {
@@ -193,6 +231,8 @@ describe('write helpers (mocked — never hit real comments)', () => {
       called += 1;
       return { ok: true, status: 200, body: {}, headers: new Headers() };
     };
+    delete process.env.PTT_META_GRAPH_VERSION;
+    delete process.env.CRM_FACEBOOK_GRAPH_VERSION;
     const result = await replyFacebookComment('123', 'tok', '   ', 'public', { fetcher });
     expect(result.ok).toBe(false);
     expect(called).toBe(0);

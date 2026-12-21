@@ -80,3 +80,21 @@ describe('hideBanner on AM Chờ Solutions desk', () => {
   });
 });
 
+describe('execution workspace', () => {
+  const exec = '/crm/leads/900000108/execution';
+  const hint = { quotePhase: 'hop_dong', viewer: 'sales' as const };
+
+  it('hides chrome banner on execution workspace paths', () => {
+    expect(nextActionFor(exec)).toBeNull();
+    expect(nextActionFor(`${exec}/`)).toBeNull();
+    expect(nextActionFor('/crm/leads/900000108/execution?tab=overview')).toBeNull();
+    expect(nextActionFor(exec, { leadHint: hint })).toBeNull();
+    expect(nextActionFor(exec, { hideSaleEarly: true, leadHint: hint })).toBeNull();
+  });
+
+  it('still shows lead-detail banner on the normal lead route', () => {
+    expect(nextActionFor('/crm/leads/900000108')).toMatch(/Sales Discovery/);
+    expect(nextActionFor('/crm/leads/900000108', { leadHint: hint })).toMatch(/tải báo giá/);
+  });
+});
+

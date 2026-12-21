@@ -7,6 +7,7 @@ import {
   shouldPauseGraph,
 } from './portal-graph-usage';
 import { extractContacts } from './portal-care.util';
+import { getGraphVersion } from '../meta-agent/graph-version';
 
 export type PulledFbPost = {
   post_id: string;
@@ -53,8 +54,6 @@ export type MessageAttachment = {
   mime_type: string;
   name: string;
 };
-
-const GRAPH = 'https://graph.facebook.com/v21.0';
 
 const COMMENT_FIELDS =
   'id,from,message,created_time,parent,is_hidden,can_hide,can_comment,can_reply_privately,comment_count,comments.limit(8){id,from,message,created_time,parent,is_hidden,can_hide,can_comment,can_reply_privately}';
@@ -147,7 +146,7 @@ async function graphJson(
   const isUrl = pathOrUrl.startsWith('http');
   const url = isUrl
     ? pathOrUrl
-    : `${GRAPH}/${pathOrUrl}${pathOrUrl.includes('?') ? '&' : '?'}access_token=${encodeURIComponent(token)}`;
+    : `https://graph.facebook.com/${getGraphVersion()}/${pathOrUrl}${pathOrUrl.includes('?') ? '&' : '?'}access_token=${encodeURIComponent(token)}`;
   try {
     recordGraphCall(classifyGraphPath(pathOrUrl));
     const headers = new Headers(init?.headers);

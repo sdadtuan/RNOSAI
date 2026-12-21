@@ -27,11 +27,15 @@ import { AmHandoffDesk } from '@/components/crm/am/AmHandoffDesk';
 import { SalesOrLegacyLeadLayout } from '@/components/crm/sales/SalesLeadDesk';
 import { QuoteCasePanel } from '@/components/crm/QuoteCasePanel';
 import { ImplementationHandoffCard } from '@/components/crm/ImplementationHandoffCard';
+import { ImplTrienKhaiWorkspace } from '@/components/crm/ImplTrienKhaiWorkspace';
 import { LeadQuoteSheet } from '@/components/crm/LeadQuoteSheet';
 import { SalesDiscoveryReadOnlyPanel } from '@/components/crm/discovery/SalesDiscoveryReadOnly';
 import { LeadLockedBadge } from '@/components/crm/LeadLockedBadge';
+import { AiOrchestratorDealCard } from '@/components/crm/ai-orchestrator/AiOrchestratorDealCard';
+import { AiContinueButton } from '@/components/crm/ai-orchestrator/AiContinueButton';
 import { LeadContractSubmitCard, LeadDealFilesCard } from '@/components/crm/LeadDealFilesCard';
 import { LeadDeliveryKpi } from '@/components/crm/LeadDeliveryKpi';
+import { LeadExecutionStep7 } from '@/components/crm/execution/LeadExecutionStep7';
 import { LeadStepHero } from '@/components/crm/LeadStepHero';
 import { isBaoGiaKanbanColumn, localizeLeadStatusOptions, normalizeLeadStatus } from '@/lib/crm/lead-status';
 import { type LeadContractFlowSummary } from '@/lib/crm/lead-contract-flow';
@@ -105,6 +109,8 @@ import { ShortCallDebriefModal } from '@/app/crm/leads/meeting-prep/ShortCallDeb
 import {
   assignLead,
   fetchCatalogBundle,
+  fetchDiscoveryOptions,
+  fetchMarketingPlanGateForLead,
   fetchCrmStaffList,
   fetchLead,
   fetchLeadContractReadiness,
@@ -247,6 +253,10 @@ export default function CrmLeadDetailPage() {
   const [pipelineStep, setPipelineStep] = useState<PresalesFunnelStepKey>('b2');
   const [copilotMessage, setCopilotMessage] = useState('');
   const [funnelSnap, setFunnelSnap] = useState<LeadFunnelSnapshot | null>(null);
+  const [mpCeoApproved, setMpCeoApproved] = useState(false);
+  const [mpPlanId, setMpPlanId] = useState<number | null>(null);
+  /** null = đang tải; true = Lead đi theo luồng Marketing Plan → Triển Khai mới */
+  const [mpExecutionFlow, setMpExecutionFlow] = useState<boolean | null>(null);
   const [sheetAwaitingCeo, setSheetAwaitingCeo] = useState(false);
   const [intakeSummary, setIntakeSummary] = useState<IntakeStepSummary | null>(null);
   const [consultGate, setConsultGate] = useState<ConsultGateState | null>(null);
@@ -1067,10 +1077,11 @@ export default function CrmLeadDetailPage() {
         })
         .catch(() => setQuoteHref(`/crm/proposals/new?lead_id=${leadId}`));
       try {
-        const [catalog, attr, staffOut] = await Promise.all([
+        const [catalog, attr, staffOut, discoveryOpts] = await Promise.all([
           fetchCatalogBundle(access).catch(() => null),
           fetchLeadAttribution(access, leadId).catch(() => null),
           fetchCrmStaffList(access).catch(() => ({ staff: [] as CrmStaffRow[], summary: {} })),
+          fetchDiscoveryOptions(access).catch(() => null),
         ]);
         setAttribution(attr);
         const allStaff = (staffOut.staff ?? []).filter((s) => s.active !== 0);
@@ -1093,7 +1104,20 @@ export default function CrmLeadDetailPage() {
           setStaffOptions(fallback);
           if (!allStaff.length) setStaffDirectory(fallback);
         }
-        if (catalog?.services?.length) {
+        const libraryServices = (discoveryOpts?.service_groups ?? [])
+          .flatMap((group) => group.services ?? [])
+          .map((service, index) => ({
+            id: index + 1,
+            slug: String(service.slug ?? '').trim(),
+            name: String(service.name ?? service.slug ?? '').trim(),
+            description: '',
+            sort_order: index,
+            active: true,
+          }))
+          .filter((service) => service.slug && service.name);
+        if (libraryServices.length) {
+          setCatalogServices(libraryServices);
+        } else if (catalog?.services?.length) {
           setCatalogServices(catalog.services.filter((service) => service.active));
         }
         await Promise.all([
@@ -1113,6 +1137,31 @@ export default function CrmLeadDetailPage() {
   }, [ensureAuth, leadId, reloadCopilotContext, reloadFunnel, reloadTimeline, reloadStatusOptions]);
 
   const accessToken = getAccessToken();
+
+  useEffect(() => {
+    setMpCeoApproved(false);
+    setMpPlanId(null);
+    setMpExecutionFlow(null);
+    if (!accessToken || !leadId) return;
+    let cancelled = false;
+    void fetchMarketingPlanGateForLead(accessToken, leadId)
+      .then((out) => {
+        if (cancelled) return;
+        const gate = out.gate;
+        setMpCeoApproved(gate?.workflow_status === 'approved');
+        setMpPlanId(gate?.plan_id && gate.plan_id > 0 ? gate.plan_id : null);
+        setMpExecutionFlow(Boolean(gate?.required) || gate?.workflow_status === 'approved');
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setMpCeoApproved(false);
+        setMpPlanId(null);
+        setMpExecutionFlow(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [accessToken, leadId, contractRefresh, funnelSnap?.presales?.quote_case?.phase]);
   const canHideLead = Boolean(
     lead &&
       !lead.lead_locked &&
@@ -1750,6 +1799,7 @@ export default function CrmLeadDetailPage() {
                 submittedToCeo={quoteSentBackAt}
                 viewerIsGdkd={isGdkdContractDesk(user)}
                 viewerIsSales={salesViewer}
+                hideTrienKhai={atImplementStep && mpExecutionFlow !== false}
                 onFunnelChange={setFunnelSnap}
                 onLeadReload={async () => {
                   const row = await fetchLead(accessToken, leadId);
@@ -1760,7 +1810,20 @@ export default function CrmLeadDetailPage() {
                 onError={setError}
               />
             ) : null}
-            {funnelSnap?.presales?.implementation_handoff ? (
+            {atImplementStep && mpExecutionFlow === true ? (
+              <LeadExecutionStep7 token={accessToken} leadId={leadId} compact />
+            ) : atImplementStep && mpExecutionFlow === false ? (
+              <ImplTrienKhaiWorkspace
+                token={accessToken}
+                leadId={leadId}
+                handoff={funnelSnap?.presales?.implementation_handoff}
+                user={user}
+                lifecycleId={contractSummary?.lifecycleId ?? null}
+                onFunnelChange={setFunnelSnap}
+                onMessage={setMessage}
+                onError={setError}
+              />
+            ) : !atImplementStep && funnelSnap?.presales?.implementation_handoff ? (
               <ImplementationHandoffCard
                 token={accessToken}
                 leadId={leadId}
@@ -2210,6 +2273,9 @@ export default function CrmLeadDetailPage() {
           <div className="lead-detail-main">
           <div className={hideMainPane ? 'lead-detail-pane--hidden' : ''}>
             {!hideStepExtras ? <LeadAttributionChips attribution={attribution} /> : null}
+            {accessToken && Number.isFinite(leadId) && leadId > 0 ? (
+              <AiOrchestratorDealCard token={accessToken} leadId={leadId} />
+            ) : null}
 
             {showB2bFlow ? null : (
               <div className="banner banner-info lead-spa-flow-banner" style={{ marginTop: '0.75rem' }}>
@@ -2246,6 +2312,7 @@ export default function CrmLeadDetailPage() {
                     submittedToCeo={quoteSentBackAt}
                     viewerIsGdkd={isGdkdContractDesk(user)}
                     viewerIsSales={salesViewer}
+                    hideTrienKhai={atImplementStep && mpExecutionFlow !== false}
                     onFunnelChange={setFunnelSnap}
                     onLeadReload={async () => {
                       const row = await fetchLead(accessToken, leadId);
@@ -2269,18 +2336,31 @@ export default function CrmLeadDetailPage() {
                     />
                   </section>
                 )}
-                {atImplementStep && funnelSnap?.presales?.implementation_handoff ? (
-                  <ImplementationHandoffCard
-                    token={accessToken}
-                    leadId={leadId}
-                    handoff={funnelSnap.presales.implementation_handoff}
-                    user={user}
-                    onFunnelChange={setFunnelSnap}
-                    onMessage={setMessage}
-                    onError={setError}
-                  />
+                {atImplementStep && mpExecutionFlow === true ? (
+                  <div id="trien-khai" style={{ marginTop: '0.75rem' }}>
+                    <LeadExecutionStep7 token={accessToken} leadId={leadId} />
+                  </div>
                 ) : null}
-                {atImplementStep ? <LeadDeliveryKpi token={accessToken} leadId={leadId} /> : null}
+                {atImplementStep && mpExecutionFlow === false ? (
+                  <>
+                    {mpPlanId ? (
+                      <p className="muted" style={{ margin: '0 0 0.5rem' }}>
+                        <Link href={`/crm/marketing-plan/${mpPlanId}`}>Xem Marketing Plan →</Link>
+                      </p>
+                    ) : null}
+                    <ImplTrienKhaiWorkspace
+                      token={accessToken}
+                      leadId={leadId}
+                      handoff={funnelSnap?.presales?.implementation_handoff}
+                      user={user}
+                      lifecycleId={contractSummary?.lifecycleId ?? null}
+                      onFunnelChange={setFunnelSnap}
+                      onMessage={setMessage}
+                      onError={setError}
+                    />
+                    <LeadDeliveryKpi token={accessToken} leadId={leadId} />
+                  </>
+                ) : null}
                 <LeadDealFilesCard
                   token={accessToken}
                   leadId={leadId}
@@ -2519,6 +2599,7 @@ export default function CrmLeadDetailPage() {
                     subtitle="AM đang làm Solution theo brief Sales đã nộp."
                   />
                   <SalesDiscoveryReadOnlyPanel token={accessToken} leadId={leadId} />
+                  <AiContinueButton token={accessToken} leadId={leadId} user={user} />
                 </section>
               </div>
             ) : null}

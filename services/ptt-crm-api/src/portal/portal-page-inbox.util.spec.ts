@@ -1,10 +1,32 @@
 import { Logger } from '@nestjs/common';
+import { GraphVersionError } from '../meta-agent/graph-version';
+import { resetGraphUsageForTests } from './portal-graph-usage';
 import {
   facebookSendError,
   logFacebookSendError,
+  pullFacebookPage,
   redactGraphErrorText,
   sendFacebookText,
 } from './portal-page-inbox.util';
+
+const GRAPH_VERSION = 'v22.0';
+const previousGraphEnv = {
+  ptt: process.env.PTT_META_GRAPH_VERSION,
+  crm: process.env.CRM_FACEBOOK_GRAPH_VERSION,
+};
+
+beforeEach(() => {
+  resetGraphUsageForTests();
+  process.env.PTT_META_GRAPH_VERSION = GRAPH_VERSION;
+  delete process.env.CRM_FACEBOOK_GRAPH_VERSION;
+});
+
+afterEach(() => {
+  if (previousGraphEnv.ptt === undefined) delete process.env.PTT_META_GRAPH_VERSION;
+  else process.env.PTT_META_GRAPH_VERSION = previousGraphEnv.ptt;
+  if (previousGraphEnv.crm === undefined) delete process.env.CRM_FACEBOOK_GRAPH_VERSION;
+  else process.env.CRM_FACEBOOK_GRAPH_VERSION = previousGraphEnv.crm;
+});
 
 describe('facebookSendError', () => {
   it('maps 24h window code 10 / subcode 2018278', () => {
@@ -140,6 +162,9 @@ describe('sendFacebookText', () => {
     }) as never;
 
     const out = await sendFacebookText('111', 'EAAG_dummy_token_value', '222', 'hello');
+    const url = String((globalThis.fetch as jest.Mock).mock.calls[0][0]);
+    expect(url).toBe(`https://graph.facebook.com/${GRAPH_VERSION}/111/messages`);
+    expect(url).not.toContain('EAAG_dummy_token_value');
     expect(out.ok).toBe(false);
     if (!out.ok) {
       expect(out.error).toContain('pages_messaging chưa được duyệt quyền nâng cao');
@@ -149,5 +174,51 @@ describe('sendFacebookText', () => {
     expect(line).toContain('fbtrace=TraceXYZ');
     expect(line).not.toContain('EAAG_dummy_token_value');
     warn.mockRestore();
+  });
+
+  it('throws graph_version_unset and does not call Facebook when the version is missing', async () => {
+    delete process.env.PTT_META_GRAPH_VERSION;
+    delete process.env.CRM_FACEBOOK_GRAPH_VERSION;
+    globalThis.fetch = jest.fn() as never;
+    await expect(sendFacebookText('111', 'tok', '222', 'hello')).rejects.toBeInstanceOf(GraphVersionError);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('pullFacebookPage', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it('requests leads and conversations with the configured Graph version', async () => {
+    globalThis.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      json: async () => ({ data: [] }),
+    }) as never;
+    const out = await pullFacebookPage('111', 'dummy-page-token', { mode: 'incremental' });
+    expect(out.leadError).toBe('');
+    expect(out.messageError).toBe('');
+    const urls = (globalThis.fetch as jest.Mock).mock.calls.map((call) => String(call[0]));
+    expect(urls.some((url) => url.startsWith(`https://graph.facebook.com/${GRAPH_VERSION}/111/leadgen_forms?`))).toBe(
+      true,
+    );
+    expect(urls.some((url) => url.startsWith(`https://graph.facebook.com/${GRAPH_VERSION}/111/conversations?`))).toBe(
+      true,
+    );
+    expect(urls.join('\n')).not.toContain('/v21.0/');
+  });
+
+  it('surfaces graph_version_unset and does not call Facebook when the version is missing', async () => {
+    delete process.env.PTT_META_GRAPH_VERSION;
+    delete process.env.CRM_FACEBOOK_GRAPH_VERSION;
+    globalThis.fetch = jest.fn() as never;
+    const out = await pullFacebookPage('111', 'dummy-page-token', { mode: 'incremental' });
+    expect(out.leadError).toBe('graph_version_unset');
+    expect(out.messageError).toBe('graph_version_unset');
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 });

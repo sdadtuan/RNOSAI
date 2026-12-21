@@ -4,19 +4,15 @@ import { p13CodeForIntakeService, p13CodeForIntakeSlug } from './p13-intake-serv
 const services = [{ code: 'SEO' }, { code: 'WEB' }, { code: 'ADS' }];
 
 describe('p13CodeForIntakeSlug', () => {
-  it('maps an intake slug onto the P13 service', () => {
-    expect(p13CodeForIntakeSlug('dich-vu-seo-tong-the', services)).toBe('SEO');
-    expect(p13CodeForIntakeSlug('thiet-ke-website', services)).toBe('WEB');
-  });
-
-  it('accepts a P13 code typed as the slug', () => {
+  it('accepts a library group code as the slug', () => {
+    expect(p13CodeForIntakeSlug('SEO', services)).toBe('SEO');
     expect(p13CodeForIntakeSlug('ads', services)).toBe('ADS');
   });
 
   it('matches a catalog label to the P13 service name', () => {
     expect(
       p13CodeForIntakeService(
-        { slug: 'toi-uu-seo-aeo', label: 'Tối ưu SEO & AEO' },
+        { slug: 'SEO', label: 'Tối ưu SEO & AEO' },
         [{ code: 'SEO', name: 'Tối ưu SEO & AEO' }],
       ),
     ).toBe('SEO');

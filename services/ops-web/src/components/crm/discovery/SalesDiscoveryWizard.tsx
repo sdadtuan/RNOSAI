@@ -28,6 +28,7 @@ import {
   type SalesDiscoveryBrief,
 } from '@/lib/crm/sales-discovery';
 import './sales-discovery.css';
+import { aiOrchApi } from '@/lib/crm/ai-orchestrator-api';
 import { LeadStepHero } from '@/components/crm/LeadStepHero';
 
 const STEPS = [
@@ -243,7 +244,7 @@ export function SalesDiscoveryWizard({
     }
   }
 
-  async function onSubmit() {
+  async function onSubmit(via: 'am' | 'ai' = 'am') {
     if (!complete || readOnly) return;
     setSubmitting(true);
     setError('');
@@ -253,9 +254,26 @@ export function SalesDiscoveryWizard({
       const out = await submitDiscoveryBrief(token, session.id, normalizeSalesDiscoveryBrief(briefRef.current));
       if (out.session) onSessionChange(out.session);
       notifyDeskDiscoveryChanged();
+      const leadIdForAi = Number(session.lead_id ?? 0);
+      if (leadIdForAi > 0) {
+        try {
+          let ai = await aiOrchApi.fromSalesBrief(token, leadIdForAi, { via });
+          if (ai.ai === 'confirm_required') {
+            const yes = typeof window !== 'undefined' && window.confirm((ai.message || 'AI Agent đang chờ ở bước Brief.') + '\n\nOK = cho AI làm tiếp, Huỷ = chỉ giao AM.');
+            ai = await aiOrchApi.fromSalesBrief(token, leadIdForAi, { via: 'am', continue_ai: Boolean(yes) });
+          }
+          if (ai.ai === 'started' || ai.ai === 'resumed') {
+            setMessage((via === 'ai' ? 'Đã nộp brief và giao AI. ' : 'Đã Submit to AM. ') + 'AI Agent đang chạy tiếp từ brief Sales (xem thẻ AI Agent quản lý).');
+          } else if (via === 'ai' && ai.message) {
+            setMessage('Đã Submit to AM. Lead đang ở Chờ Solutions. AI: ' + ai.message);
+          }
+        } catch (aiErr) {
+          if (via === 'ai') setError('Đã nộp brief cho AM nhưng chưa giao được AI: ' + (aiErr instanceof Error ? aiErr.message : String(aiErr)));
+        }
+      }
       if (out.ok) {
         setHandoffOk(true);
-        setMessage('Đã Submit to AM. Lead đang ở Chờ Solutions.');
+        setMessage((prev) => prev || 'Đã Submit to AM. Lead đang ở Chờ Solutions.');
       } else {
         setError(out.handoff_error || 'Đã lưu Discovery nhưng chưa giao được Solution.');
       }
@@ -781,9 +799,21 @@ export function SalesDiscoveryWizard({
                 data-testid="sd-submit"
                 title={!complete ? `Thiếu: ${missingFields.map((row) => row.checklist).join(', ')}` : undefined}
               >
-                {submitting ? 'Đang nộp…' : 'Submit to AM'}
+                {submitting ? 'Đang nộp…' : 'Giao AM'}
               </button>
             )}
+            {step >= 3 && !readOnly ? (
+              <button
+                type="button"
+                className="btn btn-secondary sd-submit-ai"
+                disabled={!complete || submitting}
+                onClick={() => void onSubmit('ai')}
+                data-testid="sd-submit-ai"
+                title={!complete ? 'Thiếu: ' + missingFields.map((row) => row.checklist).join(', ') : 'Nộp brief như Giao AM và cho AI Agent quản lý làm tiếp từ brief này'}
+              >
+                {submitting ? 'Đang nộp…' : 'Giao AI'}
+              </button>
+            ) : null}
           </div>
         </div>
       </div>

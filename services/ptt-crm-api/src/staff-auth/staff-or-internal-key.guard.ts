@@ -1,10 +1,11 @@
-import { CanActivate, ExecutionContext, ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
-import { Request } from 'express';
+import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { AppConfigService } from '../config/app-config.service';
-import { isChatScopedPath } from '../csd/csd-chat-scope.util';
 import { StaffAuthService } from './staff-auth.service';
-import { StaffJwtPayload } from './staff-jwt.util';
+import { authenticateStaffJwtOrInternalKey, StaffAuthRequest } from './staff-jwt-or-internal-key.auth';
 
+/**
+ * Staff JWT or matching x-ptt-internal-key. Missing/empty PTT_CRM_INTERNAL_KEY never grants access.
+ */
 @Injectable()
 export class StaffOrInternalKeyGuard implements CanActivate {
   constructor(
@@ -13,35 +14,7 @@ export class StaffOrInternalKeyGuard implements CanActivate {
   ) {}
 
   canActivate(context: ExecutionContext): boolean | Promise<boolean> {
-    const req = context.switchToHttp().getRequest<
-      Request & { staffUser?: StaffJwtPayload; staffAuthVia?: 'internal' | 'jwt' }
-    >();
-
-    const header = String(req.headers.authorization ?? '').trim();
-    const queryToken = String((req.query as { access_token?: string })?.access_token ?? '').trim();
-    const token = header.startsWith('Bearer ') ? header.slice(7).trim() : queryToken;
-    if (token) {
-      return this.staffAuth.verifyAccessToken(token).then((payload) => {
-        if (payload.scope === 'chat' && !isChatScopedPath(req.path || req.url || '')) {
-          throw new ForbiddenException({ error: 'chat_scope_forbidden' });
-        }
-        req.staffUser = payload;
-        req.staffAuthVia = 'jwt';
-        return true;
-      });
-    }
-
-    if (this.config.authDisabled || !this.config.internalKey) {
-      req.staffAuthVia = 'internal';
-      return true;
-    }
-
-    const key = String(req.headers['x-ptt-internal-key'] ?? '').trim();
-    if (key && key === this.config.internalKey) {
-      req.staffAuthVia = 'internal';
-      return true;
-    }
-
-    throw new UnauthorizedException({ error: 'Unauthorized' });
+    const req = context.switchToHttp().getRequest<StaffAuthRequest>();
+    return authenticateStaffJwtOrInternalKey(req, this.config, this.staffAuth);
   }
 }

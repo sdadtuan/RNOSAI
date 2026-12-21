@@ -40,6 +40,7 @@ import { resolveQuoteScope, type QuoteScope } from './quote-scope.util';
 import { QuoteSettingsPatch, QuoteSettingsService } from './quote-settings.service';
 import type { QuoteBuilderActor } from './quote-builder.service';
 import type { QuoteHeaderPatch } from './quote-versions.repository';
+import { canViewCatalogLibraryPricing } from '../p13/catalog/catalog-library-access';
 
 type StaffReq = Request & { staffUser?: StaffJwtPayload; staffAuthVia?: 'internal' | 'jwt' };
 
@@ -113,6 +114,13 @@ export class ProposalsController {
     return Boolean(me && this.staffAuth.hasCap(me.caps, 'crm_quote.finance', 'view'));
   }
 
+  private async quoteCatalogCanViewLibraryPricing(req: StaffReq): Promise<boolean> {
+    if (req.staffAuthVia === 'internal' && !req.staffUser) return true;
+    if (!req.staffUser) return false;
+    const me = await this.staffAuth.me(req.staffUser);
+    return Boolean(me && canViewCatalogLibraryPricing(me.position_code));
+  }
+
   @Get('quote-catalog')
   async getQuoteCatalog(
     @Req() req: StaffReq,
@@ -122,6 +130,7 @@ export class ProposalsController {
   ) {
     return this.proposals.getCatalogForQuote(serviceSlug || service, {
       hasFinance: await this.quoteCatalogHasFinance(req),
+      canViewLibraryPricing: await this.quoteCatalogCanViewLibraryPricing(req),
       includeRates: tab === 'rates',
     });
   }

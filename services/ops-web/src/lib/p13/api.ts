@@ -71,7 +71,7 @@ export type P13ServiceDetail = {
   billing_model: string | null;
   catalog_version: string | null;
   pricing_active: boolean;
-  package_hours: Record<string, { hours: string; price_vnd: null }>;
+  package_hours: Record<string, { hours: string; price_vnd: number | null }>;
   phases: Array<{ code: string; name: string; seq: number }>;
   items: P13Item[];
   inputs: Array<{ code: string; type: string | null; name: string; format_or_permission: string | null }>;
@@ -216,4 +216,71 @@ export function fetchP13PricingMatrix(token: string, versionId: string) {
     token,
     `/api/crm/p13/pricing/matrix?version_id=${encodeURIComponent(versionId)}`,
   );
+}
+
+export type P13LibraryItem = {
+  code: string;
+  task: string;
+  task_description?: string | null;
+  group_code: string;
+  group_name: string;
+  quote_role_id: string | null;
+  role_name: string | null;
+  est_hours: string;
+  pricing_mode?: 'auto' | 'override';
+  resolved_pricing?: {
+    labor_cost: string;
+    management_fee: string;
+    sell_price: string;
+    hourly_rate: string;
+    pricing_mode: 'auto' | 'override';
+  };
+  default_sell_price?: string;
+};
+
+export type P13LibraryRole = {
+  role_id: string;
+  name: string;
+  productive_hours: string;
+  reference_hourly?: string;
+  applied_hourly?: string;
+  staff_status: string | null;
+};
+
+export function fetchP13LibraryItems(token: string, q: string, group: string) {
+  const qs = new URLSearchParams();
+  if (q) qs.set('q', q);
+  if (group) qs.set('group', group);
+  const tail = qs.toString();
+  return p13Fetch<{ items: P13LibraryItem[] }>(token, `/api/crm/p13/pricing-library/items${tail ? `?${tail}` : ''}`);
+}
+
+export function fetchP13LibraryRoles(token: string) {
+  return p13Fetch<{ roles: P13LibraryRole[] }>(token, '/api/crm/p13/pricing-library/roles');
+}
+
+export function fetchP13LibrarySettings(token: string) {
+  return p13Fetch<{ config: { management_fee_pct?: string; target_margin_pct?: string; default_productive_hours?: string } }>(
+    token,
+    '/api/crm/p13/pricing-library/settings',
+  );
+}
+
+export function patchP13LibraryItem(token: string, body: Record<string, unknown>) {
+  return p13Fetch(token, '/api/crm/p13/pricing-library/items', { method: 'PATCH', body: JSON.stringify(body) });
+}
+
+export function patchP13LibraryRole(token: string, body: Record<string, unknown>) {
+  return p13Fetch(token, '/api/crm/p13/pricing-library/roles', { method: 'PATCH', body: JSON.stringify(body) });
+}
+
+export function patchP13LibrarySettings(token: string, body: Record<string, unknown>) {
+  return p13Fetch(token, '/api/crm/p13/pricing-library/settings', { method: 'PATCH', body: JSON.stringify(body) });
+}
+
+export function importP13LibraryXlsx(token: string, dryRun: boolean) {
+  return p13Fetch<Record<string, unknown>>(token, '/api/crm/p13/pricing-library/import-xlsx', {
+    method: 'POST',
+    body: JSON.stringify({ dry_run: dryRun }),
+  });
 }

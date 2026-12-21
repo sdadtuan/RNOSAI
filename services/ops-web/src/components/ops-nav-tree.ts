@@ -620,6 +620,8 @@ export function buildNavTree(user: StoredStaffUser | null, opts: BuildNavTreeOpt
   // 15. CEO leaf
   if (ceoCommandEnabled() && canSeeCeoNav(user)) {
     items.push({ kind: 'leaf', id: 'ceo', label: 'CEO', href: '/crm/ceo', icon: 'dashboard' });
+    // The CEO approval screen for AI packages was removed (AI deals use the normal approval screens); only settings remain.
+    items.push({ kind: 'leaf', id: 'ceo-ai-agent', label: 'Cài đặt AI Agent', href: '/crm/ceo/ai-agent/settings', icon: 'dashboard' });
   }
 
   // 16. Báo cáo nội bộ

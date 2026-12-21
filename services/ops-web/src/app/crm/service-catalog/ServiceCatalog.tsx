@@ -207,12 +207,15 @@ export function ServiceCatalog() {
             {services.length ? ` · ${catalogTotals.items} hạng mục · ${catalogTotals.gates} gate · ${catalogTotals.clientOnly} client_only · ${catalogTotals.billable} billable` : ''}
           </p>
         </div>
-        {manage ? (
-          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            {canManageP13Holidays(user) ? <Link className="btn btn-sm" href="/admin/p13/holidays">Ngày lễ</Link> : null}
-            <button className="btn btn-sm" type="button" onClick={() => { setImportOpen(true); setImportStep(1); }}>Import seed JSON</button>
-          </div>
-        ) : null}
+        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <Link className="btn btn-sm" href="/crm/service-catalog/pricing">Bảng giá dịch vụ</Link>
+          {manage ? (
+            <>
+              {canManageP13Holidays(user) ? <Link className="btn btn-sm" href="/admin/p13/holidays">Ngày lễ</Link> : null}
+              <button className="btn btn-sm" type="button" onClick={() => { setImportOpen(true); setImportStep(1); }}>Import seed JSON</button>
+            </>
+          ) : null}
+        </div>
       </div>
 
       {disabled ? <p className="p13-banner">Mục Danh mục dịch vụ chưa bật. Đặt P13_ENABLED=true trên API.</p> : null}
@@ -239,7 +242,11 @@ export function ServiceCatalog() {
 
       {!loading && !disabled && !forbidden && services.length > 0 ? (
         <>
-          <p className="p13-banner">Chưa có version tham số giá active — giá hiển thị “—”. Lưu danh mục được; chưa gửi báo giá theo giá P13.</p>
+          {detail && !detail.pricing_active ? (
+            <p className="p13-banner">
+              Chưa có tham số giá từ thư viện — giá gói hiển thị “—”. Lưu danh mục được; chưa gửi báo giá theo giá P13.
+            </p>
+          ) : null}
           <div className="p13-catalog">
             <aside className="p13-side">
               <input className="p13-search" placeholder="Tìm dịch vụ" value={query} onChange={(ev) => setQuery(ev.target.value)} />
@@ -268,7 +275,13 @@ export function ServiceCatalog() {
                     <article key={row.code} className="p13-card">
                       <div className="muted">{row.name}</div>
                       <strong>{hoursLabel(detail.package_hours[row.code]?.hours ?? '0')} giờ</strong>
-                      <div>Giá bán: —</div>
+                      <div>
+                        Giá bán:{' '}
+                        {detail.package_hours[row.code]?.price_vnd != null
+                          ? Number(detail.package_hours[row.code]?.price_vnd).toLocaleString('vi-VN')
+                          : '—'}{' '}
+                        đ
+                      </div>
                     </article>
                   ))}
                 </div>

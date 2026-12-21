@@ -150,6 +150,34 @@ describe('handoff-flow.util', () => {
     );
   });
 
+
+  it('draft / early contract before CEO quote approval does not jump to Ký hợp đồng', () => {
+    // Lead 990000002: Solution released, waiting for Sales, old AI draft contract #13 exists.
+    expect(
+      resolveHandoffFlowStep({
+        leadStatus: 'bao_gia',
+        handoffStatus: 'released',
+        contractCreatedAt: '2026-12-17T10:28:42.000Z',
+        contractStatus: 'draft',
+        hasContract: true,
+      }),
+    ).toBe('await_quote');
+    // Quote sent to CEO, early draft contract exists → still Chờ CEO duyệt.
+    expect(
+      resolveHandoffFlowStep({
+        leadStatus: 'dam_phan',
+        quoteSentBackAt: '2026-12-18T02:00:00.000Z',
+        contractCreatedAt: '2026-12-18T01:50:00.000Z',
+        contractStatus: 'draft',
+      }),
+    ).toBe('negotiate');
+    expect(resolveHandoffFlowStep({ leadStatus: 'bao_gia', contractStatus: 'pending' })).toBe('await_quote');
+    // After CEO approves the quote the stepper moves to Ký hợp đồng.
+    expect(
+      resolveHandoffFlowStep({ leadStatus: 'bao_gia', quoteApprovedAt: '2026-12-18T03:00:00.000Z', contractStatus: 'draft' }),
+    ).toBe('sign_contract');
+  });
+
   it('returns a lead to Sales Brief after AM trả về Sales', () => {
     expect(
       resolveHandoffFlowStep({

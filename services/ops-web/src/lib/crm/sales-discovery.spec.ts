@@ -145,14 +145,14 @@ describe('sales-discovery.util', () => {
     expect(addDiscoveryService(['a'], 'b')).toEqual(['a', 'b']);
   });
 
-  it('groups known catalog slugs and leaves leftovers in Other', () => {
+  it('groups library brief services by brief category fields', () => {
     const groups = groupCatalogServices([
-      { slug: 'ai-chatbot-ban-hang', name: 'AI' },
-      { slug: 'mystery-svc', name: 'Mystery' },
+      { slug: 'BOT', name: 'Chatbot', brief_category_key: 'ai', brief_category_title: 'AI', brief_category_sort: 4 },
+      { slug: 'SEO', name: 'SEO', brief_category_key: 'acquire', brief_category_title: 'Acquire', brief_category_sort: 2 },
     ]);
-    expect(groups.some((g) => g.services.some((s) => s.slug === 'ai-chatbot-ban-hang'))).toBe(true);
-    const other = groups.find((g) => g.key === 'other');
-    expect(other?.services.map((s) => s.slug)).toEqual(['mystery-svc']);
+    expect(groups).toHaveLength(2);
+    expect(groups[0]?.key).toBe('acquire');
+    expect(groups[1]?.services[0]?.slug).toBe('BOT');
   });
 });
 
@@ -226,6 +226,25 @@ describe("discovery service chips and parent-level selection", () => {
     expect(discoveryServiceChips(["scope:1"], groups)).toEqual([
       { slug: "scope:1", title: "Kich ban hoi thoai", parent: "AI Chatbot & Tro ly ban hang AI" },
     ]);
+  });
+
+  it('builds chips for item sub-tasks', () => {
+    const itemGroups = [
+      {
+        services: [
+          {
+            slug: 'EM',
+            name: 'Email marketing',
+            children: [{ slug: 'item:42', name: 'Thiet lap ESP', code: 'EM-01-01' }],
+          },
+        ],
+      },
+    ];
+    expect(discoveryServiceChips(['item:42'], itemGroups)).toEqual([
+      { slug: 'item:42', title: 'Thiet lap ESP', parent: 'Email marketing' },
+    ]);
+    expect(isDiscoveryScopeSlug('item:42')).toBe(true);
+    expect(isDiscoveryScopeSlug('phase:EM:K')).toBe(true);
   });
 
   it("builds a chip for a childless service and a legacy parent name code", () => {

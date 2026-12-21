@@ -151,10 +151,22 @@ import {
   type DeliveryKpiSplit,
 } from './quote-delivery-kpi.util';
 import {
+  buildLibraryQuoteContext,
+  type LibraryQuoteContext,
+  type LibraryQuoteRoleRow,
+  type LibraryQuoteTaskRow,
+} from '../p13/catalog/catalog-library-quote';
+import {
+  EXPAND_BRIEF_CODES_TO_ITEM_CODES_SQL,
+  EXPAND_BRIEF_CODES_TO_SERVICES_SQL,
+} from '../p13/catalog/library-brief-options';
+import {
   assembleQuoteSheet,
   hourlyFromPosition,
   implementationPlanFromSheet,
   readStoredQuoteSheet,
+  refreshStoredLineSnapshots,
+  stripQuoteSheetView,
   type QuoteSheetItem,
   type QuoteSheetService,
   type QuoteSheetStaff,
@@ -454,21 +466,23 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     return this.quoteCaseReady;
   }
 
-  private async noteLeadStep(leadId: number, staffId: number, status: string, note: string): Promise<void> {
+  private async noteLeadStep(leadId: number, staffId: number | null, status: string, note: string): Promise<void> {
+    const actorTag = staffId != null && staffId > 0 ? `staff:${staffId}` : 'super-admin';
     await this.db.query(
       `INSERT INTO crm_lead_activities (
          lead_id, activity_type, content, result, next_action, created_at, created_by, lead_status_at_log
        ) VALUES ($1, 'system', $2, '', '', NOW(), $3, $4)`,
-      [leadId, note, `staff:${staffId}`.slice(0, 120), status],
+      [leadId, note, actorTag.slice(0, 120), status],
     );
   }
 
-  private async setLeadStatus(leadId: number, status: string, staffId: number, note: string): Promise<void> {
+  private async setLeadStatus(leadId: number, status: string, staffId: number | null, note: string): Promise<void> {
+    const actorTag = staffId != null && staffId > 0 ? `staff:${staffId}` : 'super-admin';
     await this.db.query(
       `UPDATE crm_leads
        SET status = $2, updated_at = NOW(), updated_by = $3
        WHERE sqlite_lead_id = $1`,
-      [leadId, status, `staff:${staffId}`.slice(0, 120)],
+      [leadId, status, actorTag.slice(0, 120)],
     );
     await this.noteLeadStep(leadId, staffId, status, note);
   }
@@ -499,7 +513,18 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
         `SELECT COALESCE(can_receive_solution, FALSE) AS flag FROM crm_staff WHERE id = $1 LIMIT 1`,
         [staffId],
       );
-      return result.rows[0]?.flag === true;
+      if (result.rows[0]?.flag === true) return true;
+    } catch {
+      return false;
+    }
+    // AI staff (crm_staff.is_ai_agent) may take the Solution case it was given ("Giao AI") without joining the
+    // automatic Solution pool (the pool query reads can_receive_solution directly, which stays FALSE for AI staff).
+    try {
+      const ai = await this.db.query(
+        `SELECT COALESCE(is_ai_agent, FALSE) AS flag FROM crm_staff WHERE id = $1 AND active IS TRUE LIMIT 1`,
+        [staffId],
+      );
+      return ai.rows[0]?.flag === true;
     } catch {
       return false;
     }
@@ -2315,7 +2340,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
 
   async handoffToSolution(
     leadId: number,
-    staffId: number,
+    staffId: number | null,
     opts: { confirm?: boolean; overrideReason?: string; acceptMinutes?: number } = {},
   ): Promise<PresalesRow> {
     const ps = await this.getPresalesRowByLeadId(leadId);
@@ -2620,14 +2645,14 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     );
   }
 
-  async claimSolution(leadId: number, staffId: number, asSuperAdmin = false, opts?: { assigneeStaffId?: number; dueAt?: string; note?: string }): Promise<PresalesRow> {
+  async claimSolution(leadId: number, staffId: number | null, asSuperAdmin = false, opts?: { assigneeStaffId?: number; dueAt?: string; note?: string }): Promise<PresalesRow> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     if (snap.presales.handoff_status !== 'pending') {
       throw new Error('Lead không ở trạng thái chờ Solution nhận case.');
     }
-    const position = await this.staffPositionCode(staffId);
-    const canReceiveSolution = await this.staffCanReceiveSolution(staffId);
+    const position = staffId != null ? await this.staffPositionCode(staffId) : '';
+    const canReceiveSolution = staffId != null ? await this.staffCanReceiveSolution(staffId) : false;
     if (!asSuperAdmin && !canClaimSolutionCase(position, { gdkdAssign: false, canReceiveSolution })) {
       throw new Error('Chỉ AM hoặc nhân viên được phép nhận Solution mới nhận case được.');
     }
@@ -2643,7 +2668,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
       }
     }
     const assignee =
-      opts?.assigneeStaffId && opts.assigneeStaffId > 0 ? opts.assigneeStaffId : staffId;
+      opts?.assigneeStaffId && opts.assigneeStaffId > 0 ? opts.assigneeStaffId : (staffId ?? snap.presales.solution_owner_staff_id ?? null);
     if (assignee !== staffId && !asSuperAdmin) {
       const callerIsAm = isAccountManagerPosition(position);
       if (!callerIsAm) {
@@ -2719,7 +2744,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     return this.mapPresalesRow(updated.rows[0] as PgPresalesRow);
   }
 
-  async returnToSalesForMissingInfo(leadId: number, staffId: number, reason: string, opts: { missingInfoHours?: number } = {}): Promise<PresalesRow> {
+  async returnToSalesForMissingInfo(leadId: number, staffId: number | null, reason: string, opts: { missingInfoHours?: number; asSuperAdmin?: boolean } = {}): Promise<PresalesRow> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     const handoff = snap.presales.handoff_status;
@@ -2727,6 +2752,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
       throw new Error('Lead không đang ở Solution.');
     }
     if (
+      !opts.asSuperAdmin &&
       handoff === 'with_solution' &&
       snap.presales.solution_owner_staff_id &&
       snap.presales.solution_owner_staff_id !== staffId
@@ -2792,7 +2818,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
 
   async releaseToSales(
     leadId: number,
-    staffId: number,
+    staffId: number | null,
     opts?: { superAdmin?: boolean },
   ): Promise<PresalesRow> {
     const snap = await this.getPresalesSnapshot(leadId);
@@ -2885,7 +2911,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     );
   }
 
-  async requestSolutionEdits(leadId: number, staffId: number, note: string): Promise<void> {
+  async requestSolutionEdits(leadId: number, staffId: number | null, note: string): Promise<void> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     if (snap.presales.handoff_status !== 'released') {
@@ -3119,7 +3145,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     }
   }
 
-  async transferQuoteCase(leadId: number, actorStaffId: number, targetStaffId: number): Promise<void> {
+  async transferQuoteCase(leadId: number, actorStaffId: number | null, targetStaffId: number): Promise<void> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     const ps = snap.presales;
@@ -3195,7 +3221,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     await this.noteLeadStep(leadId, actorStaffId, status, note.slice(0, 500));
   }
 
-  private assertQuoteAssignee(ps: PresalesRow, staffId: number, bypass = false): void {
+  private assertQuoteAssignee(ps: PresalesRow, staffId: number | null, bypass = false): void {
     if (bypass) return;
     if (ps.quote_assignee_staff_id && ps.quote_assignee_staff_id !== staffId) {
       throw new Error('Case báo giá đang giao cho AM khác.');
@@ -3207,16 +3233,83 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     return readStoredQuoteSheet(result.rows[0]?.quote_sheet);
   }
 
+  private async loadLibraryQuoteContext(): Promise<{
+    library: LibraryQuoteContext;
+    tasks: Map<string, LibraryQuoteTaskRow>;
+  } | null> {
+    try {
+      const configRow = await this.db.query<{
+        management_fee_pct: string;
+        target_margin_pct: string;
+      }>(`SELECT management_fee_pct::text, target_margin_pct::text FROM crm_quote_pricing_config WHERE id = 1`);
+      const config = configRow.rows[0];
+      if (!config) return null;
+      const roleRows = await this.db.query<LibraryQuoteRoleRow>(
+        `SELECT role_id, applied_hourly::text AS applied_hourly FROM crm_quote_roles`,
+      );
+      const taskRows = await this.db.query<LibraryQuoteTaskRow>(
+        `SELECT i.code, i.task,
+                COALESCE(NULLIF(i.quote_role_id, ''), i.main_role_code, '') AS quote_role_id,
+                r.name AS role_name,
+                i.est_hours::text AS est_hours,
+                i.default_hourly_rate::text, i.default_labor_cost::text, i.default_management_fee::text, i.default_sell_price::text,
+                i.override_hourly_rate::text, i.override_labor_cost::text, i.override_management_fee::text, i.override_sell_price::text,
+                i.override_margin_pct::text, i.override_management_fee_pct::text
+           FROM crm_service_items i
+           LEFT JOIN crm_quote_roles r ON r.role_id = i.quote_role_id
+          WHERE i.is_active AND i.quote_role_id IS NOT NULL`,
+      );
+      const library = buildLibraryQuoteContext(
+        {
+          management_fee_pct: String(config.management_fee_pct),
+          target_margin_pct: String(config.target_margin_pct),
+        },
+        taskRows.rows,
+        roleRows.rows,
+      );
+      return { library, tasks: library.tasks };
+    } catch (err) {
+      console.error('[loadLibraryQuoteContext]', err);
+      return null;
+    }
+  }
+
+  private async expandQuoteServiceCodes(codes: string[]): Promise<string[]> {
+    const trimmed = [...new Set(codes.map((code) => String(code ?? '').trim()).filter(Boolean))];
+    if (!trimmed.length) return [];
+    const expanded = await this.db.query<{ service_code: string }>(EXPAND_BRIEF_CODES_TO_SERVICES_SQL, [trimmed]);
+    const fromDb = expanded.rows.map((row) => String(row.service_code ?? '').trim().toUpperCase()).filter(Boolean);
+    if (fromDb.length) return fromDb;
+    return trimmed
+      .filter((code) => !/^(scope:|phase:|item:)/i.test(code))
+      .map((code) => code.toUpperCase());
+  }
+
+  private async expandBriefItemCodes(codes: string[]): Promise<Set<string> | null> {
+    const trimmed = [...new Set(codes.map((code) => String(code ?? '').trim()).filter(Boolean))];
+    const hasScoped = trimmed.some((code) => /^(item:|phase:)/i.test(code));
+    if (!hasScoped) return null;
+    const expanded = await this.db.query<{ item_code: string }>(EXPAND_BRIEF_CODES_TO_ITEM_CODES_SQL, [trimmed]);
+    const itemCodes = expanded.rows.map((row) => String(row.item_code ?? '').trim().toUpperCase()).filter(Boolean);
+    return itemCodes.length ? new Set(itemCodes) : new Set();
+  }
+
   private async loadQuoteCatalog(selectedCodes: string[]): Promise<{
     services: QuoteSheetService[];
     staff: QuoteSheetStaff[];
     items: QuoteSheetItem[];
     selected: string[];
+    libraryCtx: Awaited<ReturnType<LeadsFunnelPgRepository['loadLibraryQuoteContext']>>;
+    libraryTasks: Map<string, LibraryQuoteTaskRow>;
   }> {
+    const libraryCtx = await this.loadLibraryQuoteContext();
+    const libraryTasks = libraryCtx?.tasks ?? new Map<string, LibraryQuoteTaskRow>();
+    const itemFilter = await this.expandBriefItemCodes(selectedCodes);
+    const expandedSelected = await this.expandQuoteServiceCodes(selectedCodes);
     const serviceResult = await this.db.query(
       `SELECT s.code, s.name, COUNT(i.id)::int AS item_count
          FROM crm_services s
-         LEFT JOIN crm_service_items i ON i.service_id = s.id AND i.is_active
+         LEFT JOIN crm_service_items i ON i.service_id = s.id AND i.is_active AND i.quote_role_id IS NOT NULL
         WHERE s.is_active
         GROUP BY s.id
         ORDER BY s.sort_order, s.code`,
@@ -3227,7 +3320,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
       item_count: Number(row.item_count) || 0,
     }));
     const known = new Set(services.map((service) => service.code));
-    const selected = selectedCodes.filter((code) => known.has(code));
+    const selected = expandedSelected.filter((code) => known.has(code));
     const staffResult = await this.db.query(
       `SELECT s.id, s.name, upper(p.code) AS position_code, p.name AS position_name,
               r.monthly_salary_vnd, r.hours_per_month
@@ -3257,13 +3350,17 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
         `SELECT i.code, s.code AS service_code, s.name AS service_name,
                 i.phase_code, COALESCE(ph.name, i.phase_code) AS phase_name,
                 i.task, COALESCE(i.subtask, '') AS subtask,
-                COALESCE(i.main_role_code, '') AS role_code,
-                COALESCE(i.planned_hours, i.est_hours) AS est_hours, i.default_qty, COALESCE(i.unit, '') AS unit,
+                i.task_description, i.deliverable,
+                COALESCE(NULLIF(i.quote_role_id, ''), i.main_role_code, '') AS role_code,
+                r.name AS role_name,
+                i.est_hours, i.default_qty, COALESCE(i.unit, '') AS unit,
                 i.billable, i.client_only
            FROM crm_service_items i
            JOIN crm_services s ON s.id = i.service_id
+           LEFT JOIN crm_quote_roles r ON r.role_id = i.quote_role_id
            LEFT JOIN crm_service_phases ph ON ph.code = i.phase_code
-          WHERE i.is_active AND s.is_active AND s.code = ANY($1::text[])
+          WHERE i.is_active AND s.is_active AND i.quote_role_id IS NOT NULL
+            AND s.code = ANY($1::text[])
           ORDER BY s.sort_order, i.sort_order, i.code`,
         [selected],
       );
@@ -3275,27 +3372,45 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
         phase_name: String(row.phase_name ?? ''),
         task: String(row.task ?? ''),
         subtask: String(row.subtask ?? ''),
-        role_code: String(row.role_code ?? ''),
+        task_description: String(row.task_description ?? '').trim() || undefined,
+        deliverable: String(row.deliverable ?? '').trim() || undefined,
+        role_code: String(row.role_code ?? '').trim(),
+        role_name: String(row.role_name ?? '').trim() || undefined,
         est_hours: Number(row.est_hours) || 0,
-        qty: Number(row.default_qty) || 0,
+        qty: Math.max(1, Number(row.default_qty) || 1),
         unit: String(row.unit ?? ''),
         billable: Boolean(row.billable),
         client_only: Boolean(row.client_only),
       }));
+      if (itemFilter) {
+        items = items.filter((row) => itemFilter.has(row.code.trim().toUpperCase()));
+      }
     }
-    return { services, staff, items, selected };
+    return { services, staff, items, selected, libraryCtx, libraryTasks };
+  }
+
+  private quoteSheetAssemblyOptions(catalog: Awaited<ReturnType<LeadsFunnelPgRepository['loadQuoteCatalog']>>) {
+    return {
+      services: catalog.services,
+      staff: catalog.staff,
+      items: catalog.items,
+      selectedServiceCodes: catalog.selected,
+      library: catalog.libraryCtx?.library ?? null,
+      libraryTasks: catalog.libraryTasks,
+    };
   }
 
   private async assembledQuoteSheet(presalesId: number, editable: boolean): Promise<QuoteSheetView> {
     const stored = await this.storedQuoteSheet(presalesId);
     const catalog = await this.loadQuoteCatalog(stored.service_codes);
+  const overrides =
+      catalog.libraryCtx != null
+        ? refreshStoredLineSnapshots(stored.lines, catalog.items, catalog.libraryCtx.library, catalog.libraryTasks)
+        : stored.lines;
     return assembleQuoteSheet({
       editable,
-      services: catalog.services,
-      staff: catalog.staff,
-      items: catalog.items,
-      selectedServiceCodes: catalog.selected,
-      overrides: stored.lines,
+      ...this.quoteSheetAssemblyOptions(catalog),
+      overrides,
       vatPercent: stored.vat_percent,
       promoPercent: stored.promo_percent,
     });
@@ -3366,32 +3481,38 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     await this.assertBaoGiaSheet(leadId, snap);
   }
 
-  async getQuoteSheet(leadId: number, requestedCodes: string[] | null, access?: { allowUnapproved?: boolean; isSales?: boolean; asPrivileged?: boolean }): Promise<QuoteSheetView> {
+  async getQuoteSheet(
+    leadId: number,
+    requestedCodes: string[] | null,
+    access?: { allowUnapproved?: boolean; isSales?: boolean; asPrivileged?: boolean; canViewMoney?: boolean },
+  ): Promise<QuoteSheetView> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     await this.assertQuoteSheetReadable(leadId, snap, access);
     const stored = await this.storedQuoteSheet(snap.presales.id);
     const catalog = await this.loadQuoteCatalog(requestedCodes ?? stored.service_codes);
+    const overrides =
+      catalog.libraryCtx != null
+        ? refreshStoredLineSnapshots(stored.lines, catalog.items, catalog.libraryCtx.library, catalog.libraryTasks)
+        : stored.lines;
     const sheet = assembleQuoteSheet({
       editable: this.quoteSheetEditableFor(snap, access),
-      services: catalog.services,
-      staff: catalog.staff,
-      items: catalog.items,
-      selectedServiceCodes: catalog.selected,
-      overrides: stored.lines,
+      ...this.quoteSheetAssemblyOptions(catalog),
+      overrides,
       vatPercent: stored.vat_percent,
       promoPercent: stored.promo_percent,
     });
-    return {
+    const view = {
       ...sheet,
       submitted_for_ceo: this.quoteSheetAwaitingCeo(snap) || Boolean(snap.presales.quote_approved_at),
       phase: snap.quote_case?.phase,
     };
+    return stripQuoteSheetView(view, Boolean(access?.canViewMoney));
   }
 
   async saveQuoteSheet(
     leadId: number,
-    staffId: number,
+    staffId: number | null,
     body: { service_codes?: unknown; lines?: unknown; vat_percent?: unknown; promo_percent?: unknown },
     asSuperAdmin = false,
   ): Promise<QuoteSheetView> {
@@ -3419,10 +3540,23 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
       if (line.staff_id != null && !allowed.has(line.staff_id)) {
         throw new Error('Nhân sự không thuộc AE, GDKD, AM hoặc Marketing Leader.');
       }
+      if (!asSuperAdmin && line.pricing_snapshot) {
+        const { pricing_snapshot: _drop, ...rest } = line;
+        Object.assign(line, rest);
+      }
+    }
+    let linesToStore = parsed.lines;
+    if (catalog.libraryCtx) {
+      linesToStore = refreshStoredLineSnapshots(
+        parsed.lines,
+        catalog.items,
+        catalog.libraryCtx.library,
+        catalog.libraryTasks,
+      );
     }
     const payload = {
       service_codes: catalog.selected,
-      lines: parsed.lines,
+      lines: linesToStore,
       vat_percent: parsed.vat_percent,
       promo_percent: parsed.promo_percent,
     };
@@ -3432,11 +3566,8 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     );
     return assembleQuoteSheet({
       editable: true,
-      services: catalog.services,
-      staff: catalog.staff,
-      items: catalog.items,
-      selectedServiceCodes: catalog.selected,
-      overrides: parsed.lines,
+      ...this.quoteSheetAssemblyOptions(catalog),
+      overrides: linesToStore,
       vatPercent: parsed.vat_percent,
       promoPercent: parsed.promo_percent,
     });
@@ -3824,7 +3955,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     return addBusinessHours(from, QUOTE_FINISH_HOURS);
   }
 
-  async approveSubmittedSolution(leadId: number, staffId: number): Promise<void> {
+  async approveSubmittedSolution(leadId: number, staffId: number | null): Promise<void> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     if (snap.presales.handoff_status !== 'released') {
@@ -3873,7 +4004,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     );
   }
 
-  async acceptQuoteCase(leadId: number, staffId: number, asSuperAdmin = false): Promise<void> {
+  async acceptQuoteCase(leadId: number, staffId: number | null, asSuperAdmin = false): Promise<void> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     if (!snap.presales.solution_approved_at) {
@@ -3897,7 +4028,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     await this.db.query(
       `UPDATE crm_lead_presales
        SET quote_accepted_at = NOW(),
-           quote_assignee_staff_id = $2,
+           quote_assignee_staff_id = COALESCE($2, quote_assignee_staff_id),
            quote_due_at = $3::timestamptz,
            quote_reassign_note = '',
            quote_ceo_escalated_at = NULL,
@@ -3908,7 +4039,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     await this.setLeadStatus(leadId, 'bao_gia', staffId, 'AM nhận case báo giá.');
   }
 
-  async sendQuoteToSales(leadId: number, staffId: number, asSuperAdmin = false): Promise<void> {
+  async sendQuoteToSales(leadId: number, staffId: number | null, asSuperAdmin = false): Promise<void> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     if (snap.presales.quote_approved_at) {
@@ -3943,7 +4074,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     await this.noteLeadStep(leadId, staffId, status, 'AM nộp báo giá, chờ CEO duyệt.');
   }
 
-  async approveQuote(leadId: number, staffId: number): Promise<void> {
+  async approveQuote(leadId: number, staffId: number | null): Promise<void> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     if (!snap.presales.quote_sent_back_at) {
@@ -4141,7 +4272,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     };
   }
 
-  async createQuoteContract(leadId: number, staffId: number): Promise<void> {
+  async createQuoteContract(leadId: number, staffId: number | null): Promise<void> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     if (!snap.presales.quote_approved_at) {
@@ -4167,7 +4298,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     );
   }
 
-  async signQuoteContract(leadId: number, staffId: number): Promise<void> {
+  async signQuoteContract(leadId: number, staffId: number | null): Promise<void> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     if (!snap.presales.contract_created_at) {
@@ -4203,7 +4334,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     };
   }
 
-  async requestQuoteEdits(leadId: number, staffId: number, note: string): Promise<void> {
+  async requestQuoteEdits(leadId: number, staffId: number | null, note: string): Promise<void> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     if (!snap.presales.quote_sent_back_at) {
@@ -4426,7 +4557,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
 
   async claimImplementationHandoff(
     leadId: number,
-    staffId: number,
+    staffId: number | null,
     asSuperAdmin = false,
   ): Promise<PresalesRow> {
     const snap = await this.getPresalesSnapshot(leadId);
@@ -4443,7 +4574,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     const updated = await this.db.query(
       `UPDATE crm_lead_presales
           SET implementation_handoff_status = 'claimed',
-              implementation_owner_staff_id = $2,
+              implementation_owner_staff_id = COALESCE($2, implementation_owner_staff_id),
               implementation_claimed_at = NOW(),
               updated_at = NOW()
         WHERE lead_id = $1

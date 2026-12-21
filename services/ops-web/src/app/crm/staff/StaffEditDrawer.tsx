@@ -11,8 +11,16 @@ import {
   canLinkToOrgAdmin,
   canOnboardFromRoster,
 } from '@/lib/admin/staff-bridge';
-import { patchCrmStaff, type CrmStaffRow, type StaffOrgUserSummary } from '@/lib/api';
+import {
+  fetchCrmStaffQuoteRoles,
+  patchCrmStaff,
+  type CrmQuoteRoleOption,
+  type CrmStaffRow,
+  type StaffOrgUserSummary,
+} from '@/lib/api';
+import { isCeoPosition } from '@/lib/auth/post-login-path.util';
 import type { StoredStaffUser } from '@/lib/auth';
+import { isSuperAdmin } from '@/lib/crm/lead-ae-visibility';
 
 type Props = {
   open: boolean;
@@ -43,7 +51,12 @@ export function StaffEditDrawer({
   const [jobTitle, setJobTitle] = useState('');
   const [canReceiveLeads, setCanReceiveLeads] = useState(false);
   const [canReceiveSolution, setCanReceiveSolution] = useState(false);
+  const [canReceiveProject, setCanReceiveProject] = useState(false);
+  const [quoteRoleId, setQuoteRoleId] = useState('');
+  const [monthlySalaryVnd, setMonthlySalaryVnd] = useState('');
+  const [quoteRoles, setQuoteRoles] = useState<CrmQuoteRoleOption[]>([]);
   const [reportsToId, setReportsToId] = useState<string>('');
+  const canEditSalary = Boolean(viewer && (isCeoPosition(viewer) || isSuperAdmin(viewer)));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -58,15 +71,28 @@ export function StaffEditDrawer({
     setJobTitle(staff.position_catalog_name?.trim() || staff.job_title || '');
     setCanReceiveLeads(Boolean(staff.can_receive_leads));
     setCanReceiveSolution(Boolean(staff.can_receive_solution));
+    setCanReceiveProject(Boolean(staff.can_receive_project));
+    setQuoteRoleId(staff.quote_role_id ?? '');
+    setMonthlySalaryVnd(
+      staff.monthly_salary_vnd != null ? String(staff.monthly_salary_vnd) : '',
+    );
     setReportsToId(staff.reports_to_id != null ? String(staff.reports_to_id) : '');
     setError('');
   }, [staff]);
+
+  useEffect(() => {
+    if (!open || !token) return;
+    void fetchCrmStaffQuoteRoles(token)
+      .then((out) => setQuoteRoles(out.roles ?? []))
+      .catch(() => setQuoteRoles([]));
+  }, [open, token]);
 
   async function save() {
     if (!staff || !canEdit) return;
     setBusy(true);
     setError('');
     try {
+      const digits = monthlySalaryVnd.replace(/[^\d]/g, '');
       const updated = await patchCrmStaff(token, staff.id, {
         name: name.trim(),
         phone: phone.trim(),
@@ -74,6 +100,11 @@ export function StaffEditDrawer({
         job_title: staff.position_catalog_name?.trim() || jobTitle.trim(),
         can_receive_leads: canReceiveLeads,
         can_receive_solution: canReceiveSolution,
+        can_receive_project: canReceiveProject,
+        quote_role_id: quoteRoleId.trim() || null,
+        ...(canEditSalary
+          ? { monthly_salary_vnd: digits ? Number(digits) : null }
+          : {}),
         reports_to_id: reportsToId ? Number(reportsToId) : null,
       });
       onSaved(updated);
@@ -204,10 +235,39 @@ export function StaffEditDrawer({
       <ReceiveQueueFlags
         canReceiveLeads={canReceiveLeads}
         canReceiveSolution={canReceiveSolution}
+        canReceiveProject={canReceiveProject}
         onLeadsChange={setCanReceiveLeads}
         onSolutionChange={setCanReceiveSolution}
+        onProjectChange={setCanReceiveProject}
         disabled={!canEdit}
       />
+      <label>
+        Vai trò báo giá
+        <select
+          value={quoteRoleId}
+          disabled={!canEdit}
+          onChange={(e) => setQuoteRoleId(e.target.value)}
+        >
+          <option value="">— Chọn role thư viện —</option>
+          {quoteRoles.map((role) => (
+            <option key={role.role_id} value={role.role_id}>
+              {role.role_id} — {role.role_name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {canEditSalary ? (
+        <label>
+          Lương tháng (VND)
+          <input
+            value={monthlySalaryVnd}
+            onChange={(e) => setMonthlySalaryVnd(e.target.value)}
+            readOnly={!canEdit}
+            inputMode="numeric"
+            placeholder="Để trống → dùng applied_hourly của role"
+          />
+        </label>
+      ) : null}
     </WinDrawer>
   );
 }

@@ -7,6 +7,7 @@ import { AppConfigService } from '../../config/app-config.service';
 import { formatQuoteCode, quoteCodeYear } from '../../proposals/quote-code.util';
 import { readP13Sql, withP13SchemaLock } from '../p13-sql';
 import type { PricingLevel, PricingRoleInput, PricingSettingsInput } from '../pricing/pricing-engine';
+import { scopeMatrixFromLibraryItems, type LibraryScopeItemInput } from '../catalog/catalog-library-scope.util';
 import {
   acceptQuote,
   approveQuote,
@@ -41,6 +42,11 @@ import {
   type QuoteTotals,
 } from './quote-calc';
 import { QuoteError } from './quote-error';
+import {
+  buildLibraryQuoteContext,
+  type LibraryQuoteRoleRow,
+  type LibraryQuoteTaskRow,
+} from '../catalog/catalog-library-quote';
 
 @Injectable()
 export class P13QuoteService {
@@ -207,7 +213,15 @@ export class P13QuoteService {
   async putLines(id: number, body: { lines?: QuoteLineInput[]; extra_discount_pct?: string | null; validity_days?: number | null }, actor: QuoteActor) {
     const quote = await this.guardOwner(id, actor);
     const days = body.validity_days === undefined ? undefined : parseValidityDays(body.validity_days);
-    const lines = incomingQuoteLines(body, quote.lines).map((line) => ({ ...line, qty: normalizeQuoteQty(line.qty) }));
+    let lines = incomingQuoteLines(body, quote.lines).map((line) => ({ ...line, qty: normalizeQuoteQty(line.qty) }));
+    if (!actor.seeCost) {
+      lines = lines.map((line) => ({
+        ...line,
+        unit_price: null,
+        unit_price_override_reason: null,
+        third_party_cost: line.line_type === 'third_party' ? line.third_party_cost : line.third_party_cost,
+      }));
+    }
     putQuoteLines(quote, lines, body.extra_discount_pct, days, await this.context());
     await this.persist(quote, actor);
     await this.auditWrite(actor, 'quote_lines', quote);
@@ -347,14 +361,24 @@ export class P13QuoteService {
     );
     await pool.query(`DELETE FROM crm_quote_line_item WHERE proposal_id = $1 AND pricing_source = 'p13'`, [quote.id]);
     const ids: number[] = [];
+    const libSnaps = quote.calc?.library_snapshots ?? {};
     let sort = 0;
     for (const line of quote.lines) {
       sort += 1;
+      const libSnap = line.item_code ? libSnaps[line.item_code] : undefined;
+      const priceSnap = libSnap
+        ? {
+            input: line,
+            ...libSnap.price_snapshot_json,
+            catalog_snapshot_json: libSnap.catalog_snapshot_json,
+          }
+        : { input: line };
       const inserted = await pool.query<{ id: number }>(
         `INSERT INTO crm_quote_line_item (
            proposal_id, dv_code, sku_code, package_tier, pricing_source, p13_line_type, level_code,
-           qty, discount_pct, description, item_qty_overrides_json, price_snapshot_json, sort_order
-         ) VALUES ($1,$2,$3,$4,'p13',$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12)
+           qty, discount_pct, description, item_qty_overrides_json, hours_snapshot, cost_snapshot,
+           price_snapshot_json, sort_order
+         ) VALUES ($1,$2,$3,$4,'p13',$5,$6,$7,$8,$9,$10::jsonb,$11,$12::jsonb,$13::jsonb,$14)
          RETURNING id`,
         [
           quote.id,
@@ -367,7 +391,9 @@ export class P13QuoteService {
           line.discount_pct ?? null,
           line.description ?? null,
           JSON.stringify(line.item_qty_overrides ?? {}),
-          JSON.stringify({ input: line }),
+          libSnap?.hours_snapshot ?? null,
+          libSnap ? JSON.stringify({ labor_vnd: libSnap.cost_snapshot }) : null,
+          JSON.stringify(priceSnap),
           sort,
         ],
       );
@@ -412,17 +438,51 @@ export class P13QuoteService {
       if (pricing) settings.min_margin_after_discount_pct = settingRow.rows[0]?.min_margin_after_discount_pct ?? null;
     }
     const services = await pool.query(
-      `SELECT id::text, code, name, exclusions FROM crm_services WHERE is_active`,
+      `SELECT id::text, code, name, exclusions FROM crm_services WHERE is_active AND code IN (
+         SELECT DISTINCT s.code FROM crm_services s
+         JOIN crm_service_items i ON i.service_id = s.id AND i.is_active AND i.quote_role_id IS NOT NULL
+      )`,
     );
-    const scope = await pool.query(
-      `SELECT s.code AS service_code, r.feature, r.basic_text, r.standard_text, r.advanced_text
-         FROM crm_service_scope_rows r JOIN crm_services s ON s.id = r.service_id`,
-    );
+    let library = null;
+    try {
+      const configRow = await pool.query<{ management_fee_pct: string; target_margin_pct: string }>(
+        `SELECT management_fee_pct::text, target_margin_pct::text FROM crm_quote_pricing_config WHERE id = 1`,
+      );
+      const config = configRow.rows[0];
+      if (config) {
+        const roleRows = await pool.query<LibraryQuoteRoleRow>(
+          `SELECT role_id, applied_hourly::text AS applied_hourly FROM crm_quote_roles`,
+        );
+        const taskRows = await pool.query<LibraryQuoteTaskRow>(
+          `SELECT i.code, i.task,
+                  COALESCE(NULLIF(i.quote_role_id, ''), i.main_role_code, '') AS quote_role_id,
+                  r.name AS role_name,
+                  i.est_hours::text AS est_hours,
+                  i.default_hourly_rate::text, i.default_labor_cost::text, i.default_management_fee::text, i.default_sell_price::text,
+                  i.override_hourly_rate::text, i.override_labor_cost::text, i.override_management_fee::text, i.override_sell_price::text,
+                  i.override_margin_pct::text, i.override_management_fee_pct::text
+             FROM crm_service_items i
+             LEFT JOIN crm_quote_roles r ON r.role_id = i.quote_role_id
+            WHERE i.is_active AND i.quote_role_id IS NOT NULL`,
+        );
+        library = buildLibraryQuoteContext(
+          {
+            management_fee_pct: String(config.management_fee_pct),
+            target_margin_pct: String(config.target_margin_pct),
+          },
+          taskRows.rows,
+          roleRows.rows,
+        );
+      }
+    } catch {
+      library = null;
+    }
     const items = await pool.query(
       `SELECT i.id::text, i.code, s.code AS service_code, i.min_level, i.est_hours::text, i.default_qty::text,
-              i.billable, i.client_only, i.main_role_code, i.task, i.unit, i.est_hours_is_assumption, s.name AS service_name
+              i.billable, i.client_only, i.main_role_code, i.task, i.subtask, i.deliverable, i.unit,
+              i.est_hours_is_assumption, s.name AS service_name
          FROM crm_service_items i JOIN crm_services s ON s.id = i.service_id
-        WHERE i.is_active`,
+        WHERE i.is_active AND i.quote_role_id IS NOT NULL`,
     );
     const companyRows = await pool.query<{ key: string; value_json: unknown }>(
       `SELECT key, value_json FROM crm_p13_settings WHERE key IN ('quote.company_legal_name','quote.company_tax_code','quote.company_contact')`,
@@ -438,13 +498,24 @@ export class P13QuoteService {
         scope_matrix: [],
       });
     }
-    for (const row of scope.rows) {
-      byService.get(String(row.service_code))?.scope_matrix?.push({
-        feature: String(row.feature),
-        basic: row.basic_text == null ? null : String(row.basic_text),
-        standard: row.standard_text == null ? null : String(row.standard_text),
-        advanced: row.advanced_text == null ? null : String(row.advanced_text),
+    const scopeByService = new Map<string, LibraryScopeItemInput[]>();
+    for (const row of items.rows) {
+      const svc = String(row.service_code ?? '').trim();
+      if (!svc) continue;
+      const list = scopeByService.get(svc) ?? [];
+      list.push({
+        code: String(row.code ?? ''),
+        task: String(row.task ?? ''),
+        subtask: row.subtask != null ? String(row.subtask) : null,
+        deliverable: row.deliverable != null ? String(row.deliverable) : null,
+        min_level: row.min_level != null ? String(row.min_level) : null,
       });
+      scopeByService.set(svc, list);
+    }
+    for (const [svc, libItems] of scopeByService) {
+      const matrix = scopeMatrixFromLibraryItems(libItems);
+      const ref = byService.get(svc);
+      if (ref) ref.scope_matrix = matrix;
     }
     return {
       now: new Date(),
@@ -452,6 +523,7 @@ export class P13QuoteService {
       roles,
       pricing,
       version: current,
+      library,
       services: [...byService.values()],
       items: items.rows.map((row) => ({
         id: String(row.id),

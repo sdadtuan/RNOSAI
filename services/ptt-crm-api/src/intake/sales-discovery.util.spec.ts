@@ -5,7 +5,7 @@ import {
   discoveryClientBriefPatch,
   discoveryConsultFormPatch,
   discoveryProgress,
-  attachServiceScopeChildren,
+  attachServicePhaseChildren,
   groupCatalogServices,
   isDiscoveryComplete,
   normalizeSalesDiscoveryBrief,
@@ -131,34 +131,33 @@ describe('sales-discovery.util', () => {
     expect((answers.crm_fields as { fanpage: string }).fanpage).toContain('facebook.com');
   });
 
-  it('groups known catalog slugs and leaves leftovers in Other', () => {
+  it('groups library brief services by brief category fields', () => {
     const groups = groupCatalogServices([
-      { slug: 'ai-chatbot-ban-hang', name: 'AI' },
-      { slug: 'mystery-svc', name: 'Mystery' },
+      { slug: 'BOT', name: 'Chatbot', brief_category_key: 'ai', brief_category_title: 'AI', brief_category_sort: 4 },
+      { slug: 'SEO', name: 'SEO', brief_category_key: 'acquire', brief_category_title: 'Acquire', brief_category_sort: 2 },
     ]);
-    expect(groups.some((g) => g.services.some((s) => s.slug === 'ai-chatbot-ban-hang'))).toBe(true);
-    const other = groups.find((g) => g.key === 'other');
-    expect(other?.services.map((s) => s.slug)).toEqual(['mystery-svc']);
+    expect(groups).toHaveLength(2);
+    expect(groups[0]?.key).toBe('acquire');
+    expect(groups[1]?.services[0]?.slug).toBe('BOT');
   });
 });
 
-describe('attachServiceScopeChildren', () => {
-  it('attaches Pham vi rows as children and leaves services without rows as leaves', () => {
-    const out = attachServiceScopeChildren(
-      [
-        { slug: 'nhan-dien-thuong-hieu', name: 'He thong nhan dien Thuong hieu' },
-        { slug: 'lead-gen', name: 'Lead generation' },
-      ],
-      [
-        { service_slug: 'nhan-dien-thuong-hieu', scope_id: 11, feature: 'Logo & bien the' },
-        { service_slug: 'nhan-dien-thuong-hieu', scope_id: 17, feature: 'Brand guideline' },
-        { service_slug: 'lead-gen', scope_id: 99, feature: '   ' },
-      ],
+describe('attachServiceItemChildren', () => {
+  it('adds item children under each brief group', () => {
+    const out = attachServicePhaseChildren(
+      [{ slug: 'EM', name: 'Email' }],
+      [{ service_code: 'EM', item_id: 42, item_code: 'EM-01-01', task_name: 'Setup ESP' }],
     );
-    expect(out[0].children).toEqual([
-      { slug: 'scope:11', name: 'Logo & bien the' },
-      { slug: 'scope:17', name: 'Brand guideline' },
-    ]);
-    expect(out[1].children).toBeUndefined();
+    expect(out[0].children).toEqual([{ slug: 'item:42', name: 'Setup ESP', code: 'EM-01-01' }]);
+  });
+});
+
+describe('attachServiceItemChildren (library)', () => {
+  it('replaces prior children when library tasks are supplied', () => {
+    const out = attachServicePhaseChildren(
+      [{ slug: 'SEO', name: 'SEO', children: [{ slug: 'scope:99', name: 'legacy' }] }],
+      [{ service_code: 'SEO', item_id: 7, item_code: 'SEO-02-02', task_name: 'Ky thuat audit' }],
+    );
+    expect(out[0].children).toEqual([{ slug: 'item:7', name: 'Ky thuat audit', code: 'SEO-02-02' }]);
   });
 });

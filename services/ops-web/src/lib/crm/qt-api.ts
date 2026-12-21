@@ -482,9 +482,23 @@ export type QtRateCard = {
   rate_expired: boolean;
 };
 
+export type QtLibraryService = {
+  code: string;
+  name: string;
+  group_code: string;
+  sort_order?: number;
+  task_count: number;
+};
+
 export type QtCatalogDoc = {
+  catalog_source?: 'library' | string;
+  schema_version?: string;
+  task_count?: number;
+  can_view_library_pricing?: boolean;
+  library_services?: QtLibraryService[];
   services?: QtCatalogItem[];
   families?: QtCatalogItem[];
+  tasks?: QtCatalogItem[];
   packages?: QtIndustryPackage[];
   rate_cards?: QtRateCard[];
   groups?: QtCatalogGroup[] | string[];

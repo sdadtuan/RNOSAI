@@ -15,6 +15,7 @@
       { "include": "assets/fonts/**/*.ttf", "watchAssets": true },
       { "include": "assets/quotes/**/*.xlsx", "watchAssets": true },
       { "include": "assets/seo-report/**/*", "watchAssets": true },
+      { "include": "assets/impl-plans/**/*.xlsx", "watchAssets": true },
       { "include": "assets/contracts/**/*.docx", "watchAssets": true },
       { "include": "assets/client-plan/**/*.pptx", "watchAssets": true },
       { "include": "portal/sql/**/*.sql", "watchAssets": true }

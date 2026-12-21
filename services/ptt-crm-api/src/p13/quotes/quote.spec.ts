@@ -78,6 +78,7 @@ function context(partial: Partial<QuoteContext> = {}): QuoteContext {
     roles,
     pricing: { ...fixture.settings },
     version: { id: 'ver-test', code: 'PV-TEST' },
+    library: null,
     services,
     items,
     company: { legal_name: '', tax_code: '', contact: '' },
