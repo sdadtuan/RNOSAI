@@ -6,6 +6,7 @@ import {
   metaAgentChatEnabled,
   metaAgentClientReportEnabled,
   metaAgentGd2DashboardEnabled,
+  metaAgentGd3Enabled,
   metaAgentHealthEnabled,
   metaAgentMemoryEnabled,
   metaAgentPreflightEnabled,
@@ -51,6 +52,11 @@ export function buildMetaAgentNav(user: StoredStaffUser | null): NavParent | nul
   ];
   for (const [enabled, id, label, href] of c21) {
     if (enabled && canOpenRecommendationPages(user)) gd2.push(child(id, label, href));
+  }
+  // GĐ3 D13: hai trang sau cờ trang GĐ3. Vai trò chi tiết do máy chủ kiểm (tenant_role_assignments).
+  if (metaAgentGd3Enabled() && canOpenRecommendationPages(user)) {
+    gd2.push(child('maa-gd3-autonomy', 'Policy & tự chủ', '/meta/agent/autonomy'));
+    gd2.push(child('maa-gd3-safety', 'An toàn GĐ3', '/meta/agent/safety'));
   }
   return {
     kind: 'parent',

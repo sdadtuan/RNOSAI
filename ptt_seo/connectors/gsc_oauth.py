@@ -120,21 +120,37 @@ def _encrypt_refresh_token(refresh_token: str) -> str:
     return f"plain:{refresh_token}"
 
 
+def _log_decrypt(customer_id: int, blob: Any, token: str | None) -> None:
+    try:
+        from ptt_meta.token_vault import log_channel_decrypt
+
+        log_channel_decrypt("gsc", blob=blob, token=token, account_ref=f"seo_customer:{customer_id}",
+                            purpose="gsc_refresh_token")
+    except Exception:
+        pass
+
+
 def resolve_gsc_refresh_token(customer_id: int) -> str | None:
     gsc = get_gsc_integration(customer_id)
     enc = gsc.get("refresh_token_encrypted")
     if enc:
         if isinstance(enc, str) and enc.startswith("plain:"):
             return enc[6:]
+        blob: bytes | None = None
+        tok = None
+        failed = False
         try:
             from ptt_meta.token_crypto import decrypt_token
 
             blob = base64.b64decode(str(enc).encode("ascii"))
             tok = decrypt_token(blob)
-            if tok:
-                return tok
         except Exception:
+            failed = True
+        _log_decrypt(customer_id, blob, tok)
+        if failed:
             return None
+        if tok:
+            return tok
     dev = (os.environ.get("PTT_GSC_REFRESH_TOKEN") or "").strip()
     return dev or None
 

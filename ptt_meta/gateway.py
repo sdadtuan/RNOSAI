@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 import urllib.error
 import urllib.parse
@@ -193,6 +194,32 @@ def _persist(record: ApiCallRecord, tenant_id: str | None) -> None:
         logger.warning("meta_api_calls write failed: %s", exc.__class__.__name__)
 
 
+def _resolve_logged(account: dict[str, Any], ad_account_id: str, tenant_id: str | None, purpose: str) -> str | None:
+    """GĐ3 D9: one gateway.decrypt event per decryption with actor, process, key_id and result (refused included),
+    never the token."""
+    from ptt_meta.token_vault import StrictTokenVaultError, TokenResolution, resolve_meta_access_token_detail
+
+    def audit(found: TokenResolution) -> None:
+        record_audit(
+            AuditEvent(
+                action="gateway.decrypt",
+                actor="meta_gateway",
+                object_ref=ad_account_id,
+                tenant_id=tenant_id,
+                after={"purpose": purpose, "result": found.result, "key_id": found.key_id, "source": found.source,
+                       "process": os.getpid()},
+            )
+        )
+
+    try:
+        found = resolve_meta_access_token_detail(account, purpose=purpose, actor="meta_gateway", audit=False)
+    except StrictTokenVaultError:
+        audit(TokenResolution(None, None, None, "refused"))
+        raise
+    audit(found)
+    return found.token
+
+
 def read_graph(
     *,
     account: dict[str, Any] | None,
@@ -262,18 +289,22 @@ def read_graph(
     if not isinstance(account, dict):
         return finish({}, internal="E_AUTH", meta_code=None, meta_sub=None, points=0, backoff=None)
 
+    from ptt_meta.token_crypto import rotation_enabled
     from ptt_meta.token_vault import resolve_meta_access_token
 
-    token = resolve_meta_access_token(account)
-    record_audit(
-        AuditEvent(
-            action="gateway.decrypt",
-            actor="meta_gateway",
-            object_ref=ad_account_id,
-            tenant_id=tenant_id,
-            after={"purpose": purpose, "result": "present" if token else "missing"},
+    if rotation_enabled():
+        token = _resolve_logged(account, ad_account_id, tenant_id, purpose)
+    else:
+        token = resolve_meta_access_token(account)
+        record_audit(
+            AuditEvent(
+                action="gateway.decrypt",
+                actor="meta_gateway",
+                object_ref=ad_account_id,
+                tenant_id=tenant_id,
+                after={"purpose": purpose, "result": "present" if token else "missing"},
+            )
         )
-    )
     if not token:
         return finish({}, internal="E_AUTH", meta_code=None, meta_sub=None, points=0, backoff=None)
     _consume(ad_account_id)

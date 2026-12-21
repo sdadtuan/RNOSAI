@@ -2,20 +2,28 @@
 
 The live autonomy level is L1, so a change that would auto-apply at L2 is
 stored as REQUIRE_APPROVAL. `shadow_if_l2` is only a preview for later shadow
-runs. Kill switch, the write breaker, and the write quota are not installed;
-those steps warn that they belong to GĐ3 instead of passing.
+runs. Kill switch, the write breaker, and the write quota are GĐ3 steps behind
+their own flags; while a flag is off its step warns exactly as in GĐ2.
+evaluate_policy (GĐ3 D5) is simulate_policy while PTT_META_AGENT_POLICY_LIVE_ENABLED is off.
 """
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Mapping
 
 from ptt_meta.agent_flags import flag_enabled
-from ptt_meta.policy_params import PLATFORM_AUTO_CAP_PCT, basis_points, exceeds_platform_auto_cap, policy_param
+from ptt_meta.policy_params import (
+    PLATFORM_AUTO_CAP_PCT,
+    basis_points,
+    exceeds_platform_auto_cap,
+    policy_live_enabled,
+    policy_param,
+)
 from ptt_meta.rec_allocation import score_budget_changes
 from ptt_meta.spend_guard import assess_spend_increase
 
 FLAG = "PTT_META_AGENT_POLICY_SIM_ENABLED"
+VALID_STAGES = frozenset({"simulate", "create", "approve", "pre_execute"})
 
 # Phụ lục A. These codes are never auto-applied.
 NEVER_AUTO = frozenset(
@@ -102,10 +110,12 @@ class PolicyStore:
 def simulate_policy(action: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
     """Score one action. Does not write to Meta and does not open a change request."""
     ctx = dict(context or {})
+    raw_stage = ctx.get("stage")
+    stage = str(raw_stage) if raw_stage in VALID_STAGES else "simulate"
     code = str(action.get("code") or "")
     checks = [
-        _step_kill_switch(),
-        _step_breaker(),
+        _step_kill_switch(action, ctx, stage=stage),
+        _step_breaker(action, ctx, stage=stage),
         _step_permission(ctx),
         _step_freshness(ctx),
         _step_matrix(action),
@@ -113,7 +123,7 @@ def simulate_policy(action: dict[str, Any], context: dict[str, Any] | None = Non
         _step_velocity(action, ctx),
         _step_blackout(action, ctx),
         _step_conflict(ctx),
-        _step_quota(),
+        _step_quota(action, ctx, stage=stage),
         _step_learning(action, ctx),
         _step_guards(action, ctx),
         _step_risk(action, ctx),
@@ -146,13 +156,39 @@ def simulate_policy(action: dict[str, Any], context: dict[str, Any] | None = Non
         "risk_level": risk,
         "shadow_if_l2": shadow,
         "on_hold": on_hold,
-        "stage": "simulate",
+        "stage": stage,
         "recommendation_id": None,
         "checks": checks,
         "explanation": explanation,
         "applied_level": policy_param("autonomy.max_level").value,
         "action": code,
     }
+
+
+def evaluate_policy(
+    action: dict[str, Any],
+    context: dict[str, Any] | None = None,
+    *,
+    stage: str = "create",
+    params: Any = None,
+    environ: Mapping[str, str] | None = None,
+    now: Any = None,
+) -> dict[str, Any]:
+    """GĐ3 D5 entry point. PTT_META_AGENT_POLICY_LIVE_ENABLED off: exactly simulate_policy(action, context).
+    On: the live pipeline of meta_policy_live (blocking rules, parameters per level, next CR state)."""
+    env = environ if environ is not None else (context or {}).get("environ")
+    if not policy_live_enabled(env):
+        return simulate_policy(action, context)
+    from ptt_meta.meta_policy_live import evaluate_live
+
+    return evaluate_live(action, context, stage=stage, params=params, environ=env, now=now)
+
+
+def record_live_evaluation(cur: Any, **kwargs: Any) -> str | None:
+    """Write a live evaluation to meta_policy_evaluations (flag on, stage create/approve/pre_execute only)."""
+    from ptt_meta.meta_policy_live import record_live_evaluation as record
+
+    return record(cur, **kwargs)
 
 
 def publish_simulation(
@@ -184,12 +220,135 @@ def _check(step: int, rule_id: str, result: str, explanation: str, **extra: Any)
     return row
 
 
-def _step_kill_switch() -> dict[str, Any]:
-    return _check(1, "KILL_SWITCH", "WARN", "Kill switch chưa triển khai (GĐ3).")
+def _step_kill_switch(
+    action: dict[str, Any] | None = None,
+    ctx: dict[str, Any] | None = None,
+    *,
+    stage: str = "simulate",
+) -> dict[str, Any]:
+    from ptt_meta.kill_switches import (
+        E_KILL_SWITCH,
+        evaluate_kill_switches,
+        k0_env_engaged,
+        kill_switch_enabled,
+    )
+
+    act = action or {}
+    context = ctx or {}
+    environ = context.get("environ")
+    if not k0_env_engaged(environ) and not kill_switch_enabled(environ):
+        return _check(1, "KILL_SWITCH", "WARN", "Kill switch chưa triển khai (GĐ3).")
+
+    source = str(context.get("source") or "agent")
+    ks_ctx = {
+        "tenant_id": context.get("tenant_id"),
+        "client_id": context.get("client_id"),
+        "ad_account_id": context.get("ad_account_id"),
+        "playbook_code": context.get("playbook_code") or act.get("playbook_code"),
+        "object_id": context.get("object_id") or act.get("object_id"),
+        "object_ids": context.get("object_ids") or (),
+        "source": source,
+        "campaign_id": context.get("campaign_id") or act.get("campaign_id"),
+    }
+    decision = evaluate_kill_switches(
+        ks_ctx,
+        store=context.get("kill_switch_store"),
+        environ=environ,
+    )
+    if not decision.blocked:
+        return _check(1, "KILL_SWITCH", "PASS", "Không có kill switch K0–K5 nào đang chặn.")
+    if (
+        stage == "create"
+        and source == "human"
+        and decision.reason_code == E_KILL_SWITCH
+        and decision.level in {"K0", "K1", "K2", "K3", "K4"}
+    ):
+        return _check(
+            1,
+            "KILL_SWITCH",
+            "WARN",
+            f"Kill switch {decision.level} đang bật ({decision.reason_code}); CR của người được tạo nhưng chuyển sang ON_HOLD, chưa thực thi.",
+            level=decision.level,
+            reason_code=decision.reason_code,
+            on_hold=True,
+        )
+    label = decision.level or "UNKNOWN"
+    return _check(
+        1,
+        "KILL_SWITCH",
+        "FAIL",
+        f"Kill switch {label} đang bật ({decision.reason_code}). Không thực thi ghi Meta.",
+        level=decision.level,
+        reason_code=decision.reason_code,
+    )
 
 
-def _step_breaker() -> dict[str, Any]:
-    return _check(2, "WRITE_BREAKER", "WARN", "Circuit breaker ghi chưa triển khai (GĐ3).")
+def _step_breaker(
+    action: dict[str, Any] | None = None,
+    ctx: dict[str, Any] | None = None,
+    *,
+    stage: str = "simulate",
+) -> dict[str, Any]:
+    from ptt_meta.circuit_breakers import E_BREAKER_OPEN, breakers_enabled, evaluate_breakers
+
+    act = action or {}
+    context = ctx or {}
+    environ = context.get("environ")
+    if not breakers_enabled(environ):
+        return _check(2, "WRITE_BREAKER", "WARN", "Circuit breaker ghi chưa triển khai (GĐ3).")
+
+    source = str(context.get("source") or "agent")
+    decision = evaluate_breakers(
+        {
+            "tenant_id": context.get("tenant_id"),
+            "ad_account_id": context.get("ad_account_id"),
+            "object_id": context.get("object_id") or act.get("object_id"),
+            "object_ids": context.get("object_ids") or (),
+            "campaign_id": context.get("campaign_id") or act.get("campaign_id"),
+            "action": act.get("code"),
+            "source": source,
+            "is_protective": bool(context.get("is_protective") or act.get("is_protective")),
+        },
+        store=context.get("breaker_store"),
+        environ=environ,
+    )
+    codes = list(decision.breaker_codes)
+    if decision.blocked:
+        if stage == "create" and source == "human" and decision.reason_code == E_BREAKER_OPEN:
+            return _check(
+                2,
+                "WRITE_BREAKER",
+                "WARN",
+                f"Circuit breaker {', '.join(codes)} đang mở ({decision.reason_code}); CR của người được tạo nhưng chuyển sang ON_HOLD, chưa thực thi.",
+                breaker_codes=codes,
+                reason_code=decision.reason_code,
+                effect=decision.effect,
+                on_hold=True,
+            )
+        label = ", ".join(codes) or "UNKNOWN"
+        extra: dict[str, Any] = {"breaker_codes": codes, "reason_code": decision.reason_code, "effect": decision.effect}
+        if decision.reason_code == E_BREAKER_OPEN:
+            extra["on_hold"] = True
+        return _check(
+            2,
+            "WRITE_BREAKER",
+            "FAIL",
+            f"Circuit breaker {label} đang chặn ghi ({decision.reason_code}). CR chuyển ON_HOLD, không thực thi ghi Meta.",
+            **extra,
+        )
+    if decision.require_approval:
+        approval = list(decision.approval_codes)
+        return _check(
+            2,
+            "WRITE_BREAKER",
+            "WARN",
+            f"Circuit breaker {', '.join(approval)} đang mở: thay đổi này cần người duyệt kèm lý do, không tự áp dụng.",
+            breaker_codes=approval,
+            reason_code=decision.reason_code,
+            effect=decision.effect,
+            require_approval=True,
+        )
+    return _check(2, "WRITE_BREAKER", "PASS", "Không có circuit breaker nào đang chặn ghi.")
 
 
 def _step_permission(ctx: dict[str, Any]) -> dict[str, Any]:
@@ -229,6 +388,11 @@ def _step_matrix(action: dict[str, Any]) -> dict[str, Any]:
         return _check(5, "MATRIX", "FAIL", "Hành động không có trong ma trận nên bị từ chối.")
     if code == "create_draft" and str(action.get("status") or "PAUSED") != "PAUSED":
         return _check(5, "CREATE_PAUSED", "FAIL", "Đối tượng mới tạo phải ở trạng thái PAUSED.")
+    if code == "create_draft" and action.get("draft") is not None:
+        from ptt_meta.draft_gateway import find_non_paused
+
+        if find_non_paused(action["draft"]):
+            return _check(5, "CREATE_PAUSED", "FAIL", "Đối tượng mới tạo phải ở trạng thái PAUSED (cả trạng thái lồng trong campaign/ad set/ad).")
     return _check(5, "MATRIX", "PASS", "Hành động có trong ma trận.")
 
 
@@ -364,8 +528,58 @@ def _step_conflict(ctx: dict[str, Any]) -> dict[str, Any]:
     return _check(9, "CONFLICT", "PASS", "Không ghim, không đụng chỉnh tay, không có đề xuất khác.")
 
 
-def _step_quota() -> dict[str, Any]:
-    return _check(10, "WRITE_QUOTA", "WARN", "Quota ghi Meta chưa triển khai (GĐ3).")
+def _step_quota(
+    action: dict[str, Any] | None = None,
+    ctx: dict[str, Any] | None = None,
+    *,
+    stage: str = "simulate",
+) -> dict[str, Any]:
+    from ptt_meta.write_gateway import write_gateway_enabled
+
+    del stage
+    act = action or {}
+    context = ctx or {}
+    environ = context.get("environ")
+    if not write_gateway_enabled(environ):
+        return _check(10, "WRITE_QUOTA", "WARN", "Quota ghi Meta chưa triển khai (GĐ3).")
+
+    gate = context.get("write_gate")
+    tenant_id = context.get("tenant_id")
+    ad_account_id = context.get("ad_account_id")
+    if gate is None or not tenant_id or not ad_account_id:
+        return _check(
+            10,
+            "WRITE_QUOTA",
+            "WARN",
+            "Không đọc được bộ đếm quota ghi; CR chờ xếp hàng, chưa gửi.",
+            on_hold=True,
+        )
+    error, retry_at, used, limit = gate.precheck_slot(
+        str(tenant_id),
+        str(ad_account_id),
+        context.get("object_id") or act.get("object_id"),
+        access_tier=context.get("access_tier"),
+    )
+    if error is not None:
+        return _check(
+            10,
+            "WRITE_QUOTA",
+            "WARN",
+            f"Chưa gửi được lệnh ghi ({error}); CR xếp hàng theo ưu tiên và thử lại sau.",
+            reason_code=error,
+            retry_at=retry_at.isoformat() if retry_at else None,
+            quota_used=used,
+            quota_limit=limit,
+            on_hold=True,
+        )
+    return _check(
+        10,
+        "WRITE_QUOTA",
+        "PASS",
+        f"Còn đủ điểm quota ghi ({used}/{limit} trong cửa sổ 300 giây).",
+        quota_used=used,
+        quota_limit=limit,
+    )
 
 
 def _step_learning(action: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:

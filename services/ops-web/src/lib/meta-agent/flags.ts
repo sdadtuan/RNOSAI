@@ -45,3 +45,6 @@ export const metaAgentChatEnabled = () => on(process.env.NEXT_PUBLIC_PTT_META_AG
 export const metaAgentMemoryEnabled = () => on(process.env.NEXT_PUBLIC_PTT_META_AGENT_MEMORY_ENABLED);
 export const metaAgentClientReportEnabled = () => on(process.env.NEXT_PUBLIC_PTT_META_AGENT_CLIENT_REPORT_ENABLED);
 export const metaAgentGd2DashboardEnabled = () => on(process.env.NEXT_PUBLIC_PTT_META_AGENT_GD2_DASHBOARD_ENABLED);
+
+/* GĐ3: cờ trang, mặc định tắt. D13: tab CR trong Hàng duyệt, trang Policy & tự chủ và An toàn GĐ3. */
+export const metaAgentGd3Enabled = () => on(process.env.NEXT_PUBLIC_PTT_META_AGENT_GD3_ENABLED);

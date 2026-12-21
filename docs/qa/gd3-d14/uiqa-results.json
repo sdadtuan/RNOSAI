@@ -1,0 +1,86 @@
+[
+  {
+    "screen": "approvals-cr",
+    "state": "luồng chính",
+    "s1440": "d14-approvals-cr-1440.png",
+    "s390": "d14-approvals-cr-390.png",
+    "result": "đạt"
+  },
+  {
+    "screen": "approvals-cr",
+    "state": "không quyền (403 role_forbidden)",
+    "s1440": "d14-approvals-cr-no-permission-1440.png",
+    "s390": "d14-approvals-cr-no-permission-390.png",
+    "result": "đạt"
+  },
+  {
+    "screen": "mọi màn GĐ3",
+    "state": "chưa đăng nhập (về /login)",
+    "s1440": "d14-not-logged-in-1440.png",
+    "s390": "d14-not-logged-in-390.png",
+    "result": "đạt"
+  },
+  {
+    "screen": "cr-detail",
+    "state": "luồng chính",
+    "s1440": "d14-cr-detail-1440.png",
+    "s390": "d14-cr-detail-390.png",
+    "result": "đạt"
+  },
+  {
+    "screen": "cr-detail",
+    "state": "không quyền (403 role_forbidden)",
+    "s1440": "d14-cr-detail-no-permission-1440.png",
+    "s390": "d14-cr-detail-no-permission-390.png",
+    "result": "đạt"
+  },
+  {
+    "screen": "autonomy",
+    "state": "luồng chính",
+    "s1440": "d14-autonomy-1440.png",
+    "s390": "d14-autonomy-390.png",
+    "result": "đạt"
+  },
+  {
+    "screen": "autonomy",
+    "state": "không quyền (403 role_forbidden)",
+    "s1440": "d14-autonomy-no-permission-1440.png",
+    "s390": "d14-autonomy-no-permission-390.png",
+    "result": "đạt"
+  },
+  {
+    "screen": "safety",
+    "state": "luồng chính",
+    "s1440": "d14-safety-1440.png",
+    "s390": "d14-safety-390.png",
+    "result": "đạt"
+  },
+  {
+    "screen": "safety",
+    "state": "không quyền (403 role_forbidden)",
+    "s1440": "d14-safety-no-permission-1440.png",
+    "s390": "d14-safety-no-permission-390.png",
+    "result": "đạt"
+  },
+  {
+    "screen": "approvals-cr",
+    "state": "cờ GĐ3 tắt",
+    "s1440": "d14-approvals-cr-flag-off-1440.png",
+    "s390": "d14-approvals-cr-flag-off-390.png",
+    "result": "đạt"
+  },
+  {
+    "screen": "autonomy",
+    "state": "cờ GĐ3 tắt",
+    "s1440": "d14-autonomy-flag-off-1440.png",
+    "s390": "d14-autonomy-flag-off-390.png",
+    "result": "đạt"
+  },
+  {
+    "screen": "safety",
+    "state": "cờ GĐ3 tắt",
+    "s1440": "d14-safety-flag-off-1440.png",
+    "s390": "d14-safety-flag-off-390.png",
+    "result": "đạt"
+  }
+]

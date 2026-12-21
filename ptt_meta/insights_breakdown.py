@@ -146,7 +146,7 @@ def sync_account_breakdown_insights(
                 account=account,
             )
         else:
-            token = resolve_meta_access_token(account)
+            token = resolve_meta_access_token(account, purpose="insights_breakdown", actor="insights_breakdown")
             if not token:
                 return {"ok": False, "error": "missing_access_token", "upserted": 0}
             rows, fetch_error = fetch_campaign_insights_breakdown(

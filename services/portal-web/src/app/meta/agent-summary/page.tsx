@@ -3,6 +3,9 @@
 import { useEffect, useState } from 'react';
 import { PortalPageShell } from '@/components/PortalPageShell';
 import { API_BASE } from '@/lib/api';
+import { PortalAgentSummaryCounts } from '@/components/PortalAgentSummaryCounts';
+import { PortalMetaChangesView } from '@/components/PortalMetaChanges';
+import { changesStateFrom, portalChangesEnabled, type ChangesState, type PortalChangesReply } from '@/lib/portal/meta-changes';
 
 const TRUTHY = ['1', 'true', 'yes', 'on'];
 const SECTION_LABEL: Record<string, string> = {
@@ -74,13 +77,7 @@ function SummaryBody({ token }: { token: string }) {
   const { sections, counts } = state.data;
   return (
     <>
-      <div className="card">
-        <h2>Tháng này</h2>
-        <p data-testid="portal-agent-summary-counts">
-          Đề xuất đã duyệt và làm: <b>{counts.accepted}</b> · Đang xem xét: <b>{counts.pending}</b>
-        </p>
-        <p className="muted">Mọi thay đổi trên quảng cáo đều do đội ngũ duyệt và làm; agent chỉ đề xuất.</p>
-      </div>
+      <PortalAgentSummaryCounts counts={counts} />
       <div className="card">
         <h2>Tóm tắt</h2>
         <dl data-testid="portal-agent-summary-sections">
@@ -96,6 +93,26 @@ function SummaryBody({ token }: { token: string }) {
   );
 }
 
+/** GĐ3 D13: thay đổi đã thực hiện trên quảng cáo của chính khách này. Chỉ đọc. */
+function ChangesSection({ token }: { token: string }) {
+  const [state, setState] = useState<ChangesState>({ kind: 'loading' });
+
+  useEffect(() => {
+    let alive = true;
+    fetch(`${API_BASE}/api/v1/portal/meta/changes`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' })
+      .then(async (res) => {
+        const body = (await res.json().catch(() => ({}))) as Partial<PortalChangesReply> & { ok?: boolean; error?: string };
+        if (alive) setState(changesStateFrom(res.status, body));
+      })
+      .catch(() => alive && setState({ kind: 'error', text: 'Không tải được danh sách thay đổi. Kiểm tra kết nối rồi thử lại.' }));
+    return () => {
+      alive = false;
+    };
+  }, [token]);
+
+  return <PortalMetaChangesView state={state} />;
+}
+
 export default function AgentSummaryPage() {
   return (
     <PortalPageShell breadcrumb={[{ label: 'Meta Ads', href: '/meta' }, { label: 'Tóm tắt agent' }]} width="default">
@@ -103,7 +120,10 @@ export default function AgentSummaryPage() {
         <>
           <h1>Tóm tắt hoạt động agent</h1>
           {portalSummaryEnabled() ? (
-            <SummaryBody token={token} />
+            <>
+              <SummaryBody token={token} />
+              {portalChangesEnabled() ? <ChangesSection token={token} /> : null}
+            </>
           ) : (
             <div className="card" role="status" data-testid="portal-agent-summary-flag-off">
               <b>Tính năng đang tắt</b>

@@ -1,0 +1,35 @@
+{
+  "_note": "GĐ3 D9: FAKE keys and FAKE tokens generated for tests only. Not used anywhere else.",
+  "env": {
+    "PTT_META_AGENT_TOKEN_ROTATION_ENABLED": "1",
+    "PTT_TOKEN_VAULT_KEY": "6ruIEpAIxlM0yYFzG9DGQzxJh1OB56by0evjKXzA2mY",
+    "PTT_TOKEN_VAULT_KEYS": "k1:I8Y8edzyuZQe3Q8EL1LF-qzG3V4hQQiUI09fT3HhVAU,k2:-PZEpcmNefSf_kY2avTSadHeVnCtqQDnvRDrejxDkKU",
+    "PTT_TOKEN_VAULT_ACTIVE_KEY_ID": "k2"
+  },
+  "vectors": [
+    {
+      "name": "legacy",
+      "key_id": "legacy",
+      "token": "FAKE-legacy-token-0001",
+      "blob": "uJ4qD28RmGoKEr/tc3Zy7kBLy241ht1rE8Jr/pVxDbpUHPPAlMgAqkqQ9SB188ZpArc="
+    },
+    {
+      "name": "k1",
+      "key_id": "k1",
+      "token": "FAKE-k1-token-0002",
+      "blob": "UFRWAQJrMdjntw7Tc7A8zD7zjagx5G0L2W14VyvZfzb6S7/JZXLNgRmWWRnJKgoa1fSbY6g="
+    },
+    {
+      "name": "k2",
+      "key_id": "k2",
+      "token": "FAKE-k2-token-0003",
+      "blob": "UFRWAQJrMsbcmGxOd7it3HGcSdgnO4KacUttGocVNP97StdGlXPMXsFj+FVD/UFXC9shGJ8="
+    },
+    {
+      "name": "unknown_key",
+      "key_id": "k9",
+      "token": null,
+      "blob": "UFRWAQJrOQ96kl1N0watq4M5nNHfTsIrVbuIB2FXKXjZjtwOon5blw6kH687ckS6w5qX+jA="
+    }
+  ]
+}

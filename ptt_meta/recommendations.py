@@ -13,10 +13,11 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 
 from ptt_meta.agent_flags import flag_enabled
 from ptt_meta.audit_stub import AuditEvent, record_audit
+from ptt_meta.pg_rows import budget_value
 from ptt_meta.policy_params import policy_param
 
 FLAG = "PTT_META_AGENT_RECOMMENDATIONS_ENABLED"
@@ -138,8 +139,13 @@ def build_budget_recommendation(
     tenant_id: str,
     ad_account_id: str,
     now: datetime | None = None,
+    current_daily_budget: Any = None,
 ) -> Recommendation:
-    """Map one budget_recommend dict into a recommendation. Does not write Meta."""
+    """Map one budget_recommend dict into a recommendation. Does not write Meta.
+
+    action.old is the campaign's current daily budget from a stored server-side source (the latest structure
+    snapshot, see pg_rows.load_snapshot_daily_budget), never the average daily spend of `source`: that spend stays
+    in evidence.numbers. Without a trusted budget action.old is None (the ops-web summary shows "Chưa chốt")."""
     moment = now or datetime.now(timezone.utc)
     method = "before_after"
     confidence, label = confidence_for(method)
@@ -155,7 +161,7 @@ def build_budget_recommendation(
         "min_data": "chưa cấu hình" if policy_param("recommendation.min_data").value is None else "đã cấu hình",
     }
     action = {
-        "old": source.get("current_daily_spend_vnd"),
+        "old": budget_value(current_daily_budget),
         "new": source.get("suggested_daily_budget_vnd"),
         "children": [],
     }
@@ -204,14 +210,46 @@ def save_recommendation(store: RecommendationStore, row: Recommendation) -> Reco
     return row
 
 
-def publish_budget_source(payload: dict[str, Any], store: RecommendationStore | None = None, *, tenant_id: str = "", ad_account_id: str = "act_000001") -> None:
-    """Ingest budget rows only when the flag is on. Does not change `payload`."""
+# meta_entity_snapshots keeps the legacy RLS policy: app.meta_tenant_rls = 'on' plus the tenant filter in SQL.
+SNAPSHOT_TENANT_RLS_SQL = "SELECT set_config('app.tenant_id', %s, true), set_config('app.meta_tenant_rls', 'on', true)"
+
+
+def snapshot_budget_lookup(conn: Any, tenant_id: str) -> Callable[[str], int | None]:
+    """budget_lookup reading pg_rows.load_snapshot_daily_budget in this tenant only (None without a positive
+    whole-number daily_budget, e.g. CBO off or a lifetime budget)."""
+    from ptt_meta.pg_rows import load_snapshot_daily_budget
+
+    def lookup(external_campaign_id: str) -> int | None:
+        with conn.cursor() as cur:
+            cur.execute(SNAPSHOT_TENANT_RLS_SQL, (tenant_id,))
+        return load_snapshot_daily_budget(conn, tenant_id, external_campaign_id)
+
+    return lookup
+
+
+def publish_budget_source(
+    payload: dict[str, Any],
+    store: RecommendationStore | None = None,
+    *,
+    tenant_id: str = "",
+    ad_account_id: str = "act_000001",
+    budget_lookup: Callable[[str], Any] | None = None,
+    conn: Any = None,
+) -> None:
+    """Ingest budget rows only when the flag is on. Does not change `payload`. `budget_lookup(external_campaign_id)`
+    returns the current daily budget from a stored source of this tenant; without one, an open Postgres `conn`
+    gives snapshot_budget_lookup (latest structure snapshot of this tenant)."""
     if not recommendations_enabled() or store is None:
         return
+    if budget_lookup is None and conn is not None and tenant_id:
+        budget_lookup = snapshot_budget_lookup(conn, tenant_id)
     for source in payload.get("recommendations") or []:
         if not isinstance(source, dict):
             continue
-        row = build_budget_recommendation(source, tenant_id=tenant_id, ad_account_id=ad_account_id)
+        campaign = str(source.get("external_campaign_id") or "")
+        budget = budget_lookup(campaign) if budget_lookup is not None and campaign else None
+        row = build_budget_recommendation(source, tenant_id=tenant_id, ad_account_id=ad_account_id,
+                                          current_daily_budget=budget)
         save_recommendation(store, row)
 
 

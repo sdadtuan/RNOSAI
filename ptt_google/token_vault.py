@@ -9,6 +9,17 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+def _log_decrypt(account: dict[str, Any], blob: Any, token: str | None) -> None:
+    try:
+        from ptt_meta.token_vault import log_channel_decrypt
+
+        log_channel_decrypt("google", blob=blob, token=token, tenant_id=account.get("tenant_id"),
+                            account_ref=account.get("external_account_id") or account.get("id"),
+                            purpose="google_refresh_token")
+    except Exception as exc:
+        logger.debug("google decrypt log failed: %s", exc.__class__.__name__)
+
+
 def resolve_google_refresh_token(account: dict[str, Any]) -> str | None:
     """
     Token resolution order:
@@ -22,6 +33,7 @@ def resolve_google_refresh_token(account: dict[str, Any]) -> str | None:
         from ptt_meta.token_crypto import decrypt_token
 
         tok = decrypt_token(enc)
+        _log_decrypt(account, enc, tok)
         if tok:
             return tok
 

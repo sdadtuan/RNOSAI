@@ -212,7 +212,7 @@ def resolve_capi_config(client_id: str) -> dict[str, Any] | None:
                     pixel_id = primary
         except Exception:
             pass
-        token = resolve_meta_access_token(account) or global_token
+        token = resolve_meta_access_token(account, purpose="capi_dispatch", actor="capi_dispatch") or global_token
         if pixel_id and token:
             return {
                 "pixel_id": pixel_id,

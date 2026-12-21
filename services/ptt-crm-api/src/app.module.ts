@@ -34,6 +34,7 @@ import { recommendationsImports } from './meta-agent/recommendations.module';
 import { metaConsoleImports } from './meta-agent/meta-console.module';
 import { metaInsightsImports } from './meta-agent/meta-insights.module';
 import { metaStudioImports } from './meta-agent/meta-studio.module';
+import { metaGd3Imports } from './meta-agent/meta-gd3.module';
 import { MetaTenantRbacModule } from './meta-agent/meta-tenant-rbac.module';
 import { AiIntelligenceModule } from './ai-intelligence/ai-intelligence.module';
 import { AutomationEngineModule } from './automation-engine/automation-engine.module';
@@ -251,6 +252,7 @@ import { P13Module } from './p13/p13.module';
     ...metaConsoleImports(),
     ...metaInsightsImports(),
     ...metaStudioImports(),
+    ...metaGd3Imports(),
     AiIntelligenceModule,
     AutomationWorkflowsModule,
     AutomationEngineModule,

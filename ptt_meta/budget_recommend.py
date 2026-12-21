@@ -99,7 +99,11 @@ def fetch_budget_recommendations(
     *,
     client_id: str | None = None,
     window_days: int = 7,
+    store: Any = None,
+    tenant_id: str | None = None,
 ) -> dict[str, Any]:
+    """`store` (a RecommendationStore) and `tenant_id` are optional: with both, the rows are published while the
+    connection is still open, so the current daily budget comes from the tenant's latest structure snapshot."""
     if not meta_budget_recommend_enabled():
         return {"ok": True, "disabled": True, "recommendations": [], "count": 0}
 
@@ -142,7 +146,47 @@ def fetch_budget_recommendations(
             sql, bound = bind_tenant(sql, params, ["dp.tenant_id", "c.tenant_id"])
             cur.execute(sql, bound)
             rows = cur.fetchall()
+        recommendations = _recommendations(rows, decrease_pct, increase_pct, cpl_over, cpl_under)
+        payload = {
+            "ok": True,
+            "date_from": date_from.isoformat(),
+            "date_to": date_to.isoformat(),
+            "recommendations": recommendations,
+            "count": len(recommendations),
+            "read_only": True,
+        }
+        from ptt_meta.recommendations import publish_budget_source
 
+        if store is None:
+            publish_budget_source(payload)
+        else:
+            from ptt_meta.tenant_scope import current_tenant_id
+
+            publish_budget_source(payload, store, tenant_id=tenant_id or current_tenant_id() or "", conn=conn)
+    return payload
+
+
+def publish_budget_recommendations_from_fetch(
+    store: Any,
+    tenant_id: str,
+    *,
+    client_id: str | None = None,
+    window_days: int = 7,
+) -> dict[str, Any]:
+    """Internal save path (review D9 Q-A2): the read-only GET never saves; a server job of this tenant calls this to
+    fetch and publish in one connection, so action.old is the daily budget of the tenant's latest structure snapshot
+    (None without one). Not wired to any route or worker; the D13 job is expected to call it per tenant."""
+    from ptt_meta.tenant_scope import tenant_context
+
+    tenant = str(tenant_id or "").strip()
+    if store is None or not tenant:
+        raise ValueError("store_and_tenant_required")
+    with tenant_context(tenant):
+        return fetch_budget_recommendations(client_id=client_id, window_days=window_days, store=store, tenant_id=tenant)
+
+
+def _recommendations(rows: list[Any], decrease_pct: float, increase_pct: float, cpl_over: float,
+                     cpl_under: float) -> list[dict[str, Any]]:
     recommendations: list[dict[str, Any]] = []
     for row in rows:
         spend = float(row[5] or 0)
@@ -187,16 +231,4 @@ def fetch_budget_recommendations(
                 "write_request": write_req,
             }
         )
-
-    payload = {
-        "ok": True,
-        "date_from": date_from.isoformat(),
-        "date_to": date_to.isoformat(),
-        "recommendations": recommendations,
-        "count": len(recommendations),
-        "read_only": True,
-    }
-    from ptt_meta.recommendations import publish_budget_source
-
-    publish_budget_source(payload)
-    return payload
+    return recommendations

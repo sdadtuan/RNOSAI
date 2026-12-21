@@ -76,6 +76,7 @@
 .maa-callout--info { background: var(--win-info-bg, #eff6ff); border-color: #bfdbfe; color: #1e3a8a; }
 .maa-callout--danger { background: var(--win-sod-bg, #fef2f2); border-color: #fecaca; color: #991b1b; }
 .maa-callout--warn { background: var(--win-warn-bg, #fffbeb); border-color: #fde68a; color: #92400e; }
+.maa-highlight { display: inline-flex; border-radius: 8px; outline: 2px solid #f59e0b; outline-offset: 2px; }
 .maa-callout--ok { background: var(--win-success-bg, #ecfdf5); border-color: #a7f3d0; color: #065f46; }
 
 /* Thanh tiến độ / SLA */
@@ -204,3 +205,11 @@
   margin: 0.25rem 0 0;
   overflow-wrap: anywhere;
 }
+
+/* GĐ3 D13: chi tiết CR và tiến độ 500 lượt gọi */
+.maa-dl { display: grid; grid-template-columns: minmax(140px, 220px) 1fr; gap: 6px 12px; margin: 10px 0; }
+.maa-dl dt { color: var(--muted, #64748b); font-size: 13px; }
+.maa-dl dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 480px) { .maa-dl { grid-template-columns: 1fr; } }
+.maa-progress { height: 8px; border-radius: 4px; background: #e2e8f0; overflow: hidden; margin: 8px 0; }
+.maa-progress > span { display: block; height: 100%; background: var(--forest, #0d3a22); }

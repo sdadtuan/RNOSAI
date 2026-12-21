@@ -1,0 +1,30 @@
+[
+  {
+    "page": "/client/meta/agent-summary",
+    "state": "luồng chính (GĐ3 bật)",
+    "s1440": "d14-portal-changes-1440.png",
+    "s390": "d14-portal-changes-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/client/meta/agent-summary",
+    "state": "tenant tắt portal",
+    "s1440": "d14-portal-tenant-off-1440.png",
+    "s390": "d14-portal-tenant-off-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/client/meta/agent-summary",
+    "state": "chưa đăng nhập",
+    "s1440": "d14-portal-not-logged-in-1440.png",
+    "s390": "d14-portal-not-logged-in-390.png",
+    "result": "đạt"
+  },
+  {
+    "page": "/client/meta/agent-summary",
+    "state": "cờ GĐ3 tắt",
+    "s1440": "d14-portal-flag-off-1440.png",
+    "s390": "d14-portal-flag-off-390.png",
+    "result": "đạt"
+  }
+]

@@ -6,7 +6,15 @@ import {
   OnModuleDestroy,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import { Pool } from 'pg';
+import { Pool, PoolClient } from 'pg';
+import {
+  CHANGE_TYPE_BY_ACTION,
+  ChangeRequestError,
+  ObjectLevel,
+  ObjectLockedError,
+  crCoreEnabled,
+} from '../campaign-writes/change-requests';
+import { createChangeRequestInTx } from '../campaign-writes/change-requests.repository';
 import { AppConfigService } from '../config/app-config.service';
 import { queryWithMetaTenant, runWithMetaTenant, withMetaTenantTransaction } from '../meta-alerts/meta-tenant-scope';
 import type { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
@@ -267,7 +275,14 @@ export class RecommendationsService implements OnModuleDestroy {
     staff: StaffJwtPayload | undefined,
     id: string,
     body: { decision?: string; reason_code?: string; comment?: string },
-  ): Promise<{ ok: boolean; error?: string; status?: string }> {
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    status?: string;
+    change_request_id?: string;
+    created?: boolean;
+    change_request_skipped?: string;
+  }> {
     const gate = await this.authorize(staff, REC_DECIDE_CAP);
     if ('error' in gate) return { ok: false, error: gate.error };
     const { principal } = gate;
@@ -335,8 +350,118 @@ export class RecommendationsService implements OnModuleDestroy {
             manual ? JSON.stringify(manual) : null,
           ],
         );
-        return { ok: true, status };
+        if (status !== 'accepted_manual' || !crCoreEnabled()) return { ok: true, status };
+        return { ok: true, status, ...(await this.draftChangeRequest(client, principal, id)) };
       }),
     );
   }
+
+  /**
+   * GĐ3 D2, flag PTT_META_AGENT_CR_CORE_ENABLED only: an accepted recommendation also becomes a DRAFT
+   * ChangeRequest in the same transaction. edit_accept uses the stored action (no edited payload yet).
+   * A locked object rolls the whole decision back with 409.
+   */
+  private async draftChangeRequest(
+    client: PoolClient,
+    principal: MetaPrincipal,
+    id: string,
+  ): Promise<{ change_request_id?: string; created?: boolean; change_request_skipped?: string }> {
+    const found = await client.query(
+      `SELECT client_id::text AS client_id, ad_account_id, type, object_id, action, evidence, risk_level, playbook_code
+       FROM meta_recommendations WHERE id = $1::uuid AND tenant_id = $2::uuid`,
+      [id, principal.tenantId],
+    );
+    const rec = found.rows[0] as RecommendationForCr | undefined;
+    if (!rec) throw new NotFoundException({ error: 'not_found' });
+    const objectLevel = recommendationObjectLevel(rec.type, rec.playbook_code);
+    if (!objectLevel) return { change_request_skipped: 'object_level_unknown' };
+    const action = (rec.action ?? {}) as { old?: unknown; new?: unknown };
+    const campaignId = objectLevel === 'campaign' ? null : recommendationCampaignId(rec.action, rec.evidence);
+    try {
+      const result = await createChangeRequestInTx(client, {
+        tenant_id: principal.tenantId,
+        client_id: rec.client_id,
+        submitted_by: principal.userId,
+        source: 'human',
+        idempotency_key: `rec:${id}`,
+        items: [{ object_level: objectLevel, object_id: rec.object_id, old_value: action.old ?? null, new_value: action.new ?? null }],
+        action: rec.type,
+        recommendation_id: id,
+        risk_level: CR_RISK_LEVELS.has(rec.risk_level) ? rec.risk_level : null,
+        precondition: recommendationPrecondition(rec.type, action.old),
+        diff: rec.action,
+        ad_account_id: rec.ad_account_id,
+        campaign_id: campaignId,
+      });
+      return { change_request_id: result.change_request.id, created: result.created };
+    } catch (err) {
+      if (err instanceof ObjectLockedError) throw new ConflictException({ error: 'object_locked', cr_id: err.heldBy });
+      if (err instanceof ChangeRequestError && err.code === 'change_type_unknown') {
+        return { change_request_skipped: 'action_unknown' };
+      }
+      throw err;
+    }
+  }
+}
+
+/**
+ * GĐ3 D8 (Q2): a CR drafted from a recommendation stores its precondition as {field: value}, the field being the
+ * change_type of the action (daily_budget / status / name). No old value -> null. Older CRs keep their scalar
+ * precondition; the executor reads both forms.
+ */
+export function recommendationPrecondition(type: string, old: unknown): Record<string, unknown> | null {
+  if (old === null || old === undefined) return null;
+  const field = CHANGE_TYPE_BY_ACTION[type];
+  return field ? { [field]: old } : null;
+}
+
+type RecommendationForCr = {
+  client_id: string;
+  ad_account_id: string;
+  type: string;
+  object_id: string;
+  action: unknown;
+  evidence?: unknown;
+  risk_level: string;
+  playbook_code: string;
+};
+
+/** meta_recommendations.risk_level also allows 'chua_cau_hinh', which is not a CR risk level. */
+const CR_RISK_LEVELS = new Set(['R2', 'R3', 'R4']);
+
+/**
+ * Proposal (not in spec): which Meta object a recommendation acts on, by type then playbook.
+ * PB-04 allocate_budget moves budget between several objects and has no single level yet: skipped.
+ */
+export const RECOMMENDATION_OBJECT_LEVEL: Readonly<Record<string, ObjectLevel>> = {
+  pause_adset: 'adset',
+  'PB-02': 'adset',
+  pause_review: 'adset',
+  'PB-13': 'adset',
+  pause_ad: 'ad',
+  'PB-03': 'ad',
+  increase_budget: 'campaign',
+  decrease_budget: 'campaign',
+  budget: 'campaign',
+  'FR-6.1': 'campaign',
+};
+
+export function recommendationObjectLevel(type: string, playbookCode: string): ObjectLevel | null {
+  return RECOMMENDATION_OBJECT_LEVEL[type] ?? RECOMMENDATION_OBJECT_LEVEL[playbookCode] ?? null;
+}
+
+/**
+ * Parent campaign id stored on a recommendation (action or evidence JSONB), if present as a non-empty string.
+ * Never queries Meta or guesses from object_id.
+ */
+export function recommendationCampaignId(action: unknown, evidence: unknown): string | null {
+  for (const bag of [action, evidence]) {
+    if (!bag || typeof bag !== 'object' || Array.isArray(bag)) continue;
+    const record = bag as Record<string, unknown>;
+    for (const key of ['campaign_id', 'external_campaign_id']) {
+      const value = record[key];
+      if (typeof value === 'string' && value.trim().length > 0) return value.trim();
+    }
+  }
+  return null;
 }
