@@ -17,6 +17,7 @@ No LLM, no network.
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Any, Mapping, Sequence
 
@@ -35,6 +36,8 @@ from ptt_meta.experiments import CTX_KEY as EXPERIMENT_CTX_KEY
 from ptt_meta.experiments import attach_lock as attach_experiment_lock
 
 EXECUTOR_FLAG = "PTT_META_AGENT_EXECUTOR_ENABLED"
+
+logger = logging.getLogger(__name__)
 
 BUDGET_FIELDS = frozenset({"daily_budget", "lifetime_budget"})
 WRITE_FIELDS = frozenset({"daily_budget", "lifetime_budget", "status", "name", "url_tags"})
@@ -314,6 +317,76 @@ def lock_cr_row(unit: Any, cr_id: str) -> dict[str, Any] | None:
     return rows[0] if rows else None
 
 
+# --- S2-1b: ad account currency / timezone of a DRAFT, from the tenant's own account row ------------------------
+
+LOCALE_COLUMNS = ("currency", "account_timezone")
+FILL_LOCALE_SQL = """
+UPDATE campaign_write_requests
+SET currency = CASE WHEN COALESCE(currency, '') = '' THEN COALESCE(%(currency)s, currency) ELSE currency END,
+    account_timezone = CASE WHEN COALESCE(account_timezone, '') = ''
+                            THEN COALESCE(%(account_timezone)s, account_timezone) ELSE account_timezone END,
+    updated_at = NOW()
+WHERE tenant_id = %(tenant_id)s AND id = %(cr_id)s AND status = 'DRAFT'
+"""
+_LOCALE_SAVEPOINT = "s2_1b_account_locale"
+
+
+def _locale_account(unit: Any, client_id: str, account: str) -> dict[str, Any] | None:
+    """The active Meta account row of the CR's client (draft_campaigns.ACCOUNT_SQL, no token columns). A read error
+    is rolled back to a savepoint so the CR transaction goes on; it counts as no account."""
+    if isinstance(unit, _InMemoryUnit):
+        found = unit.store.accounts.get((unit.tenant, client_id, account))
+        if not found or found.get("channel", "meta") != "meta" or found.get("status", "active") != "active":
+            return None
+        return dict(found)
+    from ptt_meta.draft_campaigns import ACCOUNT_SQL
+
+    cur = unit.cur
+    cur.execute(f"SAVEPOINT {_LOCALE_SAVEPOINT}")
+    try:
+        legacy_rls(cur, unit.tenant)
+        cur.execute(ACCOUNT_SQL.format(token_columns=""),
+                    {"tenant_id": unit.tenant, "client_id": client_id, "account": account})
+        rows = _dict_rows(cur)
+    except Exception as exc:
+        cur.execute(f"ROLLBACK TO SAVEPOINT {_LOCALE_SAVEPOINT}")
+        logger.warning("account locale read failed: %s", exc.__class__.__name__)
+        return None
+    cur.execute(f"RELEASE SAVEPOINT {_LOCALE_SAVEPOINT}")
+    return rows[0] if rows else None
+
+
+def fill_account_locale(unit: Any, row: Mapping[str, Any]) -> dict[str, Any]:
+    """A DRAFT without currency or account_timezone takes them from its ad account (client_channel_accounts of the
+    same tenant and client), normalised by account_locale. Only empty columns are written, never a value already on
+    the CR. No account, an invalid value or a read error leaves the CR as it is, so the policy still fails closed on
+    CURRENCY; nothing is guessed. Returns the row the policy should read."""
+    from ptt_meta.account_locale import account_currency_code, account_timezone_name
+
+    out = dict(row)
+    missing = [name for name in LOCALE_COLUMNS if not str(row.get(name) or "").strip()]
+    client, account = str(row.get("client_id") or ""), str(row.get("external_account_id") or "")
+    if row.get("status") != "DRAFT" or not missing or not client or not account:
+        return out
+    found = _locale_account(unit, client, account)
+    if found is None:
+        return out
+    values = {"currency": account_currency_code(found), "account_timezone": account_timezone_name(found)}
+    fill = {name: values[name] for name in missing if values[name]}
+    if not fill:
+        return out
+    if isinstance(unit, _InMemoryUnit):
+        stored = unit.store.rows[(unit.tenant, str(row["id"]))]
+        stored.update(fill)
+    else:
+        legacy_rls(unit.cur, unit.tenant)
+        unit.cur.execute(FILL_LOCALE_SQL, {"tenant_id": unit.tenant, "cr_id": str(row["id"]),
+                                           "currency": fill.get("currency"),
+                                           "account_timezone": fill.get("account_timezone")})
+    out.update(fill)
+    return out
+
+
 def cr_items(unit: Any, cr_id: str) -> list[dict[str, Any]]:
     if isinstance(unit, _InMemoryUnit):
         return [dict(i) for i in unit.store.items if i["tenant_id"] == unit.tenant and i["cr_id"] == cr_id]
@@ -396,6 +469,7 @@ def run_policy_check_server(
         if row is None:
             raise ChangeRequestError("not_found")
         refuse_expired_rollback(row, stage="create", actor_id=actor_id)
+        row = fill_account_locale(unit, row)
         items = cr_items(unit, cr)
         action = build_policy_action(row, items)
         ctx, _ = build_policy_context(row, items, fresh_facts=fresh_facts, stores=stores, now=moment)

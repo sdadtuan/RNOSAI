@@ -240,13 +240,19 @@ S21_RECOMMENDATIONS = {
 }
 
 
-def recommendation(url: str, account: str, kind: str = "pause_adset") -> dict[str, Any]:
-    """S2-1: one pending R2 recommendation of client A (pause an ad set, or decrease a campaign budget). FAKE values only."""
+def recommendation(url: str, account: str, kind: str = "pause_adset", locale: str = "") -> dict[str, Any]:
+    """S2-1: one pending R2 recommendation of client A (pause an ad set, or decrease a campaign budget). FAKE values only.
+    S2-2: locale="locale" also registers the ad account of client A with a currency and a timezone (FAKE)."""
     playbook, action = S21_RECOMMENDATIONS[kind]
     run = uuid.uuid4().hex[:8]
     rec, oid = str(uuid.uuid4()), f"e2e-{run}-obj-s21-{kind}"
     conn = _admin(url)
     with conn.cursor() as cur:
+        if locale == "locale":
+            cur.execute(
+                "INSERT INTO client_channel_accounts (id, tenant_id, client_id, channel, external_account_id, meta, "
+                "currency, timezone_name) VALUES (%s, %s, %s, 'meta', %s, '{}'::jsonb, 'VND', 'Asia/Ho_Chi_Minh') "
+                "ON CONFLICT DO NOTHING", (str(uuid.uuid4()), TENANT_A, CLIENT_A, account))
         cur.execute(
             "INSERT INTO meta_recommendations (id, tenant_id, client_id, ad_account_id, type, object_id, action, reason, "
             "evidence, expected_impact, confidence, measurement_method, risk_level, playbook_code, status, expires_at, "
@@ -267,6 +273,16 @@ def rec_state(url: str, rec: str) -> dict[str, Any]:
         crs = [list(r) for r in cur.fetchall()]
     conn.close()
     return {"status": status, "crs": crs}
+
+
+def cr_locale(url: str, cr: str) -> dict[str, Any]:
+    """S2-2: currency and account_timezone stored on one CR."""
+    conn = _admin(url)
+    with conn.cursor() as cur:
+        cur.execute("SELECT currency, account_timezone FROM campaign_write_requests WHERE id = %s", (cr,))
+        currency, tz = cur.fetchone()
+    conn.close()
+    return {"currency": currency, "account_timezone": tz}
 
 
 def monitoring_stub(url: str) -> dict[str, Any]:
@@ -304,6 +320,7 @@ def main(argv: list[str]) -> None:
     command, url, *rest = argv
     handlers = {"prepare": prepare, "direct": direct, "state": state, "kills": kills, "cleanup": cleanup}
     handlers.update({"recommendation": recommendation, "rec_state": rec_state, "monitoring_stub": monitoring_stub})
+    handlers["cr_locale"] = cr_locale
     print(json.dumps(handlers[command](url, *rest), default=str))
 
 

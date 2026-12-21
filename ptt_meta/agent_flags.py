@@ -111,6 +111,10 @@ KILL_K0 = "PTT_META_AGENT_KILL_K0"
 # with PTT_META_CAMPAIGN_WRITE_STUB=1 (ptt_meta/cr_api_runtime.py).
 GD3_STUB_RUNTIME = "PTT_META_AGENT_GD3_STUB_RUNTIME_ENABLED"
 
+# S2-2 background pass over the change-request life cycle (python -m ptt_meta.gd3_worker --once). Out of CATALOG for
+# the same reason. Default 0; the worker also needs the runtime stub above.
+GD3_WORKER = "PTT_META_AGENT_GD3_WORKER_ENABLED"
+
 _BY_NAME = {flag.name: flag for flag in CATALOG}
 
 
@@ -149,4 +153,11 @@ def gd3_stub_runtime_enabled(environ: Mapping[str, str] | None = None) -> bool:
     """True when PTT_META_AGENT_GD3_STUB_RUNTIME_ENABLED is 1/true/yes/on. Missing or any other value is off."""
     source = os.environ if environ is None else environ
     raw = source.get(GD3_STUB_RUNTIME)
+    return raw is not None and raw.strip().lower() in _TRUTHY
+
+
+def gd3_worker_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    """True when PTT_META_AGENT_GD3_WORKER_ENABLED is 1/true/yes/on. Missing or any other value is off."""
+    source = os.environ if environ is None else environ
+    raw = source.get(GD3_WORKER)
     return raw is not None and raw.strip().lower() in _TRUTHY

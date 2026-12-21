@@ -860,12 +860,25 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
       expect(st.audit.map((a) => a[0])).toContain('gd3_api.cr.policy_check');
     });
 
-    it('(s1b) a budget recommendation: its draft has no currency, so the check rejects it on CURRENCY (fail closed)', async () => {
+    it('(s1b) a budget recommendation on an ad account with no row: no currency anywhere, DENY(CURRENCY) (fail closed)', async () => {
       const { recommendation_id: rec } = seed<{ recommendation_id: string }>('recommendation', s.account, 'decrease_budget');
       const res = await via(stubBase, () => accept(rec));
       expect(res.status).toBe(201);
       expect(res.body).toMatchObject({ ok: true, status: 'accepted_manual', created: true, change_request_status: 'REJECTED_BY_POLICY' });
       expect(state(res.body.change_request_id).evaluations).toEqual([['create', 'DENY(CURRENCY)']]);
+      expect(seed('cr_locale', res.body.change_request_id)).toEqual({ currency: null, account_timezone: null });
+    });
+
+    it('(s1b-2) a budget recommendation on an ad account with currency + timezone_name: PENDING_APPROVAL, both stored', async () => {
+      const account = `${s.account}_s1b2`;
+      const { recommendation_id: rec } = seed<{ recommendation_id: string }>('recommendation', account, 'decrease_budget', 'locale');
+      const res = await via(stubBase, () => accept(rec));
+      expect(res.status).toBe(201);
+      expect(res.body).toMatchObject({ ok: true, status: 'accepted_manual', created: true, change_request_status: 'PENDING_APPROVAL' });
+      const cr = res.body.change_request_id as string;
+      expect(seed<RecState>('rec_state', rec)).toEqual({ status: 'accepted_manual', crs: [[cr, 'PENDING_APPROVAL']] });
+      expect(seed('cr_locale', cr)).toEqual({ currency: 'VND', account_timezone: 'Asia/Ho_Chi_Minh' });
+      expect(state(cr).evaluations.map((e) => e[0])).toEqual(['create']);
     });
 
     it('(s2) approving it through Nest on the runtime stub: no ON_HOLD [WRITE_QUOTA] for a missing gate', async () => {

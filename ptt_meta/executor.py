@@ -91,6 +91,7 @@ TIMER_KINDS = (TIMER_APPROVAL_SLA, TIMER_EXECUTE_AFTER, TIMER_BLACKOUT_END, TIME
 E_CONFLICT = "E_CONFLICT"
 E_PRECONDITION_MISSING = "E_PRECONDITION_MISSING"
 E_DEAD_LETTER = "E_DEAD_LETTER"
+E_STUB_READ_FAILED = "E_STUB_READ_FAILED"
 # Errors after which waiting helps (not a Meta failure): retry at retry_at.
 _WAIT_ERRORS = frozenset({"E_EDIT_TOO_SOON", "E_QUOTA_EXHAUSTED", "E_RATE_LIMIT"})
 # Emergency stop answered by the mock itself (K0 read from the process environment).
@@ -637,6 +638,25 @@ def _result_detail(outcome: Any) -> dict[str, Any]:
     return detail
 
 
+def _stub_state(repo: Any, tenant: str, environ: Mapping[str, str] | None) -> Any:
+    """S2-2: with the runtime stub on, the current value of an object comes from the stub writes stored in the
+    tenant's database (the reader rollback uses), not from this process's MetaWriteMock memory."""
+    from ptt_meta.cr_api_runtime import TenantStubReader, stub_runtime_enabled
+
+    return TenantStubReader(repo, tenant) if stub_runtime_enabled(environ) else None
+
+
+def _load_stub_object(mock: Any, state: Any, oid: str, field_name: str, account: str, expected: Any) -> None:
+    """Puts the stored value in this process's mock before the AC-9 check and the write. No stored value: an object
+    the mock does not know gets `expected`, so the check is skipped as before. A read error propagates."""
+    found, stored = state.read(oid, field_name)
+    if oid not in mock.objects:
+        mock.seed(oid, account, **({field_name: stored} if found else
+                                   {field_name: expected} if expected is not None else {}))
+    elif found:
+        mock.objects[oid][field_name] = stored
+
+
 def _run_items(repo: Any, tenant: str, cr: str, *, gate: Any, mock: Any, stores: Mapping[str, Any], worker: str,
                lease: timedelta, environ: Mapping[str, str] | None, moment: datetime,
                audit_sink: AuditSink | None) -> ExecutionResult:
@@ -661,6 +681,7 @@ def _run_items(repo: Any, tenant: str, cr: str, *, gate: Any, mock: Any, stores:
     diff = row.get("diff") if isinstance(row.get("diff"), Mapping) else {}
     playbook = str(diff.get("playbook_code")) if diff.get("playbook_code") else None
     protective = playbook in ("PB-01", "PB-07")
+    stub_state = _stub_state(repo, tenant, environ)
     stop: tuple[str, str] | None = None  # (kind, reason)
     retry_at: datetime | None = None
     ran = 0
@@ -685,6 +706,13 @@ def _run_items(repo: Any, tenant: str, cr: str, *, gate: Any, mock: Any, stores:
             plan[oid] = {**entry, "state": ITEM_FAILED, "error": E_PRECONDITION_MISSING}
             _record_item(repo, tenant, cr, row, oid, plan[oid], ITEM_FAILED)
             break
+        if stub_state is not None:
+            try:
+                _load_stub_object(mock, stub_state, oid, field_name, str(row.get("external_account_id") or ""), expected)
+            except Exception:
+                # Fail closed: nothing is sent without the current value; the CR waits for the next pass.
+                stop = ("wait", E_STUB_READ_FAILED)
+                break
         # AC-9: read the current value right before the call (a resumed call relies on the mock's check and replay).
         if not resumed and expected is not None and oid in mock.objects:
             current = normalize_value(field_name, mock.objects[oid].get(field_name))
