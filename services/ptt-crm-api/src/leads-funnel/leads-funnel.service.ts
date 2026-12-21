@@ -1,3 +1,4 @@
+import { emitAiOrchWake } from '../ai-orchestrator/ai-orchestrator.events';
 import { Optional, Inject, forwardRef, BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { canUseAssignedSolutionAction } from './solution-assignee-access.util';
 import { MktAiPlannerAllowService } from '../marketing-ai-planner/mkt-ai-planner-allow.service';
@@ -900,6 +901,23 @@ export class LeadsFunnelService {
     }
   }
 
+  private async requireActorStaffIdOrPrivileged(
+    staffId: number | null,
+    staffUser?: StaffJwtPayload,
+    positionCode?: string | null,
+  ): Promise<number | null> {
+    if (staffId != null && staffId > 0) return staffId;
+    if (await this.actorIsSuperAdmin(staffUser)) return null;
+    const pos = positionCode ?? (await this.actorPositionCode(staffUser));
+    if (isCeoPosition(pos) || isSuperAdminPositionCode(pos)) return null;
+    const email = staffUser?.email?.trim() || '';
+    throw new BadRequestException({
+      error: email
+        ? `Tài khoản ${email} chưa có hồ sơ CRM (crm_staff) — liên hệ Admin HR để thêm nhân sự.`
+        : 'Thiếu staff id — đăng nhập lại.',
+    });
+  }
+
   async handoffToSolution(
     leadId: number,
     body: HandoffSolutionBody,
@@ -907,14 +925,7 @@ export class LeadsFunnelService {
     actor: string,
     staffUser?: StaffJwtPayload,
   ) {
-    if (!staffId) {
-      const email = staffUser?.email?.trim() || '';
-      throw new BadRequestException(
-        email
-          ? `Tài khoản ${email} chưa có hồ sơ CRM (crm_staff) — liên hệ Admin HR để thêm nhân sự.`
-          : 'Thiếu staff id — đăng nhập lại.',
-      );
-    }
+    staffId = await this.requireActorStaffIdOrPrivileged(staffId, staffUser);
     try {
       const loaded = await this.loadClientBrief(leadId);
       const missing = clientBriefMissing(loaded.brief, {
@@ -962,7 +973,7 @@ export class LeadsFunnelService {
     staffId: number | null,
     staffUser?: StaffJwtPayload,
   ) {
-    if (!staffId) throw new BadRequestException({ error: 'Thiếu staff id' });
+    staffId = await this.requireActorStaffIdOrPrivileged(staffId, staffUser);
     try {
       await this.pgRepo.claimImplementationHandoff(
         leadId,
@@ -982,7 +993,7 @@ export class LeadsFunnelService {
     staffUser?: StaffJwtPayload,
     opts?: { assigneeStaffId?: number; dueAt?: string; note?: string },
   ) {
-    if (!staffId) throw new BadRequestException({ error: 'Thiếu staff id' });
+    staffId = await this.requireActorStaffIdOrPrivileged(staffId, staffUser);
     await this.assertPresalesPolicy(leadId, 'claim', staffUser);
     try {
       const claimed = await this.pgRepo.claimSolution(
@@ -1018,11 +1029,12 @@ export class LeadsFunnelService {
     actor: string,
     staffUser?: StaffJwtPayload,
   ) {
-    if (!staffId) throw new BadRequestException({ error: 'Thiếu staff id' });
+    staffId = await this.requireActorStaffIdOrPrivileged(staffId, staffUser);
     try {
       const missingInfoHours = await this.saleMissingInfoHours();
       const returned = await this.pgRepo.returnToSalesForMissingInfo(leadId, staffId, reason, {
         missingInfoHours,
+        asSuperAdmin: await this.actorIsSuperAdmin(staffUser),
       });
       await this.logSolutionHandoffActivity(
         leadId,
@@ -1050,7 +1062,7 @@ export class LeadsFunnelService {
     actor: string,
     staffUser?: StaffJwtPayload,
   ) {
-    if (!staffId) throw new BadRequestException({ error: 'Thiếu staff id' });
+    staffId = await this.requireActorStaffIdOrPrivileged(staffId, staffUser);
     // t163: Nộp Solution no longer runs the pre-sales release policy (it demanded handoff_status
     // 'with_solution' + Consult/plan checks and showed "Lead chưa đủ điều kiện…"). Who may submit is
     // still enforced by StaffPresalesSolutionReleaseGuard and the assigned AM / owner check in the repo.
@@ -1107,8 +1119,8 @@ export class LeadsFunnelService {
     return { ok: true, funnel: await this.getFunnel(leadId) };
   }
 
-  async approveSubmittedSolution(leadId: number, staffId: number | null) {
-    if (!staffId) throw new BadRequestException({ error: 'Thiếu staff id' });
+  async approveSubmittedSolution(leadId: number, staffId: number | null, staffUser?: StaffJwtPayload) {
+    staffId = await this.requireActorStaffIdOrPrivileged(staffId, staffUser);
     try {
       await this.pgRepo.approveSubmittedSolution(leadId, staffId);
       const afterAgree = await this.pgRepo.getPresalesSnapshot(leadId);
@@ -1124,11 +1136,12 @@ export class LeadsFunnelService {
     } catch (err) {
       this.funnelError(err);
     }
+    emitAiOrchWake({ leadId, reason: 'solution_approved' });
     return { ok: true, funnel: await this.getFunnel(leadId) };
   }
 
-  async requestSolutionEdits(leadId: number, staffId: number | null, note: string) {
-    if (!staffId) throw new BadRequestException({ error: 'Thiếu staff id' });
+  async requestSolutionEdits(leadId: number, staffId: number | null, note: string, staffUser?: StaffJwtPayload) {
+    staffId = await this.requireActorStaffIdOrPrivileged(staffId, staffUser);
     try {
       await this.pgRepo.requestSolutionEdits(leadId, staffId, note);
       const afterEdits = await this.pgRepo.getPresalesSnapshot(leadId);
@@ -1139,6 +1152,7 @@ export class LeadsFunnelService {
     } catch (err) {
       this.funnelError(err);
     }
+    emitAiOrchWake({ leadId, reason: 'solution_edits_requested' });
     return { ok: true, funnel: await this.getFunnel(leadId) };
   }
 
@@ -1164,7 +1178,7 @@ export class LeadsFunnelService {
     const text = String(content ?? '').trim();
     if (!text) throw new BadRequestException({ error: 'Nhập nội dung ghi chú nội bộ.' });
     if (text.length < 2) throw new BadRequestException({ error: 'Ghi chú quá ngắn (tối thiểu 2 ký tự).' });
-    if (!staffId) throw new BadRequestException({ error: 'Thiếu staff id' });
+    staffId = await this.requireActorStaffIdOrPrivileged(staffId, staffUser);
     const { activity } = await this.legacyLeads.createActivity(
       leadId,
       { activity_type: 'note', content: text.slice(0, 4000), result: 'internal' },
@@ -1210,7 +1224,7 @@ export class LeadsFunnelService {
     deadline: string,
     staffUser?: StaffJwtPayload,
   ) {
-    if (!staffId) throw new BadRequestException({ error: 'Thiếu staff id' });
+    staffId = await this.requireActorStaffIdOrPrivileged(staffId, staffUser);
     const snap = await this.pgRepo.getPresalesSnapshot(leadId);
     if (!snap) throw new NotFoundException({ error: 'Lead not found' });
     const handoff = String(snap.presales.handoff_status ?? '').trim();
@@ -1252,7 +1266,7 @@ export class LeadsFunnelService {
   }
 
   async acceptQuoteCase(leadId: number, staffId: number | null, staffUser?: StaffJwtPayload) {
-    if (!staffId) throw new BadRequestException({ error: 'Thiếu staff id' });
+    staffId = await this.requireActorStaffIdOrPrivileged(staffId, staffUser);
     try {
       await this.pgRepo.acceptQuoteCase(leadId, staffId, await this.actorIsSuperAdmin(staffUser));
     } catch (err) {
@@ -1262,7 +1276,7 @@ export class LeadsFunnelService {
   }
 
   async sendQuoteToSales(leadId: number, staffId: number | null, staffUser?: StaffJwtPayload) {
-    if (!staffId) throw new BadRequestException({ error: 'Thiếu staff id' });
+    staffId = await this.requireActorStaffIdOrPrivileged(staffId, staffUser);
     try {
       const asPrivileged =
         (await this.actorIsSuperAdmin(staffUser)) || isCeoPosition(await this.actorPositionCode(staffUser));
@@ -1272,11 +1286,12 @@ export class LeadsFunnelService {
     } catch (err) {
       this.funnelError(err);
     }
+    emitAiOrchWake({ leadId, reason: 'quote_sent_to_ceo' });
     return { ok: true, funnel: await this.getFunnel(leadId) };
   }
 
   async approveQuote(leadId: number, staffId: number | null, staffUser?: StaffJwtPayload) {
-    if (!staffId) throw new BadRequestException({ error: 'Thiếu staff id' });
+    staffId = await this.requireActorStaffIdOrPrivileged(staffId, staffUser);
     await this.assertCeoOrAdmin(staffUser);
     try {
       await this.pgRepo.approveQuote(leadId, staffId);
@@ -1301,11 +1316,12 @@ export class LeadsFunnelService {
     } catch (err) {
       this.funnelError(err);
     }
+    emitAiOrchWake({ leadId, reason: 'quote_approved' });
     return { ok: true, funnel: await this.getFunnel(leadId) };
   }
 
   async createQuoteContract(leadId: number, staffId: number | null, staffUser?: StaffJwtPayload) {
-    if (!staffId) throw new BadRequestException({ error: 'Thiếu staff id' });
+    staffId = await this.requireActorStaffIdOrPrivileged(staffId, staffUser);
     const snap = await this.pgRepo.getPresalesSnapshot(leadId);
     const asSuper = await this.actorIsSuperAdmin(staffUser);
     const position = await this.actorPositionCode(staffUser);
@@ -1336,16 +1352,18 @@ export class LeadsFunnelService {
     } catch (err) {
       this.funnelError(err);
     }
+    emitAiOrchWake({ leadId, reason: 'contract_created' });
     return { ok: true, funnel: await this.getFunnel(leadId) };
   }
 
-  async signQuoteContract(leadId: number, staffId: number | null) {
-    if (!staffId) throw new BadRequestException({ error: 'Thiếu staff id' });
+  async signQuoteContract(leadId: number, staffId: number | null, staffUser?: StaffJwtPayload) {
+    staffId = await this.requireActorStaffIdOrPrivileged(staffId, staffUser);
     try {
       await this.pgRepo.signQuoteContract(leadId, staffId);
     } catch (err) {
       this.funnelError(err);
     }
+    emitAiOrchWake({ leadId, reason: 'contract_signed' });
     return { ok: true, funnel: await this.getFunnel(leadId) };
   }
 
@@ -1358,7 +1376,7 @@ export class LeadsFunnelService {
   }
 
   async requestQuoteEdits(leadId: number, staffId: number | null, note: string, staffUser?: StaffJwtPayload) {
-    if (!staffId) throw new BadRequestException({ error: 'Thiếu staff id' });
+    staffId = await this.requireActorStaffIdOrPrivileged(staffId, staffUser);
     await this.assertCeoOrAdmin(staffUser);
     try {
       await this.pgRepo.requestQuoteEdits(leadId, staffId, note);
@@ -1370,6 +1388,7 @@ export class LeadsFunnelService {
     } catch (err) {
       this.funnelError(err);
     }
+    emitAiOrchWake({ leadId, reason: 'quote_edits_requested' });
     return { ok: true, funnel: await this.getFunnel(leadId) };
   }
 
@@ -1378,8 +1397,9 @@ export class LeadsFunnelService {
     staffId: number | null,
     targetStaffId: number,
     positionCode: string | null | undefined,
+    staffUser?: StaffJwtPayload,
   ) {
-    if (!staffId) throw new BadRequestException({ error: 'Thiếu staff id' });
+    staffId = await this.requireActorStaffIdOrPrivileged(staffId, staffUser, positionCode);
     if (!isCeoPosition(positionCode) && !isSuperAdminPositionCode(positionCode)) {
       throw new ForbiddenException({ error: 'Chỉ CEO được chuyển case báo giá.' });
     }
@@ -1913,7 +1933,7 @@ export class LeadsFunnelService {
     body: { service_codes?: unknown; lines?: unknown; vat_percent?: unknown; promo_percent?: unknown },
     staffUser?: StaffJwtPayload,
   ) {
-    if (!staffId) throw new BadRequestException({ error: 'Thiếu staff id' });
+    staffId = await this.requireActorStaffIdOrPrivileged(staffId, staffUser);
     try {
       const access = await this.quoteSheetAccess(staffUser);
       if (access.isSales && !(await this.actorIsSuperAdmin(staffUser))) {

@@ -133,7 +133,18 @@ export type SolutionWait = 'approved' | 'edits_requested' | 'waiting_sales' | 'u
 
 /** What happened after the AI released the Solution to Sales (markers the human screens write). */
 export function solutionWaitState(ps: Rec): SolutionWait {
-  if (text(ps.solution_approved_at)) return 'approved';
+  if (
+    text(ps.solution_approved_at) ||
+    text(ps.quote_offered_at) ||
+    text(ps.quote_accepted_at) ||
+    text(ps.quote_sent_back_at) ||
+    text(ps.quote_approved_at) ||
+    text(ps.contract_created_at) ||
+    text(ps.contract_signed_at) ||
+    text(ps.implementation_status)
+  ) {
+    return 'approved';
+  }
   const hs = text(ps.handoff_status);
   if (hs === 'released') return 'waiting_sales';
   if (hs === 'with_solution') return 'edits_requested';
@@ -143,9 +154,18 @@ export function solutionWaitState(ps: Rec): SolutionWait {
 export type QuoteWait = 'approved' | 'edits_requested' | 'waiting_ceo' | 'not_sent';
 
 /** What happened after the AI sent the quote to the CEO (approve-quote / request-quote-edits markers). */
-export function quoteWaitState(ps: Rec): QuoteWait {
-  if (text(ps.quote_approved_at)) return 'approved';
-  if (text(ps.quote_sent_back_at)) return 'waiting_ceo';
+export function quoteWaitState(ps: Rec, quotePhase?: string | null): QuoteWait {
+  const phase = text(quotePhase);
+  if (
+    text(ps.quote_approved_at) ||
+    text(ps.contract_created_at) ||
+    text(ps.contract_signed_at) ||
+    phase === 'trien_khai' ||
+    phase === 'contract'
+  ) {
+    return 'approved';
+  }
+  if (text(ps.quote_sent_back_at) || phase === 'ceo_review' || phase === 'sale_review') return 'waiting_ceo';
   if (text(ps.quote_change_note)) return 'edits_requested';
   return 'not_sent';
 }

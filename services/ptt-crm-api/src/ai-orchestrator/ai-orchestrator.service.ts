@@ -51,6 +51,7 @@ import {
   contractApprovalWaitState,
   fillImplPlanRows,
   implPlanWaitState,
+  normalizeImplPlanBundle,
   marketingPlanWaitState,
 } from './ai-delivery-chain.util';
 import { ProposalsService } from '../proposals/proposals.service';
@@ -68,7 +69,7 @@ import {
   stepBadge,
 } from './ai-mode.util';
 import { AiOrchestratorRepository } from './ai-orchestrator.repository';
-import { onLeadStatusChanged, type LeadStatusChangedEvent } from './ai-orchestrator.events';
+import { onAiOrchWake, onLeadStatusChanged, type AiOrchWakeEvent, type LeadStatusChangedEvent } from './ai-orchestrator.events';
 import { buildStepSystemPrompt } from './ai-orchestrator.prompts';
 import { LeadsFunnelService } from '../leads-funnel/leads-funnel.service';
 import { LeadsFunnelPgRepository } from '../leads-funnel/leads-funnel-pg.repository';
@@ -165,6 +166,8 @@ const TERMINAL_STEP = new Set(['done', 'skipped']);
 export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(AiOrchestratorService.name);
   private unsubscribe?: () => void;
+  private unsubscribeWake?: () => void;
+  private readonly processingRuns = new Set<number>();
 
   constructor(
     private readonly repo: AiOrchestratorRepository,
@@ -196,10 +199,16 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
         this.logger.warn('lead status hook failed lead=' + evt.leadId + ': ' + errMessage(err)),
       );
     });
+    this.unsubscribeWake = onAiOrchWake((evt) => {
+      void this.onAiOrchWake(evt).catch((err) =>
+        this.logger.warn('ai orch wake hook failed lead=' + evt.leadId + ': ' + errMessage(err)),
+      );
+    });
   }
 
   onModuleDestroy(): void {
     this.unsubscribe?.();
+    this.unsubscribeWake?.();
   }
 
   // ======================= settings / overrides =======================
@@ -424,6 +433,14 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     await this.startRun(evt.leadId, evt.actor || 'staff', { trigger: 'status:' + String(evt.nextStatus) });
   }
 
+  async onAiOrchWake(evt: AiOrchWakeEvent): Promise<void> {
+    if (!envFlag('PTT_AI_ORCH_ENABLED', true)) return;
+    const active = await this.repo.getActiveRunForLead(evt.leadId);
+    if (!active || active.status !== 'running') return;
+    await this.repo.patchRun(active.id, { next_tick_at: new Date() });
+    setImmediate(() => void this.processRun(active.id).catch(() => undefined));
+  }
+
   async startRun(leadId: number, actor: string, meta: Record<string, unknown> = {}): Promise<AiRunRow> {
     const settings = await this.repo.getSettings();
     const override = await this.repo.getDealOverride(leadId);
@@ -457,13 +474,32 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
   }
 
   // ======================= read models =======================
+  private async liveDealFiles(leadId: number, existing: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const out: Record<string, unknown> = { ...existing };
+    if (typeof this.funnelPg?.latestDealFile !== 'function') return out;
+    if (!out.quote_xlsx) {
+      const qf = await this.funnelPg.latestDealFile(leadId, 'quote').catch(() => null);
+      if (qf?.file_name) out.quote_xlsx = qf.file_name;
+    }
+    if (!out.contract_docx) {
+      const cf = await this.funnelPg.latestDealFile(leadId, 'contract').catch(() => null);
+      if (cf?.file_name) out.contract_docx = cf.file_name;
+    }
+    return out;
+  }
+
   async describeRun(run: AiRunRow) {
     const steps = await this.repo.listSteps(run.id);
-    const waiting = rec(run.context_json.waiting_on);
+    const mergedFiles = await this.liveDealFiles(run.lead_id, rec(run.context_json.files));
+    const contextJson = Object.keys(mergedFiles).length
+      ? { ...run.context_json, files: mergedFiles }
+      : run.context_json;
+    const waiting = rec(contextJson.waiting_on);
     const waitingOn = run.status === 'running' && waiting.label ? (waiting as unknown as AiWaitingOn) : null;
     const badge = waitingOn ? 'waiting_approval' : runBadge(run.status);
     return {
       ...run,
+      context_json: contextJson,
       waiting_on: waitingOn,
       badge,
       badge_label: waitingOn ? 'Chờ ' + waitingOn.who + ' duyệt' : AI_BADGE_LABEL_VI[badge],
@@ -565,6 +601,16 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
   // ======================= engine =======================
   /** Advance a run as far as possible (until it waits on a human, a gate, or an async job). */
   async processRun(runId: number): Promise<void> {
+    if (this.processingRuns.has(runId)) return;
+    this.processingRuns.add(runId);
+    try {
+      await this.processRunInner(runId);
+    } finally {
+      this.processingRuns.delete(runId);
+    }
+  }
+
+  private async processRunInner(runId: number): Promise<void> {
     await this.repo.ensureStandardSteps(runId).catch((err) => this.logger.warn('upgrade run ' + runId + ' failed: ' + errMessage(err)));
     for (let guard = 0; guard < 20; guard += 1) {
       const run = await this.repo.getRun(runId);
@@ -1125,7 +1171,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     }
     if (state === 'waiting_sales') {
       const waiting: AiWaitingOn = { step: 'solution_review', who: 'Sales', label: 'Chờ Sales duyệt Solution (Approve hoặc Yêu cầu chỉnh) trên màn lead', href: this.leadHref(run.lead_id), since: str(rec(snap.presales).solution_released_at, 40) || undefined };
-      return { kind: 'poll', delayMs: 60_000, output: { waiting_on: waiting }, context: { waiting_on: waiting } };
+      return { kind: 'poll', delayMs: 15_000, output: { waiting_on: waiting }, context: { waiting_on: waiting } };
     }
     return { kind: 'handoff', code: 'missing_data', reason: 'Solution không còn ở bước chờ Sales duyệt (trạng thái: ' + (str(snap.presales.handoff_status, 40) || 'trống') + ').', context: { waiting_on: null } };
   }
@@ -1138,8 +1184,14 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     const snap = await this.funnelPg.getPresalesSnapshot(run.lead_id);
     if (!snap) return { kind: 'handoff', code: 'missing_data', reason: 'Lead chưa có pre-sales.' };
     const ps = snap.presales;
-    if (ps.quote_approved_at) return { kind: 'done', skipDraftReview: true, output: { note: 'CEO đã duyệt báo giá.' } };
-    if (ps.quote_sent_back_at) return { kind: 'done', skipDraftReview: true, output: { note: 'Báo giá đã nộp CEO — chờ CEO duyệt.' } };
+    if (ps.quote_approved_at || ps.contract_created_at || ps.contract_signed_at) {
+      const files = await this.liveDealFiles(run.lead_id, rec(ctx.files));
+      return { kind: 'done', skipDraftReview: true, output: { note: 'CEO đã duyệt báo giá.', files }, context: { files } };
+    }
+    if (ps.quote_sent_back_at) {
+      const files = await this.liveDealFiles(run.lead_id, rec(ctx.files));
+      return { kind: 'done', skipDraftReview: true, output: { note: 'Báo giá đã nộp CEO — chờ CEO duyệt.', files }, context: { files } };
+    }
     if (!ps.solution_approved_at) return { kind: 'handoff', code: 'missing_data', reason: 'Sales chưa duyệt Solution — chưa lập báo giá.' };
     if (!ps.quote_accepted_at) {
       await this.funnel.acceptQuoteCase(run.lead_id, ai.staffId, ai.user);
@@ -1353,7 +1405,22 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     const quote = rec(ctx.quote);
     const snap = await this.funnelPg.getPresalesSnapshot(run.lead_id);
     if (snap?.presales.quote_sent_back_at && !snap.presales.quote_approved_at) {
-      return { kind: 'done', skipDraftReview: true, output: { note: 'Báo giá đang chờ CEO — giữ nguyên HĐ nháp.' } };
+      const files = await this.liveDealFiles(run.lead_id, rec(ctx.files));
+      return { kind: 'done', skipDraftReview: true, output: { note: 'Báo giá đang chờ CEO — giữ nguyên HĐ nháp.', files }, context: { files } };
+    }
+    const existingContractCheck = await this.contracts.getContractForLead(run.lead_id).catch(() => null);
+    const existingContractStatus = String(existingContractCheck?.contract?.status ?? '').toLowerCase();
+    if (snap?.presales.contract_signed_at || existingContractStatus === 'approved' || existingContractStatus === 'signed' || existingContractStatus === 'active') {
+      const files = await this.liveDealFiles(run.lead_id, rec(ctx.files));
+      return {
+        kind: 'done',
+        skipDraftReview: true,
+        output: { note: 'Hợp đồng đã được duyệt/ký — giữ nguyên.', contract_id: existingContractCheck?.contract?.id ?? null, files },
+        context: {
+          files,
+          ...(existingContractCheck?.contract ? { contract: { ...rec(ctx.contract), contract_id: existingContractCheck.contract.id } } : {}),
+        },
+      };
     }
     const rejectionNote = str(ctx.contract_rejection_note, 600);
     const llm = await this.runLlm('contract',
@@ -1459,8 +1526,14 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     if (!ai) return this.aiStaffMissing();
     const snap = await this.funnelPg.getPresalesSnapshot(run.lead_id);
     if (!snap) return { kind: 'handoff', code: 'missing_data', reason: 'Lead chưa có pre-sales.' };
-    if (snap.presales.quote_approved_at) return { kind: 'done', skipDraftReview: true, output: { note: 'CEO đã duyệt báo giá.' } };
-    if (snap.presales.quote_sent_back_at) return { kind: 'done', skipDraftReview: true, output: { note: 'Báo giá đã nộp CEO.' } };
+    if (snap.presales.quote_approved_at || snap.presales.contract_created_at || snap.presales.contract_signed_at) {
+      const files = await this.liveDealFiles(run.lead_id, rec(ctx.files));
+      return { kind: 'done', skipDraftReview: true, output: { note: 'CEO đã duyệt báo giá.', files }, context: { files } };
+    }
+    if (snap.presales.quote_sent_back_at || snap.quote_case?.phase === 'ceo_review' || snap.quote_case?.phase === 'sale_review') {
+      const files = await this.liveDealFiles(run.lead_id, rec(ctx.files));
+      return { kind: 'done', skipDraftReview: true, output: { note: 'Báo giá đã nộp CEO.', files }, context: { files } };
+    }
     const savedAt = str(rec(ctx.quote).saved_at, 40) || null;
     const generated: string[] = [];
     const errors: string[] = [];
@@ -1516,7 +1589,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
   private async pollQuoteReview(run: AiRunRow): Promise<StepResult> {
     const snap = await this.funnelPg.getPresalesSnapshot(run.lead_id);
     if (!snap) return { kind: 'handoff', code: 'missing_data', reason: 'Lead chưa có pre-sales.' };
-    const state = quoteWaitState(snap.presales as unknown as Record<string, unknown>);
+    const state = quoteWaitState(snap.presales as unknown as Record<string, unknown>, snap.quote_case?.phase);
     if (state === 'approved') {
       return { kind: 'done', skipDraftReview: true, output: { approved_at: snap.presales.quote_approved_at, approved_by: 'CEO (màn báo giá)' }, context: { waiting_on: null } };
     }
@@ -1526,7 +1599,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     }
     if (state === 'waiting_ceo') {
       const waiting: AiWaitingOn = { step: 'quote_review', who: 'CEO', label: 'Chờ CEO duyệt báo giá (đủ Solution, báo giá Excel, hợp đồng DOCX) trên màn lead', href: this.leadHref(run.lead_id), since: str(snap.presales.quote_sent_back_at, 40) || undefined };
-      return { kind: 'poll', delayMs: 120_000, output: { waiting_on: waiting }, context: { waiting_on: waiting } };
+      return { kind: 'poll', delayMs: 15_000, output: { waiting_on: waiting }, context: { waiting_on: waiting } };
     }
     return { kind: 'rewind', to: 'quote_submit', reason: 'Báo giá chưa ở trạng thái chờ CEO — nộp lại.', context: { waiting_on: null } };
   }
@@ -1647,7 +1720,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
         href: this.leadHref(run.lead_id),
         since: str(cur.approval?.created_at, 40) || undefined,
       };
-      return { kind: 'poll', delayMs: 120_000, output: { waiting_on: waiting }, context: { waiting_on: waiting } };
+      return { kind: 'poll', delayMs: 15_000, output: { waiting_on: waiting }, context: { waiting_on: waiting } };
     }
     return { kind: 'rewind', to: 'contract_submit', reason: 'Hợp đồng chưa ở trạng thái chờ GDKD — gửi lại.', context: { waiting_on: null } };
   }
@@ -1794,7 +1867,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
         label: 'Chờ CEO duyệt Marketing Plan chính thức',
         href: '/crm/marketing-plan/' + planId,
       };
-      return { kind: 'poll', delayMs: 120_000, output: { waiting_on: waiting }, context: { waiting_on: waiting, official_plan_id: planId } };
+      return { kind: 'poll', delayMs: 15_000, output: { waiting_on: waiting }, context: { waiting_on: waiting, official_plan_id: planId } };
     }
     return { kind: 'rewind', to: 'mkt_plan', reason: 'Marketing Plan chính thức chưa ở trạng thái chờ CEO — nộp lại.', context: { waiting_on: null } };
   }
@@ -1803,7 +1876,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
   private async stepImplPlan(run: AiRunRow): Promise<StepResult> {
     const ai = await this.aiLeader();
     if (!ai) return this.aiStaffMissing('AI Marketing Leader', '20261218100000_ai_marketing_leader.sql');
-    let bundle = (await this.implPlan.getPlan(run.lead_id, ai.user)) as Record<string, unknown>;
+    let bundle = normalizeImplPlanBundle((await this.implPlan.getPlan(run.lead_id, ai.user)) as Record<string, unknown>);
     const state = implPlanWaitState(bundle as never);
     const effStatus = String(rec(bundle.effective).status ?? '');
     const effId = Number(bundle.effective_version_id ?? 0);
@@ -1817,23 +1890,23 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
       return { kind: 'done', skipDraftReview: true, output: { note: 'Kế hoạch Triển khai đã nộp CEO — chờ duyệt.' } };
     }
     if (state === 'returned') {
-      const versions = arr(bundle.versions).map((v) => rec(v));
+      const versions = bundle.versions;
       const newest = versions.reduce<Record<string, unknown> | null>((best, v) => (!best || Number(v.id) > Number(best.id) ? v : best), null);
       const returnedId = Number(newest?.id ?? rec(bundle.returned).id ?? 0);
       if (returnedId > 0) {
         await this.implPlan.revise(run.lead_id, returnedId, ai.user);
       }
-      bundle = (await this.implPlan.getPlan(run.lead_id, ai.user)) as Record<string, unknown>;
+      bundle = normalizeImplPlanBundle((await this.implPlan.getPlan(run.lead_id, ai.user)) as Record<string, unknown>);
     } else if (state === 'none') {
       await this.implPlan.createDraft(run.lead_id, ai.user);
-      bundle = (await this.implPlan.getPlan(run.lead_id, ai.user)) as Record<string, unknown>;
+      bundle = normalizeImplPlanBundle((await this.implPlan.getPlan(run.lead_id, ai.user)) as Record<string, unknown>);
     }
     const editable = rec(bundle.editable);
     const versionId = Number(editable.id ?? 0);
     if (!(versionId > 0)) {
       return { kind: 'handoff', code: 'missing_data', reason: 'Không mở được bản nháp Kế hoạch Triển khai.' };
     }
-    const rows = arr(bundle.rows).map((r) => rec(r)) as unknown as Parameters<typeof fillImplPlanRows>[0]['rows'];
+    const rows = bundle.rows as unknown as Parameters<typeof fillImplPlanRows>[0]['rows'];
     if (!rows.length) {
       return { kind: 'handoff', code: 'missing_data', reason: 'Kế hoạch Triển khai chưa có dòng công việc nào từ báo giá.' };
     }
@@ -1871,7 +1944,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
   private async pollImplPlanReview(run: AiRunRow): Promise<StepResult> {
     const ai = await this.aiLeader();
     if (!ai) return this.aiStaffMissing('AI Marketing Leader', '20261218100000_ai_marketing_leader.sql');
-    const bundle = (await this.implPlan.getPlan(run.lead_id, ai.user)) as Record<string, unknown>;
+    const bundle = normalizeImplPlanBundle((await this.implPlan.getPlan(run.lead_id, ai.user)) as Record<string, unknown>);
     const state = implPlanWaitState(bundle as never);
     if (state === 'approved') {
       return { kind: 'done', skipDraftReview: true, output: { approved_by: 'CEO' }, context: { waiting_on: null } };
@@ -1894,7 +1967,7 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
         label: 'Chờ CEO duyệt Kế hoạch Triển khai trên màn lead',
         href: this.leadHref(run.lead_id),
       };
-      return { kind: 'poll', delayMs: 120_000, output: { waiting_on: waiting }, context: { waiting_on: waiting } };
+      return { kind: 'poll', delayMs: 15_000, output: { waiting_on: waiting }, context: { waiting_on: waiting } };
     }
     return { kind: 'rewind', to: 'impl_plan', reason: 'Kế hoạch Triển khai chưa ở trạng thái chờ CEO — lập/nộp lại.', context: { waiting_on: null } };
   }
@@ -1906,6 +1979,10 @@ export class AiOrchestratorService implements OnModuleInit, OnModuleDestroy {
     const cur = await this.implTasks.listForLead(run.lead_id, ai.user);
     if (cur.project?.tasks_activated_at) {
       return { kind: 'done', skipDraftReview: true, output: { note: 'Công việc Triển khai đã được kích hoạt.', tasks_count: cur.tasks.length } };
+    }
+    const planBundle = normalizeImplPlanBundle((await this.implPlan.getPlan(run.lead_id, ai.user)) as Record<string, unknown>);
+    if (!(Number(planBundle.effective_version_id ?? 0) > 0)) {
+      return { kind: 'rewind', to: 'impl_plan', reason: 'Kế hoạch Triển khai chưa sẵn sàng kích hoạt — AI Marketing Leader tự lập lại.' };
     }
     const out = await this.implTasks.activate(run.lead_id, ai.user);
     await this.repo.addEvent(run.id, 'ai_impl_activated', ai.actor, 'AI Marketing Leader đã kích hoạt ' + (out.task_count ?? 0) + ' đầu việc Triển khai (CEO nghiệm thu sản phẩm).');

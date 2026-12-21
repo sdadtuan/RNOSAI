@@ -23,6 +23,7 @@ import {
   patchExecutionKpi,
   patchExecutionTask,
   reviewExecutionSubmission,
+  syncExecutionFromPlan,
   workloadTone,
   type MxBundle,
   type MxItem,
@@ -68,6 +69,60 @@ function taskPerson(t: MxTask): string {
   return t.from_marketing_plan ? 'Chưa giao trong Marketing Plan' : 'Chưa giao';
 }
 
+/** AI task live state: 'running' = AI is working on it now, 'queued' = AI will pick it up automatically. */
+function aiRunState(t: MxTask): 'running' | 'queued' | null {
+  if (t.assignee_is_ai !== true) return null;
+  if ((t.blocker ?? '').trim()) return null;
+  if (t.status === 'DANG_THUC_HIEN') return 'running';
+  if (t.status === 'CHO_NHAN' || t.status === 'CAN_SUA') return 'queued';
+  return null;
+}
+
+function AiLiveBadge({ state }: { state: 'running' | 'queued' }) {
+  return state === 'running' ? (
+    <span className="mxw-ai mxw-ai--run" role="status">
+      <span className="mxw-ai__dot" aria-hidden />
+      AI đang chạy...
+    </span>
+  ) : (
+    <span className="mxw-ai mxw-ai--queue" role="status">
+      <span className="mxw-ai__dot" aria-hidden />
+      Đang chờ AI xử lý...
+    </span>
+  );
+}
+
+function AiLiveBanner({ tasks }: { tasks: MxTask[] }) {
+  const running = tasks.filter((t) => aiRunState(t) === 'running');
+  const queued = tasks.filter((t) => aiRunState(t) === 'queued');
+  if (!running.length && !queued.length) return null;
+  return (
+    <div className="mxw-ai-bar" role="status" aria-live="polite" data-testid="ai-live-banner">
+      {running.length ? (
+        <span className="mxw-ai mxw-ai--run">
+          <span className="mxw-ai__dot" aria-hidden />
+          AI đang chạy...
+        </span>
+      ) : (
+        <span className="mxw-ai mxw-ai--queue">
+          <span className="mxw-ai__dot" aria-hidden />
+          Đang chờ AI xử lý...
+        </span>
+      )}
+      <span className="mxw-ai-bar__text">
+        {running.length ? (
+          <>
+            AI đang xử lý: <b>{running.map((t) => t.title).join(' · ')}</b>
+            {queued.length ? <span className="mxw-ai-bar__sub"> · {queued.length} việc đang chờ</span> : null}
+          </>
+        ) : (
+          <>Có <b>{queued.length}</b> công việc đang chờ AI xử lý</>
+        )}
+      </span>
+    </div>
+  );
+}
+
 const TASK_STATUS_LABEL: Record<string, string> = {
   CHO_NHAN: 'Chờ nhận',
   DANG_THUC_HIEN: 'Đang làm',
@@ -104,6 +159,8 @@ export function ExecutionWorkspace({ token, leadId, initialTab }: { token: strin
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
+  const [syncing, setSyncing] = useState(false);
+  const [syncWarn, setSyncWarn] = useState<string[]>([]);
   const [tab, setTab] = useState(initialTab && TABS.some((t) => t.id === initialTab) ? initialTab : 'overview');
   const [submitFor, setSubmitFor] = useState<{ item?: MxItem; task?: MxTask } | null>(null);
   const [exceptionFor, setExceptionFor] = useState<MxTask | null>(null);
@@ -123,6 +180,41 @@ export function ExecutionWorkspace({ token, leadId, initialTab }: { token: strin
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Live refresh while AI still has work on this lead (running or queued), so status changes show without F5.
+  const aiLive = Boolean(
+    bundle?.tasks.some((t) => {
+      const st = aiRunState(t);
+      return st === 'running' || st === 'queued';
+    }),
+  );
+  useEffect(() => {
+    if (!aiLive) return;
+    let stopped = false;
+    let inFlight = false;
+    const tick = async () => {
+      if (stopped || inFlight || document.hidden) return;
+      inFlight = true;
+      try {
+        const next = await fetchExecutionBundle(token, leadId);
+        if (!stopped) setBundle(next);
+      } catch {
+        /* silent: keep the last good data */
+      } finally {
+        inFlight = false;
+      }
+    };
+    const id = window.setInterval(() => void tick(), 5000);
+    const onVisible = () => {
+      if (!document.hidden) void tick();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      stopped = true;
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [aiLive, token, leadId]);
 
   useEffect(() => {
     if (!msg) return;
@@ -212,6 +304,40 @@ export function ExecutionWorkspace({ token, leadId, initialTab }: { token: strin
           </div>
         </div>
         <div className="mxw-head__actions">
+          {b.state === 'active' && b.viewer.can_review && b.plan ? (
+            <button
+              type="button"
+              className="mxw-btn"
+              disabled={syncing}
+              onClick={async () => {
+                setSyncing(true);
+                setError('');
+                setSyncWarn([]);
+                try {
+                  const res = await syncExecutionFromPlan(token, leadId);
+                  setBundle(res.bundle);
+                  setMsg(
+                    res.added_count > 0
+                      ? `Đã đồng bộ thêm ${res.added_count} việc mới từ Marketing Plan.`
+                      : 'Không có việc mới nào cần thêm từ Marketing Plan.',
+                  );
+                  if (res.removed_from_plan.length > 0) {
+                    setSyncWarn(
+                      res.removed_from_plan.map(
+                        (r) => `${r.title} (${r.status}) — đã bị xóa khỏi Marketing Plan 07 nhưng vẫn giữ lại để không mất dữ liệu.`,
+                      ),
+                    );
+                  }
+                } catch (e) {
+                  setError(e instanceof Error ? e.message : 'Đồng bộ từ Plan thất bại');
+                } finally {
+                  setSyncing(false);
+                }
+              }}
+            >
+              {syncing ? 'Đang đồng bộ…' : 'Đồng bộ lại từ Plan'}
+            </button>
+          ) : null}
           <Link className="mxw-btn" href={`/crm/leads/${b.lead.id}`}>
             ← Về hồ sơ Lead
           </Link>
@@ -225,6 +351,16 @@ export function ExecutionWorkspace({ token, leadId, initialTab }: { token: strin
 
       {error ? <p className="mxw-msg mxw-msg--err" style={{ marginTop: 12 }}>{error}</p> : null}
       {msg ? <p className="mxw-msg mxw-msg--ok" style={{ marginTop: 12 }}>{msg}</p> : null}
+      {syncWarn.length > 0 ? (
+        <div className="mxw-msg mxw-msg--err" style={{ marginTop: 8 }}>
+          <strong>Cảnh báo hạng mục đã xóa trên Plan 07:</strong>
+          <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>
+            {syncWarn.map((w, idx) => <li key={idx}>{w}</li>)}
+          </ul>
+        </div>
+      ) : null}
+
+      {b.state === 'active' ? <AiLiveBanner tasks={b.tasks} /> : null}
 
       {b.state !== 'active' ? (
         <NotActive bundle={b} token={token} onActivated={() => void load()} />
@@ -618,7 +754,7 @@ function WorkTab({
             </thead>
             <tbody>
               {slice.map((t) => (
-                <tr key={t.id}>
+                <tr key={t.id} className={aiRunState(t) === 'running' ? 'mxw-row--ai-running' : undefined}>
                   <td className="code">{t.code}</td>
                   <td>
                     <Pill tone="outline" plain>
@@ -648,6 +784,7 @@ function WorkTab({
                     {t.assignee_staff_id ? (
                       <>
                         {t.assignee_name}
+                        {t.assignee_is_ai ? <span className="mxw-ai-tag">AI</span> : null}
                         {approvedAdjust(b, t.id, 'staff') ? (
                           <div className="mxw-lock">CEO đã điều chỉnh</div>
                         ) : t.from_marketing_plan ? (
@@ -711,6 +848,12 @@ function WorkTab({
                         {t.status_label}
                       </Pill>
                     )}
+                    {aiRunState(t) ? (
+                      <>
+                        {' '}
+                        <AiLiveBadge state={aiRunState(t)!} />
+                      </>
+                    ) : null}
                     {' '}
                     <SlaPill code={t.sla_code} label={t.sla_label} pct={t.sla_pct} />
                   </td>

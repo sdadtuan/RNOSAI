@@ -272,12 +272,37 @@ export function shouldSeedMissingTasks(snapshotPlanId: unknown, planId: unknown)
 }
 
 /**
- * Sum task planned_hours as stored.
- * Open question (T528): qty lives on its own column and is not folded into this sum.
- * Reserved Marketing Plan hours (loadStaffWorkload) multiply hours × qty. Do not
- * multiply task hours here until that difference is decided.
+ * Sum task planned hours unified with Marketing Plan 07: unit planned_hours × qty (min 1).
  */
-export function sumPlannedHours(rows: Array<{ planned_hours?: number | null }>): number {
-  const total = rows.reduce((sum, row) => sum + (Number(row.planned_hours) || 0), 0);
+export function sumPlannedHours(rows: Array<{ planned_hours?: number | null; qty?: number | null }>): number {
+  const total = rows.reduce((sum, row) => {
+    const unit = Number(row.planned_hours) || 0;
+    const qty = Math.max(1, Number(row.qty) || 1);
+    return sum + unit * qty;
+  }, 0);
   return Math.round(total * 10) / 10;
+}
+
+/**
+ * Auto-derive Execution item status from linked task & latest submission status.
+ * Keeps published / running / paused states when already approved.
+ */
+export function deriveItemStatus(input: {
+  currentStatus?: string | null;
+  taskStatus?: string | null;
+  reviewStatus?: string | null;
+}): string {
+  const cur = String(input.currentStatus ?? '').trim() || 'planned';
+  const task = String(input.taskStatus ?? '').trim().toUpperCase();
+  const rev = String(input.reviewStatus ?? '').trim().toLowerCase();
+  if (rev === 'returned' || task === 'CAN_SUA') return 'returned';
+  if (rev === 'pending' || task === 'CHO_NGHIEM_THU') return 'submitted';
+  if (rev === 'approved' || task === 'HOAN_THANH') {
+    if (cur === 'published' || cur === 'running' || cur === 'paused' || cur === 'done') return cur;
+    return 'approved';
+  }
+  if (task === 'DANG_THUC_HIEN') {
+    return cur === 'planned' || cur === 'returned' ? 'in_progress' : cur;
+  }
+  return cur;
 }

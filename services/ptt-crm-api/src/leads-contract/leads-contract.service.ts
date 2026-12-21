@@ -1,3 +1,4 @@
+import { emitAiOrchWake } from '../ai-orchestrator/ai-orchestrator.events';
 import { ConflictException, ForbiddenException, Injectable, Optional } from '@nestjs/common';
 import { AgencySideEffectsService } from '../agency/agency-side-effects.service';
 import { B2bCommissionLedgerService } from '../b2b-projects/b2b-commission-ledger.service';
@@ -199,6 +200,7 @@ export class LeadsContractService {
       `Lead #${leadId} — AM đã gửi HĐ, cần CEO duyệt.`,
       leadId,
     );
+    emitAiOrchWake({ leadId, reason: 'contract_submitted' });
     return approval;
   }
 
@@ -228,11 +230,13 @@ export class LeadsContractService {
         `Lead #${row.lead_id} — CEO đã từ chối HĐ.${decisionNotes ? ' ' + decisionNotes : ''}`,
       );
     }
+    emitAiOrchWake({ leadId: Number(row.lead_id), reason: 'contract_rejected' });
     return row;
   }
 
   async approve(approvalId: number, actor: string) {
     const result = await this.pgRepo.approveAndPromote(approvalId, actor);
+    emitAiOrchWake({ leadId: Number(result.contract.lead_id), reason: 'contract_approved' });
     await this.implRr.dispatchNotifications(result.impl_rr_notifies).catch(() => undefined);
     // Approval is committed above; the steps below are optional and only log on failure.
     await this.b2bCommissionLedger

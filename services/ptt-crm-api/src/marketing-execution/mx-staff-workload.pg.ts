@@ -59,9 +59,8 @@ export async function loadStaffWorkload(db: Db, opts: { excludePlanId?: number |
   const tasks = await db.query(
     `SELECT t.assignee_staff_id AS sid,
             COUNT(*)::int AS n,
-            -- T528 open question: this sums planned_hours as stored (qty is a separate column).
-            -- Reserved hours below multiply hours × qty. Do not change either figure here.
-            COALESCE(SUM(COALESCE(t.planned_hours, 0)), 0)::float8 AS h,
+            -- Unified with Marketing Plan 07: unit planned_hours × qty (min 1).
+            COALESCE(SUM(COALESCE(t.planned_hours, 0) * GREATEST(COALESCE(t.qty, 1), 1)), 0)::float8 AS h,
             COUNT(*) FILTER (WHERE t.deadline IS NOT NULL AND t.deadline < (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::int AS overdue,
             COUNT(DISTINCT t.project_id)::int AS projects
        FROM crm_impl_tasks t

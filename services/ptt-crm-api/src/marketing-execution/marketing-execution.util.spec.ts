@@ -13,6 +13,7 @@ import {
   nextItemCode,
   parseLooseNumber,
   shouldSeedMissingTasks,
+  deriveItemStatus,
   sumPlannedHours,
   taskStatusPatchError,
 } from './marketing-execution.util';
@@ -93,8 +94,17 @@ describe('marketing-execution.util', () => {
     expect(shouldSeedMissingTasks(0, 72)).toBe(false);
   });
 
-  it('sums stored planned hours without multiplying by qty', () => {
-    expect(sumPlannedHours([{ planned_hours: 2 }, { planned_hours: 1.25 }, { planned_hours: null }])).toBe(3.3);
+  it('sums planned hours unified with Marketing Plan (unit hours × qty)', () => {
+    expect(sumPlannedHours([{ planned_hours: 2, qty: 3 }, { planned_hours: 1.25, qty: 1 }, { planned_hours: null, qty: 2 }])).toBe(7.3);
+    expect(sumPlannedHours([{ planned_hours: 2 }, { planned_hours: 1.25 }])).toBe(3.3);
+  });
+
+  it('auto-derives Execution item status from linked task and submission', () => {
+    expect(deriveItemStatus({ currentStatus: 'planned', taskStatus: 'DANG_THUC_HIEN' })).toBe('in_progress');
+    expect(deriveItemStatus({ currentStatus: 'in_progress', taskStatus: 'CHO_NGHIEM_THU' })).toBe('submitted');
+    expect(deriveItemStatus({ currentStatus: 'submitted', taskStatus: 'HOAN_THANH', reviewStatus: 'approved' })).toBe('approved');
+    expect(deriveItemStatus({ currentStatus: 'published', taskStatus: 'HOAN_THANH', reviewStatus: 'approved' })).toBe('published');
+    expect(deriveItemStatus({ currentStatus: 'published', taskStatus: 'CAN_SUA', reviewStatus: 'returned' })).toBe('returned');
   });
 
   it('reuses the Triển Khai reassignment: Chờ nhận and a fresh accept deadline', () => {

@@ -466,21 +466,23 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     return this.quoteCaseReady;
   }
 
-  private async noteLeadStep(leadId: number, staffId: number, status: string, note: string): Promise<void> {
+  private async noteLeadStep(leadId: number, staffId: number | null, status: string, note: string): Promise<void> {
+    const actorTag = staffId != null && staffId > 0 ? `staff:${staffId}` : 'super-admin';
     await this.db.query(
       `INSERT INTO crm_lead_activities (
          lead_id, activity_type, content, result, next_action, created_at, created_by, lead_status_at_log
        ) VALUES ($1, 'system', $2, '', '', NOW(), $3, $4)`,
-      [leadId, note, `staff:${staffId}`.slice(0, 120), status],
+      [leadId, note, actorTag.slice(0, 120), status],
     );
   }
 
-  private async setLeadStatus(leadId: number, status: string, staffId: number, note: string): Promise<void> {
+  private async setLeadStatus(leadId: number, status: string, staffId: number | null, note: string): Promise<void> {
+    const actorTag = staffId != null && staffId > 0 ? `staff:${staffId}` : 'super-admin';
     await this.db.query(
       `UPDATE crm_leads
        SET status = $2, updated_at = NOW(), updated_by = $3
        WHERE sqlite_lead_id = $1`,
-      [leadId, status, `staff:${staffId}`.slice(0, 120)],
+      [leadId, status, actorTag.slice(0, 120)],
     );
     await this.noteLeadStep(leadId, staffId, status, note);
   }
@@ -2338,7 +2340,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
 
   async handoffToSolution(
     leadId: number,
-    staffId: number,
+    staffId: number | null,
     opts: { confirm?: boolean; overrideReason?: string; acceptMinutes?: number } = {},
   ): Promise<PresalesRow> {
     const ps = await this.getPresalesRowByLeadId(leadId);
@@ -2643,14 +2645,14 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     );
   }
 
-  async claimSolution(leadId: number, staffId: number, asSuperAdmin = false, opts?: { assigneeStaffId?: number; dueAt?: string; note?: string }): Promise<PresalesRow> {
+  async claimSolution(leadId: number, staffId: number | null, asSuperAdmin = false, opts?: { assigneeStaffId?: number; dueAt?: string; note?: string }): Promise<PresalesRow> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     if (snap.presales.handoff_status !== 'pending') {
       throw new Error('Lead không ở trạng thái chờ Solution nhận case.');
     }
-    const position = await this.staffPositionCode(staffId);
-    const canReceiveSolution = await this.staffCanReceiveSolution(staffId);
+    const position = staffId != null ? await this.staffPositionCode(staffId) : '';
+    const canReceiveSolution = staffId != null ? await this.staffCanReceiveSolution(staffId) : false;
     if (!asSuperAdmin && !canClaimSolutionCase(position, { gdkdAssign: false, canReceiveSolution })) {
       throw new Error('Chỉ AM hoặc nhân viên được phép nhận Solution mới nhận case được.');
     }
@@ -2666,7 +2668,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
       }
     }
     const assignee =
-      opts?.assigneeStaffId && opts.assigneeStaffId > 0 ? opts.assigneeStaffId : staffId;
+      opts?.assigneeStaffId && opts.assigneeStaffId > 0 ? opts.assigneeStaffId : (staffId ?? snap.presales.solution_owner_staff_id ?? null);
     if (assignee !== staffId && !asSuperAdmin) {
       const callerIsAm = isAccountManagerPosition(position);
       if (!callerIsAm) {
@@ -2742,7 +2744,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     return this.mapPresalesRow(updated.rows[0] as PgPresalesRow);
   }
 
-  async returnToSalesForMissingInfo(leadId: number, staffId: number, reason: string, opts: { missingInfoHours?: number } = {}): Promise<PresalesRow> {
+  async returnToSalesForMissingInfo(leadId: number, staffId: number | null, reason: string, opts: { missingInfoHours?: number; asSuperAdmin?: boolean } = {}): Promise<PresalesRow> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     const handoff = snap.presales.handoff_status;
@@ -2750,6 +2752,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
       throw new Error('Lead không đang ở Solution.');
     }
     if (
+      !opts.asSuperAdmin &&
       handoff === 'with_solution' &&
       snap.presales.solution_owner_staff_id &&
       snap.presales.solution_owner_staff_id !== staffId
@@ -2815,7 +2818,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
 
   async releaseToSales(
     leadId: number,
-    staffId: number,
+    staffId: number | null,
     opts?: { superAdmin?: boolean },
   ): Promise<PresalesRow> {
     const snap = await this.getPresalesSnapshot(leadId);
@@ -2908,7 +2911,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     );
   }
 
-  async requestSolutionEdits(leadId: number, staffId: number, note: string): Promise<void> {
+  async requestSolutionEdits(leadId: number, staffId: number | null, note: string): Promise<void> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     if (snap.presales.handoff_status !== 'released') {
@@ -3142,7 +3145,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     }
   }
 
-  async transferQuoteCase(leadId: number, actorStaffId: number, targetStaffId: number): Promise<void> {
+  async transferQuoteCase(leadId: number, actorStaffId: number | null, targetStaffId: number): Promise<void> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     const ps = snap.presales;
@@ -3218,7 +3221,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     await this.noteLeadStep(leadId, actorStaffId, status, note.slice(0, 500));
   }
 
-  private assertQuoteAssignee(ps: PresalesRow, staffId: number, bypass = false): void {
+  private assertQuoteAssignee(ps: PresalesRow, staffId: number | null, bypass = false): void {
     if (bypass) return;
     if (ps.quote_assignee_staff_id && ps.quote_assignee_staff_id !== staffId) {
       throw new Error('Case báo giá đang giao cho AM khác.');
@@ -3509,7 +3512,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
 
   async saveQuoteSheet(
     leadId: number,
-    staffId: number,
+    staffId: number | null,
     body: { service_codes?: unknown; lines?: unknown; vat_percent?: unknown; promo_percent?: unknown },
     asSuperAdmin = false,
   ): Promise<QuoteSheetView> {
@@ -3952,7 +3955,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     return addBusinessHours(from, QUOTE_FINISH_HOURS);
   }
 
-  async approveSubmittedSolution(leadId: number, staffId: number): Promise<void> {
+  async approveSubmittedSolution(leadId: number, staffId: number | null): Promise<void> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     if (snap.presales.handoff_status !== 'released') {
@@ -4001,7 +4004,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     );
   }
 
-  async acceptQuoteCase(leadId: number, staffId: number, asSuperAdmin = false): Promise<void> {
+  async acceptQuoteCase(leadId: number, staffId: number | null, asSuperAdmin = false): Promise<void> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     if (!snap.presales.solution_approved_at) {
@@ -4025,7 +4028,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     await this.db.query(
       `UPDATE crm_lead_presales
        SET quote_accepted_at = NOW(),
-           quote_assignee_staff_id = $2,
+           quote_assignee_staff_id = COALESCE($2, quote_assignee_staff_id),
            quote_due_at = $3::timestamptz,
            quote_reassign_note = '',
            quote_ceo_escalated_at = NULL,
@@ -4036,7 +4039,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     await this.setLeadStatus(leadId, 'bao_gia', staffId, 'AM nhận case báo giá.');
   }
 
-  async sendQuoteToSales(leadId: number, staffId: number, asSuperAdmin = false): Promise<void> {
+  async sendQuoteToSales(leadId: number, staffId: number | null, asSuperAdmin = false): Promise<void> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     if (snap.presales.quote_approved_at) {
@@ -4071,7 +4074,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     await this.noteLeadStep(leadId, staffId, status, 'AM nộp báo giá, chờ CEO duyệt.');
   }
 
-  async approveQuote(leadId: number, staffId: number): Promise<void> {
+  async approveQuote(leadId: number, staffId: number | null): Promise<void> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     if (!snap.presales.quote_sent_back_at) {
@@ -4269,7 +4272,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     };
   }
 
-  async createQuoteContract(leadId: number, staffId: number): Promise<void> {
+  async createQuoteContract(leadId: number, staffId: number | null): Promise<void> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     if (!snap.presales.quote_approved_at) {
@@ -4295,7 +4298,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     );
   }
 
-  async signQuoteContract(leadId: number, staffId: number): Promise<void> {
+  async signQuoteContract(leadId: number, staffId: number | null): Promise<void> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     if (!snap.presales.contract_created_at) {
@@ -4331,7 +4334,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     };
   }
 
-  async requestQuoteEdits(leadId: number, staffId: number, note: string): Promise<void> {
+  async requestQuoteEdits(leadId: number, staffId: number | null, note: string): Promise<void> {
     const snap = await this.getPresalesSnapshot(leadId);
     if (!snap) throw new Error('Không tìm thấy pre-sales');
     if (!snap.presales.quote_sent_back_at) {
@@ -4554,7 +4557,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
 
   async claimImplementationHandoff(
     leadId: number,
-    staffId: number,
+    staffId: number | null,
     asSuperAdmin = false,
   ): Promise<PresalesRow> {
     const snap = await this.getPresalesSnapshot(leadId);
@@ -4571,7 +4574,7 @@ export class LeadsFunnelPgRepository implements OnModuleDestroy {
     const updated = await this.db.query(
       `UPDATE crm_lead_presales
           SET implementation_handoff_status = 'claimed',
-              implementation_owner_staff_id = $2,
+              implementation_owner_staff_id = COALESCE($2, implementation_owner_staff_id),
               implementation_claimed_at = NOW(),
               updated_at = NOW()
         WHERE lead_id = $1

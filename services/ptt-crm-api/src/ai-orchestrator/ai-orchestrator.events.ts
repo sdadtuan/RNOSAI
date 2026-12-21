@@ -27,3 +27,41 @@ export function onLeadStatusChanged(listener: (evt: LeadStatusChangedEvent) => v
   bus.on(LEAD_STATUS_CHANGED, listener);
   return () => bus.off(LEAD_STATUS_CHANGED, listener);
 }
+
+export type AiOrchWakeEvent = {
+  leadId: number;
+  reason: string;
+};
+
+const AI_ORCH_WAKE = 'ai_orch_wake';
+
+export function emitAiOrchWake(evt: AiOrchWakeEvent): void {
+  try {
+    if (bus.listenerCount(AI_ORCH_WAKE) > 0) bus.emit(AI_ORCH_WAKE, evt);
+  } catch {
+    /* never break the caller flow */
+  }
+}
+
+export function onAiOrchWake(listener: (evt: AiOrchWakeEvent) => void): () => void {
+  bus.on(AI_ORCH_WAKE, listener);
+  return () => bus.off(AI_ORCH_WAKE, listener);
+}
+
+export type AiImplTaskWakeEvent = { taskId: number; reason: string };
+
+const AI_IMPL_TASK_WAKE = 'ai_impl_task_wake';
+
+/** Ask AiImplTaskWorker to look for work right away (e.g. CEO clicked "Trả sửa"). */
+export function emitAiImplTaskWake(evt: AiImplTaskWakeEvent): void {
+  try {
+    if (bus.listenerCount(AI_IMPL_TASK_WAKE) > 0) bus.emit(AI_IMPL_TASK_WAKE, evt);
+  } catch {
+    /* never break the review flow */
+  }
+}
+
+export function onAiImplTaskWake(listener: (evt: AiImplTaskWakeEvent) => void): () => void {
+  bus.on(AI_IMPL_TASK_WAKE, listener);
+  return () => bus.off(AI_IMPL_TASK_WAKE, listener);
+}

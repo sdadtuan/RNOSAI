@@ -67,4 +67,13 @@ describe('ai-standard-chain util', () => {
     expect(fileIsStale('2026-12-17T10:00:00Z', '2026-12-17T11:00:00Z')).toBe(true);
     expect(fileIsStale('2026-12-17T12:00:00Z', '2026-12-17T11:00:00Z')).toBe(false);
   });
+
+  it('treats downstream quote/contract/implementation markers as approved for stage catch-up', () => {
+    expect(solutionWaitState({ handoff_status: '', quote_approved_at: '2026-12-21T06:26:00Z' })).toBe('approved');
+    expect(solutionWaitState({ handoff_status: '', contract_created_at: '2026-12-21T06:26:22Z' })).toBe('approved');
+    expect(solutionWaitState({ handoff_status: '', implementation_status: 'trien_khai' })).toBe('approved');
+    expect(quoteWaitState({ contract_created_at: '2026-12-21T06:26:22Z' })).toBe('approved');
+    expect(quoteWaitState({}, 'trien_khai')).toBe('approved');
+    expect(quoteWaitState({}, 'contract')).toBe('approved');
+  });
 });

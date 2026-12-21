@@ -1,3 +1,4 @@
+import { emitAiImplTaskWake } from '../ai-orchestrator/ai-orchestrator.events';
 import { loadOfficialMarketingPlanGate } from '../marketing-plans/marketing-plan-impl-gate.pg.util';
 import { projectLedByActiveAiStaff } from './impl-ai-leader.pg.util';
 import {
@@ -6,7 +7,8 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { createReadStream } from 'fs';
+import { createReadStream, readFileSync } from 'fs';
+import { ensureUtf8Mime, isMarkdownFile, renderMarkdownHtml } from '../common/file-stream.util';
 import { join } from 'path';
 import type { Response } from 'express';
 import { StaffAuthService } from '../staff-auth/staff-auth.service';
@@ -895,11 +897,13 @@ export class ImplTaskService {
         await client.query(
           `UPDATE crm_impl_tasks
               SET status = 'CAN_SUA',
+                  blocker = NULL,
                   kpi_first_review_pass = CASE WHEN $2::boolean IS NOT NULL THEN $2 ELSE kpi_first_review_pass END,
                   updated_at = NOW()
             WHERE id = $1`,
           [taskId, kpiFirstPass],
         );
+        emitAiImplTaskWake({ taskId, reason: 'returned_for_revision' });
         return { decision: 'return' };
       }
 
@@ -1150,6 +1154,7 @@ export class ImplTaskService {
     staffUser: StaffJwtPayload | undefined,
     viaInternal: boolean,
     res: Response,
+    forceDownload = false,
   ): Promise<void> {
     const staffId = await this.actorStaffId(staffUser);
     const isCeo = await this.isCeoOrSuperAdmin(staffUser, viaInternal);
@@ -1177,8 +1182,16 @@ export class ImplTaskService {
     const abs = resolveTaskAttachmentFile(this.dataRoot(), taskId, file.path);
     if (!abs) throw new NotFoundException({ error: 'file_not_found' });
     const filename = file.name.replace(/["\r\n]/g, '') || 'file';
-    res.setHeader('Content-Type', file.mime);
-    res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+    if (!forceDownload && isMarkdownFile(file.mime, filename)) {
+      const md = readFileSync(abs, 'utf8');
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Content-Disposition', 'inline');
+      res.send(renderMarkdownHtml(md, filename, '?download=1'));
+      return;
+    }
+    const disposition = forceDownload ? 'attachment' : 'inline';
+    res.setHeader('Content-Type', ensureUtf8Mime(file.mime, filename));
+    res.setHeader('Content-Disposition', `${disposition}; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
     createReadStream(abs).pipe(res);
   }
 }

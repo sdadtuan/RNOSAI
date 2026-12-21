@@ -1,5 +1,4 @@
-import {
-  Body,
+import {Body,
   Controller,
   Delete,
   Get,
@@ -13,8 +12,7 @@ import {
   Res,
   UploadedFile,
   UseGuards,
-  UseInterceptors,
-} from '@nestjs/common';
+  UseInterceptors, Query } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
 import type { Request, Response } from 'express';
@@ -64,6 +62,12 @@ export class MarketingExecutionController {
   @HttpCode(HttpStatus.OK)
   async activate(@Param('leadId', ParseIntPipe) leadId: number, @Req() req: MxReq) {
     return this.svc.activate(leadId, await this.actor(req));
+  }
+
+  @Post('lead/:leadId/sync-from-plan')
+  @HttpCode(HttpStatus.OK)
+  async syncFromPlan(@Param('leadId', ParseIntPipe) leadId: number, @Req() req: MxReq) {
+    return this.svc.syncFromPlan(leadId, await this.actor(req));
   }
 
   @Get('lead/:leadId/report.csv')
@@ -117,8 +121,8 @@ export class MarketingExecutionController {
   }
 
   @Get('submissions/:id/file')
-  async file(@Param('id', ParseIntPipe) id: number, @Res() res: Response) {
-    await this.svc.streamSubmissionFile(id, res);
+  async file(@Param('id', ParseIntPipe) id: number, @Query('download') download: string | undefined, @Res() res: Response) {
+    await this.svc.streamSubmissionFile(id, res, download === '1' || download === 'true');
   }
 
   @Post('lead/:leadId/exceptions')

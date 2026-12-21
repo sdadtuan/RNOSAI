@@ -42,6 +42,31 @@ export interface ImplPlanBundleLike {
 }
 
 /** State of the Triển khai implementation plan version workflow. */
+export function normalizeImplPlanBundle(raw: Record<string, unknown> | null | undefined) {
+  const top = rec(raw);
+  const plan = top.plan && typeof top.plan === 'object' && !Array.isArray(top.plan) ? rec(top.plan) : top;
+  const versions = arr(plan.versions).map((v) => rec(v));
+  const effId = Number(plan.effective_version_id ?? top.effective_version_id ?? 0) || null;
+  const cur = plan.current_version && typeof plan.current_version === 'object' ? rec(plan.current_version) : null;
+  const editable =
+    (plan.editable && typeof plan.editable === 'object' ? rec(plan.editable) : null) ??
+    versions.find((v) => String(v.status ?? '') === 'draft') ??
+    (cur && String(cur.status ?? '') === 'draft' ? cur : null);
+  const submitted =
+    (plan.submitted && typeof plan.submitted === 'object' ? rec(plan.submitted) : null) ??
+    versions.find((v) => String(v.status ?? '') === 'submitted') ??
+    null;
+  const returned =
+    (plan.returned && typeof plan.returned === 'object' ? rec(plan.returned) : null) ??
+    versions.filter((v) => String(v.status ?? '') === 'returned').sort((a, b) => Number(b.id) - Number(a.id))[0] ??
+    null;
+  const effective =
+    (plan.effective && typeof plan.effective === 'object' ? rec(plan.effective) : null) ??
+    (effId ? versions.find((v) => Number(v.id) === effId) ?? null : null);
+  const rows = arr(plan.rows).map((r) => rec(r));
+  return { effective_version_id: effId, versions, editable, submitted, returned, effective, rows };
+}
+
 export function implPlanWaitState(bundle: ImplPlanBundleLike | null | undefined): ImplPlanWaitState {
   if (!bundle) return 'none';
   if (bundle.effective?.status === 'approved' && !bundle.editable && !bundle.submitted) {

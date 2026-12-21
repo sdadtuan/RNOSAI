@@ -83,7 +83,10 @@ function resolveAssignee(
   if (!name) return { id: null, name: '' };
   const needle = name.toLowerCase();
   const hit = staff.find((s) => s.name.trim().toLowerCase() === needle);
-  return { id: hit ? hit.id : null, name };
+  if (hit) return { id: hit.id, name: hit.name };
+  // Enforce 1 responsible person per task: do not assign ambiguous multi-person strings.
+  if (/[,;&+/]/.test(name)) return { id: null, name: '' };
+  return { id: null, name };
 }
 
 export function normalizeWorkPlanItems(raw: unknown, staff: WorkPlanStaffRef[] = []): WorkPlanSeedItem[] {

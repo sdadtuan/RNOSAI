@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, HttpException, HttpStatus, Param, ParseIntPipe, Post, Req, Res, UseGuards } from '@nestjs/common';
+import {BadRequestException, Body, Controller, Get, HttpCode, HttpException, HttpStatus, Param, ParseIntPipe, Post, Req, Res, UseGuards, Query } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { StaffOrInternalKeyGuard } from '../staff-auth/staff-or-internal-key.guard';
 import { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
@@ -77,11 +77,12 @@ export class ImplTaskController {
     @Param('taskId', ParseIntPipe) taskId: number,
     @Param('sid', ParseIntPipe) submissionId: number,
     @Param('index', ParseIntPipe) index: number,
+    @Query('download') download: string | undefined,
     @Req() req: Request & { staffUser?: StaffJwtPayload; staffAuthVia?: 'internal' | 'jwt' },
     @Res() res: Response,
   ) {
     try {
-      await this.tasks.streamAttachment(taskId, submissionId, index, req.staffUser, req.staffAuthVia === 'internal', res);
+      await this.tasks.streamAttachment(taskId, submissionId, index, req.staffUser, req.staffAuthVia === 'internal', res, download === '1' || download === 'true');
     } catch (err) {
       if (res.headersSent) return;
       const status = err instanceof HttpException ? err.getStatus() : HttpStatus.BAD_REQUEST;

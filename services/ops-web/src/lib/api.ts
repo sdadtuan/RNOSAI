@@ -6997,7 +6997,8 @@ export async function openImplTaskAttachment(
     const body = await parseJson<{ error?: string; message?: string | string[] }>(res);
     throw new ApiError(nestApiErrorMessage(body) ?? 'Không tải được tệp', res.status);
   }
-  const blob = await res.blob();
+  const contentType = res.headers.get('content-type') || 'application/octet-stream';
+  const blob = new Blob([await res.arrayBuffer()], { type: contentType });
   const url = URL.createObjectURL(blob);
   window.open(url, '_blank', 'noopener');
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);

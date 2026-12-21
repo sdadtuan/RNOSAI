@@ -4,7 +4,8 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { createReadStream, existsSync, mkdirSync, writeFileSync } from 'fs';
+import {createReadStream, existsSync, mkdirSync, writeFileSync, readFileSync } from 'fs';
+import { ensureUtf8Mime, isMarkdownFile, renderMarkdownHtml } from '../common/file-stream.util';
 import * as path from 'path';
 import type { Response } from 'express';
 import { statusAfterAssigneeChange } from '../leads-contract/impl-task-sync.util';
@@ -26,6 +27,7 @@ import {
   asRecord,
   asRows,
   computeTaskSla,
+  deriveItemStatus,
   endOfDaySaigon,
   groupCodeOf,
   IMPL_TASK_STATUS_LABELS,
@@ -128,6 +130,7 @@ export type MxTask = {
   assignee_staff_id: number | null;
   assignee_name: string;
   assignee_position: string;
+  assignee_is_ai?: boolean;
   deadline: string | null;
   due_at: string | null;
   accepted_at: string | null;
@@ -372,7 +375,8 @@ export class MarketingExecutionService {
   private async loadTasks(projectId: number | null, activatedAt: string | null): Promise<MxTask[]> {
     if (!projectId) return [];
     const rows = await this.pg.q(
-      `SELECT t.*, COALESCE(s.name, '') AS assignee_name, COALESCE(pos.code, '') AS assignee_position
+      `SELECT t.*, COALESCE(s.name, '') AS assignee_name, COALESCE(pos.code, '') AS assignee_position,
+                COALESCE(s.is_ai_agent, FALSE) AS assignee_is_ai
          FROM crm_impl_tasks t
          LEFT JOIN crm_staff s ON s.id = t.assignee_staff_id
          LEFT JOIN crm_positions pos ON pos.id = s.position_id
@@ -403,6 +407,7 @@ export class MarketingExecutionService {
         assignee_staff_id: t.assignee_staff_id != null ? Number(t.assignee_staff_id) : null,
         assignee_name: str(t.assignee_name),
         assignee_position: str(t.assignee_position),
+        assignee_is_ai: t.assignee_is_ai === true,
         deadline: ymd(t.deadline),
         due_at: due ? due.toISOString() : null,
         accepted_at: iso(t.accepted_at),
@@ -554,12 +559,21 @@ export class MarketingExecutionService {
       if (over && !over.fallback && typeof over.value === 'string' && over.value) return over.value;
       return it.publish_at;
     };
+    const taskById = new Map(tasks.map((t) => [t.id, t]));
     const decorated = staffedItems.map((it) => {
       const withActuals = sources ? this.applyItemActuals(it, sources, this.filesForItem(it, submissions, sources.taskFiles)) : it;
       const latest = latestByCode.get(withActuals.code) ?? null;
       const review = latest ? latest.status : null;
+      const linkedTask = withActuals.task_id != null ? taskById.get(withActuals.task_id) ?? null : null;
+      const syncedStatus = deriveItemStatus({
+        currentStatus: withActuals.status,
+        taskStatus: linkedTask?.status ?? null,
+        reviewStatus: review,
+      });
       return {
         ...withActuals,
+        status: syncedStatus,
+        status_label: MX_ITEM_STATUS_LABELS[syncedStatus] ?? withActuals.status_label,
         review_status: review,
         review_label:
           review === 'approved' ? 'Đã duyệt' : review === 'returned' ? 'Cần sửa' : review === 'pending' ? 'Chờ duyệt' : 'Chưa nộp',
@@ -1228,14 +1242,24 @@ export class MarketingExecutionService {
     return this.bundle(leadId, actor);
   }
 
-  async streamSubmissionFile(id: number, res: Response) {
+  async streamSubmissionFile(id: number, res: Response, forceDownload = false) {
     const row = await this.pg.one(`SELECT * FROM crm_mx_submissions WHERE id = $1`, [id]);
     if (!row || !str(row.storage_path)) throw new NotFoundException({ error: 'Không có file' });
     const root = dataRoot();
     const abs = path.resolve(root, str(row.storage_path));
     if (!abs.startsWith(root) || !existsSync(abs)) throw new NotFoundException({ error: 'Không tìm thấy file' });
-    res.setHeader('Content-Type', str(row.mime_type) || 'application/octet-stream');
-    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(str(row.file_name) || 'file')}`);
+    const filename = (str(row.file_name) || 'file').replace(/["\r\n]/g, '') || 'file';
+    const mime = str(row.mime_type) || 'application/octet-stream';
+    if (!forceDownload && isMarkdownFile(mime, filename)) {
+      const md = readFileSync(abs, 'utf8');
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Content-Disposition', 'inline');
+      res.send(renderMarkdownHtml(md, filename, '?download=1'));
+      return;
+    }
+    const disposition = forceDownload ? 'attachment' : 'inline';
+    res.setHeader('Content-Type', ensureUtf8Mime(mime, filename));
+    res.setHeader('Content-Disposition', `${disposition}; filename*=UTF-8''${encodeURIComponent(filename)}`);
     createReadStream(abs).pipe(res);
   }
 
@@ -1466,7 +1490,27 @@ export class MarketingExecutionService {
       params.push(cleanText(body.blocker, 2000));
       sets.push(`blocker = $${params.length}`);
     }
-    if (sets.length) await this.pg.q(`UPDATE crm_impl_tasks SET ${sets.join(', ')}, updated_at = NOW() WHERE id = $1`, params);
+    if (sets.length) {
+      await this.pg.q(`UPDATE crm_impl_tasks SET ${sets.join(', ')}, updated_at = NOW() WHERE id = $1`, params);
+      const nextTaskStatus =
+        body.accept === true && str(task.status) === 'CHO_NHAN'
+          ? 'DANG_THUC_HIEN'
+          : typeof body.status === 'string'
+            ? body.status
+            : null;
+      if (nextTaskStatus) {
+        const linked = await this.pg.q<{ id: number; status: string }>(
+          `SELECT id, status FROM crm_mx_items WHERE lead_id = $1 AND task_id = $2`,
+          [leadId, taskId],
+        );
+        for (const item of linked) {
+          const nextItemStatus = deriveItemStatus({ currentStatus: item.status, taskStatus: nextTaskStatus });
+          if (nextItemStatus !== item.status) {
+            await this.pg.q(`UPDATE crm_mx_items SET status = $2, updated_at = NOW() WHERE id = $1`, [item.id, nextItemStatus]);
+          }
+        }
+      }
+    }
     return this.bundle(leadId, actor);
   }
 
@@ -1936,6 +1980,46 @@ export class MarketingExecutionService {
   }
 
   /** Insert MP 07 tasks that are not already keyed by MP|planId|uid. No-op when every uid exists. */
+  async syncFromPlan(leadId: number, actor: MxActor) {
+    const ctx = await this.loadContext(leadId);
+    const viewer = this.viewer(actor, ctx.project);
+    if (!viewer.can_review) {
+      throw new ForbiddenException({ error: 'Chỉ Marketing Leader hoặc Super-Admin mới được đồng bộ từ Plan.' });
+    }
+    if (!ctx.ws || !ctx.plan || !ctx.sections) {
+      throw new BadRequestException({ error: 'Không gian Triển khai chưa kích hoạt hoặc chưa có Marketing Plan.' });
+    }
+    const planId = Number(ctx.plan.id);
+    const projectId = this.projectIdOf(ctx);
+    if (!projectId) {
+      throw new BadRequestException({ error: 'Chưa có dự án Triển khai để đồng bộ.' });
+    }
+    const raw = asRows(ctx.sections.work_plan?.content?.items);
+    const staff = await this.mp.listActiveStaff();
+    const normalized = normalizeWorkPlanItems(raw, staff);
+    const planKeys = new Set(normalized.map((item) => workPlanTaskSourceKey(planId, item.uid)));
+    const existing = await this.pg.q<{ id: number; title: string; status: string; source_key: string }>(
+      `SELECT id, title, status, source_key FROM crm_impl_tasks WHERE project_id = $1 AND source_key LIKE $2`,
+      [projectId, `MP|${planId}|%`],
+    );
+    const have = new Set(existing.map((r) => str(r.source_key)));
+    const missing = normalized.filter((item) => !have.has(workPlanTaskSourceKey(planId, item.uid)));
+    let addedCount = 0;
+    if (missing.length) {
+      const seeded = await this.mp.seedImplTasksFromWorkPlan({ planId, leadId, items: missing, actor: actor.email });
+      addedCount = Number((seeded as { created?: number })?.created ?? missing.length);
+    }
+    const removedFromPlan = existing
+      .filter((r) => str(r.status).toUpperCase() !== 'HUY' && !planKeys.has(str(r.source_key)))
+      .map((r) => ({ task_id: Number(r.id), title: str(r.title), status: str(r.status) }));
+    const bundle = await this.bundle(leadId, actor);
+    return {
+      added_count: addedCount,
+      removed_from_plan: removedFromPlan,
+      bundle,
+    };
+  }
+
   private async seedMissingTasks(leadId: number, planId: number, sections: MpSectionsMap, actor: string) {
     if (!(planId > 0)) return;
     const ws = await this.pg.one(`SELECT plan_id, snapshot_json FROM crm_mx_workspaces WHERE lead_id = $1`, [leadId]);

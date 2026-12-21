@@ -9,6 +9,7 @@ function makeWorker(task: any) {
     getGeminiKey: jest.fn(async () => ({ key: null })),
     getCustomKey: jest.fn(async () => null),
     markImplTaskBlocker: jest.fn(async () => undefined),
+    markReturnedImplTaskInProgress: jest.fn(async () => undefined),
   };
   const orchLlm = {
     openAiKeyPresent: true,
@@ -69,13 +70,14 @@ describe('AiImplTaskWorker', () => {
   });
 
   it('reworks a CAN_SUA task incorporating the return reason without calling accept again', async () => {
-    const { worker, implTasks, orchLlm } = makeWorker({
+    const { worker, repo, implTasks, orchLlm } = makeWorker({
       ...baseTask,
       status: 'CAN_SUA',
       return_reason: 'Bổ sung ưu đãi mua 1 tặng 1',
     });
     await worker.tick();
     expect(implTasks.accept).not.toHaveBeenCalled();
+    expect(repo.markReturnedImplTaskInProgress).toHaveBeenCalledWith(77);
     expect((orchLlm.completeJson.mock.calls[0][0] as unknown as { userContent: string }).userContent).toContain('Bổ sung ưu đãi mua 1 tặng 1');
     expect(implTasks.submit).toHaveBeenCalledTimes(1);
   });
@@ -85,6 +87,8 @@ describe('AiImplTaskWorker', () => {
     const prevRep = process.env.REPLICATE_API_TOKEN;
     delete process.env.PTT_VD_LEONARDO_API_KEY;
     delete process.env.REPLICATE_API_TOKEN;
+    const prevFree = process.env.PTT_FREE_IMAGE_FALLBACK;
+    process.env.PTT_FREE_IMAGE_FALLBACK = '0';
     try {
       const { worker, repo, implTasks, notifications } = makeWorker({
         ...baseTask,
@@ -98,6 +102,8 @@ describe('AiImplTaskWorker', () => {
     } finally {
       if (prevLeo) process.env.PTT_VD_LEONARDO_API_KEY = prevLeo;
       if (prevRep) process.env.REPLICATE_API_TOKEN = prevRep;
+      if (prevFree === undefined) delete process.env.PTT_FREE_IMAGE_FALLBACK;
+      else process.env.PTT_FREE_IMAGE_FALLBACK = prevFree;
     }
   });
 

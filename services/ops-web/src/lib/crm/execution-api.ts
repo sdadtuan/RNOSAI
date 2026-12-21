@@ -117,6 +117,8 @@ export type MxTask = {
   assignee_staff_id: number | null;
   assignee_name: string;
   assignee_position: string;
+  /** True when the assignee is an AI staff member (crm_staff.is_ai_agent). */
+  assignee_is_ai?: boolean;
   deadline: string | null;
   due_at: string | null;
   accepted_at: string | null;
@@ -374,6 +376,13 @@ export const fetchExecutionSummary = (t: string, leadId: number) => mxFetch<MxSu
 export const fetchExecutionBundle = (t: string, leadId: number) => mxFetch<MxBundle>(t, `${base}/lead/${leadId}`);
 export const activateExecution = (t: string, leadId: number) =>
   mxFetch<{ already?: boolean; execution_href: string; summary: MxSummary }>(t, `${base}/lead/${leadId}/activate`, { method: 'POST', body: '{}' });
+
+export const syncExecutionFromPlan = (t: string, leadId: number) =>
+  mxFetch<{
+    added_count: number;
+    removed_from_plan: Array<{ task_id: number; title: string; status: string }>;
+    bundle: MxBundle;
+  }>(t, `${base}/lead/${leadId}/sync-from-plan`, { method: 'POST', body: '{}' });
 
 export const createExecutionItem = (t: string, leadId: number, body: Record<string, unknown>) =>
   mxFetch<MxBundle>(t, `${base}/lead/${leadId}/items`, { method: 'POST', body: json(body) });

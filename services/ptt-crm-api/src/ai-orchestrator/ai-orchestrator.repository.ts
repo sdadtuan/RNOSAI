@@ -558,6 +558,36 @@ export class AiOrchestratorRepository implements OnModuleDestroy {
     return { lead: (l.rows[0] as Record<string, unknown>) ?? null, presales };
   }
 
+  /** Raw sources for the AI Triển khai project context (lead, presales quote sheet, latest AI run brief/solution, official plan). */
+  async loadImplProjectContextSource(leadId: number): Promise<{
+    lead: Record<string, unknown> | null;
+    presales: Record<string, unknown> | null;
+    runContext: Record<string, unknown> | null;
+    plan: Record<string, unknown> | null;
+  }> {
+    const safe = async (sql: string, params: unknown[]) => {
+      try {
+        const r = await this.db.query(sql, params);
+        return (r.rows[0] as Record<string, unknown>) ?? null;
+      } catch {
+        return null;
+      }
+    };
+    const lead = await safe('SELECT full_name, company_name, need, meta_json FROM crm_leads WHERE sqlite_lead_id = $1 LIMIT 1', [leadId]);
+    const presales = await safe('SELECT id, quote_sheet, draft_marketing_plan_id FROM crm_lead_presales WHERE lead_id = $1 ORDER BY id DESC LIMIT 1', [leadId]);
+    const run = await safe('SELECT context_json FROM crm_ai_orch_runs WHERE lead_id = $1 ORDER BY id DESC LIMIT 1', [leadId]);
+    const plan = await safe(
+      "SELECT id, name, objectives, north_star, mp_sections_json, strategy_framework_json, budget_planned_vnd FROM crm_marketing_plans WHERE lead_id = $1 ORDER BY CASE WHEN plan_kind = 'official' THEN 0 ELSE 1 END, id DESC LIMIT 1",
+      [leadId],
+    );
+    const runCtx = run?.context_json;
+    return {
+      lead,
+      presales,
+      runContext: runCtx && typeof runCtx === 'object' ? (runCtx as Record<string, unknown>) : typeof runCtx === 'string' ? (JSON.parse(runCtx) as Record<string, unknown>) : null,
+      plan,
+    };
+  }
   async ensureOfficialMarketingPlan(leadId: number, name: string): Promise<number | null> {
     const found = await this.db.query(
       `SELECT id FROM crm_marketing_plans WHERE lead_id = $1 AND plan_kind = 'official' ORDER BY id DESC LIMIT 1`,
@@ -1124,8 +1154,8 @@ export class AiOrchestratorRepository implements OnModuleDestroy {
             AND COALESCE(trim(t.blocker), '') = ''
             AND NOT EXISTS (
               SELECT 1
-                FROM jsonb_array_elements_text(COALESCE(t.predecessor_task_ids, '[]'::jsonb)) pred(pid)
-                JOIN crm_impl_tasks pt ON pt.id = pred.pid::bigint
+                FROM unnest(COALESCE(t.predecessor_task_ids, ARRAY[]::bigint[])) AS pred(pid)
+                JOIN crm_impl_tasks pt ON pt.id = pred.pid
                WHERE pt.status <> 'HOAN_THANH'
             )
           ORDER BY CASE t.status WHEN 'CAN_SUA' THEN 0 WHEN 'DANG_THUC_HIEN' THEN 1 ELSE 2 END,
@@ -1157,6 +1187,17 @@ export class AiOrchestratorRepository implements OnModuleDestroy {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * CEO returned an AI task (CAN_SUA): flip it to DANG_THUC_HIEN as soon as the AI worker starts reworking it,
+   * so the Triển khai screen can tell "AI đang chạy" apart from "đang chờ AI xử lý".
+   */
+  async markReturnedImplTaskInProgress(taskId: number): Promise<void> {
+    await this.db.query(
+      `UPDATE crm_impl_tasks SET status = 'DANG_THUC_HIEN', updated_at = NOW() WHERE id = $1 AND status = 'CAN_SUA'`,
+      [taskId],
+    );
   }
 
   /** Record a Vietnamese blocker on a crm_impl_task when AI hands off (e.g. media key missing). */
