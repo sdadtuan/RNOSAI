@@ -1,0 +1,12 @@
+# File only. Do not install or enable this unit on a server from this batch.
+# S2-2: one pass of the GĐ3 change-request worker (stub mode, MetaWriteMock only). It does nothing unless
+# PTT_META_AGENT_GD3_WORKER_ENABLED=1, PTT_META_AGENT_GD3_STUB_RUNTIME_ENABLED=1 and PTT_META_CAMPAIGN_WRITE_STUB=1.
+# A second pass started while one runs exits at once ("locked", Postgres advisory lock).
+
+[Unit]
+Description=PTT Meta GĐ3 worker oneshot (repo file only, not installed)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/echo meta_gd3_worker_not_installed
+# When installed: ExecStart=<venv>/bin/python -m ptt_meta.gd3_worker --once

@@ -1,0 +1,13 @@
+# File only. Do not install or enable this timer on a server from this batch.
+# S2-2: runs ptt-meta-gd3-worker.service every 30 seconds.
+
+[Unit]
+Description=PTT Meta GĐ3 worker timer (repo file only, not installed)
+
+[Timer]
+OnUnitActiveSec=30s
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -3,22 +3,29 @@
 Runtime stub on = PTT_META_AGENT_GD3_STUB_RUNTIME_ENABLED=1 and PTT_META_CAMPAIGN_WRITE_STUB=1. Then build_deps gives:
 
 - a WriteQuotaGate on MetaWriteMock (never a transport), so the policy quota step runs precheck_slot instead of
-  holding every approved CR for a missing gate. K0, kill switches, breakers and RLS are unchanged. The quota ledger is
-  the gate's own memory (one per cr_api process) until S2-2;
+  holding every approved CR for a missing gate. K0, kill switches, breakers and RLS are unchanged. S2-2: with a
+  repository the quota ledger is shared through the database (SharedQuotaLedger), so cr_api and the worker see the
+  same usage per (tenant, ad account);
 - a reader for rollback / undo that reads what the stub writes left in the tenant's database (DbStubReader).
 
 Nothing here calls Meta, a model or the network.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import Any, Mapping, Sequence
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Mapping, Sequence
 
 from ptt_meta.change_requests import ChangeRequestError
+from ptt_meta.write_gateway import QuotaLedger
+
+logger = logging.getLogger(__name__)
 
 # precheck_slot needs a tier for its limit; "limited" is the lower Meta quota (gateway.LIMITED_POINTS).
 STUB_ACCESS_TIER = "limited"
 APPLIED = "applied"
+# A failed quota read counts as this many points in the window: the slot is refused, never assumed free.
+UNREADABLE_POINTS = 10**9
 
 STUB_STATE_SQL = """
 SELECT r.id::text AS cr_id, r.created_at, r.executed_at,
@@ -28,6 +35,19 @@ FROM change_request_items i
 JOIN campaign_write_requests r ON r.tenant_id = i.tenant_id AND r.id = i.cr_id
 WHERE i.tenant_id = %(tenant_id)s::uuid AND r.tenant_id = %(tenant_id)s::uuid AND i.object_id = %(object_id)s
   AND r.meta_response -> 'execution' -> 'items' -> i.object_id IS NOT NULL
+"""
+# S2-2 shared quota: stub writes applied on one ad account, stamped with the execution's finished_at (started_at while
+# the CR is still executing). meta_api_calls is not used: the application role may only read it (see the report).
+STUB_QUOTA_SQL = """
+SELECT r.meta_response -> 'execution' ->> 'finished_at' AS finished_at,
+       r.meta_response -> 'execution' ->> 'started_at' AS started_at,
+       COUNT(*) AS applied
+FROM campaign_write_requests r
+CROSS JOIN LATERAL jsonb_each(
+    CASE WHEN jsonb_typeof(r.meta_response -> 'execution' -> 'items') = 'object'
+         THEN r.meta_response -> 'execution' -> 'items' ELSE '{}'::jsonb END) AS e(object_id, entry)
+WHERE r.tenant_id = %(tenant_id)s::uuid AND r.external_account_id = %(account)s AND e.entry ->> 'state' = 'applied'
+GROUP BY 1, 2
 """
 
 
@@ -39,14 +59,79 @@ def stub_runtime_enabled(environ: Mapping[str, str] | None = None) -> bool:
     return gd3_stub_runtime_enabled(environ) and campaign_write_stub_mode()
 
 
-def stub_write_gate(environ: Mapping[str, str], *, kill_switch_store: Any, breaker_store: Any) -> Any:
+def stub_write_gate(environ: Mapping[str, str], *, kill_switch_store: Any, breaker_store: Any, repo: Any = None,
+                    clock: Callable[[], datetime] | None = None, persist_calls: bool = True) -> Any:
+    """WriteQuotaGate on MetaWriteMock (no transport). With `repo`, its ledger counts the tenant's stub writes in the
+    database too (SharedQuotaLedger)."""
     from ptt_meta.meta_write_mock import MetaWriteMock
     from ptt_meta.write_gateway import WriteQuotaGate
     from ptt_meta.workflow_port import utc_now
 
-    return WriteQuotaGate(mock=MetaWriteMock(clock=utc_now), environ=dict(environ),
+    tick = clock or utc_now
+    gate = WriteQuotaGate(mock=MetaWriteMock(clock=tick), clock=tick, environ=dict(environ),
                           default_access_tier=STUB_ACCESS_TIER, kill_switch_store=kill_switch_store,
-                          breaker_store=breaker_store, persist_calls=True)
+                          breaker_store=breaker_store, persist_calls=persist_calls)
+    if repo is not None:
+        gate.ledger = SharedQuotaLedger(StubQuotaSource(repo))
+    return gate
+
+
+class StubQuotaSource:
+    """Points already spent on (tenant, ad account) in the window, from the stub writes stored in the database:
+    WRITE_POINTS per applied item. Each read is its own tenant transaction (legacy RLS + tenant filter)."""
+
+    def __init__(self, repo: Any) -> None:
+        self.repo = repo
+
+    def __call__(self, key: tuple[str, str], now: datetime, window: timedelta) -> list[tuple[datetime, int]]:
+        from ptt_meta.change_requests import _InMemoryUnit
+        from ptt_meta.cr_server_inputs import _dict_rows, legacy_rls
+        from ptt_meta.write_gateway import WRITE_POINTS
+
+        tenant, account = key
+        with self.repo.unit(tenant) as unit:
+            if isinstance(unit, _InMemoryUnit):
+                rows = []
+                for (owner, _), row in unit.store.rows.items():
+                    if owner != unit.tenant or str(row.get("external_account_id") or "") != account:
+                        continue
+                    execution = (row.get("meta_response") or {}).get("execution") or {}
+                    items = execution.get("items") if isinstance(execution.get("items"), Mapping) else {}
+                    count = sum(1 for entry in items.values() if isinstance(entry, Mapping) and entry.get("state") == APPLIED)
+                    if count:
+                        rows.append({"finished_at": execution.get("finished_at"),
+                                     "started_at": execution.get("started_at"), "applied": count})
+            else:
+                legacy_rls(unit.cur, unit.tenant)
+                unit.cur.execute(STUB_QUOTA_SQL, {"tenant_id": unit.tenant, "account": account})
+                rows = _dict_rows(unit.cur)
+        spent = []
+        for row in rows:
+            stamp = _moment(row.get("finished_at")) or _moment(row.get("started_at")) or now
+            if now - stamp < window:
+                spent.append((stamp, WRITE_POINTS * int(row["applied"])))
+        return spent
+
+
+class SharedQuotaLedger(QuotaLedger):
+    """QuotaLedger whose usage is the larger of this process's own entries and the database's (StubQuotaSource).
+
+    The larger, not the sum: a write this process made is in both (gate.write spends it, the executor then records
+    the item applied), so a sum would count it twice and two gates would see different levels. A failed read counts
+    as an exhausted window (fail closed)."""
+
+    def __init__(self, source: Callable[[tuple[str, str], datetime, timedelta], list[tuple[datetime, int]]]) -> None:
+        super().__init__()
+        self._source = source
+
+    def _live(self, key: tuple[str, str], now: datetime) -> list[tuple[datetime, int]]:
+        own = super()._live(key, now)
+        try:
+            shared = self._source(key, now, self.window)
+        except Exception as exc:
+            logger.warning("shared quota read failed: %s", exc.__class__.__name__)
+            return [*own, (now, UNREADABLE_POINTS)]
+        return shared if sum(p for _, p in shared) > sum(p for _, p in own) else own
 
 
 def _moment(value: Any) -> datetime | None:
@@ -138,5 +223,5 @@ def runtime_deps(environ: Mapping[str, str], *, repo: Any, kill_store: Any,
     """write_gate and reader for build_deps: both None unless the runtime stub is on."""
     if not stub_runtime_enabled(environ):
         return {"write_gate": None, "reader": None}
-    return {"write_gate": stub_write_gate(environ, kill_switch_store=kill_store, breaker_store=breaker_store),
+    return {"write_gate": stub_write_gate(environ, kill_switch_store=kill_store, breaker_store=breaker_store, repo=repo),
             "reader": DbStubReader(repo)}
