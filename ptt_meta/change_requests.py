@@ -681,6 +681,7 @@ class InMemoryChangeRequestStore:
     approvals: list[dict[str, Any]] = field(default_factory=list)  # change_request_approvals rows (D6)
     role_assignments: list[tuple[str, str, str]] = field(default_factory=list)  # (tenant, user_ref, role_code) (D6)
     verifications: list[dict[str, Any]] = field(default_factory=list)  # meta_change_verifications rows (D8)
+    performance: list[dict[str, Any]] = field(default_factory=list)  # daily_performance rows (experiment lock parents)
 
 
 def _cr_from(row: Mapping[str, Any]) -> ChangeRequest:

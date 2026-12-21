@@ -121,6 +121,7 @@ type GrowthSeeded = {
   campaign: string;
   env: Record<string, string>;
   list_file: string;
+  arm_ad: string;
 };
 type GrowthState = {
   status: string;
@@ -650,6 +651,23 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
       .send({ reason: 'FAKE: dừng thử' });
     expect([stop.status, stop.body.status]).toEqual([200, 'ENDED']);
     const free = growthSeed<{ status: string; locked: boolean; fails: string[] }>('lock', g.account, g.adsets.arm_a, 'off');
+    expect([free.locked, free.fails]).toEqual([false, []]);
+    expect(free.status).not.toBe('REJECTED_BY_POLICY');
+  });
+
+  it('(n) AC-27 hotfix: a pause_ad CR on an arm ad without its parent campaign is locked from daily_performance; stop unlocks', async () => {
+    type Lock = { status: string; locked: boolean; reason_code: string | null; fails: string[] };
+    const created = await request(server()).post('/api/v1/meta-agent/experiments').set(bearer('staff-buyer-a')).send(experimentSpec());
+    expect([created.status, created.body.status]).toEqual([200, 'DRAFT']);
+    const id = String(created.body.experiment_id);
+    const start = await request(server()).post(`/api/v1/meta-agent/experiments/${id}/start`).set(bearer('staff-approver-a')).send({});
+    expect([start.status, start.body.status]).toEqual([200, 'RUNNING']);
+    const locked = growthSeed<Lock>('lock', g.account, g.arm_ad, 'ac27-on', 'ad');
+    expect([locked.status, locked.locked, locked.reason_code]).toEqual(['REJECTED_BY_POLICY', true, 'E_EXPERIMENT_ACTIVE']);
+    const stop = await request(server()).post(`/api/v1/meta-agent/experiments/${id}/stop`).set(bearer('staff-approver-a'))
+      .send({ reason: 'FAKE: dừng thử AC-27' });
+    expect([stop.status, stop.body.status]).toEqual([200, 'ENDED']);
+    const free = growthSeed<Lock>('lock', g.account, g.arm_ad, 'ac27-off', 'ad');
     expect([free.locked, free.fails]).toEqual([false, []]);
     expect(free.status).not.toBe('REJECTED_BY_POLICY');
   });

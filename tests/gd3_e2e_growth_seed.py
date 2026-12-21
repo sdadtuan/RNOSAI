@@ -2,7 +2,7 @@
 Runs after tests.gd3_e2e_seed prepare on the same throwaway database; not a pytest module.
 
     python -m tests.gd3_e2e_growth_seed prepare <admin_url>
-    python -m tests.gd3_e2e_growth_seed lock <admin_url> <account> <adset_id> <name>
+    python -m tests.gd3_e2e_growth_seed lock <admin_url> <account> <object_id> <name> [adset|ad]
     python -m tests.gd3_e2e_growth_seed execute_audience <admin_url> <cr_id> <list_root>
     python -m tests.gd3_e2e_growth_seed pii <admin_url> <canary> [<canary> ...]
     python -m tests.gd3_e2e_growth_seed state <admin_url> <cr_id>
@@ -63,14 +63,18 @@ def prepare(url: str) -> dict[str, Any]:
                             "tenant_id) VALUES (%s, %s, %s, %s, %s, %s, 'ad', %s, %s, %s)",
                             (CLIENT_A, f"cmp_e2e_{run}", day - timedelta(days=offset), impressions, reach, conversions,
                              adsets[name], ad, TENANT_A))
+        # AC-27 hotfix: the only link from this arm ad to its ad set / campaign is this insight row.
+        cur.execute("INSERT INTO daily_performance (client_id, external_campaign_id, performance_date, impressions, "
+                    "insight_level, external_adset_id, external_ad_id, tenant_id) VALUES (%s, %s, %s, 100, 'ad', %s, "
+                    "%s, %s)", (CLIENT_A, f"cmp_e2e_{run}", day, adsets["arm_a"], f"{adsets['arm_a']}_ad1", TENANT_A))
     conn.close()
     return {"account": account, "adsets": adsets, "campaign": f"cmp_e2e_{run}", "env": GROWTH_ENV,
-            "list_file": LIST_FILE}
+            "list_file": LIST_FILE, "arm_ad": f"{adsets['arm_a']}_ad1"}
 
 
-def lock(url: str, account: str, adset: str, name: str) -> dict[str, Any]:
-    """A human budget CR on an object of the test, created and policy-checked on the application role (the same
-    create-stage check as every CR)."""
+def lock(url: str, account: str, adset: str, name: str, level: str = "adset") -> dict[str, Any]:
+    """A human budget CR on an object of the test (level "ad": a pause_ad CR without its parent campaign), created and
+    policy-checked on the application role (the same create-stage check as every CR)."""
     import psycopg2
 
     from ptt_meta.change_requests import ChangeItem, create_change_request
@@ -87,11 +91,13 @@ def lock(url: str, account: str, adset: str, name: str) -> dict[str, Any]:
     env = {**FLAGS_ON, **GROWTH_ENV}
     stores = {"kill_switch_store": PostgresKillSwitchStore(connect), "breaker_store": PostgresCircuitBreakerStore(connect)}
     repo = _repo(url)
+    item, action = ((ChangeItem("ad", adset, "ACTIVE", "PAUSED"), "pause_ad") if level == "ad"
+                    else (ChangeItem("adset", adset, 100000, 95000), "decrease_budget"))
     cr = create_change_request(
         repo, tenant_id=TENANT_A, client_id=CLIENT_A, submitted_by="e2e00000-0000-4000-8000-00000000a003",
         source="human", idempotency_key=f"e2e-d12-lock-{name}-{uuid.uuid4().hex[:6]}",
-        items=[ChangeItem("adset", adset, 100000, 95000)], action="decrease_budget", ad_account_id=account,
-        currency="VND", account_timezone=HCM, environ=env).change_request.id
+        items=[item], action=action, ad_account_id=account, currency="VND", account_timezone=HCM,
+        environ=env).change_request.id
     run_policy_check_server(repo, tenant_id=TENANT_A, cr_id=cr, fresh_facts=fresh(), stores=stores, environ=env)
     conn = _admin(url)
     with conn.cursor() as cur:

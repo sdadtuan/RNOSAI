@@ -210,6 +210,8 @@ def fold(recs: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
         elif kind == "contaminated":
             state["contaminated"] = True
             state["contaminations"].append({**data, "at": r.get("at")})
+        else:
+            raise LedgerError("ledger_unreadable")
     return out
 
 
@@ -374,28 +376,77 @@ def evaluate(state: Mapping[str, Any], metrics: Mapping[str, Mapping[str, Any]] 
 # --- AC-27 lock -----------------------------------------------------------------------------------------------------
 
 
+# Parents of an ad / ad set from the insight rows of the same tenant (meta_entities has no parent columns). An id is
+# looked up both as an ad and as an ad set: the CR items carry no level, and a wider lock is the safe side.
+ANCESTRY_SQL = """
+SELECT DISTINCT external_ad_id, external_adset_id, external_campaign_id
+FROM daily_performance
+WHERE tenant_id = %(tenant_id)s
+  AND (%(client_id)s::text IS NULL OR client_id::text = %(client_id)s::text)
+  AND ((insight_level = 'ad' AND external_ad_id = ANY(%(ids)s))
+       OR (insight_level IN ('adset', 'ad') AND external_adset_id = ANY(%(ids)s)))
+"""
+ANCESTRY_LEVELS = ("ad", "adset")
+
+
+def _ancestry_rows(unit: Any, client_id: str | None, ids: Sequence[str]) -> list[tuple[Any, Any, Any]]:
+    """(ad_id, adset_id, campaign_id) rows of the ids. Memory units read store.performance (test rows)."""
+    if _memory_unit(unit):
+        wanted = set(ids)
+        return [(r.get("external_ad_id"), r.get("external_adset_id"), r.get("external_campaign_id"))
+                for r in unit.store.performance
+                if str(r.get("tenant_id")) == unit.tenant
+                and (client_id is None or str(r.get("client_id") or "").lower() == client_id)
+                and ((r.get("insight_level") == "ad" and r.get("external_ad_id") in wanted)
+                     or (r.get("insight_level") in ANCESTRY_LEVELS and r.get("external_adset_id") in wanted))]
+    from ptt_meta.cr_server_inputs import legacy_rls
+
+    legacy_rls(unit.cur, unit.tenant)
+    unit.cur.execute(ANCESTRY_SQL, {"tenant_id": unit.tenant, "client_id": client_id, "ids": list(ids)})
+    return list(unit.cur.fetchall())
+
+
 def lock_facts(unit: Any, row: Mapping[str, Any], items: Sequence[Mapping[str, Any]],
                environ: Mapping[str, str] | None) -> dict[str, Any] | None:
-    """Server facts for EXPERIMENT_LOCK; None with the flag off (nothing read). {"read": False} when the ledger cannot
-    be read (the check then fails closed)."""
+    """Server facts for EXPERIMENT_LOCK; None with the flag off (nothing read). {"read": False} when the ledger or the
+    ancestry cannot be read (the check then fails closed).
+
+    For an ad / ad set CR the targets also hold its ad sets and campaigns from daily_performance, since the stored
+    external_campaign_id of a child CR is the object itself when no parent was given. The stored ids are kept (a wrong
+    parent from the caller never narrows the lock). Read only while the tenant has a running test. No insight row ->
+    "ancestry": "unresolved", not locked for that."""
     if not experiments_enabled(environ):
         return None
     targets = {str(v) for v in (row.get("external_object_id"), row.get("external_campaign_id")) if v}
-    targets |= {str(i.get("object_id")) for i in items if i.get("object_id")}
+    ids = sorted({str(i.get("object_id")) for i in items if i.get("object_id")}
+                 | {str(v) for v in [row.get("external_object_id")] if v})
+    targets |= set(ids)
+    resolve = row.get("object_level") in ANCESTRY_LEVELS and bool(ids)
+    client = str(row.get("client_id") or "").lower() or None
     savepoint = getattr(unit, "cur", None) is not None and not _memory_unit(unit)
     try:
         if savepoint:
             unit.cur.execute("SAVEPOINT gd3_experiment_lock")
         states = fold(records(unit, EXPERIMENT_KEY)).values()
+        resolve = resolve and any(s["status"] == RUNNING for s in states)
+        parents = _ancestry_rows(unit, client, ids) if resolve else []
         if savepoint:
             unit.cur.execute("RELEASE SAVEPOINT gd3_experiment_lock")
     except Exception:  # noqa: BLE001 - any read problem means "unknown", which the check treats as locked
         if savepoint:
             unit.cur.execute("ROLLBACK TO SAVEPOINT gd3_experiment_lock")
         return {"read": False, "active": [], "objects": []}
-    hit = [s for s in states if s["status"] == RUNNING and targets & set(s.get("objects") or [])]
+    found = {str(v) for _ad, adset, campaign in parents for v in (adset, campaign) if v}
+    matched = {str(v) for ad, adset, _c in parents for v in (ad, adset) if v} & set(ids)
+    ancestors = sorted(found - set(ids))
+    unresolved = sorted(set(ids) - matched) if resolve else []
+    targets |= set(ancestors)
+    running = [s for s in states if s["status"] == RUNNING]
+    hit = [s for s in running if targets & set(s.get("objects") or [])]
     return {"read": True, "active": sorted(s["id"] for s in hit),
-            "objects": sorted(targets & {o for s in hit for o in s.get("objects") or []})}
+            "objects": sorted(targets & {o for s in hit for o in s.get("objects") or []}),
+            "ancestry": ("unresolved" if unresolved else "resolved") if resolve else "not_needed",
+            "ancestors": ancestors, "unresolved": unresolved, "running": len(running)}
 
 
 def _memory_unit(unit: Any) -> bool:
@@ -427,6 +478,10 @@ def policy_checks(action: Mapping[str, Any], ctx: Mapping[str, Any], environ: Ma
                      reason_code=E_ACTIVE)]
     active = list(facts.get("active") or [])
     if not active:
+        if facts.get("running") and facts.get("unresolved"):
+            return [make(12, RULE_ID, "WARN", "Có thử nghiệm đang chạy nhưng chưa tra được ad set / campaign cha của đối "
+                         "tượng (chưa có dòng daily_performance); không khoá vì thiếu dữ liệu.",
+                         experiment_ancestry_unresolved=list(facts["unresolved"]))]
         return []
     if exempt(action, ctx):
         return [make(12, RULE_ID, "WARN", "Hành động bảo vệ khẩn trên đối tượng đang test: được chạy, test bị đánh dấu nhiễu.",
