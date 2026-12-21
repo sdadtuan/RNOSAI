@@ -8,6 +8,8 @@ import {
   recordGraphCall,
   shouldPauseGraph,
 } from './portal-graph-usage';
+import { getGraphVersion } from '../meta-agent/graph-version';
+
 export type PulledLead = {
   external_id: string;
   full_name: string;
@@ -190,8 +192,9 @@ export async function sendFacebookText(
   psid: string,
   text: string,
 ): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
+  const version = getGraphVersion();
   try {
-    const response = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/messages`, {
+    const response = await fetch(`https://graph.facebook.com/${version}/${encodeURIComponent(pageId)}/messages`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -265,10 +268,11 @@ async function graphGet(path: string, token: string, timeoutMs = 8000): Promise<
   if (shouldPauseGraph()) {
     return { body: null, error: 'Facebook tam dung goi API vi gan dat gioi han. Thu lai sau.' };
   }
+  const version = getGraphVersion();
   try {
     const joiner = path.includes('?') ? '&' : '?';
     recordGraphCall(classifyGraphPath(path));
-    const response = await fetch(`https://graph.facebook.com/v21.0/${path}${joiner}access_token=${encodeURIComponent(token)}`, {
+    const response = await fetch(`https://graph.facebook.com/${version}/${path}${joiner}access_token=${encodeURIComponent(token)}`, {
       signal: AbortSignal.timeout(timeoutMs),
     });
     const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
