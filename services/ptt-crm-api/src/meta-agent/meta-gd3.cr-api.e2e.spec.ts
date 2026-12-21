@@ -23,8 +23,11 @@ import {
   Gd3RiskController,
 } from './meta-gd3.controllers';
 import { MetaGd3Module, metaGd3Imports } from './meta-gd3.module';
+import { Gd3InternalClient } from './meta-gd3-forward';
 import { MetaGd3Service } from './meta-gd3.service';
 import { MetaPrincipalService } from './meta-principal.service';
+import { RecommendationsController } from './recommendations.controller';
+import { RecommendationsService } from './recommendations.service';
 import { StaffOnlyGuard } from './staff-only.guard';
 
 /**
@@ -750,5 +753,153 @@ maybe('GĐ3 D14 B7: Nest GĐ3 routes -> real ptt_meta.cr_api -> temporary Postgr
     expect(other.status).toBe(404);
     const list = await request(server()).get('/api/v1/meta-agent/experiments').set(bearer('staff-approver-b'));
     expect([list.status, list.body.items]).toEqual([200, []]);
+  });
+
+  /**
+   * S2-1: a second ptt_meta.cr_api process with the runtime stub on (PTT_META_AGENT_GD3_STUB_RUNTIME_ENABLED=1 and
+   * PTT_META_CAMPAIGN_WRITE_STUB=1: write gate on MetaWriteMock, reader of the stub writes). The first process keeps
+   * the flag off, so the cases above still see main's behaviour. Recommendations run in their own Nest app.
+   */
+  describe('S2-1: runtime stub cr_api and the policy check of an accepted recommendation', () => {
+    const REC_FLAG = 'PTT_META_AGENT_RECOMMENDATIONS_ENABLED';
+    const savedS21: Record<string, string | undefined> = {};
+    let stub: ChildProcess | undefined;
+    let stubBase = '';
+    let recApp: INestApplication | undefined;
+    type RecState = { status: string; crs: [string, string][] };
+
+    beforeAll(async () => {
+      for (const name of [REC_FLAG, 'PTT_META_GD3_API_INTERNAL_URL']) savedS21[name] = process.env[name];
+      const port = await freePort();
+      stubBase = `http://127.0.0.1:${port}`;
+      stub = spawn(PYTHON, ['-m', 'ptt_meta.cr_api'], {
+        cwd: ROOT,
+        env: {
+          PATH: process.env.PATH ?? '',
+          ...flagsOn,
+          PTT_META_CREATIVE_UPLOAD_ROOT: root,
+          PTT_META_AUDIENCE_LIST_ROOT: root,
+          PTT_META_GD3_API_TEST_MODE: '1',
+          PTT_META_TENANT_TEST_DATABASE_URL: s.app_url,
+          DATABASE_URL: s.app_url,
+          PTT_META_GD3_API_SIGNING_KEY: process.env.PTT_META_GD3_API_SIGNING_KEY ?? '',
+          PTT_META_GD3_API_HOST: '127.0.0.1',
+          PTT_META_GD3_API_PORT: String(port),
+          PTT_META_CAMPAIGN_WRITE_STUB: '1',
+          PTT_META_AGENT_GD3_STUB_RUNTIME_ENABLED: '1',
+        },
+        stdio: 'ignore',
+      });
+      let up = false;
+      for (let i = 0; i < 150 && !up; i += 1) {
+        up = await fetch(`${stubBase}/health`).then((res) => res.ok).catch(() => false);
+        if (!up) await new Promise((done) => setTimeout(done, 100));
+      }
+      if (!up) throw new Error('the runtime stub ptt_meta.cr_api did not start');
+      const sessions: Record<string, string> = { 'staff-approver-a': s.users.approver_a, 'staff-admin-a': s.users.admin_a };
+      const moduleRef = await Test.createTestingModule({
+        controllers: [RecommendationsController],
+        providers: [
+          RecommendationsService,
+          MetaPrincipalService,
+          StaffOnlyGuard,
+          Gd3InternalClient,
+          {
+            provide: StaffAuthService,
+            useValue: {
+              verifyAccessToken: jest.fn(async (token: string) => {
+                if (sessions[token]) return staffJwt(sessions[token]);
+                throw new UnauthorizedException({ error: 'Unauthorized' });
+              }),
+            },
+          },
+          { provide: AppConfigService, useValue: { databaseUrl: DB, internalKey: 'k', authDisabled: false } },
+        ],
+      }).compile();
+      recApp = moduleRef.createNestApplication();
+      await recApp.init();
+      process.env[REC_FLAG] = '1';
+    }, 60_000);
+
+    afterAll(async () => {
+      await recApp?.close().catch(() => undefined);
+      if (stub && stub.exitCode === null) {
+        const exited = new Promise((done) => stub?.once('exit', done));
+        stub.kill('SIGTERM');
+        await Promise.race([exited, new Promise((done) => setTimeout(done, 5000))]);
+        if (stub.exitCode === null) stub.kill('SIGKILL');
+      }
+      for (const [name, value] of Object.entries(savedS21)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }, 30_000);
+
+    const via = async <T>(url: string, run: () => Promise<T>): Promise<T> => {
+      process.env.PTT_META_GD3_API_INTERNAL_URL = url;
+      try {
+        return await run();
+      } finally {
+        process.env.PTT_META_GD3_API_INTERNAL_URL = base;
+      }
+    };
+    const accept = (rec: string) =>
+      request(recApp!.getHttpServer()).post(`/api/v1/meta-agent/recommendations/${rec}/feedback`).set(bearer('staff-admin-a'))
+        .send({ decision: 'accept' });
+
+    it('(s1) accepting a recommendation drafts the CR and the policy check moves it DRAFT -> PENDING_APPROVAL', async () => {
+      const { recommendation_id: rec } = seed<{ recommendation_id: string }>('recommendation', s.account);
+      const res = await via(stubBase, () => accept(rec));
+      expect(res.status).toBe(201);
+      expect(res.body).toMatchObject({ ok: true, status: 'accepted_manual', created: true, change_request_status: 'PENDING_APPROVAL' });
+      expect(res.body).not.toHaveProperty('change_request_policy');
+      const after = seed<RecState>('rec_state', rec);
+      expect(after).toEqual({ status: 'accepted_manual', crs: [[res.body.change_request_id, 'PENDING_APPROVAL']] });
+      const st = state(res.body.change_request_id);
+      expect(st.evaluations.map((e) => e[0])).toEqual(['create']);
+      expect(st.audit.map((a) => a[0])).toContain('gd3_api.cr.policy_check');
+    });
+
+    it('(s1b) a budget recommendation: its draft has no currency, so the check rejects it on CURRENCY (fail closed)', async () => {
+      const { recommendation_id: rec } = seed<{ recommendation_id: string }>('recommendation', s.account, 'decrease_budget');
+      const res = await via(stubBase, () => accept(rec));
+      expect(res.status).toBe(201);
+      expect(res.body).toMatchObject({ ok: true, status: 'accepted_manual', created: true, change_request_status: 'REJECTED_BY_POLICY' });
+      expect(state(res.body.change_request_id).evaluations).toEqual([['create', 'DENY(CURRENCY)']]);
+    });
+
+    it('(s2) approving it through Nest on the runtime stub: no ON_HOLD [WRITE_QUOTA] for a missing gate', async () => {
+      const { recommendation_id: rec } = seed<{ recommendation_id: string }>('recommendation', s.account);
+      const accepted = await via(stubBase, () => accept(rec));
+      const cr = accepted.body.change_request_id as string;
+      expect(state(cr).status).toBe('PENDING_APPROVAL');
+      const approve = await via(stubBase, () =>
+        request(server()).post(`/api/v1/meta-agent/change-requests/${cr}/approve`).set(bearer('staff-approver-a')).send({}));
+      expect(approve.status).toBe(200);
+      const st = state(cr);
+      expect(st.holds.flat()).not.toContain('WRITE_QUOTA');
+      expect([approve.body.states, approve.body.on_hold, st.status]).toEqual([['APPROVED', 'SCHEDULED'], false, 'SCHEDULED']);
+    });
+
+    it('(s3) rollback of a seeded MONITORING stub CR: 503 on the flag-off process, a rollback CR on the runtime stub', async () => {
+      const { cr_id: cr } = seed<{ cr_id: string }>('monitoring_stub');
+      const off = await request(server()).post(`/api/v1/meta-agent/change-requests/${cr}/rollback`).set(bearer('staff-admin-a')).send({});
+      expect([off.status, off.body.error]).toEqual([503, 'reader_unavailable']);
+      expect(state(cr).status).toBe('MONITORING');
+      const on = await via(stubBase, () =>
+        request(server()).post(`/api/v1/meta-agent/change-requests/${cr}/rollback`).set(bearer('staff-admin-a')).send({}));
+      expect([on.status, on.body.outcome]).toEqual([200, 'created']);
+      expect(on.body.rollback_cr_id).toMatch(/^[0-9a-f-]{36}$/);
+    });
+
+    it('(s4) cr_api down when the recommendation is accepted: still accepted, the CR stays DRAFT, policy pending', async () => {
+      const { recommendation_id: rec } = seed<{ recommendation_id: string }>('recommendation', s.account);
+      const dead = `http://127.0.0.1:${await freePort()}`;
+      const res = await via(dead, () => accept(rec));
+      expect(res.status).toBe(201);
+      expect(res.body).toMatchObject({ ok: true, status: 'accepted_manual', created: true, change_request_policy: 'pending' });
+      expect(res.body).not.toHaveProperty('change_request_status');
+      expect(seed<RecState>('rec_state', rec)).toEqual({ status: 'accepted_manual', crs: [[res.body.change_request_id, 'DRAFT']] });
+    });
   });
 });

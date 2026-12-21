@@ -2,8 +2,10 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
   OnModuleDestroy,
+  Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { Pool, PoolClient } from 'pg';
@@ -18,6 +20,9 @@ import { createChangeRequestInTx } from '../campaign-writes/change-requests.repo
 import { AppConfigService } from '../config/app-config.service';
 import { queryWithMetaTenant, runWithMetaTenant, withMetaTenantTransaction } from '../meta-alerts/meta-tenant-scope';
 import type { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
+import { Gd3InternalClient } from './meta-gd3-forward';
+import { gd3FlagOn } from './meta-gd3-routes';
+import { TENANT_WIDE_SCOPE } from './meta-gd3-signature';
 import { MetaPrincipal, MetaPrincipalService } from './meta-principal.service';
 import PARAMS from './policy-params.generated.json';
 
@@ -77,9 +82,16 @@ export function recommendationsEnabled(env: NodeJS.ProcessEnv = process.env): bo
   return TRUTHY.has((env[FLAG] ?? '').trim().toLowerCase());
 }
 
+/** The cr_api policy-check route needs CR core and the executor flag; with either off Nest does not call it. */
+export function policyCheckEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return crCoreEnabled((name) => env[name]) && gd3FlagOn('executor', env);
+}
+
 @Injectable()
 export class RecommendationsService implements OnModuleDestroy {
   private pool: Pool | null = null;
+  private readonly logger = new Logger(RecommendationsService.name);
+  private readonly gd3: Gd3InternalClient;
 
   /** policy_params export. A spec may swap it to prove a configured list or limit is enforced. */
   params: readonly Param[] = PARAMS as Param[];
@@ -87,7 +99,10 @@ export class RecommendationsService implements OnModuleDestroy {
   constructor(
     private readonly config: AppConfigService,
     private readonly principals: MetaPrincipalService,
-  ) {}
+    @Optional() gd3?: Gd3InternalClient,
+  ) {
+    this.gd3 = gd3 ?? new Gd3InternalClient();
+  }
 
   private get db(): Pool {
     if (!this.pool) this.pool = new Pool({ connectionString: this.config.databaseUrl });
@@ -282,6 +297,8 @@ export class RecommendationsService implements OnModuleDestroy {
     change_request_id?: string;
     created?: boolean;
     change_request_skipped?: string;
+    change_request_status?: string;
+    change_request_policy?: 'pending';
   }> {
     const gate = await this.authorize(staff, REC_DECIDE_CAP);
     if ('error' in gate) return { ok: false, error: gate.error };
@@ -298,7 +315,7 @@ export class RecommendationsService implements OnModuleDestroy {
         ? { kind: 'manual_ads_manager', waiting_on: 'Q-N2', summary: 'Người phụ trách tự làm trên Ads Manager' }
         : null;
 
-    return runWithMetaTenant(principal.tenantId, () =>
+    const decided = await runWithMetaTenant(principal.tenantId, () =>
       withMetaTenantTransaction(this.db, principal.tenantId, async (client) => {
         // Lock the row first, so a double click or two staff cannot both decide it.
         const values: unknown[] = [id, principal.tenantId];
@@ -354,6 +371,36 @@ export class RecommendationsService implements OnModuleDestroy {
         return { ok: true, status, ...(await this.draftChangeRequest(client, principal, id)) };
       }),
     );
+    if (!('change_request_id' in decided) || !decided.change_request_id || !policyCheckEnabled()) return decided;
+    return { ...decided, ...(await this.policyCheck(principal, decided.change_request_id)) };
+  }
+
+  /**
+   * S2-1: after the decision has committed, the DRAFT goes through the create-stage policy check in ptt_meta/cr_api.py
+   * (signed like MetaGd3Service). A failure never undoes the decision: the CR stays DRAFT and the answer says
+   * `change_request_policy: 'pending'`.
+   */
+  private async policyCheck(
+    principal: MetaPrincipal,
+    crId: string,
+  ): Promise<{ change_request_status: string } | { change_request_policy: 'pending' }> {
+    try {
+      const reply = await this.gd3.forward('POST', `/change-requests/${crId}/policy-check`, {}, {}, {
+        tenant: principal.tenantId,
+        client: '',
+        clientScope: principal.tenantWide ? TENANT_WIDE_SCOPE : [...principal.clientIds].sort(),
+        actor: principal.userId,
+        kind: 'staff',
+        requestId: randomUUID(),
+      });
+      const status = (reply.body as { status?: unknown } | null)?.status;
+      if (reply.status === 200 && typeof status === 'string') return { change_request_status: status };
+      const code = (reply.body as { error?: unknown } | null)?.error;
+      this.logger.warn(`policy check pending for change request ${crId}: HTTP ${reply.status}${typeof code === 'string' ? ` ${code}` : ''}`);
+    } catch (err) {
+      this.logger.warn(`policy check pending for change request ${crId}: ${(err as Error)?.name ?? 'error'}`);
+    }
+    return { change_request_policy: 'pending' };
   }
 
   /**
