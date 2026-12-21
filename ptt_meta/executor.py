@@ -92,6 +92,11 @@ E_CONFLICT = "E_CONFLICT"
 E_PRECONDITION_MISSING = "E_PRECONDITION_MISSING"
 E_DEAD_LETTER = "E_DEAD_LETTER"
 E_STUB_READ_FAILED = "E_STUB_READ_FAILED"
+# S2-3 real-write mode: the live read before AC-9 failed (wait) / Meta has no such object / a dispatching item found
+# on resume (never resent).
+E_GRAPH_READ_FAILED = "E_GRAPH_READ_FAILED"
+E_OBJECT_NOT_FOUND = "E_NOT_FOUND"
+E_RESUMED_UNKNOWN = "E_RESUMED_UNKNOWN"
 # Errors after which waiting helps (not a Meta failure): retry at retry_at.
 _WAIT_ERRORS = frozenset({"E_EDIT_TOO_SOON", "E_QUOTA_EXHAUSTED", "E_RATE_LIMIT"})
 # Emergency stop answered by the mock itself (K0 read from the process environment).
@@ -156,12 +161,39 @@ def require_executor(environ: Mapping[str, str] | None = None) -> None:
         raise ExecutorDisabled(missing)
 
 
-def _mock_of(gate: Any) -> Any:
-    """The MetaWriteMock behind a gate. D7 refuses any gate with a transport (no path to the real Graph API)."""
+class LiveObjects:
+    """S2-3 real-write mode: what _mock_of gives instead of a MetaWriteMock. _run_items fills `objects` from
+    GraphReader right before the AC-9 check; it never writes anything."""
+
+    live = True
+
+    def __init__(self) -> None:
+        self.objects: dict[str, dict[str, Any]] = {}
+
+
+def _mock_of(gate: Any, environ: Mapping[str, str] | None = None) -> Any:
+    """The MetaWriteMock behind a gate. D7 refuses any gate with a transport (no path to the real Graph API). S2-3:
+    except a GraphWriteTransport (with no mock) while real_write_mode is on; a LiveObjects cache then stands for the
+    mock."""
+    from ptt_meta.campaign_write import real_write_mode
+    from ptt_meta.graph_write_transport import is_graph_write_transport
+
     mock = getattr(gate, "_mock", None)
-    if mock is None or getattr(gate, "_transport", None) is not None:
+    transport = getattr(gate, "_transport", None)
+    if transport is not None:
+        if mock is None and is_graph_write_transport(transport) and real_write_mode(environ):
+            return LiveObjects()
+        raise ExecutorError("write_transport_not_allowed", "D7 writes only through WriteQuotaGate(mock=MetaWriteMock)")
+    if mock is None:
         raise ExecutorError("write_transport_not_allowed", "D7 writes only through WriteQuotaGate(mock=MetaWriteMock)")
     return mock
+
+
+def _live_reader(gate: Any, tenant: str, mock: Any) -> Any:
+    """The tenant's GraphReader in real-write mode, else None."""
+    if not getattr(mock, "live", False):
+        return None
+    return gate.transport.reader.for_tenant(tenant)
 
 
 # --- small storage helpers (memory or Postgres unit) --------------------------------------------------------------
@@ -457,7 +489,7 @@ def execute_change_request(
                 repo, tenant_id=tenant, cr_id=cr, gate=gate, draft_data=draft_data, fresh_facts=fresh_facts,
                 kill_switch_store=kill_switch_store, breaker_store=breaker_store, worker_id=worker_id, lease=lease,
                 environ=environ, now=now, audit_sink=audit_sink)
-    mock = _mock_of(gate)
+    mock = _mock_of(gate, environ)
     tenant = _require_uuid("tenant_id", tenant_id)
     cr = _require_uuid("cr_id", cr_id)
     assert tenant is not None and cr is not None
@@ -526,6 +558,7 @@ def _claim(repo: Any, tenant: str, cr: str, *, gate: Any, mock: Any, fresh_facts
            worker: str, lease: timedelta, environ: Mapping[str, str] | None, moment: datetime,
            audit_sink: AuditSink | None) -> ExecutionResult:
     from ptt_meta.campaign_write import campaign_write_allowed
+    from ptt_meta.real_write_pilot import pilot_hold_reason
 
     with repo.unit(tenant) as unit:
         row = lock_cr_row(unit, cr)
@@ -559,7 +592,12 @@ def _claim(repo: Any, tenant: str, cr: str, *, gate: Any, mock: Any, fresh_facts
             return ExecutionResult(cr, "ON_HOLD", "on_hold", ("ON_HOLD",), reason=check.decision_code,
                                    evaluation_id=check.evaluation_id, decision_code=check.decision_code)
         allowed, pilot_reason = campaign_write_allowed(client_id=str(row.get("client_id") or ""),
-                                                       external_campaign_id=str(row.get("external_campaign_id") or ""))
+                                                       external_campaign_id=str(row.get("external_campaign_id") or ""),
+                                                       ad_account_id=str(row.get("external_account_id") or ""),
+                                                       environ=environ)
+        if allowed:
+            pilot_reason = pilot_hold_reason(unit, row, moment, environ)
+            allowed = pilot_reason is None
         if not allowed:
             reason = pilot_reason or "pilot_blocked"
             _hold(unit, row, cr, from_state="QUEUED", cycle=cycle, moment=moment, reason=reason,
@@ -682,6 +720,7 @@ def _run_items(repo: Any, tenant: str, cr: str, *, gate: Any, mock: Any, stores:
     playbook = str(diff.get("playbook_code")) if diff.get("playbook_code") else None
     protective = playbook in ("PB-01", "PB-07")
     stub_state = _stub_state(repo, tenant, environ)
+    live = _live_reader(gate, tenant, mock)
     stop: tuple[str, str] | None = None  # (kind, reason)
     retry_at: datetime | None = None
     ran = 0
@@ -713,6 +752,24 @@ def _run_items(repo: Any, tenant: str, cr: str, *, gate: Any, mock: Any, stores:
                 # Fail closed: nothing is sent without the current value; the CR waits for the next pass.
                 stop = ("wait", E_STUB_READ_FAILED)
                 break
+        if live is not None:
+            if resumed:
+                # A real call that may have gone out is never sent again: verify reads it back.
+                plan[oid] = {**entry, "state": ITEM_UNKNOWN, "error": E_RESUMED_UNKNOWN, "verify_required": True}
+                _record_item(repo, tenant, cr, row, oid, plan[oid], ITEM_UNKNOWN)
+                stop = ("unknown", E_RESUMED_UNKNOWN)
+                break
+            try:
+                found, value = live.read(oid, field_name)
+            except Exception:
+                stop = ("wait", E_GRAPH_READ_FAILED)
+                break
+            if not found:
+                stop = ("failed", E_OBJECT_NOT_FOUND)
+                plan[oid] = {**entry, "state": ITEM_FAILED, "error": E_OBJECT_NOT_FOUND}
+                _record_item(repo, tenant, cr, row, oid, plan[oid], ITEM_FAILED)
+                break
+            mock.objects[oid] = {field_name: value}
         # AC-9: read the current value right before the call (a resumed call relies on the mock's check and replay).
         if not resumed and expected is not None and oid in mock.objects:
             current = normalize_value(field_name, mock.objects[oid].get(field_name))
@@ -863,9 +920,10 @@ def resume_held_crs_live(
     re-checked on server inputs and the pilot gate; both pass -> ON_HOLD -> SCHEDULED (proposal), else it stays held.
     resume_held_crs (D3) is not changed."""
     from ptt_meta.campaign_write import campaign_write_allowed
+    from ptt_meta.real_write_pilot import pilot_hold_reason
 
     require_executor(environ)
-    _mock_of(gate)
+    _mock_of(gate, environ)
     tenant = _require_uuid("tenant_id", tenant_id)
     assert tenant is not None
     moment = _server_now(now)
@@ -895,7 +953,12 @@ def resume_held_crs_live(
             check = _pre_execute(unit, row, items, gate=gate, facts=_facts(fresh_facts, row, items), stores=stores,
                                  environ=environ, moment=moment)
             allowed, pilot_reason = campaign_write_allowed(client_id=str(row.get("client_id") or ""),
-                                                           external_campaign_id=str(row.get("external_campaign_id") or ""))
+                                                           external_campaign_id=str(row.get("external_campaign_id") or ""),
+                                                           ad_account_id=str(row.get("external_account_id") or ""),
+                                                           environ=environ)
+            if check.proceed and allowed:
+                pilot_reason = pilot_hold_reason(unit, row, moment, environ)
+                allowed = pilot_reason is None
             if not check.proceed or not allowed:
                 reason = check.decision_code if not check.proceed else (pilot_reason or "pilot_blocked")
                 _merge_execution(unit, cr, row, hold={"reason": reason, "at": moment.isoformat(),
@@ -993,7 +1056,7 @@ def run_executor_pass(
     from ptt_meta.cr_approvals import cr_approval_enabled, expire_overdue_approvals
 
     require_executor(environ)
-    _mock_of(gate)
+    _mock_of(gate, environ)
     tenant = _require_uuid("tenant_id", tenant_id)
     assert tenant is not None
     moment = _server_now(now)

@@ -112,7 +112,7 @@ def classify_write_error(
     timeout: bool = False,
 ) -> str | None:
     """Internal code for a Meta write answer, None for success.
-    80004 and 4 -> E_RATE_LIMIT; 613 + 4841018 -> E_EDIT_TOO_SOON; 613 without that subcode ->
+    80004, 4, 17 (user) and 32 (page) -> E_RATE_LIMIT; 613 + 4841018 -> E_EDIT_TOO_SOON; 613 without that subcode ->
     E_RATE_LIMIT (proposal); 190/102 -> E_AUTH; timeout -> E_TIMEOUT; HTTP 5xx -> E_META_SERVER
     (proposal); any other error code -> E_META_VALIDATION. Codes must be re-checked against the
     Graph version in use before the pilot."""
@@ -122,7 +122,7 @@ def classify_write_error(
     s = str(subcode).strip() if subcode is not None else ""
     if c in {"190", "102"}:
         return E_AUTH
-    if c in {"80004", "4"}:
+    if c in {"80004", "4", "17", "32"}:
         return E_RATE_LIMIT
     if c == "613":
         return E_EDIT_TOO_SOON if s == "4841018" else E_RATE_LIMIT

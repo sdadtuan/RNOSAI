@@ -1,4 +1,4 @@
-"""S2-2: one background pass over the GĐ3 change-request life cycle, stub mode only.
+"""S2-2: one background pass over the GĐ3 change-request life cycle (stub mode; S2-3 real-write mode below).
 
     python -m ptt_meta.gd3_worker --once
 
@@ -15,7 +15,11 @@ Per active tenant, in this order, with a write gate on MetaWriteMock (never a tr
 Steps 2 and 3 also run inside run_executor_pass; every one of these functions is idempotent, so running them again is
 safe. A step whose flags are off is skipped and logged; an error in one tenant is recorded and the next tenant runs.
 Audit events of the pass carry request_id = run_id. Logs are JSON without tokens or personal data.
-No Meta, no model, no network.
+No Meta, no model, no network in stub mode.
+
+S2-3: with PTT_META_AGENT_GD3_REAL_WRITE_ENABLED=1 and the rest of campaign_write.real_write_mode (and the runtime stub
+flag off), the same pass runs with the gate on GraphWriteTransport (real Meta writes for the pilot ad accounts only),
+GraphReader and the daily_performance metrics. Both runtime flags on: no real transport (cr_api_runtime.runtime_mode).
 """
 from __future__ import annotations
 
@@ -72,9 +76,12 @@ def persist_target() -> bool:
 
 
 def worker_enabled(environ: Mapping[str, str]) -> bool:
-    from ptt_meta.cr_api_runtime import stub_runtime_enabled
+    """The worker flag and a runtime: the stub, or S2-3 real-write mode (checked here with K0 left aside, so an engaged
+    K0 is reported as "k0" by run_once, never as "disabled")."""
+    from ptt_meta.agent_flags import KILL_K0
+    from ptt_meta.cr_api_runtime import RUNTIME_OFF, runtime_mode
 
-    return gd3_worker_enabled(environ) and stub_runtime_enabled(environ)
+    return gd3_worker_enabled(environ) and runtime_mode({**dict(environ), KILL_K0: "0"}) != RUNTIME_OFF
 
 
 @contextmanager
@@ -151,18 +158,33 @@ def _policy_check_drafts(repo: Any, tenant: str, *, stores: Mapping[str, Any], e
 def run_tenant(repo: Any, tenant: str, *, environ: Mapping[str, str], kill_store: Any, breaker_store: Any,
                clock: Callable[[], datetime], run_id: str, limit: int = 100,
                gate_factory: Callable[[], Any] | None = None) -> tuple[list[dict[str, Any]], bool]:
-    """The six steps for one tenant. Returns (step records, stopped_by_k0)."""
-    from ptt_meta.cr_api_runtime import TenantStubReader, stub_write_gate
+    """The six steps for one tenant. Returns (step records, stopped_by_k0). S2-3 real-write mode: the gate on
+    GraphWriteTransport, its GraphReader for verify / rollback and the daily_performance metrics for checkpoints."""
+    from ptt_meta.cr_api_runtime import RUNTIME_REAL, TenantStubReader, runtime_mode, stub_write_gate
     from ptt_meta.cr_approvals import expire_overdue_approvals
     from ptt_meta.cr_rollback import expire_rollback_proposals, run_rollback_pass
     from ptt_meta.cr_verify import run_verify_pass
     from ptt_meta.executor import resume_held_crs_live, run_executor_pass
+    from ptt_meta.graph_write_transport import is_graph_write_transport
+    from ptt_meta.real_write_runtime import daily_performance_metrics, real_write_gate
 
     now = clock()
-    gate = gate_factory() if gate_factory else stub_write_gate(
-        environ, kill_switch_store=kill_store, breaker_store=breaker_store, repo=repo, clock=clock,
-        persist_calls=persist_target())
-    reader = TenantStubReader(repo, tenant)
+    real = runtime_mode(environ) == RUNTIME_REAL
+    if gate_factory:
+        gate = gate_factory()
+    elif real:
+        gate = real_write_gate(environ, kill_switch_store=kill_store, breaker_store=breaker_store, repo=repo,
+                               clock=clock, persist_calls=persist_target())
+    else:
+        gate = stub_write_gate(environ, kill_switch_store=kill_store, breaker_store=breaker_store, repo=repo,
+                               clock=clock, persist_calls=persist_target())
+    transport = getattr(gate, "transport", None)
+    if real and is_graph_write_transport(transport):
+        reader: Any = transport.reader.for_tenant(tenant)
+        metrics = daily_performance_metrics(repo)
+    else:
+        reader = TenantStubReader(repo, tenant)
+        metrics = None
     facts = worker_facts(repo, tenant, now)
     stores = {"kill_switch_store": kill_store, "breaker_store": breaker_store, "write_gate": gate}
     worker_id = f"gd3_worker:{run_id}"
@@ -186,8 +208,8 @@ def run_tenant(repo: Any, tenant: str, *, environ: Mapping[str, str], kill_store
             repo, gate=gate, fresh_facts=facts, kill_switch_store=kill_store, breaker_store=breaker_store,
             worker_id=worker_id, **common))),
         ("verify", lambda: (lambda p: {"count": len(p.verified) + len(p.checkpoints), "errors": list(p.errors)})(
-            run_verify_pass(repo, reader=reader, breaker_store=breaker_store, fresh_facts=facts, stores=stores,
-                            **common))),
+            run_verify_pass(repo, reader=reader, metrics=metrics, breaker_store=breaker_store, fresh_facts=facts,
+                            stores=stores, **common))),
         ("rollback", rollback_step),
     ]
     records: list[dict[str, Any]] = []

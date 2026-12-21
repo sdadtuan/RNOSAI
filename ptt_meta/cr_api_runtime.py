@@ -8,7 +8,8 @@ Runtime stub on = PTT_META_AGENT_GD3_STUB_RUNTIME_ENABLED=1 and PTT_META_CAMPAIG
   same usage per (tenant, ad account);
 - a reader for rollback / undo that reads what the stub writes left in the tenant's database (DbStubReader).
 
-Nothing here calls Meta, a model or the network.
+Nothing here calls Meta, a model or the network. S2-3: in real-write mode (campaign_write.real_write_mode) runtime_deps
+gives the gate on GraphWriteTransport and GraphReader instead (ptt_meta/real_write_runtime.py).
 """
 from __future__ import annotations
 
@@ -218,10 +219,40 @@ class DbStubReader:
         raise ChangeRequestError("reader_tenant_required", "bind the reader to a tenant first (for_tenant)")
 
 
+RUNTIME_STUB = "stub"
+RUNTIME_REAL = "real"
+RUNTIME_OFF = "off"
+
+
+def runtime_mode(environ: Mapping[str, str] | None = None) -> str:
+    """stub (S2-1 runtime stub), real (S2-3 campaign_write.real_write_mode) or off. With both the runtime stub flag and
+    the real-write flag on there is never a real transport: the stub when it is fully on, else off (logged)."""
+    from ptt_meta.agent_flags import gd3_real_write_enabled, gd3_stub_runtime_enabled
+    from ptt_meta.campaign_write import real_write_mode
+
+    if gd3_stub_runtime_enabled(environ) and gd3_real_write_enabled(environ):
+        logger.warning("runtime flags conflict: stub runtime and real write both on, no real transport")
+        return RUNTIME_STUB if stub_runtime_enabled(environ) else RUNTIME_OFF
+    if stub_runtime_enabled(environ):
+        return RUNTIME_STUB
+    if real_write_mode(environ):
+        return RUNTIME_REAL
+    return RUNTIME_OFF
+
+
 def runtime_deps(environ: Mapping[str, str], *, repo: Any, kill_store: Any,
                  breaker_store: Any) -> dict[str, Any]:
-    """write_gate and reader for build_deps: both None unless the runtime stub is on."""
-    if not stub_runtime_enabled(environ):
-        return {"write_gate": None, "reader": None}
-    return {"write_gate": stub_write_gate(environ, kill_switch_store=kill_store, breaker_store=breaker_store, repo=repo),
-            "reader": DbStubReader(repo)}
+    """write_gate and reader for build_deps: both None unless the runtime stub or real-write mode is on."""
+    mode = runtime_mode(environ)
+    if mode == RUNTIME_STUB:
+        return {"write_gate": stub_write_gate(environ, kill_switch_store=kill_store, breaker_store=breaker_store,
+                                              repo=repo),
+                "reader": DbStubReader(repo)}
+    if mode == RUNTIME_REAL:
+        from ptt_meta.graph_reader import GraphReader
+        from ptt_meta.real_write_runtime import real_write_gate
+
+        return {"write_gate": real_write_gate(environ, kill_switch_store=kill_store, breaker_store=breaker_store,
+                                              repo=repo),
+                "reader": GraphReader(repo, environ=dict(environ))}
+    return {"write_gate": None, "reader": None}

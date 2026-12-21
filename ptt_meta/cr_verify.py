@@ -30,6 +30,7 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from ptt_meta.agent_flags import flag_enabled
 from ptt_meta.audit_stub import AuditEvent, AuditSink, record_audit
+from ptt_meta.campaign_write import real_write_mode
 from ptt_meta.change_requests import (
     ChangeRequestError,
     _InMemoryUnit,
@@ -857,16 +858,23 @@ def run_checkpoint(
             elif hours >= last and active_rollback(unit, row) is None and not verification_of(row).get("rollback_suggested"):
                 window_rows = [r for r in verifications_of(unit, cr) if int(r["checkpoint_hours"]) <= window]
                 all_stable = bool(window_rows) and all(r.get("verdict") == VERDICT_STABLE for r in window_rows)
-                transition_in_unit(unit, cr_id=cr, from_state="MONITORING", to_state="VERIFIED",
-                                   idempotency_key=f"verify:{cr}:verified", actor_id=VERIFY_ACTOR,
-                                   reason="window_stable" if all_stable else "window_ended_without_full_data")
-                if all_stable and vs != VS_DEGRADED:
-                    vs = VS_VERIFIED
+                if not all_stable and real_write_mode(environ):
+                    # S2-3: a real write is never called verified without its data; it stays MONITORING for a person.
+                    vs = VS_DEGRADED if vs == VS_DEGRADED else VS_PENDING
                     set_verification_status(unit, cr, vs)
+                    changes["verified_note"] = {"verification_status_kept": vs, "status_kept": "MONITORING",
+                                                "why": "real_write_insufficient_data_or_drift"}
                 else:
-                    changes["verified_note"] = {"verification_status_kept": vs,
-                                                "why": "insufficient_data_or_drift_in_window"}
-                states.append("VERIFIED")
+                    transition_in_unit(unit, cr_id=cr, from_state="MONITORING", to_state="VERIFIED",
+                                       idempotency_key=f"verify:{cr}:verified", actor_id=VERIFY_ACTOR,
+                                       reason="window_stable" if all_stable else "window_ended_without_full_data")
+                    if all_stable and vs != VS_DEGRADED:
+                        vs = VS_VERIFIED
+                        set_verification_status(unit, cr, vs)
+                    else:
+                        changes["verified_note"] = {"verification_status_kept": vs,
+                                                    "why": "insufficient_data_or_drift_in_window"}
+                    states.append("VERIFIED")
         merge_meta_key(unit, cr, "verification", changes)
         _audit("change_request.checkpoint", tenant, cr,
                {"checkpoint_hours": hours, "verdict": verdict, "reason": reason, "states": states,

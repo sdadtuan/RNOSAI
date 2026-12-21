@@ -669,8 +669,8 @@ def run_rollback_pass(
 
     require_rollback(environ)
     require_executor(environ)
-    mock = _mock_of(gate)
-    source_reader = resolve_reader(reader, mock)
+    mock = _mock_of(gate, environ)
+    source_reader = resolve_reader(reader, None if getattr(mock, "live", False) else mock)
     tenant = _require_uuid("tenant_id", tenant_id)
     assert tenant is not None
     moment = _server_now(now)

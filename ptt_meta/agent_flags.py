@@ -115,6 +115,11 @@ GD3_STUB_RUNTIME = "PTT_META_AGENT_GD3_STUB_RUNTIME_ENABLED"
 # the same reason. Default 0; the worker also needs the runtime stub above.
 GD3_WORKER = "PTT_META_AGENT_GD3_WORKER_ENABLED"
 
+# S2-3 real Meta writes for the L1 pilot (ptt_meta/campaign_write.real_write_mode). Out of CATALOG for the same
+# reason. Default 0; it also needs PTT_META_CAMPAIGN_WRITE_PILOT=1, PTT_META_CAMPAIGN_WRITE_STUB=0, K0 not engaged
+# and a non-empty PTT_META_CAMPAIGN_WRITE_PILOT_AD_ACCOUNTS.
+GD3_REAL_WRITE = "PTT_META_AGENT_GD3_REAL_WRITE_ENABLED"
+
 _BY_NAME = {flag.name: flag for flag in CATALOG}
 
 
@@ -160,4 +165,11 @@ def gd3_worker_enabled(environ: Mapping[str, str] | None = None) -> bool:
     """True when PTT_META_AGENT_GD3_WORKER_ENABLED is 1/true/yes/on. Missing or any other value is off."""
     source = os.environ if environ is None else environ
     raw = source.get(GD3_WORKER)
+    return raw is not None and raw.strip().lower() in _TRUTHY
+
+
+def gd3_real_write_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    """True when PTT_META_AGENT_GD3_REAL_WRITE_ENABLED is 1/true/yes/on. Missing or any other value is off."""
+    source = os.environ if environ is None else environ
+    raw = source.get(GD3_REAL_WRITE)
     return raw is not None and raw.strip().lower() in _TRUTHY
