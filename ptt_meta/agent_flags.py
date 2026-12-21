@@ -106,6 +106,11 @@ GD3_UI_FLAGS: tuple[str, ...] = ("NEXT_PUBLIC_PTT_META_AGENT_GD3_ENABLED",)
 # whatever the other flags say. Default 0. The write gateway (D4) reads it.
 KILL_K0 = "PTT_META_AGENT_KILL_K0"
 
+# S2-1 dry-run wiring of ptt_meta/cr_api.py (write gate on MetaWriteMock, reader from the database). Not one of the
+# 16 GĐ3 names, so it stays out of CATALOG and flag_enabled() never sees it. Default 0. It only takes effect together
+# with PTT_META_CAMPAIGN_WRITE_STUB=1 (ptt_meta/cr_api_runtime.py).
+GD3_STUB_RUNTIME = "PTT_META_AGENT_GD3_STUB_RUNTIME_ENABLED"
+
 _BY_NAME = {flag.name: flag for flag in CATALOG}
 
 
@@ -137,4 +142,11 @@ def kill_k0_engaged(environ: Mapping[str, str] | None = None) -> bool:
     """True when PTT_META_AGENT_KILL_K0 is 1/true/yes/on. Missing or any other value is not engaged."""
     source = os.environ if environ is None else environ
     raw = source.get(KILL_K0)
+    return raw is not None and raw.strip().lower() in _TRUTHY
+
+
+def gd3_stub_runtime_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    """True when PTT_META_AGENT_GD3_STUB_RUNTIME_ENABLED is 1/true/yes/on. Missing or any other value is off."""
+    source = os.environ if environ is None else environ
+    raw = source.get(GD3_STUB_RUNTIME)
     return raw is not None and raw.strip().lower() in _TRUTHY

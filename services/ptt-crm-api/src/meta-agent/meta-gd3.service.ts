@@ -6,19 +6,13 @@ import { queryWithMetaTenant, runWithMetaTenant } from '../meta-alerts/meta-tena
 import type { PortalJwtPayload } from '../portal/portal-jwt.util';
 import type { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import { UUID_RE } from './meta-console.base';
+import { forwardGd3, type Gd3Reply } from './meta-gd3-forward';
 import { GD3_DISABLED, findGd3Route, gd3FlagOn, type Gd3Route } from './meta-gd3-routes';
-import { GD3_KEY_ENV, signGd3Request, TENANT_WIDE_SCOPE, type Gd3Identity } from './meta-gd3-signature';
-import { studioSigningKey } from './meta-studio-signature';
+import { TENANT_WIDE_SCOPE, type Gd3Identity } from './meta-gd3-signature';
 import { MetaPrincipalService } from './meta-principal.service';
 
-export const DEFAULT_GD3_INTERNAL_URL = 'http://127.0.0.1:5056';
+export { DEFAULT_GD3_INTERNAL_URL, type Gd3Reply } from './meta-gd3-forward';
 const REQUEST_ID_RE = /^[A-Za-z0-9._:-]{8,64}$/;
-
-export interface Gd3Reply {
-  status: number;
-  body: unknown;
-  requestId: string;
-}
 
 /** The caller's X-Request-Id when it is well formed, otherwise a new one. Never trusted for anything else. */
 export function requestIdFrom(raw: unknown): string {
@@ -144,37 +138,7 @@ export class MetaGd3Service implements OnModuleDestroy {
     }
   }
 
-  private async forward(method: 'GET' | 'POST', path: string, query: Record<string, unknown>, body: unknown, who: Gd3Identity): Promise<Gd3Reply> {
-    const requestId = who.requestId;
-    const key = studioSigningKey(process.env[GD3_KEY_ENV]);
-    if (!key) return { status: 503, body: { error: 'gd3_api_key_unset' }, requestId };
-    const base = (process.env.PTT_META_GD3_API_INTERNAL_URL ?? DEFAULT_GD3_INTERNAL_URL).trim().replace(/\/$/, '');
-    const params = new URLSearchParams();
-    for (const [name, value] of Object.entries(query)) if (typeof value === 'string') params.append(name, value);
-    const qs = params.toString();
-    const fullPath = `/api/v1/meta-gd3${path}${qs ? `?${qs}` : ''}`;
-    const payload = method === 'POST' ? JSON.stringify(body ?? {}) : '';
-    const headers: Record<string, string> = { ...signGd3Request(key, method, fullPath, payload, who) };
-    if (method === 'POST') headers['content-type'] = 'application/json';
-    try {
-      const res = await fetch(`${base}${fullPath}`, {
-        method,
-        headers,
-        body: method === 'POST' ? payload : undefined,
-        redirect: 'error',
-        signal: AbortSignal.timeout(15_000),
-      });
-      const text = await res.text();
-      let parsed: unknown = {};
-      try {
-        parsed = text ? JSON.parse(text) : {};
-      } catch {
-        parsed = { error: 'gd3_bad_response' };
-      }
-      if (res.status === 401) return { status: 502, body: { error: 'gd3_rejected' }, requestId };
-      return { status: res.status, body: parsed, requestId };
-    } catch {
-      return { status: 502, body: { error: 'gd3_unavailable' }, requestId };
-    }
+  private forward(method: 'GET' | 'POST', path: string, query: Record<string, unknown>, body: unknown, who: Gd3Identity): Promise<Gd3Reply> {
+    return forwardGd3(method, path, query, body, who);
   }
 }

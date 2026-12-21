@@ -129,7 +129,8 @@ class Deps:
     breaker_store: Any = None
     connect: Callable[[], Any] | None = None
     write_gate: Any = None  # D4 WriteQuotaGate for the policy quota check; None holds the CR (fail closed)
-    reader: Any = None  # D8 reader for rollback; None until a real reader exists (rollback answers 503)
+    # D8 reader for rollback; None answers 503. A reader with for_tenant (S2-1 DbStubReader) is bound per request.
+    reader: Any = None
     facts: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None  # server-side fresh facts
     # D11 A1: facts built from the signed identity and the tenant's database (cr_api_facts); `facts` wins when set.
     server_facts: Callable[["Call", Mapping[str, Any]], Mapping[str, Any] | None] | None = None
@@ -400,8 +401,10 @@ def _rollback(c: Call, row: Mapping[str, Any], reason: str | None) -> dict[str, 
 
     if c.deps.reader is None:
         raise ApiError(503, "reader_unavailable")
+    bind = getattr(c.deps.reader, "for_tenant", None)
+    reader = bind(c.who.tenant) if callable(bind) else c.deps.reader
     out = request_rollback(c.deps.repo, tenant_id=c.who.tenant, cr_id=str(row["id"]), actor_id=c.who.actor,
-                           reason=reason, trigger="manual", reader=c.deps.reader, fresh_facts=_facts(c, row),
+                           reason=reason, trigger="manual", reader=reader, fresh_facts=_facts(c, row),
                            stores=_stores(c), environ=c.deps.environ, now=c.now)
     return {"cr_id": out.parent_cr_id, "rollback_cr_id": out.rollback_cr_id, "rollback_status": out.status,
             "outcome": out.outcome, "reason": out.reason,
@@ -422,6 +425,28 @@ def cr_undo(c: Call) -> dict[str, Any]:
     if until <= c.now:
         raise ApiError(409, "undo_window_closed", undo_until=jsonable(until))
     return _rollback(c, row, _text(c, "reason") or "undo")
+
+
+def cr_policy_check(c: Call) -> dict[str, Any]:
+    """S2-1: the create-stage policy check of the DRAFT that Nest drafts when a recommendation is accepted. A CR that
+    is no longer DRAFT answers its current status as a replay, so Nest may call again safely."""
+    from ptt_meta.cr_server_inputs import run_policy_check_server
+
+    row = _cr(c)
+    if row.get("status") == "DRAFT":
+        try:
+            result = run_policy_check_server(c.deps.repo, tenant_id=c.who.tenant, cr_id=str(row["id"]),
+                                             fresh_facts=_facts(c, row), stores=_stores(c), actor_id=c.who.actor,
+                                             environ=c.deps.environ, now=c.now)
+        except ChangeRequestError as exc:
+            if getattr(exc, "code", None) != "status_conflict":
+                raise
+            row = _cr(c)
+        else:
+            status = result.states[-1] if result.states else result.change_request.status
+            return {"cr_id": result.change_request.id, "status": status, "decision_code": result.decision_code,
+                    "replayed": result.replayed}
+    return {"cr_id": str(row["id"]), "status": row.get("status"), "decision_code": None, "replayed": True}
 
 
 # --- policy and autonomy --------------------------------------------------------------------------------------------
@@ -1039,6 +1064,9 @@ ROUTES: tuple[Route, ...] = (
           cr_rollback, body=frozenset({"reason"})),
     Route("POST", re.compile(rf"^/change-requests/{_ID}/undo$"), "cr.undo", ("cr_core", "rollback"), DECIDE, cr_undo,
           body=frozenset({"reason"})),
+    # S2-1: server to server only (Nest recommendations), not in the public meta-gd3-routes.ts list.
+    Route("POST", re.compile(rf"^/change-requests/{_ID}/policy-check$"), "cr.policy_check", ("cr_core", "executor"),
+          PROMOTE, cr_policy_check),
     Route("GET", re.compile(r"^/policy/effective$"), "policy.effective", ("policy",), VIEW, policy_effective,
           query=frozenset({"client_id", "ad_account_id", "playbook_code"})),
     Route("GET", re.compile(rf"^/autonomy/accounts/{_ACC}/l2-gate$"), "autonomy.l2_gate", ("l2",), VIEW, l2_gate,
@@ -1248,13 +1276,15 @@ def database_url() -> str:
 
 
 def build_deps(environ: Mapping[str, str] | None = None) -> Deps:
-    """Postgres stores on the application role and the server-side facts provider (D11 A1). No reader and no write
-    gate exist yet: rollback answers 503 and, with the write gateway flag on, the quota check holds an approved CR."""
+    """Postgres stores on the application role and the server-side facts provider (D11 A1). Without the S2-1 runtime
+    stub (cr_api_runtime) there is no reader and no write gate: rollback answers 503 and, with the write gateway flag
+    on, the quota check holds an approved CR. With it: a WriteQuotaGate on MetaWriteMock and DbStubReader."""
     import psycopg2
 
     from ptt_meta.change_requests import PostgresChangeRequestRepository
     from ptt_meta.circuit_breakers import PostgresCircuitBreakerStore
     from ptt_meta.cr_api_facts import cr_api_facts
+    from ptt_meta.cr_api_runtime import runtime_deps
     from ptt_meta.kill_switches import PostgresKillSwitchStore
 
     url = database_url()
@@ -1262,9 +1292,13 @@ def build_deps(environ: Mapping[str, str] | None = None) -> Deps:
     def connect() -> Any:
         return psycopg2.connect(url)
 
-    return Deps(repo=PostgresChangeRequestRepository(connect), environ=dict(os.environ if environ is None else environ),
-                kill_store=PostgresKillSwitchStore(connect), breaker_store=PostgresCircuitBreakerStore(connect),
-                connect=connect, server_facts=cr_api_facts)
+    repo = PostgresChangeRequestRepository(connect)
+    env = dict(os.environ if environ is None else environ)
+    kill_store = PostgresKillSwitchStore(connect)
+    breaker_store = PostgresCircuitBreakerStore(connect)
+    return Deps(repo=repo, environ=env, kill_store=kill_store, breaker_store=breaker_store, connect=connect,
+                server_facts=cr_api_facts,
+                **runtime_deps(env, repo=repo, kill_store=kill_store, breaker_store=breaker_store))
 
 
 def _window() -> int:

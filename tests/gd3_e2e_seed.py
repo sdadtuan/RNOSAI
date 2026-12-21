@@ -6,6 +6,9 @@
     python -m tests.gd3_e2e_seed direct <admin_url> <cr_id> <actor> [<client_scope json>]
     python -m tests.gd3_e2e_seed state <admin_url> <cr_id>
     python -m tests.gd3_e2e_seed kills <admin_url> <scope_id>
+    python -m tests.gd3_e2e_seed recommendation <admin_url> <ad_account_id> [pause_adset|decrease_budget]
+    python -m tests.gd3_e2e_seed rec_state <admin_url> <recommendation_id>
+    python -m tests.gd3_e2e_seed monitoring_stub <admin_url>
     python -m tests.gd3_e2e_seed cleanup <admin_url>
 
 The admin URL must name a database containing 'test' on a port other than 5432/5433. The cr_api process and the
@@ -16,6 +19,7 @@ from __future__ import annotations
 import json
 import sys
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse, urlunparse
@@ -230,6 +234,61 @@ def kills(url: str, scope_id: str) -> dict[str, Any]:
     return {"rows": rows, "audit": audit}
 
 
+S21_RECOMMENDATIONS = {
+    "pause_adset": ("PB-02", {"old": "ACTIVE", "new": "PAUSED"}),
+    "decrease_budget": ("FR-6.1", {"old": 100000, "new": 90000}),
+}
+
+
+def recommendation(url: str, account: str, kind: str = "pause_adset") -> dict[str, Any]:
+    """S2-1: one pending R2 recommendation of client A (pause an ad set, or decrease a campaign budget). FAKE values only."""
+    playbook, action = S21_RECOMMENDATIONS[kind]
+    run = uuid.uuid4().hex[:8]
+    rec, oid = str(uuid.uuid4()), f"e2e-{run}-obj-s21-{kind}"
+    conn = _admin(url)
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO meta_recommendations (id, tenant_id, client_id, ad_account_id, type, object_id, action, reason, "
+            "evidence, expected_impact, confidence, measurement_method, risk_level, playbook_code, status, expires_at, "
+            "idempotency_key, data_fingerprint) VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, "
+            "'FAKE s2-1 e2e', '{}'::jsonb, '{}'::jsonb, 'trung bình', 'FAKE', 'R2', %s, 'chờ duyệt', "
+            "NOW() + INTERVAL '1 day', %s, 'fake')",
+            (rec, TENANT_A, CLIENT_A, account, kind, oid, json.dumps(action), playbook, f"e2e-s21-{run}"))
+    conn.close()
+    return {"recommendation_id": rec, "object_id": oid}
+
+
+def rec_state(url: str, rec: str) -> dict[str, Any]:
+    conn = _admin(url)
+    with conn.cursor() as cur:
+        cur.execute("SELECT status FROM meta_recommendations WHERE id = %s", (rec,))
+        status = cur.fetchone()[0]
+        cur.execute("SELECT id::text, status FROM campaign_write_requests WHERE recommendation_id = %s", (rec,))
+        crs = [list(r) for r in cur.fetchall()]
+    conn.close()
+    return {"status": status, "crs": crs}
+
+
+def monitoring_stub(url: str) -> dict[str, Any]:
+    """S2-1: a MONITORING CR of client A whose stub write is stored the way the executor stores it
+    (meta_response.execution.items[oid] applied, change_request_items applied): 100 -> 95 on daily_budget."""
+    run = uuid.uuid4().hex[:8]
+    cr = _pending(url, run, "s21-monitoring", "R2")
+    oid = f"e2e-{run}-obj-s21-monitoring"
+    execution = {"cycle": 1, "outcome": "success", "outcome_reason": "all_items_applied",
+                 "finished_at": datetime.now(timezone.utc).isoformat(),
+                 "items": {oid: {"field": "daily_budget", "value": 95, "expected": 100, "expected_source": "item",
+                                 "meta_call_key": f"e2e-{run}-s21", "state": "applied", "attempts": 1}}}
+    conn = _admin(url)
+    with conn.cursor() as cur:
+        cur.execute("UPDATE campaign_write_requests SET status = 'MONITORING', executed_at = NOW(), "
+                    "meta_response = COALESCE(meta_response, '{}'::jsonb) || %s::jsonb WHERE id = %s",
+                    (json.dumps({"execution": execution}), cr))
+        cur.execute("UPDATE change_request_items SET status = 'applied' WHERE cr_id = %s", (cr,))
+    conn.close()
+    return {"cr_id": cr, "object_id": oid}
+
+
 def cleanup(url: str) -> dict[str, Any]:
     conn = _admin(url)
     with conn.cursor() as cur:
@@ -244,6 +303,7 @@ def cleanup(url: str) -> dict[str, Any]:
 def main(argv: list[str]) -> None:
     command, url, *rest = argv
     handlers = {"prepare": prepare, "direct": direct, "state": state, "kills": kills, "cleanup": cleanup}
+    handlers.update({"recommendation": recommendation, "rec_state": rec_state, "monitoring_stub": monitoring_stub})
     print(json.dumps(handlers[command](url, *rest), default=str))
 
 
