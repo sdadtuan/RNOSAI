@@ -482,7 +482,7 @@ export class LeadsFunnelController {
     @Req() req: Request & { staffUser?: StaffJwtPayload },
   ) {
     try {
-      return await this.funnel.approveSubmittedSolution(id, await this.userId(req));
+      return await this.funnel.approveSubmittedSolution(id, await this.userId(req), req.staffUser);
     } catch (err) {
       this.badRequest(err);
     }
@@ -497,7 +497,7 @@ export class LeadsFunnelController {
     @Req() req: Request & { staffUser?: StaffJwtPayload },
   ) {
     try {
-      return await this.funnel.requestSolutionEdits(id, await this.userId(req), String(body?.note ?? ''));
+      return await this.funnel.requestSolutionEdits(id, await this.userId(req), String(body?.note ?? ''), req.staffUser);
     } catch (err) {
       this.badRequest(err);
     }
@@ -578,6 +578,7 @@ export class LeadsFunnelController {
         await this.userId(req),
         Number(body?.staff_id),
         me.position_code,
+        req.staffUser,
       );
     } catch (err) {
       this.badRequest(err);
@@ -606,7 +607,7 @@ export class LeadsFunnelController {
     @Req() req: Request & { staffUser?: StaffJwtPayload },
   ) {
     try {
-      return await this.funnel.signQuoteContract(id, await this.userId(req));
+      return await this.funnel.signQuoteContract(id, await this.userId(req), req.staffUser);
     } catch (err) {
       this.badRequest(err);
     }

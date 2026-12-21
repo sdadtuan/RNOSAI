@@ -111,6 +111,7 @@ export function nextActionFor(
 ): string | null {
   if (options?.leadHint?.hideBanner) return null;
   const path = String(pathname ?? '').split('?')[0] || '/';
+  if (/^\/crm\/leads\/[^/]+\/execution(?:\/|$)/.test(path)) return null;
   if (options?.hideSaleEarly && isSaleEarlyPath(path)) {
     if (path.startsWith('/crm/leads/') && path !== '/crm/leads' && options?.leadHint) {
       return nextActionForLeadDetail(options.leadHint);

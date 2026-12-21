@@ -1,11 +1,14 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { KpiService } from '../kpi/kpi.service';
 import { CrmStaffPgRepository } from './crm-staff-pg.repository';
 import { reportsToWouldCycle } from './crm-staff-reports-to.util';
+import { StaffAuthService } from '../staff-auth/staff-auth.service';
+import { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import {
   isValidEmail,
   PatchCrmStaffBody,
@@ -13,20 +16,84 @@ import {
   StaffImportBody,
   StaffLevelsPutBody,
 } from './crm-staff.types';
+import { staffMayViewMonthlySalary } from './staff-ceo-salary.util';
+import { StaffWorkloadService } from './staff-workload.service';
+import { workloadSalaryVisible } from './guards/staff-workload.guard';
+import { WorkloadThresholdError, type WorkloadStatusCode } from './staff-workload.util';
+import type { PatchImplConfigInput } from './crm-impl-config.pg.util';
 
 @Injectable()
 export class CrmStaffService {
   constructor(
     private readonly pg: CrmStaffPgRepository,
     private readonly kpi: KpiService,
+    private readonly staffAuth: StaffAuthService,
+    private readonly workload: StaffWorkloadService,
   ) {}
 
-  listStaff() {
-    return this.pg.listStaff(500);
+  private async salaryVisible(
+    user?: StaffJwtPayload,
+    viaInternal = false,
+  ): Promise<boolean> {
+    return staffMayViewMonthlySalary(this.staffAuth, user, viaInternal);
   }
 
-  async detail(staffId: number) {
-    const staff = await this.pg.getStaffById(staffId);
+  async listStaff(user?: StaffJwtPayload, viaInternal = false) {
+    const includeMonthlySalary = await this.salaryVisible(user, viaInternal);
+    return this.pg.listStaff(500, { includeMonthlySalary });
+  }
+
+  listQuoteRoles() {
+    return this.pg.listQuoteRoles().then((roles) => ({ roles }));
+  }
+
+  getImplConfig() {
+    return this.pg.getImplConfig();
+  }
+
+  async patchImplConfig(patch: PatchImplConfigInput, updatedBy: string) {
+    try {
+      const config = await this.pg.patchImplConfig(patch, updatedBy);
+      return { config };
+    } catch (err) {
+      if (err instanceof WorkloadThresholdError) {
+        throw new BadRequestException({ error: err.message, message: err.message });
+      }
+      throw err;
+    }
+  }
+
+  async listWorkload(
+    month: string | undefined,
+    roleId: string | undefined,
+    status: string | undefined,
+    user?: StaffJwtPayload,
+    viaInternal = false,
+  ) {
+    const includeSalary = await workloadSalaryVisible(this.staffAuth, user, viaInternal);
+    const st = status?.trim() as WorkloadStatusCode | '';
+    const validStatuses = new Set(['ranh', 'vua', 'ban', 'qua_tai']);
+    return this.workload.listWorkload({
+      month,
+      roleId,
+      status: validStatuses.has(st) ? (st as WorkloadStatusCode) : undefined,
+      includeSalary,
+    });
+  }
+
+  async staffWorkloadDetail(
+    staffId: number,
+    month: string | undefined,
+    user?: StaffJwtPayload,
+    viaInternal = false,
+  ) {
+    const includeSalary = await workloadSalaryVisible(this.staffAuth, user, viaInternal);
+    return this.workload.staffWorkloadDetail(staffId, month, includeSalary);
+  }
+
+  async detail(staffId: number, user?: StaffJwtPayload, viaInternal = false) {
+    const includeMonthlySalary = await this.salaryVisible(user, viaInternal);
+    const staff = await this.pg.getStaffById(staffId, { includeMonthlySalary });
     if (!staff) {
       throw new NotFoundException({ error: 'Không tìm thấy nhân viên' });
     }
@@ -41,7 +108,15 @@ export class CrmStaffService {
     return bundle;
   }
 
-  async patch(staffId: number, body: PatchCrmStaffBody) {
+  async patch(
+    staffId: number,
+    body: PatchCrmStaffBody,
+    user?: StaffJwtPayload,
+    viaInternal = false,
+  ) {
+    if ('monthly_salary_vnd' in body && !(await this.salaryVisible(user, viaInternal))) {
+      throw new ForbiddenException({ error: 'monthly_salary_vnd restricted' });
+    }
     if ('name' in body && body.name != null) {
       const nm = String(body.name).trim();
       if (!nm) {
@@ -58,11 +133,18 @@ export class CrmStaffService {
       await this.assertReportsTo(staffId, body.reports_to_id ?? null);
     }
 
-    const updated = await this.pg.patchStaff(staffId, body);
+    const allowMonthlySalaryWrite = await this.salaryVisible(user, viaInternal);
+    const patchBody = { ...body };
+    if (!allowMonthlySalaryWrite) {
+      delete patchBody.monthly_salary_vnd;
+    }
+    const updated = await this.pg.patchStaff(staffId, patchBody, {
+      allowMonthlySalaryWrite,
+    });
     if (!updated) {
       throw new NotFoundException({ error: 'Không tìm thấy nhân viên' });
     }
-    return updated;
+    return this.pg.getStaffById(staffId, { includeMonthlySalary: allowMonthlySalaryWrite });
   }
 
   private async assertReportsTo(staffId: number, managerId: number | null): Promise<void> {

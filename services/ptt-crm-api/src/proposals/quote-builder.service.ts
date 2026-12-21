@@ -24,6 +24,11 @@ import { ServiceKpiBenchmarksService } from '../kpi-hub/service-kpi/service-kpi-
 import { mergeQuoteKpis } from '../kpi-hub/service-kpi/service-kpi-quote-kpi';
 import { ServiceKpiInstancesService } from '../kpi-hub/service-kpi/service-kpi-instances.service';
 import { resolveStudioIndustry } from '../kpi-hub/service-kpi/service-kpi-publish-policy';
+import {
+  isQtLibraryCatalogSnapshot,
+  isQtLibraryTaskCode,
+  libraryLineSnapshotFromExisting,
+} from './quote-catalog-library';
 
 const REVISION_PARENT_STATUSES = new Set(['approved', 'sent', 'viewed', 'negotiation']);
 
@@ -575,10 +580,17 @@ export class QuoteBuilderService {
 
   private async resolveQtLine(
     input: QuoteLineInput,
-    _actor: QuoteBuilderActor,
+    actor: QuoteBuilderActor,
   ): Promise<QuoteBuilderLineWrite> {
     const dvCode = String(input.dv_code ?? '').trim().toUpperCase();
     if (!dvCode) bad('dv_or_sku_required');
+    const existingSnapEarly =
+      input.catalog_snapshot_json && typeof input.catalog_snapshot_json === 'object'
+        ? (input.catalog_snapshot_json as Record<string, unknown>)
+        : null;
+    if (isQtLibraryTaskCode(dvCode) || isQtLibraryCatalogSnapshot(existingSnapEarly)) {
+      return this.resolveLibraryQtLine(input, actor, dvCode, existingSnapEarly);
+    }
     const tier = normalizeQuoteTier(String(input.package_tier ?? 'standard'));
     if (!tier) bad('invalid_package_tier', { tier: input.package_tier });
     const clientVisible = input.client_visible !== false;
@@ -700,6 +712,98 @@ export class QuoteBuilderService {
       cost_labor_vnd: costMissing ? null : bodyCost.labor,
       cost_outsource_vnd: costMissing ? null : bodyCost.outsource,
       cost_other_vnd: costMissing ? null : bodyCost.other,
+      client_visible: clientVisible,
+      catalog_snapshot_json: snapshot,
+    };
+  }
+
+  private async resolveLibraryQtLine(
+    input: QuoteLineInput,
+    actor: QuoteBuilderActor,
+    dvCode: string,
+    existingSnap: Record<string, unknown> | null,
+  ): Promise<QuoteBuilderLineWrite> {
+    const tier = normalizeQuoteTier(String(input.package_tier ?? 'standard')) ?? 'standard';
+    const clientVisible = input.client_visible !== false;
+    const itemType = normalizeItemType(input.item_type);
+    const qty = Number(input.qty ?? 1) > 0 ? Number(input.qty ?? 1) : 1;
+    const frozen = existingSnap ? libraryLineSnapshotFromExisting(existingSnap) : null;
+    let sellUnit: number;
+    let laborCost: number | null = null;
+    let snapshot: Record<string, unknown>;
+    const canViewCost = actor.hasFinance === true;
+
+    if (frozen && frozen.sellUnit > 0) {
+      sellUnit = frozen.sellUnit;
+      laborCost = frozen.costLabor;
+      snapshot = { ...existingSnap, source: 'library', dv_code: dvCode, package_tier: tier };
+    } else {
+      if (!this.catalog) bad('catalog_unavailable');
+      const row = await this.catalog.loadLibraryTask(dvCode);
+      if (!row) bad('service_not_found', { dv_code: dvCode });
+      const priced = this.catalog.priceLibraryQuoteLine(row, qty);
+      sellUnit = Number(priced.sell_unit_vnd);
+      laborCost = canViewCost ? Number(priced.cost_snapshot) : null;
+      snapshot = {
+        ...priced.catalog_snapshot_json,
+        source: 'library',
+        dv_code: dvCode,
+        item_code: dvCode,
+        code: dvCode,
+        package_tier: tier,
+        catalog_status: 'active',
+        quoted_at: new Date().toISOString(),
+        rate: {
+          min_vnd: sellUnit,
+          max_vnd: sellUnit,
+          suggested_vnd: sellUnit,
+        },
+        price_snapshot_json: priced.price_snapshot_json,
+        cost: canViewCost
+          ? { labor_vnd: laborCost, outsource_vnd: null, other_vnd: null }
+          : { labor_vnd: null, outsource_vnd: null, other_vnd: null },
+      };
+    }
+
+    const unitPrice =
+      input.unit_price_vnd != null && Number.isFinite(Number(input.unit_price_vnd))
+        ? Math.max(0, Math.round(Number(input.unit_price_vnd)))
+        : sellUnit;
+    const discount = Math.max(0, Math.round(Number(input.discount_vnd ?? 0)));
+    const finalPrice =
+      input.final_price_vnd != null && Number.isFinite(Number(input.final_price_vnd))
+        ? Math.max(0, Math.round(Number(input.final_price_vnd)))
+        : Math.max(0, Math.round(qty * unitPrice) - discount);
+    const mediaAmount =
+      itemType === 'media'
+        ? Math.max(0, Math.round(Number(input.media_vnd ?? finalPrice)))
+        : Math.max(0, Math.round(Number(input.media_vnd ?? 0)));
+
+    const bodyCost = {
+      labor: input.cost_labor_vnd == null ? laborCost : asInt(input.cost_labor_vnd),
+      outsource: input.cost_outsource_vnd == null ? null : asInt(input.cost_outsource_vnd),
+      other: input.cost_other_vnd == null ? null : asInt(input.cost_other_vnd),
+    };
+    const costMissing = bodyCost.labor == null || bodyCost.labor <= 0;
+
+    return {
+      dv_code: dvCode,
+      sku_code: input.sku_code?.trim() || `${dvCode}-TC`,
+      package_tier: tier,
+      service_slug: String(existingSnap?.service_code ?? dvCode.split('-')[0] ?? dvCode).toLowerCase(),
+      reference_price_min: sellUnit,
+      reference_price_max: sellUnit,
+      final_price_vnd: itemType === 'media' ? mediaAmount : finalPrice,
+      scope_notes: String(input.scope_notes ?? ''),
+      item_type: itemType,
+      qty,
+      unit_price_vnd: unitPrice,
+      discount_vnd: discount,
+      media_amount_vnd: mediaAmount,
+      tax_vnd: 0,
+      cost_labor_vnd: costMissing ? null : bodyCost.labor,
+      cost_outsource_vnd: bodyCost.outsource,
+      cost_other_vnd: bodyCost.other,
       client_visible: clientVisible,
       catalog_snapshot_json: snapshot,
     };

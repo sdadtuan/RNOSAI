@@ -1,4 +1,6 @@
 import { createHash } from 'crypto';
+import { stripP13PriceSnapshot } from '../catalog/catalog-library-quote';
+import type { LibraryQuoteContext } from '../catalog/catalog-library-quote';
 import { calculateQuote, snapshotOf, type QuoteLineInput, type QuoteServiceRef, type QuoteSettings, type QuoteItemRef, type QuoteTotals } from './quote-calc';
 import { QuoteError } from './quote-error';
 import { PDF_RENDERER_VERSION, renderQuotePdf, type QuotePdfInput } from './quote-pdf';
@@ -72,20 +74,51 @@ export type QuoteContext = {
   roles: PricingRoleInput[] | null;
   pricing: PricingSettingsInput | null;
   version: { id: string; code: string } | null;
+  library: LibraryQuoteContext | null;
   services: QuoteServiceRef[];
   items: QuoteItemRef[];
   company: { legal_name: string; tax_code: string; contact: string };
   allocateCode: () => string;
 };
 
-const HIDDEN_COST = ['cost_total', 'cost_snapshot', 'hourly_rate', 'rate', 'monthly_salary', 'insurance_pct', 'monthly_benefits'];
+const HIDDEN_COST = [
+  'cost_total',
+  'cost_snapshot',
+  'hourly_rate',
+  'rate',
+  'monthly_salary',
+  'insurance_pct',
+  'monthly_benefits',
+  'labor_cost',
+  'management_fee',
+  'margin_pct',
+  'management_fee_pct',
+  'library_snapshots',
+  'price_snapshot_json',
+];
 
 export function visibleQuote(quote: P13Quote, actor: QuoteActor): Record<string, unknown> {
   if (!actor.seeAll && quote.owner_staff_id !== actor.staffId && !quote.shared_staff_ids.includes(actor.staffId)) {
     throw new QuoteError(404, 'not_found');
   }
   const data = JSON.parse(JSON.stringify(publicView(quote))) as Record<string, unknown>;
-  if (!actor.seeCost) stripKeys(data, HIDDEN_COST);
+  if (!actor.seeCost) {
+    stripKeys(data, HIDDEN_COST);
+    const lines = data.lines;
+    if (Array.isArray(lines)) {
+      data.lines = lines.map((line) => {
+        if (!line || typeof line !== 'object') return line;
+        const row = { ...(line as Record<string, unknown>) };
+        if (row.price_snapshot_json) {
+          row.price_snapshot_json = stripP13PriceSnapshot(row.price_snapshot_json, false);
+        }
+        return row;
+      });
+    }
+    if (data.snapshot && typeof data.snapshot === 'object') {
+      data.snapshot = stripP13PriceSnapshot(data.snapshot, false);
+    }
+  }
   if (!actor.seeMargin) stripKeys(data, ['margin_pct_effective']);
   return data;
 }
@@ -156,6 +189,7 @@ function recalc(quote: P13Quote, ctx: QuoteContext) {
     roles: ctx.roles,
     pricing: ctx.pricing,
     version: ctx.version,
+    library: ctx.library,
     services: ctx.services,
     items: ctx.items,
   });

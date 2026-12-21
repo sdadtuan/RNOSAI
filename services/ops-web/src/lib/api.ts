@@ -2778,6 +2778,12 @@ export interface LeadQuoteSheetStaff {
   hourly_vnd: number;
 }
 
+export interface LeadQuoteSheetPricingSnapshot {
+  sell_unit_vnd?: string;
+  amount_vnd?: number;
+  price_snapshot_json?: { sell_price?: string; source?: string };
+}
+
 export interface LeadQuoteSheetRow {
   item_code: string;
   task: string;
@@ -2796,6 +2802,7 @@ export interface LeadQuoteSheetRow {
   hourly_vnd: number;
   amount_vnd: number;
   included: boolean;
+  pricing_snapshot?: LeadQuoteSheetPricingSnapshot;
 }
 
 export interface LeadQuoteSheet {
@@ -4585,6 +4592,17 @@ export interface MarketingPlanRow {
   milestone_total?: number;
   milestone_done?: number;
   updated_at: string;
+  plan_kind?: string;
+  lead_id?: number | null;
+  lead_name?: string;
+  am_name?: string;
+  mp_workflow_status?: string;
+  mp_workflow_label?: string;
+  mp_gate_required?: boolean;
+  sections_done?: number;
+  sections_total?: number;
+  mp_sla_due_at?: string | null;
+  notes?: string;
 }
 
 export interface ServiceLifecycleRow {
@@ -4629,18 +4647,19 @@ export interface SopRunRow {
 
 export async function fetchMarketingPlans(
   token: string,
-  params?: { fiscal_year?: number; status?: string; q?: string },
+  params?: { fiscal_year?: number; status?: string; q?: string; kind?: string },
 ): Promise<MarketingPlanRow[]> {
   const qs = new URLSearchParams();
   if (params?.fiscal_year != null) qs.set('fiscal_year', String(params.fiscal_year));
   if (params?.status) qs.set('status', params.status);
   if (params?.q) qs.set('q', params.q);
+  if (params?.kind) qs.set('kind', params.kind);
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   const out = await crmFetch<{ plans: MarketingPlanRow[] }>(token, `/api/crm/marketing-plans${suffix}`);
   return out.plans ?? [];
 }
 
-export async function fetchMarketingPlanDetail(token: string, id: number): Promise<Record<string, unknown>> {
+export async function fetchMarketingPlanDetail(token: string, id: number): Promise<MarketingPlanWorkspaceDetail> {
   return crmFetch(token, `/api/crm/marketing-plans/${id}`);
 }
 
@@ -5361,6 +5380,9 @@ export interface CrmStaffRow {
   active: number;
   can_receive_leads?: boolean;
   can_receive_solution?: boolean;
+  can_receive_project?: boolean;
+  quote_role_id?: string | null;
+  monthly_salary_vnd?: number | null;
   reports_to_id?: number | null;
   reports_to_name?: string;
   position_catalog_code?: string;
@@ -6384,6 +6406,170 @@ export async function fetchCrmStaffList(
   return crmFetch(token, `/api/crm/staff${qs}`);
 }
 
+export interface CrmQuoteRoleOption {
+  role_id: string;
+  role_name: string;
+  position_code: string | null;
+  applied_hourly: number | null;
+}
+
+export async function fetchCrmStaffQuoteRoles(
+  token: string,
+): Promise<{ roles: CrmQuoteRoleOption[] }> {
+  return crmFetch(token, '/api/crm/staff/quote-roles');
+}
+
+export async function fetchCrmImplConfig(
+  token: string,
+): Promise<{
+  standard_monthly_hours: number;
+  workload_free_max_pct?: number;
+  workload_medium_max_pct?: number;
+  workload_busy_max_pct?: number;
+  workload_free_max_tasks?: number;
+  workload_medium_max_tasks?: number;
+  workload_busy_max_tasks?: number;
+  updated_at: string | null;
+  updated_by: string | null;
+}> {
+  return crmFetch(token, '/api/crm/staff/impl-config');
+}
+
+export async function patchCrmImplConfig(
+  token: string,
+  body: {
+    standard_monthly_hours?: number;
+    workload_free_max_pct?: number;
+    workload_medium_max_pct?: number;
+    workload_busy_max_pct?: number;
+    workload_free_max_tasks?: number;
+    workload_medium_max_tasks?: number;
+    workload_busy_max_tasks?: number;
+  },
+): Promise<{ config: Awaited<ReturnType<typeof fetchCrmImplConfig>> }> {
+  return crmFetch(token, '/api/crm/staff/impl-config', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+export type CrmStaffWorkloadRow = {
+  staff_id: number;
+  name: string;
+  role_id: string | null;
+  quote_role_id: string | null;
+  projects_count: number;
+  overdue_count?: number;
+  tasks: {
+    dang_lam: number;
+    cho_nhan: number;
+    cho_nghiem_thu: number;
+    can_sua: number;
+    hoan_thanh: number;
+    overdue: number;
+  };
+  open_task_count: number;
+  ranh_tu?: string | null;
+  planned_hours: number;
+  actual_hours: number;
+  standard_monthly_hours: number;
+  free_hours?: number;
+  load_pct?: number;
+  workload_status: 'ranh' | 'vua' | 'ban' | 'qua_tai';
+  monthly_salary_vnd?: number | null;
+  actual_cost_vnd?: number;
+};
+
+export async function fetchCrmStaffWorkload(
+  token: string,
+  params?: { month?: string; role_id?: string; status?: string },
+): Promise<{
+  month: string;
+  thresholds: {
+    free_max_tasks: number;
+    medium_max_tasks: number;
+    busy_max_tasks: number;
+  };
+  rows: CrmStaffWorkloadRow[];
+}> {
+  const qs = new URLSearchParams();
+  if (params?.month) qs.set('month', params.month);
+  if (params?.role_id) qs.set('role_id', params.role_id);
+  if (params?.status) qs.set('status', params.status);
+  const q = qs.toString();
+  return crmFetch(token, `/api/crm/staff/workload${q ? `?${q}` : ''}`);
+}
+
+export async function fetchCrmStaffWorkloadDetail(
+  token: string,
+  staffId: number,
+  month?: string,
+): Promise<{
+  month: string;
+  staff_id: number;
+  open_task_count?: number;
+  workload_status?: 'ranh' | 'vua' | 'ban' | 'qua_tai';
+  ranh_tu?: string | null;
+  daily_capacity_hours?: number;
+  schedule_days?: Array<{ date: string; booked_hours: number; capacity_hours: number }>;
+  month_planned_hours?: number;
+  month_actual_hours?: number;
+  projects: Array<{
+    project_code: string | null;
+    lead_id: number;
+    lead_name: string;
+    role: string;
+  }>;
+  tasks: Array<{
+    id: number;
+    title: string;
+    project_code: string | null;
+    lead_id: number;
+    lead_name: string;
+    status: string;
+    deadline: string | null;
+    activated_at?: string | null;
+    scheduled_start_at?: string | null;
+    scheduled_due_at?: string | null;
+    planned_hours: number;
+    actual_hours: number;
+    overdue: boolean;
+  }>;
+  monthly_salary_vnd?: number | null;
+  actual_cost_vnd?: number;
+}> {
+  const q = month ? `?month=${encodeURIComponent(month)}` : '';
+  return crmFetch(token, `/api/crm/staff/${staffId}/workload${q}`);
+}
+
+export type StaffImplKpiRow = {
+  staff_id: number;
+  staff_name: string;
+  on_time_submit_pct: number | null;
+  first_pass_pct: number | null;
+  accepted_on_time_pct: number | null;
+  revision_count: number;
+  actual_hours: number;
+  planned_hours: number;
+  actual_planned_ratio: number | null;
+  task_count: number;
+  completed_count: number;
+  review_sla_pct: number | null;
+  pending_overdue_reviews: number;
+};
+
+export async function fetchStaffImplKpi(
+  token: string,
+  params?: { month?: string; staff_id?: number },
+): Promise<{ month: string; rows: StaffImplKpiRow[] }> {
+  const qs = new URLSearchParams();
+  if (params?.month) qs.set('month', params.month);
+  if (params?.staff_id) qs.set('staff_id', String(params.staff_id));
+  const q = qs.toString();
+  return crmFetch(token, `/api/crm/staff-kpi/impl${q ? `?${q}` : ''}`);
+}
+
 export async function patchCrmStaff(
   token: string,
   staffId: number,
@@ -6394,6 +6580,9 @@ export async function patchCrmStaff(
     job_title: string;
     can_receive_leads: boolean;
     can_receive_solution: boolean;
+    can_receive_project: boolean;
+    quote_role_id: string | null;
+    monthly_salary_vnd: number | null;
     reports_to_id: number | null;
   }>,
 ): Promise<CrmStaffRow> {
@@ -6402,6 +6591,507 @@ export async function patchCrmStaff(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
+}
+
+export type LeadImplProjectRow = {
+  id: number;
+  lead_id: number;
+  contract_id: number | null;
+  project_code?: string | null;
+  status: string;
+  marketing_leader_id: number | null;
+  marketing_leader_name?: string | null;
+  assigned_at: string | null;
+  accepted_at?: string | null;
+  ceo_assigned_at?: string | null;
+  plan_sla_due_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type LeadImplProjectInvite = {
+  id: number;
+  staff_id: number;
+  staff_name: string | null;
+  invited_at: string;
+  expires_at: string;
+  status?: string;
+  round_order?: number;
+  responded_at?: string | null;
+};
+
+export type LeadImplProjectSnapshot = {
+  project: LeadImplProjectRow | null;
+  current_invite: LeadImplProjectInvite | null;
+  invite_history: LeadImplProjectInvite[];
+  can_accept: boolean;
+  can_ceo_assign: boolean;
+  leader_candidates: Array<{ id: number; name: string }>;
+};
+
+export async function fetchLeadImplProject(token: string, leadId: number): Promise<LeadImplProjectSnapshot> {
+  return crmFetch(token, `/api/v1/leads/${leadId}/impl-project`);
+}
+
+export async function acceptLeadImplProject(
+  token: string,
+  leadId: number,
+): Promise<{ project: LeadImplProjectRow }> {
+  return crmFetch(token, `/api/v1/leads/${leadId}/impl-project/accept`, { method: 'POST' });
+}
+
+export async function assignLeadImplProjectLeader(
+  token: string,
+  leadId: number,
+  staffId: number,
+): Promise<{ project: LeadImplProjectRow }> {
+  return crmFetch(token, `/api/v1/leads/${leadId}/impl-project/assign-leader`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ staff_id: staffId }),
+  });
+}
+
+export type LeadImplPlanVersion = {
+  id: number;
+  plan_id: number;
+  version_label: string;
+  status: string;
+  is_change_request?: boolean;
+  change_reason?: string | null;
+  review_comment?: string | null;
+  xlsx_path?: string | null;
+};
+
+export type LeadImplPlanRow = {
+  id?: number;
+  sort_order?: number;
+  group_code?: string | null;
+  group_name?: string | null;
+  item_code?: string | null;
+  title: string;
+  qty: number;
+  role_id?: string | null;
+  assignee_staff_id?: number | null;
+  assignee_name?: string;
+  deadline?: string | null;
+  deadline_at?: string | null;
+  due_locked?: boolean;
+  acceptance_criteria?: string | null;
+  notes?: string | null;
+  planned_hours?: number | null;
+  source?: string;
+  predecessor_row_ids?: number[];
+  predecessor_indexes?: number[];
+};
+
+export type LeadImplPlanSnapshot = {
+  project: LeadImplProjectRow | null;
+  plan: {
+    id: number;
+    effective_version_id: number | null;
+    versions: LeadImplPlanVersion[];
+    current_version: LeadImplPlanVersion | null;
+    rows: LeadImplPlanRow[];
+    quote_sell_total_vnd?: number;
+    cost_summary?: {
+      total_cost_vnd: number;
+      quote_sell_total_vnd: number;
+      expected_margin_vnd: number;
+      expected_margin_pct: number;
+    } | null;
+  } | null;
+  capabilities: {
+    can_edit: boolean;
+    can_create?: boolean;
+    can_revise?: boolean;
+    can_submit: boolean;
+    can_review: boolean;
+    can_request_change: boolean;
+    can_view_cost: boolean;
+  };
+};
+
+export async function fetchLeadImplPlan(token: string, leadId: number): Promise<LeadImplPlanSnapshot> {
+  return crmFetch(token, `/api/v1/leads/${leadId}/impl-project/plan`);
+}
+
+export async function createLeadImplPlanDraft(token: string, leadId: number) {
+  return crmFetch(token, `/api/v1/leads/${leadId}/impl-project/plan/draft`, { method: 'POST' });
+}
+
+export async function updateLeadImplPlanRows(
+  token: string,
+  leadId: number,
+  versionId: number,
+  rows: LeadImplPlanRow[],
+) {
+  return crmFetch(token, `/api/v1/leads/${leadId}/impl-project/plan/versions/${versionId}/rows`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rows }),
+  });
+}
+
+export async function fetchLeadImplPlanLibrary(token: string, leadId: number) {
+  return crmFetch<{ groups: Array<{ group_code: string; group_name: string; items: Array<{ code: string; task: string; role_id: string | null; est_hours: number }> }> }>(
+    token,
+    `/api/v1/leads/${leadId}/impl-project/plan/library`,
+  );
+}
+
+export type LeadImplPlanProposalSummary = {
+  task_count: number;
+  people_total: number;
+  people_by_role: Array<{
+    role_id: string;
+    role_label: string;
+    count: number;
+    unassigned_count?: number;
+  }>;
+  planned_start_at: string | null;
+  planned_end_at: string | null;
+};
+
+export type LeadImplPlanProposalRow = {
+  key: string;
+  row_id?: number | null;
+  role_id: string | null;
+  people_count: number;
+  planned_hours: number;
+  suggested_slots: Array<{
+    slot_index: number;
+    staff_id: number;
+    name: string;
+    open_task_count: number;
+    workload_status: string;
+    ranh_tu: string;
+    slot_hours: number;
+  }>;
+  scheduled_start_at: string | null;
+  scheduled_due_at: string | null;
+  schedule_warning: string | null;
+  capacity_warning: boolean;
+};
+
+export type LeadImplPlanProposal = {
+  version_id: number;
+  rows: LeadImplPlanProposalRow[];
+  summary: LeadImplPlanProposalSummary;
+};
+
+export async function fetchLeadImplPlanProposal(token: string, leadId: number, versionId: number) {
+  return crmFetch<LeadImplPlanProposal>(
+    token,
+    `/api/v1/leads/${leadId}/impl-project/plan/proposal?version_id=${versionId}`,
+  );
+}
+
+export async function previewLeadImplPlanProposal(
+  token: string,
+  leadId: number,
+  versionId: number,
+  rows: LeadImplPlanRow[],
+) {
+  return crmFetch<LeadImplPlanProposal>(token, `/api/v1/leads/${leadId}/impl-project/plan/proposal`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ version_id: versionId, rows }),
+  });
+}
+
+export async function applyLeadImplPlanProposal(token: string, leadId: number, versionId: number) {
+  return crmFetch<{ filled: number; rows: LeadImplPlanRow[] }>(
+    token,
+    `/api/v1/leads/${leadId}/impl-project/plan/versions/${versionId}/apply-proposal`,
+    { method: 'POST' },
+  );
+}
+
+export async function fetchLeadImplPlanAssignees(
+  token: string,
+  leadId: number,
+  roleId: string,
+  versionId?: number,
+) {
+  const q = versionId ? `&version_id=${versionId}` : '';
+  return crmFetch<{
+    candidates: Array<{
+      staff_id: number;
+      name: string;
+      open_task_count?: number;
+      ranh_tu?: string | null;
+      planned_hours?: number;
+      actual_hours?: number;
+      free_hours?: number;
+      overload: boolean;
+      load_pct?: number;
+      workload_status?: 'ranh' | 'vua' | 'ban' | 'qua_tai';
+      active_projects: Array<{ project_code: string | null; lead_name: string }>;
+    }>;
+  }>(token, `/api/v1/leads/${leadId}/impl-project/plan/assignees?role_id=${encodeURIComponent(roleId)}${q}`);
+}
+
+export async function submitLeadImplPlan(token: string, leadId: number, versionId: number) {
+  return crmFetch<{ ok: boolean; errors?: string[] }>(
+    token,
+    `/api/v1/leads/${leadId}/impl-project/plan/versions/${versionId}/submit`,
+    { method: 'POST' },
+  );
+}
+
+export async function approveLeadImplPlan(token: string, leadId: number, versionId: number) {
+  return crmFetch(token, `/api/v1/leads/${leadId}/impl-project/plan/versions/${versionId}/approve`, { method: 'POST' });
+}
+
+export async function returnLeadImplPlan(token: string, leadId: number, versionId: number, comment: string) {
+  return crmFetch(token, `/api/v1/leads/${leadId}/impl-project/plan/versions/${versionId}/return`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ comment }),
+  });
+}
+
+export async function reviseLeadImplPlan(token: string, leadId: number, versionId: number) {
+  return crmFetch(token, `/api/v1/leads/${leadId}/impl-project/plan/versions/${versionId}/revise`, { method: 'POST' });
+}
+
+export async function changeRequestLeadImplPlan(token: string, leadId: number, reason: string) {
+  return crmFetch(token, `/api/v1/leads/${leadId}/impl-project/plan/change-request`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason }),
+  });
+}
+
+export type LeadImplTaskLog = {
+  id: number;
+  log_type: string;
+  hours: number | null;
+  note: string | null;
+  created_at: string;
+  staff_name?: string | null;
+};
+
+export type LeadImplTaskSubmission = {
+  id: number;
+  task_id: number;
+  version_no: number;
+  review_status: string;
+  submitted_at: string | null;
+  submitted_by?: number | null;
+  evidence_note?: string | null;
+  evidence_links?: string[];
+  attachments?: Array<{ name?: string; mime?: string | null }>;
+  return_reason: string | null;
+  review_due_at: string | null;
+};
+
+export type LeadImplTaskRow = {
+  id: number;
+  title: string;
+  status: string;
+  group_code: string | null;
+  item_code: string | null;
+  assignee_staff_id: number | null;
+  assignee_name?: string;
+  assignee_is_ai?: boolean;
+  deadline: string | null;
+  activated_at?: string | null;
+  scheduled_start_at?: string | null;
+  scheduled_due_at?: string | null;
+  schedule_overdue?: boolean;
+  waiting?: boolean;
+  late_risk?: boolean;
+  predecessor_task_ids?: number[];
+  planned_hours: number | null;
+  actual_hours: number;
+  accept_overdue: boolean;
+  review_overdue: boolean;
+  logs?: LeadImplTaskLog[];
+  kpi_first_submit_on_time: boolean | null;
+  kpi_first_review_pass: boolean | null;
+  kpi_accepted_on_time: boolean | null;
+  submissions?: LeadImplTaskSubmission[];
+  capabilities?: {
+    can_accept?: boolean;
+    can_log?: boolean;
+    can_submit?: boolean;
+    can_review?: boolean;
+    can_reassign?: boolean;
+  };
+};
+
+export type LeadImplTasksSnapshot = {
+  project: {
+    id: number;
+    status: string;
+    leader_is_ai?: boolean;
+    reviewer_role?: string;
+    tasks_activated_at: string | null;
+    activation_due_at: string | null;
+  } | null;
+  tasks: LeadImplTaskRow[];
+  activation_sla: { state: string; due_at: string | null };
+  capabilities: { can_activate?: boolean };
+};
+
+export async function fetchLeadImplTasks(token: string, leadId: number): Promise<LeadImplTasksSnapshot> {
+  return crmFetch(token, `/api/v1/leads/${leadId}/impl-project/tasks`);
+}
+
+export async function activateLeadImplTasks(token: string, leadId: number) {
+  return crmFetch<{ activated: boolean; task_count: number; schedule_warnings?: string[] }>(
+    token,
+    `/api/v1/leads/${leadId}/impl-project/tasks/activate`,
+    { method: 'POST' },
+  );
+}
+
+export async function acceptImplTask(token: string, taskId: number) {
+  return crmFetch(token, `/api/v1/impl/tasks/${taskId}/accept`, { method: 'POST' });
+}
+
+export async function addImplTaskLog(
+  token: string,
+  taskId: number,
+  body: { log_type: string; hours?: number; note?: string; url?: string },
+) {
+  return crmFetch(token, `/api/v1/impl/tasks/${taskId}/logs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+export async function submitImplTask(
+  token: string,
+  taskId: number,
+  body: {
+    evidence_note?: string;
+    evidence_links?: string[];
+    hours?: number;
+    note?: string;
+    url?: string;
+    attachments?: Array<{ name?: string; mime?: string; data_base64?: string }>;
+  },
+) {
+  return crmFetch(token, `/api/v1/impl/tasks/${taskId}/submit`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+export async function openImplTaskAttachment(
+  token: string,
+  taskId: number,
+  submissionId: number,
+  index: number,
+) {
+  const res = await fetch(
+    `${API_BASE}/api/v1/impl/tasks/${taskId}/submissions/${submissionId}/files/${index}`,
+    { headers: { ...authHeaders(token) }, cache: 'no-store' },
+  );
+  if (!res.ok) {
+    const body = await parseJson<{ error?: string; message?: string | string[] }>(res);
+    throw new ApiError(nestApiErrorMessage(body) ?? 'Không tải được tệp', res.status);
+  }
+  const contentType = res.headers.get('content-type') || 'application/octet-stream';
+  const blob = new Blob([await res.arrayBuffer()], { type: contentType });
+  const url = URL.createObjectURL(blob);
+  window.open(url, '_blank', 'noopener');
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+export async function reviewImplTaskSubmission(
+  token: string,
+  taskId: number,
+  submissionId: number,
+  decision: 'accept' | 'return',
+  reason?: string,
+) {
+  return crmFetch(token, `/api/v1/impl/tasks/${taskId}/submissions/${submissionId}/review`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ decision, reason }),
+  });
+}
+
+export type MyImplTaskRow = {
+  id: number;
+  status: string;
+  title: string;
+  deadline: string | null;
+  activated_at?: string | null;
+  scheduled_start_at?: string | null;
+  scheduled_due_at?: string | null;
+  schedule_overdue?: boolean;
+  waiting?: boolean;
+  late_risk?: boolean;
+  planned_hours: number | null;
+  actual_hours: number;
+  lead_id: number;
+  lead_name: string;
+  project_code: string | null;
+  accept_overdue: boolean;
+  review_overdue?: boolean;
+  capabilities?: {
+    can_accept?: boolean;
+    can_log?: boolean;
+    can_submit?: boolean;
+  };
+};
+
+export async function fetchMyImplTasks(token: string) {
+  return crmFetch<{ tasks: MyImplTaskRow[] }>(token, `/api/v1/impl/tasks/mine`);
+}
+
+export async function downloadLeadImplPlanScheduleXlsx(
+  token: string,
+  leadId: number,
+  versionId?: number,
+): Promise<void> {
+  const q =
+    versionId != null && Number.isFinite(versionId) && versionId > 0
+      ? `?version_id=${encodeURIComponent(String(versionId))}`
+      : '';
+  const res = await fetch(`${API_BASE}/api/v1/leads/${leadId}/impl-project/plan/schedule-xlsx${q}`, {
+    headers: { ...authHeaders(token), Accept: QUOTE_XLSX_TYPE },
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    const body = await parseJson<{ error?: string; message?: string | string[] }>(res);
+    throw new ApiError(nestApiErrorMessage(body) ?? 'Không tải được tiến độ kế hoạch', res.status);
+  }
+  const blob = new Blob([await res.arrayBuffer()], { type: QUOTE_XLSX_TYPE });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filenameFromDisposition(res.headers.get('Content-Disposition'), `tien-do-${leadId}.xlsx`);
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+export async function downloadLeadImplPlanXlsx(token: string, leadId: number, versionId: number): Promise<void> {
+  const res = await fetch(
+    `${API_BASE}/api/v1/leads/${leadId}/impl-project/plan/versions/${versionId}/xlsx`,
+    {
+      headers: { ...authHeaders(token), Accept: QUOTE_XLSX_TYPE },
+      cache: 'no-store',
+    },
+  );
+  if (!res.ok) {
+    const body = await parseJson<{ error?: string; message?: string | string[] }>(res);
+    throw new ApiError(nestApiErrorMessage(body) ?? 'Không tải được Kế hoạch Marketing', res.status);
+  }
+  const blob = new Blob([await res.arrayBuffer()], { type: QUOTE_XLSX_TYPE });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filenameFromDisposition(res.headers.get('Content-Disposition'), `ke-hoach-marketing-${leadId}.xlsx`);
+  link.click();
+  URL.revokeObjectURL(url);
 }
 
 export async function fetchCrmStaffWorkspace(
@@ -12000,3 +12690,219 @@ export async function createOrgBranch(
     body: JSON.stringify(body),
   });
 }
+
+/* --- marketing plan lead workspace helpers (appended) --- */
+
+export type MarketingPlanGate = {
+  required: boolean;
+  blocking: boolean;
+  workflow_status: string;
+  workflow_label: string;
+  plan_id: number | null;
+  sections_done: number;
+  sections_total: number;
+  message: string | null;
+};
+
+export type MarketingPlanLibraryGroup = {
+  group_code: string;
+  group_name: string;
+  items: Array<{
+    code: string;
+    task: string;
+    est_hours: number;
+    role_id: string | null;
+    group_code: string;
+    group_name: string;
+  }>;
+};
+
+export type MarketingPlanSectionState = {
+  owner_staff_id: number | null;
+  owner_name: string;
+  status: 'empty' | 'draft' | 'done' | string;
+  deadline: string;
+  notes: string;
+  attachments: Array<{ name: string; url: string }>;
+  content: Record<string, unknown>;
+};
+
+export type MarketingPlanSectionFile = {
+  id: number;
+  plan_id: number;
+  section_key: string;
+  file_name: string;
+  mime_type: string;
+  byte_size: number;
+  uploaded_by: string;
+  created_at: string;
+};
+
+export type MarketingPlanImplSeed = {
+  created?: number;
+  skipped?: number;
+  missing_assignee?: number;
+  reason?: string | null;
+  task_ids?: number[];
+};
+
+export type MarketingPlanWorkspace = {
+  sections: Record<string, MarketingPlanSectionState>;
+  section_meta: Record<string, { no: number; title: string; title_en: string; summary: string }>;
+  section_links: Record<string, Array<{ href: string; label: string }>>;
+  workflow_status: string;
+  workflow_label: string;
+  version: number;
+  submitted_at: string | null;
+  sla_due_at: string | null;
+  approved_at: string | null;
+  approved_by: string;
+  returned_at: string | null;
+  return_notes: string;
+  locked: boolean;
+  can_submit: boolean;
+  missing: Array<{ section: string; field: string; label: string }>;
+  reviews: Array<{
+    id: number;
+    plan_id: number;
+    version: number;
+    action: string;
+    actor: string;
+    notes: string;
+    sla_due_at: string | null;
+    created_at: string;
+  }>;
+  inherited: {
+    lead_id: number | null;
+    lead_name: string;
+    am_name: string;
+    contract_title: string;
+    contract_id: number | null;
+    service_slug: string;
+    north_star: string;
+    objectives: string;
+  };
+  staff: Array<{ id: number; name: string }>;
+  files: Record<string, MarketingPlanSectionFile[]>;
+  impl_seed?: MarketingPlanImplSeed | null;
+};
+
+export type MarketingPlanWorkspaceDetail = MarketingPlanRow & {
+  workspace: MarketingPlanWorkspace | null;
+  milestones?: Array<{ id: number; title: string; status: string }>;
+  khtn_market_research_json?: unknown;
+  notes?: string;
+  name?: string;
+  status?: string;
+};
+
+export async function fetchMarketingPlanGateForLead(token: string, leadId: number) {
+  return crmFetch<{ gate: MarketingPlanGate }>(token, `/api/crm/marketing-plans/for-lead/${leadId}`);
+}
+
+export async function patchMarketingPlanSection(
+  token: string,
+  id: number,
+  key: string,
+  body: Partial<MarketingPlanSectionState>,
+): Promise<MarketingPlanWorkspaceDetail> {
+  return crmFetch<MarketingPlanWorkspaceDetail>(token, `/api/crm/marketing-plans/${id}/sections/${key}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+export async function submitMarketingPlanToCeo(
+  token: string,
+  id: number,
+  body?: { notes?: string },
+): Promise<MarketingPlanWorkspaceDetail> {
+  return crmFetch<MarketingPlanWorkspaceDetail>(token, `/api/crm/marketing-plans/${id}/submit-ceo`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body ?? {}),
+  });
+}
+
+export async function ceoApproveMarketingPlan(
+  token: string,
+  id: number,
+  body?: { notes?: string },
+): Promise<MarketingPlanWorkspaceDetail> {
+  return crmFetch<MarketingPlanWorkspaceDetail>(token, `/api/crm/marketing-plans/${id}/ceo-approve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body ?? {}),
+  });
+}
+
+export async function ceoReturnMarketingPlan(
+  token: string,
+  id: number,
+  body: { notes: string },
+): Promise<MarketingPlanWorkspaceDetail> {
+  return crmFetch<MarketingPlanWorkspaceDetail>(token, `/api/crm/marketing-plans/${id}/ceo-return`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+export async function fetchMarketingPlanLibraryItems(token: string) {
+  return crmFetch<{ groups: MarketingPlanLibraryGroup[] }>(token, '/api/crm/marketing-plans/library-items');
+}
+
+export async function uploadMarketingPlanSectionFile(
+  token: string,
+  id: number,
+  key: string,
+  file: File,
+  onUploadProgress?: (percent: number) => void,
+): Promise<MarketingPlanWorkspaceDetail> {
+  const form = new FormData();
+  form.append('file', file);
+  return crmFetch<MarketingPlanWorkspaceDetail>(token, `/api/crm/marketing-plans/${id}/sections/${key}/attachments`, {
+    method: 'POST',
+    body: form,
+    onUploadProgress,
+  });
+}
+
+export async function deleteMarketingPlanSectionFile(
+  token: string,
+  id: number,
+  fileId: number,
+): Promise<MarketingPlanWorkspaceDetail> {
+  return crmFetch<MarketingPlanWorkspaceDetail>(token, `/api/crm/marketing-plans/${id}/attachments/${fileId}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function downloadMarketingPlanSectionFile(
+  token: string,
+  id: number,
+  fileId: number,
+  fallbackName: string,
+  mimeType?: string,
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/crm/marketing-plans/${id}/attachments/${fileId}/download`, {
+    headers: { ...authHeaders(token) },
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    const body = await parseJson<{ error?: string; message?: string | string[] }>(res);
+    throw new ApiError(nestApiErrorMessage(body) ?? 'Không tải được tệp', res.status);
+  }
+  const blob = new Blob([await res.arrayBuffer()], {
+    type: mimeType || res.headers.get('Content-Type') || 'application/octet-stream',
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filenameFromDisposition(res.headers.get('Content-Disposition'), fallbackName);
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+

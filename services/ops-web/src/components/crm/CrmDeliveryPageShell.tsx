@@ -19,7 +19,7 @@ type CrmDeliveryPageShellProps = {
   breadcrumb?: BreadcrumbItem[];
   showModuleNav?: boolean;
   hideToolbar?: boolean;
-  width?: 'default' | 'wide' | 'narrow';
+  width?: 'default' | 'wide' | 'narrow' | 'full';
   loading?: boolean;
   children: ReactNode;
 };

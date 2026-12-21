@@ -12,6 +12,7 @@ import {
   DEFAULT_STAFF_LEVELS,
 } from './crm-staff-config.defaults';
 import {
+  CrmQuoteRoleOption,
   CrmStaffRow,
   CrmStaffSummaryMeta,
   CrmStaffWorkspaceCase,
@@ -20,6 +21,7 @@ import {
   StaffImportRow,
   staffRowForApi,
 } from './crm-staff.types';
+import { readImplConfig, writeImplConfig } from './crm-impl-config.pg.util';
 
 const STAFF_PIPELINE_SUB = `(SELECT COUNT(*)::int FROM crm_cases c
   WHERE c.assigned_staff_id = s.id AND c.status != 'dong') AS pipeline_case_count`;
@@ -158,7 +160,50 @@ export class CrmStaffPgRepository implements OnModuleDestroy, OnModuleInit {
     };
   }
 
-  async listStaff(limit = 500): Promise<{
+  async listQuoteRoles(): Promise<CrmQuoteRoleOption[]> {
+    if (!(await this.tableExists('crm_quote_roles'))) return [];
+    const result = await this.db.query(
+      `SELECT role_id, name AS role_name, position_code, applied_hourly::float8 AS applied_hourly
+         FROM crm_quote_roles
+        ORDER BY role_id`,
+    );
+    return result.rows.map((row) => ({
+      role_id: String((row as Record<string, unknown>).role_id ?? ''),
+      role_name: String((row as Record<string, unknown>).role_name ?? ''),
+      position_code:
+        (row as Record<string, unknown>).position_code != null
+          ? String((row as Record<string, unknown>).position_code)
+          : null,
+      applied_hourly:
+        (row as Record<string, unknown>).applied_hourly != null
+          ? Number((row as Record<string, unknown>).applied_hourly)
+          : null,
+    }));
+  }
+
+  getImplConfig() {
+    return readImplConfig(this.db);
+  }
+
+  patchImplConfig(
+    patch: {
+      standard_monthly_hours?: number;
+      workload_free_max_pct?: number;
+      workload_medium_max_pct?: number;
+      workload_busy_max_pct?: number;
+      workload_free_max_tasks?: number;
+      workload_medium_max_tasks?: number;
+      workload_busy_max_tasks?: number;
+    },
+    updatedBy: string,
+  ) {
+    return writeImplConfig(this.db, patch, updatedBy);
+  }
+
+  async listStaff(
+    limit = 500,
+    opts?: { includeMonthlySalary?: boolean },
+  ): Promise<{
     staff: CrmStaffRow[];
     summary: CrmStaffSummaryMeta;
     meta: Record<string, number>;
@@ -200,7 +245,7 @@ export class CrmStaffPgRepository implements OnModuleDestroy, OnModuleInit {
     const sum = sumRow.rows[0] as Record<string, number>;
 
     const staff = (rowsResult.rows as Array<Record<string, unknown>>).map((r) =>
-      staffRowForApi(r),
+      staffRowForApi(r, { includeMonthlySalary: opts?.includeMonthlySalary }),
     );
     const total = staff.length;
     return {
@@ -220,7 +265,10 @@ export class CrmStaffPgRepository implements OnModuleDestroy, OnModuleInit {
     };
   }
 
-  async getStaffById(staffId: number): Promise<CrmStaffRow | null> {
+  async getStaffById(
+    staffId: number,
+    opts?: { includeMonthlySalary?: boolean },
+  ): Promise<CrmStaffRow | null> {
     if (!(await this.staffTableHasRows())) {
       const bundle = await this.listStaffFromIngest(1000);
       return bundle.staff.find((row) => row.id === staffId) ?? null;
@@ -238,10 +286,14 @@ export class CrmStaffPgRepository implements OnModuleDestroy, OnModuleInit {
       [staffId],
     );
     const row = result.rows[0] as Record<string, unknown> | undefined;
-    return row ? staffRowForApi(row) : null;
+    return row ? staffRowForApi(row, { includeMonthlySalary: opts?.includeMonthlySalary }) : null;
   }
 
-  async patchStaff(staffId: number, body: PatchCrmStaffBody): Promise<CrmStaffRow | null> {
+  async patchStaff(
+    staffId: number,
+    body: PatchCrmStaffBody,
+    opts?: { allowMonthlySalaryWrite?: boolean },
+  ): Promise<CrmStaffRow | null> {
     await ensureCrmStaffReceiveColumns(this.db);
     const existingResult = await this.db.query(`SELECT * FROM crm_staff WHERE id = $1`, [staffId]);
     const existing = existingResult.rows[0] as Record<string, unknown> | undefined;
@@ -266,6 +318,18 @@ export class CrmStaffPgRepository implements OnModuleDestroy, OnModuleInit {
     if ('can_receive_solution' in body) {
       merged.can_receive_solution = Boolean(body.can_receive_solution);
     }
+    if ('can_receive_project' in body) {
+      merged.can_receive_project = Boolean(body.can_receive_project);
+    }
+    if ('quote_role_id' in body) {
+      const raw = body.quote_role_id;
+      merged.quote_role_id =
+        raw == null || String(raw).trim() === '' ? null : String(raw).trim().slice(0, 64);
+    }
+    if ('monthly_salary_vnd' in body && opts?.allowMonthlySalaryWrite) {
+      const raw = body.monthly_salary_vnd;
+      merged.monthly_salary_vnd = raw == null ? null : Math.max(0, Math.floor(Number(raw)));
+    }
     if ('reports_to_id' in body) {
       const raw = body.reports_to_id;
       merged.reports_to_id = raw == null || Number(raw) <= 0 ? null : Number(raw);
@@ -275,8 +339,9 @@ export class CrmStaffPgRepository implements OnModuleDestroy, OnModuleInit {
     await this.db.query(
       `UPDATE crm_staff
        SET name = $1, phone = $2, email = $3, job_title = $4, can_receive_leads = $5,
-           can_receive_solution = $6, reports_to_id = $7, updated_at = $8
-       WHERE id = $9`,
+           can_receive_solution = $6, can_receive_project = $7, quote_role_id = $8,
+           monthly_salary_vnd = $9, reports_to_id = $10, updated_at = $11
+       WHERE id = $12`,
       [
         String(merged.name ?? ''),
         String(merged.phone ?? ''),
@@ -284,6 +349,9 @@ export class CrmStaffPgRepository implements OnModuleDestroy, OnModuleInit {
         String(merged.job_title ?? ''),
         Boolean(merged.can_receive_leads),
         Boolean(merged.can_receive_solution),
+        Boolean(merged.can_receive_project),
+        merged.quote_role_id == null ? null : String(merged.quote_role_id),
+        merged.monthly_salary_vnd == null ? null : Number(merged.monthly_salary_vnd),
         merged.reports_to_id == null ? null : Number(merged.reports_to_id),
         ts,
         staffId,
@@ -291,7 +359,7 @@ export class CrmStaffPgRepository implements OnModuleDestroy, OnModuleInit {
     );
 
     await this.ingestRules.syncStaffRowsFromRoster();
-    return this.getStaffById(staffId);
+    return this.getStaffById(staffId, { includeMonthlySalary: opts?.allowMonthlySalaryWrite });
   }
 
   async getWorkspace(staffId: number): Promise<CrmStaffWorkspaceResponse | null> {

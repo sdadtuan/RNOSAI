@@ -11,6 +11,7 @@ import { LeadsFunnelPgRepository } from './leads-funnel-pg.repository';
 import { LeadsFunnelEnabledGuard, PresalesOnLeadGuard } from './guards/leads-funnel-enabled.guard';
 import { LeadNotInReviewQueueGuard } from './guards/lead-not-in-review-queue.guard';
 import { StaffLeadsGdkdGuard } from './guards/staff-leads-gdkd.guard';
+import { StaffContractCeoApproveGuard } from './guards/staff-contract-ceo-approve.guard';
 import {
   StaffPresalesSolutionClaimGuard,
   StaffPresalesSolutionQueueGuard,
@@ -50,6 +51,7 @@ import { HandoffSlaAlertWorker } from './handoff-sla-alert.worker';
     LeadsFunnelEnabledGuard,
     PresalesOnLeadGuard,
     StaffLeadsGdkdGuard,
+    StaffContractCeoApproveGuard,
     LeadNotInReviewQueueGuard,
     StaffPresalesSolutionClaimGuard,
     StaffPresalesSolutionReleaseGuard,
@@ -58,6 +60,11 @@ import { HandoffSlaAlertWorker } from './handoff-sla-alert.worker';
     HandoffSlaAlertService,
     HandoffSlaAlertWorker,
   ],
-  exports: [LeadsFunnelService, LeadsFunnelPgRepository, LeadNotInReviewQueueGuard],
+  exports: [
+    LeadsFunnelService,
+    LeadsFunnelPgRepository,
+    LeadNotInReviewQueueGuard,
+    StaffContractCeoApproveGuard,
+  ],
 })
 export class LeadsFunnelModule {}

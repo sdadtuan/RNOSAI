@@ -28015,3 +28015,166 @@ html.ops-shell-bitrix :is(.lead-detail-page, .ahd, .sld, .lead-fr-sla__form)
   font-size: 0.75rem;
   white-space: nowrap;
 }
+
+/* Triển khai workload + B/C/D polish (t484) */
+.impl-trienkhai-card {
+  border: 1px solid var(--surface-border, rgba(23, 105, 47, 0.12));
+  box-shadow: var(--shadow-green-sm, 0 4px 16px rgba(23, 105, 47, 0.08));
+}
+.impl-trienkhai-card__title {
+  margin-top: 0.35rem;
+}
+.impl-flow-stepper ol {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.75rem;
+  list-style: none;
+  padding: 0;
+  margin: 0 0 0.75rem;
+}
+.impl-flow-stepper li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.impl-flow-stepper li.is-current {
+  color: var(--primary);
+  font-weight: 600;
+}
+.impl-flow-stepper li.is-done {
+  color: var(--text);
+}
+.impl-flow-stepper__dot {
+  display: inline-flex;
+  width: 1.35rem;
+  height: 1.35rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px solid var(--surface-border);
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+.impl-flow-stepper li.is-current .impl-flow-stepper__dot {
+  background: var(--primary);
+  color: #fff;
+  border-color: var(--primary);
+}
+.impl-wl-badge {
+  display: inline-flex;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+.impl-wl-badge--ranh {
+  background: #ecfdf5;
+  color: #15803d;
+}
+.impl-wl-badge--vua {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.impl-wl-badge--ban {
+  background: #fffbeb;
+  color: #b45309;
+}
+.impl-wl-badge--qua_tai {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+.impl-wl-bar {
+  position: relative;
+  height: 1.1rem;
+  background: var(--surface-soft, #f4f5f3);
+  border-radius: 6px;
+  overflow: hidden;
+  min-width: 4.5rem;
+}
+.impl-wl-bar__fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: rgba(23, 105, 47, 0.35);
+}
+.impl-wl-bar__fill--ok {
+  background: rgba(22, 163, 74, 0.45);
+}
+.impl-wl-bar__label {
+  position: relative;
+  z-index: 1;
+  font-size: 0.68rem;
+  padding: 0 0.35rem;
+  line-height: 1.1rem;
+}
+.impl-name-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.impl-name-chip__avatar {
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 999px;
+  background: #e4f4ea;
+  color: var(--primary);
+  font-size: 0.62rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.impl-wl-panel .impl-wl-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+  margin-bottom: 0.75rem;
+}
+.impl-wl-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.impl-wl-row {
+  cursor: pointer;
+}
+.impl-wl-row:hover {
+  background: var(--surface-soft);
+}
+.impl-wl-drawer {
+  margin-top: 1rem;
+  padding: 1rem;
+}
+.impl-wl-drawer__head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+.impl-progress-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 0.75rem;
+  margin: 0.5rem 0 0.75rem;
+}
+.impl-assignee-picker__chip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-bottom: 0.25rem;
+  font-size: 0.78rem;
+}
+.impl-kpi-section__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 0.5rem;
+}
+.impl-kpi-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}

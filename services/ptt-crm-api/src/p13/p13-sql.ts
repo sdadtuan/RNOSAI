@@ -10,6 +10,7 @@ const FILES = [
   '2026-10-02-p13-02-holidays.sql',
   '2026-10-02-p13-04-pricing.sql',
   '2026-10-03-p13-05-quotes.sql',
+  '2026-11-23-p13-pricing-library.sql',
 ];
 
 export function readP13Sql(name: string): string {

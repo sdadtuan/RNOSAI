@@ -86,6 +86,7 @@ export function QuoteCasePanel({
   viewerIsSales = false,
   compact = false,
   submittedToCeo = false,
+  hideTrienKhai = false,
   onFunnelChange,
   onLeadReload,
   onMessage,
@@ -100,6 +101,7 @@ export function QuoteCasePanel({
   viewerIsSales?: boolean;
   compact?: boolean;
   submittedToCeo?: boolean;
+  hideTrienKhai?: boolean;
   onFunnelChange: (funnel: LeadFunnelSnapshot) => void;
   onLeadReload: () => Promise<void>;
   onMessage?: (message: string) => void;
@@ -647,6 +649,7 @@ export function QuoteCasePanel({
   }
 
   if (compact && quote.phase === 'trien_khai') {
+    if (hideTrienKhai) return null;
     const percent = taskTotal > 0 ? Math.round((taskDone / taskTotal) * 100) : 0;
     const handoff = funnel?.presales?.implementation_handoff;
     const receiver =

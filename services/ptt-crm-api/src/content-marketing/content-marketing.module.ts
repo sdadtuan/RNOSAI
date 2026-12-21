@@ -120,6 +120,7 @@ import { SocialVideoService } from './video-social/social-video.service';
   ],
   exports: [
     ContentMarketingService,
+    ContentMediaGenerateService,
     ContentMarketingRepository,
     ContentPlanSnapshotService,
     ContentGenerateService,

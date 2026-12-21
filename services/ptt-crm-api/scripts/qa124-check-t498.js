@@ -1,0 +1,7 @@
+const {Pool}=require('pg');(async()=>{const p=new Pool({connectionString:process.env.DATABASE_URL,max:1});
+const c=await p.query(`select table_name,column_name from information_schema.columns where (table_name='crm_impl_tasks' and column_name in ('scheduled_start_at','scheduled_due_at','due_overridden','predecessor_task_ids')) or (table_name='crm_impl_plan_rows' and column_name in ('deadline_at','due_locked','predecessor_row_ids'))`);
+console.log(c.rows.map(r=>r.table_name+'.'+r.column_name).join(', '));
+const r=await p.query(`select s.name, t.id, t.status, t.planned_hours, to_char(t.activated_at at time zone 'Asia/Ho_Chi_Minh','DD/MM HH24:MI') giao, to_char(t.scheduled_start_at at time zone 'Asia/Ho_Chi_Minh','DD/MM HH24:MI') bd, to_char(t.scheduled_due_at at time zone 'Asia/Ho_Chi_Minh','DD/MM HH24:MI') han from crm_impl_tasks t join crm_staff s on s.id=t.assignee_staff_id where t.status in ('CHO_NHAN','DANG_THUC_HIEN','CHO_NGHIEM_THU','CAN_SUA') order by s.name, t.scheduled_start_at limit 14`);
+for(const x of r.rows) console.log([x.name,x.id,x.status,x.planned_hours+'h',x.giao,x.bd,x.han].join(' | '));
+const n=await p.query(`select count(*) filter (where scheduled_start_at is null) nulls, count(*) total from crm_impl_tasks where status in ('CHO_NHAN','DANG_THUC_HIEN','CHO_NGHIEM_THU','CAN_SUA')`);console.log('open',JSON.stringify(n.rows[0]));
+await p.end();})().catch(e=>{console.error(e.message);process.exit(1)})

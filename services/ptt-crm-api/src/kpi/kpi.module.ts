@@ -2,6 +2,7 @@ import { Module, forwardRef } from '@nestjs/common';
 import { LeadsFunnelModule } from '../leads-funnel/leads-funnel.module';
 import { LeadsModule } from '../leads/leads.module';
 import { StaffAuthModule } from '../staff-auth/staff-auth.module';
+import { CrmStaffModule } from '../crm-staff/crm-staff.module';
 import {
   StaffKpiViewGuard,
   StaffKpiWriteGuard,
@@ -14,7 +15,12 @@ import { StaffKpiController } from './staff-kpi.controller';
 import { StaffKpiProgressController } from './staff-kpi-progress.controller';
 
 @Module({
-  imports: [StaffAuthModule, forwardRef(() => LeadsModule), forwardRef(() => LeadsFunnelModule)],
+  imports: [
+    StaffAuthModule,
+    forwardRef(() => LeadsModule),
+    forwardRef(() => LeadsFunnelModule),
+    forwardRef(() => CrmStaffModule),
+  ],
   controllers: [KpiController, StaffKpiController, StaffKpiProgressController],
   providers: [
     KpiService,

@@ -6,7 +6,7 @@ export type QuotePrefillDiscoveryGroup = {
   services?: Array<{
     slug?: string;
     name?: string;
-    children?: Array<{ slug?: string; name?: string }>;
+    children?: Array<{ slug?: string; name?: string; code?: string }>;
   }>;
 };
 
@@ -15,6 +15,7 @@ export type QuotePrefillService = { code: string; name?: string };
 export type QuotePrefillItem = {
   item_code: string;
   service_code: string;
+  phase_code?: string;
   task: string;
   subtask: string;
 };
@@ -108,7 +109,7 @@ export function suggestQuotePrefillFromDiscovery(input: {
   const items = input.quoteItems ?? [];
 
   const parents: Array<{ slug: string; name: string; children: Array<{ slug: string; name: string }> }> = [];
-  const parentByChild = new Map<string, { slug: string; name: string; childName: string }>();
+  const parentByChild = new Map<string, { slug: string; name: string; childName: string; itemCode?: string }>();
   const parentByCode = new Map<string, { slug: string; name: string }>();
 
   for (const group of input.serviceGroups ?? []) {
@@ -120,6 +121,7 @@ export function suggestQuotePrefillFromDiscovery(input: {
         .map((child) => ({
           slug: String(child.slug ?? '').trim(),
           name: String(child.name ?? '').trim(),
+          code: String(child.code ?? '').trim(),
         }))
         .filter((child) => child.slug || child.name);
       const parent = { slug, name, children };
@@ -127,8 +129,15 @@ export function suggestQuotePrefillFromDiscovery(input: {
       if (slug) parentByCode.set(slug.toLowerCase(), parent);
       if (name) parentByCode.set(name.toLowerCase(), parent);
       for (const child of children) {
-        if (child.slug) parentByChild.set(child.slug.toLowerCase(), { slug, name, childName: child.name });
-        if (child.name) parentByChild.set(child.name.toLowerCase(), { slug, name, childName: child.name });
+        const meta = {
+          slug,
+          name,
+          childName: child.name,
+          itemCode: child.code || undefined,
+        };
+        if (child.slug) parentByChild.set(child.slug.toLowerCase(), meta);
+        if (child.name) parentByChild.set(child.name.toLowerCase(), meta);
+        if (child.code) parentByChild.set(child.code.toLowerCase(), meta);
       }
     }
   }
@@ -145,12 +154,29 @@ export function suggestQuotePrefillFromDiscovery(input: {
   for (const raw of input.discoveryServices ?? []) {
     const token = String(raw ?? '').trim();
     if (!token) continue;
+    const legacyPhase = /^phase:([^:]+):([^:]+)$/i.exec(token);
+    if (legacyPhase && items.length > 0) {
+      const groupCode = legacyPhase[1].trim().toUpperCase();
+      const phaseCode = legacyPhase[2].trim();
+      const code = quoteServiceCode(groupCode, groupCode, input.quoteServices);
+      if (code) serviceCodes.add(code);
+      for (const row of items) {
+        if (row.service_code.toUpperCase() !== code?.toUpperCase()) continue;
+        if (String(row.phase_code ?? '').trim() !== phaseCode) continue;
+        itemCodes.add(row.item_code);
+      }
+      continue;
+    }
     const child = parentByChild.get(token.toLowerCase());
     if (child) {
       const code = quoteServiceCode(child.slug, child.name, input.quoteServices);
       if (code) serviceCodes.add(code);
-      const item = matchItemCode({ slug: token, name: child.childName }, items, code ?? undefined);
-      if (item) itemCodes.add(item);
+      if (child.itemCode) {
+        itemCodes.add(child.itemCode);
+      } else {
+        const item = matchItemCode({ slug: token, name: child.childName }, items, code ?? undefined);
+        if (item) itemCodes.add(item);
+      }
       continue;
     }
     const parent = parentByCode.get(token.toLowerCase());

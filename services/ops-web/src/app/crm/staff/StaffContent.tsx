@@ -36,11 +36,13 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { StaffEditDrawer } from './StaffEditDrawer';
+import { StaffWorkloadTab } from './StaffWorkloadTab';
 
-type StaffTab = 'roster' | 'import' | 'levels' | 'competency';
+type StaffTab = 'roster' | 'import' | 'levels' | 'competency' | 'workload';
 
 function parseStaffTab(raw: string | null): StaffTab {
-  if (raw === 'import' || raw === 'levels' || raw === 'competency' || raw === 'roster') return raw;
+  if (raw === 'import' || raw === 'levels' || raw === 'competency' || raw === 'workload' || raw === 'roster')
+    return raw;
   return 'roster';
 }
 
@@ -244,6 +246,7 @@ export function StaffContent() {
             { id: 'import', label: 'Import' },
             { id: 'levels', label: 'Levels' },
             { id: 'competency', label: 'Competency' },
+            { id: 'workload', label: 'Lượng việc' },
           ] as const
         ).map((t) => (
           <button
@@ -352,6 +355,8 @@ export function StaffContent() {
           </div>
         </>
       ) : null}
+
+      {tab === 'workload' && accessToken ? <StaffWorkloadTab token={accessToken} user={user} /> : null}
 
       {tab === 'import' && canEdit ? (
         <div className="stack-gap">

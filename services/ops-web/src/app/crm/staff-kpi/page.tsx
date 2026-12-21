@@ -26,6 +26,7 @@ import {
   updateStoredUser,
   type StoredStaffUser,
 } from '@/lib/auth';
+import { StaffKpiImplSection } from '@/components/crm/StaffKpiImplSection';
 
 type StaffMetric = { key: string; label: string; value: number; target?: number | null };
 
@@ -258,6 +259,8 @@ export default function CrmStaffKpiPage() {
           staffHref={staffId ? `/crm/staff/${staffId}` : undefined}
         />
       </section>
+
+      {getAccessToken() ? <StaffKpiImplSection token={getAccessToken()!} /> : null}
 
       <section className="kpi-page__section">
         <div className="kpi-page__chart-head">

@@ -543,7 +543,7 @@ export class ProposalsService {
 
   async getCatalogForQuote(
     serviceSlugRaw?: string,
-    opts?: { hasFinance?: boolean; includeRates?: boolean },
+    opts?: { hasFinance?: boolean; includeRates?: boolean; canViewLibraryPricing?: boolean },
   ) {
     return this.quoteCatalog.get(serviceSlugRaw, opts);
   }
