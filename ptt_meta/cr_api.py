@@ -1278,7 +1278,8 @@ def database_url() -> str:
 def build_deps(environ: Mapping[str, str] | None = None) -> Deps:
     """Postgres stores on the application role and the server-side facts provider (D11 A1). Without the S2-1 runtime
     stub (cr_api_runtime) there is no reader and no write gate: rollback answers 503 and, with the write gateway flag
-    on, the quota check holds an approved CR. With it: a WriteQuotaGate on MetaWriteMock and DbStubReader."""
+    on, the quota check holds an approved CR. With it: a WriteQuotaGate on MetaWriteMock and DbStubReader. In S2-3
+    real-write mode: the gate on GraphWriteTransport and GraphReader (cr_api_runtime.runtime_mode)."""
     import psycopg2
 
     from ptt_meta.change_requests import PostgresChangeRequestRepository

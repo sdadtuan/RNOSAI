@@ -7,7 +7,7 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Any, Mapping
 
 from ptt_meta.graph_version import GRAPH_VERSION_UNSET, graph_api_version
 from ptt_meta.token_vault import normalize_ad_account_id, resolve_meta_access_token
@@ -35,12 +35,70 @@ def _pilot_set(name: str) -> set[str]:
     return {part.strip() for part in raw.split(",") if part.strip()}
 
 
-def campaign_write_allowed(*, client_id: str, external_campaign_id: str) -> tuple[bool, str | None]:
-    """Gate real Meta API calls — stub always allowed; pilot lists when enabled."""
+PILOT_AD_ACCOUNTS = "PTT_META_CAMPAIGN_WRITE_PILOT_AD_ACCOUNTS"
+
+
+def _source(environ: Mapping[str, str] | None) -> Mapping[str, str]:
+    return os.environ if environ is None else environ
+
+
+def pilot_ad_accounts(environ: Mapping[str, str] | None = None) -> frozenset[str]:
+    """PTT_META_CAMPAIGN_WRITE_PILOT_AD_ACCOUNTS as act_<digits>; an entry without a digit is ignored."""
+    raw = str(_source(environ).get(PILOT_AD_ACCOUNTS) or "")
+    out = set()
+    for part in raw.split(","):
+        digits = "".join(ch for ch in part if ch.isdigit())
+        if digits:
+            out.add(f"act_{digits}")
+    return frozenset(out)
+
+
+def _account_key(ad_account_id: str | None) -> str:
+    digits = "".join(ch for ch in normalize_ad_account_id(str(ad_account_id or "")) if ch.isdigit())
+    return f"act_{digits}" if digits else ""
+
+
+def pilot_ad_account_allowed(ad_account_id: str | None,
+                             environ: Mapping[str, str] | None = None) -> tuple[bool, str | None]:
+    """S2-3: fail closed. An empty list allows no account; `123` and `act_123` are the same account."""
+    allowed = pilot_ad_accounts(environ)
+    if not allowed:
+        return False, "pilot_ad_accounts_empty"
+    key = _account_key(ad_account_id)
+    if not key or key not in allowed:
+        return False, "ad_account_not_in_pilot"
+    return True, None
+
+
+def real_write_mode(environ: Mapping[str, str] | None = None) -> bool:
+    """S2-3 real Meta writes: the new flag, PILOT=1, STUB=0, K0 not engaged and a non-empty ad account list, all read
+    from the same environment."""
+    from ptt_meta.agent_flags import gd3_real_write_enabled, kill_k0_engaged
+
+    source = _source(environ)
+
+    def truthy(name: str) -> bool:
+        return str(source.get(name) or "0").strip().lower() in {"1", "true", "yes", "on"}
+
+    return (gd3_real_write_enabled(source) and truthy("PTT_META_CAMPAIGN_WRITE_PILOT")
+            and not truthy("PTT_META_CAMPAIGN_WRITE_STUB") and not kill_k0_engaged(source)
+            and bool(pilot_ad_accounts(source)))
+
+
+def campaign_write_allowed(*, client_id: str, external_campaign_id: str, ad_account_id: str | None = None,
+                           environ: Mapping[str, str] | None = None) -> tuple[bool, str | None]:
+    """Gate real Meta API calls — stub always allowed; pilot lists when enabled. S2-3: with
+    PTT_META_AGENT_GD3_REAL_WRITE_ENABLED on, the ad account must also be in the pilot list (AND the lists below)."""
+    from ptt_meta.agent_flags import gd3_real_write_enabled
+
     if campaign_write_stub_mode():
         return True, None
     if not campaign_write_pilot_mode():
         return False, "pilot_mode_disabled"
+    if gd3_real_write_enabled(environ):
+        ok, reason = pilot_ad_account_allowed(ad_account_id, environ)
+        if not ok:
+            return False, reason
     clients = _pilot_set("PTT_META_CAMPAIGN_WRITE_PILOT_CLIENTS")
     campaigns = _pilot_set("PTT_META_CAMPAIGN_WRITE_PILOT_CAMPAIGNS")
     cid = (client_id or "").strip()
