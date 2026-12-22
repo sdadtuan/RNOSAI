@@ -34,6 +34,7 @@ import {
 import styles from '../seo-agent.module.css';
 
 interface PromptDraft {
+  rowKey: string;
   id?: string;
   industry: string | null;
   intent: string | null;
@@ -42,6 +43,7 @@ interface PromptDraft {
 }
 
 interface TrackedRow {
+  rowKey: string;
   keyword: string;
   targetUrl: string;
   device: 'desktop' | 'mobile';
@@ -56,6 +58,13 @@ const GROUPS: Array<[string, string]> = [
   ['Đề xuất nội dung', 'Nội dung & tối ưu'],
 ];
 const PAGE_SIZE = 3;
+
+let draftRowSeq = 0;
+/** React key for an editable row, fixed when the row is created so typing never remounts its inputs. */
+function newRowKey(): string {
+  draftRowSeq += 1;
+  return `row-${draftRowSeq}`;
+}
 
 function clientErrorText(err: unknown): string {
   const status = err instanceof ApiError ? err.status : 0;
@@ -233,14 +242,14 @@ function SeoOnboardingPage() {
   const reloadPrompts = async (id: string) => {
     if (!token) return;
     const out = await fetchSeoPrompts(token, id);
-    setPrompts(out.data.map((row) => ({ id: row.id, industry: row.industry, intent: row.intent, promptText: row.prompt_text, priority: row.priority })));
+    setPrompts(out.data.map((row) => ({ rowKey: newRowKey(), id: row.id, industry: row.industry, intent: row.intent, promptText: row.prompt_text, priority: row.priority })));
   };
 
   const loadPrompts = async () => {
     if (!token || !industry.trim()) { setPromptError('Nhập ngành trước khi nạp prompt GEO.'); return; }
     try {
       const out = await fetchSeoPromptCatalog(token, industry.trim());
-      setPrompts(out.data.map((row) => ({ industry: row.industry, intent: row.intent, promptText: row.promptText, priority: row.priority })));
+      setPrompts(out.data.map((row) => ({ rowKey: newRowKey(), industry: row.industry, intent: row.intent, promptText: row.promptText, priority: row.priority })));
       setPromptError('');
       setMessage(`Đã nạp ${out.data.length} prompt mẫu. Chúng được lưu khi bấm Lưu nháp hoặc Gửi khởi tạo.`);
     } catch (err) { setPromptError(clientErrorText(err)); }
@@ -330,7 +339,7 @@ function SeoOnboardingPage() {
       try {
         const words = await fetchSeoKeywords(token, out.data.siteId);
         if (words.data.length) {
-          setTracked(words.data.map((row) => ({ keyword: row.keyword, targetUrl: row.target_url || '', device: row.device === 'mobile' ? 'mobile' : 'desktop', depth: row.depth, priority: row.priority })));
+          setTracked(words.data.map((row) => ({ rowKey: newRowKey(), keyword: row.keyword, targetUrl: row.target_url || '', device: row.device === 'mobile' ? 'mobile' : 'desktop', depth: row.depth, priority: row.priority })));
         }
       } catch { notes.push('Không tải lại được từ khoá theo dõi.'); }
       try {
@@ -383,7 +392,7 @@ function SeoOnboardingPage() {
     if (entity.legalName) setBrand(entity.legalName);
     setFaq((entity.faq ?? []).map((row) => `${row.q || ''} | ${row.a || ''}`).join('\n'));
     const trackedRows = Array.isArray(record.tracked) ? record.tracked as Array<{ keyword?: string; targetUrl?: string; device?: string; depth?: number; priority?: number }> : [];
-    setTracked(trackedRows.map((row) => ({ keyword: row.keyword || '', targetUrl: row.targetUrl || '', device: row.device === 'mobile' ? 'mobile' as const : 'desktop' as const, depth: row.depth || 30, priority: row.priority || 2 })));
+    setTracked(trackedRows.map((row) => ({ rowKey: newRowKey(), keyword: row.keyword || '', targetUrl: row.targetUrl || '', device: row.device === 'mobile' ? 'mobile' as const : 'desktop' as const, depth: row.depth || 30, priority: row.priority || 2 })));
     if (Array.isArray(record.workflows)) setSelected(record.workflows.map(String));
     const caps = Array.isArray(record.caps) ? record.caps as Array<{ provider?: string; dailyCapUsd?: number }> : [];
     const ai = caps.find((cap) => cap.provider === 'all' || cap.provider === 'openai');
@@ -623,7 +632,7 @@ function SeoOnboardingPage() {
               <span className={styles.hint}>{faqCount} câu hỏi</span>
             </label>
             </div>
-            <div className={styles.cardHead}><h3>Từ khoá theo dõi thứ hạng</h3><button type="button" className="btn" onClick={() => setTracked((current) => [...current, { keyword: '', targetUrl: '', device: 'mobile', depth: 30, priority: 2 }])}>Thêm dòng</button></div>
+            <div className={styles.cardHead}><h3>Từ khoá theo dõi thứ hạng</h3><button type="button" className="btn" onClick={() => setTracked((current) => [...current, { rowKey: newRowKey(), keyword: '', targetUrl: '', device: 'mobile', depth: 30, priority: 2 }])}>Thêm dòng</button></div>
             {tracked.length === 0 ? <p className={styles.hint}>Chưa có từ khoá theo dõi.</p> : (
               <div className={styles.tableWrap}>
                 <table className={styles.miniTable}>
@@ -632,7 +641,7 @@ function SeoOnboardingPage() {
                     {trackedSlice.map((row, index) => {
                       const real = trackedPage * PAGE_SIZE + index;
                       return (
-                        <tr key={`${real}-${row.keyword}`}>
+                        <tr key={row.rowKey}>
                           <td><input aria-label={`Từ khoá ${real + 1}`} value={row.keyword} onChange={(event) => setTracked((current) => current.map((item, itemIndex) => itemIndex === real ? { ...item, keyword: event.target.value } : item))} /></td>
                           <td><input aria-label={`URL ${real + 1}`} value={row.targetUrl} onChange={(event) => setTracked((current) => current.map((item, itemIndex) => itemIndex === real ? { ...item, targetUrl: event.target.value } : item))} /></td>
                           <td><select aria-label={`Thiết bị ${real + 1}`} value={row.device} onChange={(event) => setTracked((current) => current.map((item, itemIndex) => itemIndex === real ? { ...item, device: event.target.value === 'mobile' ? 'mobile' : 'desktop' } : item))}><option value="mobile">mobile</option><option value="desktop">desktop</option></select></td>
@@ -658,7 +667,7 @@ function SeoOnboardingPage() {
             {prompts.length === 0 ? <p className={styles.hint}>Chưa có prompt GEO.</p> : (
               <ul className={styles.promptList}>
                 {prompts.map((row, index) => (
-                  <li key={row.id || `${row.promptText}-${index}`} className={styles.promptRow}>
+                  <li key={row.rowKey} className={styles.promptRow}>
                     <input aria-label={`Prompt ${index + 1}`} value={row.promptText} onChange={(event) => setPrompts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, promptText: event.target.value } : item))} />
                     <button type="button" className="btn" onClick={() => void persistPrompt(index)}>Lưu</button>
                     <button type="button" className="btn" onClick={() => void removePrompt(index)}>Xóa</button>
