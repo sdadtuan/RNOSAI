@@ -1,9 +1,13 @@
 import { Test } from '@nestjs/testing';
 import {
+  META_AGENT_CONTENT_FLAG_CATALOG,
+  META_AGENT_CONTENT_UI_FLAGS,
   META_AGENT_FLAG_CATALOG,
   META_AGENT_GD3_UI_FLAGS,
   META_AGENT_KILL_K0,
   agentFlagEnabled,
+  contentFlagEnabled,
+  contentFlagNames,
   gd3FlagNames,
   isAgentFlagName,
   killK0Engaged,
@@ -83,6 +87,87 @@ describe('meta-agent-flags', () => {
       expect(killK0Engaged(() => undefined)).toBe(false);
       for (const raw of ['0', '', 'off', '2']) expect(killK0Engaged(() => raw)).toBe(false);
       for (const raw of ['1', 'true', ' YES ', 'on']) expect(killK0Engaged(() => raw)).toBe(true);
+    });
+  });
+
+  describe('Content Agent flags (E0)', () => {
+    const CONTENT_SERVER = [
+      'PTT_META_AGENT_CONTENT_PLANNING_ENABLED',
+      'PTT_META_AGENT_CONTENT_GENERATION_ENABLED',
+      'PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED',
+      'PTT_META_AGENT_ASSET_GENERATION_ENABLED',
+      'PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED',
+      'PTT_META_AGENT_CONTENT_APPROVAL_ENABLED',
+      'PTT_META_AGENT_CONTENT_CHANNEL_CONNECT_ENABLED',
+      'PTT_META_AGENT_CONTENT_PUBLISH_ENABLED',
+      'PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED',
+      'PTT_META_AGENT_CONTENT_KILL_K6_ENABLED',
+      'PTT_META_AGENT_CONTENT_INSIGHTS_ENABLED',
+      'PTT_META_AGENT_CONTENT_CA1_AUTO_ENABLED',
+      'PTT_META_AGENT_CONTENT_ENGAGEMENT_ENABLED',
+      'PTT_META_AGENT_CONTENT_AUTO_REPLY_ENABLED',
+    ];
+    const CONTENT_UI = 'NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED';
+
+    it('lists exactly 14 server flags in batch TC and one page flag, all matching the name rule', () => {
+      expect(META_AGENT_CONTENT_FLAG_CATALOG.map((f) => f.name)).toEqual(CONTENT_SERVER);
+      expect(new Set(CONTENT_SERVER).size).toBe(14);
+      expect(META_AGENT_CONTENT_UI_FLAGS).toEqual([CONTENT_UI]);
+      expect(contentFlagNames()).toEqual([...CONTENT_SERVER, CONTENT_UI]);
+      for (const flag of META_AGENT_CONTENT_FLAG_CATALOG) {
+        expect(isAgentFlagName(flag.name)).toBe(true);
+        expect(flag.batch).toMatch(/^TC\d+$/);
+      }
+    });
+
+    it('defaults OFF and each flag turns on by its own variable only', () => {
+      for (const name of CONTENT_SERVER) {
+        expect(contentFlagEnabled(name, () => undefined)).toBe(false);
+        for (const raw of ['0', 'false', 'off', '', '2']) expect(contentFlagEnabled(name, () => raw)).toBe(false);
+        const env: Record<string, string> = { [name]: '1' };
+        const read = (key: string) => env[key];
+        expect(contentFlagEnabled(name, read)).toBe(true);
+        for (const other of CONTENT_SERVER.filter((o) => o !== name)) {
+          expect(contentFlagEnabled(other, read)).toBe(false);
+        }
+      }
+      expect(contentFlagEnabled(CONTENT_UI, () => '1')).toBe(false);
+      expect(contentFlagEnabled('PTT_META_AGENT_CONTENT_NOT_A_FLAG_ENABLED', () => '1')).toBe(false);
+    });
+
+    it('does not change the ads flags', () => {
+      expect(META_AGENT_FLAG_CATALOG).toHaveLength(52);
+      expect(META_AGENT_FLAG_CATALOG.filter((f) => f.name.includes('CONTENT'))).toEqual([]);
+      const allContentOn = (key: string) => (CONTENT_SERVER.includes(key) || key === CONTENT_UI ? '1' : undefined);
+      for (const flag of META_AGENT_FLAG_CATALOG) {
+        expect(agentFlagEnabled(flag.name, allContentOn)).toBe(false);
+        expect(contentFlagEnabled(flag.name, () => '1')).toBe(false);
+      }
+      for (const name of CONTENT_SERVER) expect(agentFlagEnabled(name, () => '1')).toBe(false);
+      expect(killK0Engaged(allContentOn)).toBe(false);
+      expect(gd3FlagNames()).toHaveLength(16);
+    });
+
+    it('reads content flags from the Nest module, default OFF', async () => {
+      const name = 'PTT_META_AGENT_CONTENT_PLANNING_ENABLED';
+      const previous = process.env[name];
+      delete process.env[name];
+      try {
+        const moduleRef = await Test.createTestingModule({ imports: [MetaAgentFlagsModule] }).compile();
+        const flags = moduleRef.get(MetaAgentFlagsService);
+        expect(flags.isContentEnabled(name)).toBe(false);
+        process.env[name] = '1';
+        expect(flags.isContentEnabled(name)).toBe(true);
+        expect(flags.isEnabled(name)).toBe(false);
+        process.env[name] = '0';
+        expect(flags.isContentEnabled(name)).toBe(false);
+      } finally {
+        if (previous === undefined) {
+          delete process.env[name];
+        } else {
+          process.env[name] = previous;
+        }
+      }
     });
   });
 

@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { agentFlagEnabled } from './meta-agent-flags';
+import { agentFlagEnabled, contentFlagEnabled } from './meta-agent-flags';
 
 /** Minimal ConfigService-shaped reader. The API does not depend on @nestjs/config. */
 export interface MetaAgentConfigReader {
@@ -19,5 +19,9 @@ export class MetaAgentFlagsService {
 
   isEnabled(name: string): boolean {
     return agentFlagEnabled(name, (flag) => this.config.get(flag));
+  }
+
+  isContentEnabled(name: string): boolean {
+    return contentFlagEnabled(name, (flag) => this.config.get(flag));
   }
 }
