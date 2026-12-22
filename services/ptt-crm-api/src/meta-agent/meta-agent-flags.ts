@@ -74,7 +74,33 @@ export const META_AGENT_GD3_UI_FLAGS: readonly string[] = ["NEXT_PUBLIC_PTT_META
 /** Emergency stop. When set, every Meta write is refused whatever the other flags say. Default 0. */
 export const META_AGENT_KILL_K0 = "PTT_META_AGENT_KILL_K0";
 
+/**
+ * Content Agent (GĐC1–GĐC3), names only (E0). Nothing reads these yet; the batch is the spec v2.6 task (TC.1–TC.14)
+ * that will wire it. Kept out of META_AGENT_FLAG_CATALOG so agentFlagEnabled() is unchanged; read them with
+ * contentFlagEnabled(). Same names and order as CONTENT_CATALOG in ptt_meta/agent_flags.py.
+ */
+export const META_AGENT_CONTENT_FLAG_CATALOG: readonly MetaAgentFlag[] = [
+  { name: "PTT_META_AGENT_CONTENT_PLANNING_ENABLED", batch: "TC1" },
+  { name: "PTT_META_AGENT_CONTENT_GENERATION_ENABLED", batch: "TC2" },
+  { name: "PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED", batch: "TC5" },
+  { name: "PTT_META_AGENT_ASSET_GENERATION_ENABLED", batch: "TC3" },
+  { name: "PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED", batch: "TC4" },
+  { name: "PTT_META_AGENT_CONTENT_APPROVAL_ENABLED", batch: "TC6" },
+  { name: "PTT_META_AGENT_CONTENT_CHANNEL_CONNECT_ENABLED", batch: "TC7" },
+  { name: "PTT_META_AGENT_CONTENT_PUBLISH_ENABLED", batch: "TC8" },
+  { name: "PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED", batch: "TC8" },
+  { name: "PTT_META_AGENT_CONTENT_KILL_K6_ENABLED", batch: "TC9" },
+  { name: "PTT_META_AGENT_CONTENT_INSIGHTS_ENABLED", batch: "TC10" },
+  { name: "PTT_META_AGENT_CONTENT_CA1_AUTO_ENABLED", batch: "TC14" },
+  { name: "PTT_META_AGENT_CONTENT_ENGAGEMENT_ENABLED", batch: "TC11" },
+  { name: "PTT_META_AGENT_CONTENT_AUTO_REPLY_ENABLED", batch: "TC12" },
+];
+
+/** ops-web page flag for the Content Agent, read by Next at build time. No page reads it yet. */
+export const META_AGENT_CONTENT_UI_FLAGS: readonly string[] = ["NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED"];
+
 const CATALOG_NAMES = new Set(META_AGENT_FLAG_CATALOG.map((flag) => flag.name));
+const CONTENT_CATALOG_NAMES = new Set(META_AGENT_CONTENT_FLAG_CATALOG.map((flag) => flag.name));
 const TRUTHY = new Set(["1", "true", "yes", "on"]);
 
 export type EnvReader = (name: string) => string | undefined;
@@ -100,6 +126,19 @@ export function gd3FlagNames(): string[] {
     ...META_AGENT_FLAG_CATALOG.filter((flag) => flag.batch.startsWith("D")).map((flag) => flag.name),
     ...META_AGENT_GD3_UI_FLAGS,
   ];
+}
+
+/** Only Content Agent catalog names set to 1/true/yes/on are ON; ads names and the page flag are OFF here. */
+export function contentFlagEnabled(name: string, read: EnvReader): boolean {
+  if (!CONTENT_CATALOG_NAMES.has(name)) {
+    return false;
+  }
+  const raw = read(name);
+  return raw !== undefined && TRUTHY.has(raw.trim().toLowerCase());
+}
+
+export function contentFlagNames(): string[] {
+  return [...META_AGENT_CONTENT_FLAG_CATALOG.map((flag) => flag.name), ...META_AGENT_CONTENT_UI_FLAGS];
 }
 
 export function killK0Engaged(read: EnvReader): boolean {

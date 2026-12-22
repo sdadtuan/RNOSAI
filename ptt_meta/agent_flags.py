@@ -32,7 +32,7 @@ def is_agent_flag_name(name: str) -> bool:
 def _declared(name: str, batch: str) -> AgentFlag:
     if not is_agent_flag_name(name):
         raise ValueError(f"invalid agent flag name: {name}")
-    if not re.fullmatch(r"(?:B|C|D)\d+", batch):
+    if not re.fullmatch(r"(?:B|C|D)\d+|TC\d+", batch):
         raise ValueError(f"invalid batch id for {name}: {batch}")
     return AgentFlag(name=name, batch=batch)
 
@@ -120,7 +120,31 @@ GD3_WORKER = "PTT_META_AGENT_GD3_WORKER_ENABLED"
 # and a non-empty PTT_META_CAMPAIGN_WRITE_PILOT_AD_ACCOUNTS.
 GD3_REAL_WRITE = "PTT_META_AGENT_GD3_REAL_WRITE_ENABLED"
 
+# Content Agent (GĐC1–GĐC3), names only (E0). Nothing reads these yet; the batch is the spec v2.6 task (TC.1–TC.14)
+# that will wire it. Kept out of CATALOG so flag_enabled() and the ads catalog checks are unchanged; read them with
+# content_flag_enabled().
+CONTENT_CATALOG: tuple[AgentFlag, ...] = (
+    _declared("PTT_META_AGENT_CONTENT_PLANNING_ENABLED", "TC1"),
+    _declared("PTT_META_AGENT_CONTENT_GENERATION_ENABLED", "TC2"),
+    _declared("PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED", "TC5"),
+    _declared("PTT_META_AGENT_ASSET_GENERATION_ENABLED", "TC3"),
+    _declared("PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED", "TC4"),
+    _declared("PTT_META_AGENT_CONTENT_APPROVAL_ENABLED", "TC6"),
+    _declared("PTT_META_AGENT_CONTENT_CHANNEL_CONNECT_ENABLED", "TC7"),
+    _declared("PTT_META_AGENT_CONTENT_PUBLISH_ENABLED", "TC8"),
+    _declared("PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED", "TC8"),
+    _declared("PTT_META_AGENT_CONTENT_KILL_K6_ENABLED", "TC9"),
+    _declared("PTT_META_AGENT_CONTENT_INSIGHTS_ENABLED", "TC10"),
+    _declared("PTT_META_AGENT_CONTENT_CA1_AUTO_ENABLED", "TC14"),
+    _declared("PTT_META_AGENT_CONTENT_ENGAGEMENT_ENABLED", "TC11"),
+    _declared("PTT_META_AGENT_CONTENT_AUTO_REPLY_ENABLED", "TC12"),
+)
+
+# ops-web page flag for the Content Agent, read at build time by Next. No page reads it yet.
+CONTENT_UI_FLAGS: tuple[str, ...] = ("NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED",)
+
 _BY_NAME = {flag.name: flag for flag in CATALOG}
+_CONTENT_BY_NAME = {flag.name: flag for flag in CONTENT_CATALOG}
 
 
 def flag_enabled(name: str, environ: Mapping[str, str] | None = None) -> bool:
@@ -145,6 +169,23 @@ def catalog_flags() -> tuple[AgentFlag, ...]:
 def gd3_flag_names() -> tuple[str, ...]:
     """The 16 GĐ3 names: 15 server flags (batch D*) and the ops-web page flag."""
     return tuple(flag.name for flag in CATALOG if flag.batch.startswith("D")) + GD3_UI_FLAGS
+
+
+def content_flag_enabled(name: str, environ: Mapping[str, str] | None = None) -> bool:
+    """Return True only for a CONTENT_CATALOG flag set to 1/true/yes/on.
+
+    Missing names, ads catalog names, the ops-web page flag and any other value are OFF.
+    """
+    if name not in _CONTENT_BY_NAME:
+        return False
+    source = os.environ if environ is None else environ
+    raw = source.get(name)
+    return raw is not None and raw.strip().lower() in _TRUTHY
+
+
+def content_flag_names() -> tuple[str, ...]:
+    """The 15 Content Agent names: 14 server flags (batch TC*) and the ops-web page flag."""
+    return tuple(flag.name for flag in CONTENT_CATALOG) + CONTENT_UI_FLAGS
 
 
 def kill_k0_engaged(environ: Mapping[str, str] | None = None) -> bool:

@@ -84,6 +84,32 @@ Python liệt kê 16 tên qua `gd3_flag_names()`, Nest qua `gd3FlagNames()`. C�
 
 **Công tắc khẩn cấp `PTT_META_AGENT_KILL_K0`** (mặc định `0`). Đây không phải cờ bật tính năng. Khi đặt `1` (hoặc `true`/`yes`/`on`), mọi lệnh ghi Meta bị chặn, **luôn có hiệu lực** bất kể các cờ GĐ3 ở trên đang bật hay tắt, kể cả khi `PTT_META_AGENT_KILL_SWITCH_ENABLED` tắt. Đọc qua `kill_k0_engaged()` (Python) và `killK0Engaged()` (Nest). D0 chưa có đường ghi nào. Cổng ghi D4 phải kiểm công tắc này trước mọi lệnh ghi, và bộ mock `ptt_meta/meta_write_mock.py` đã từ chối ghi với `E_KILL_K0` khi công tắc bật.
 
+## Cờ Content Agent (khai ở E0, chưa gắn hành vi)
+
+E0 chỉ thêm tên. Chưa có code nào đọc 15 cờ này, nên bật hay tắt đều không đổi hành vi đang chạy, kể cả phần ads. Cột "Đợt gắn hành vi" là hạng mục TC.x của spec v2.6 (mục 9). E1 thêm schema GĐC1 (migration `docs/specs/2026-12-22-meta-agent-content-gd1-schema.sql`) nhưng không có code nào đọc bảng mới.
+
+Các cờ này nằm ở `CONTENT_CATALOG` (Python) / `META_AGENT_CONTENT_FLAG_CATALOG` (Nest), tách khỏi `CATALOG` của phần ads: `flag_enabled()` / `agentFlagEnabled()` không nhận tên content, đọc bằng `content_flag_enabled()` / `contentFlagEnabled()`. Thiếu biến, giá trị khác `1`/`true`/`yes`/`on`, hoặc tên lạ đều là OFF. Chưa thêm mẫu vào `.env.example` (đợt này không sửa file `.env*`); thiếu biến đã là OFF.
+
+| Tên cờ | Mặc định | Đợt gắn hành vi | Tác dụng dự kiến (khi bật; chưa gắn) |
+|---|---|---|---|
+| `PTT_META_AGENT_CONTENT_PLANNING_ENABLED` | OFF | TC.1 | Pillar, lịch nội dung, template theo pillar (FR-17.1, 17.2, 17.7) |
+| `PTT_META_AGENT_CONTENT_GENERATION_ENABLED` | OFF | TC.2 | Sinh caption, kịch bản Reels, biến thể qua LLMGateway |
+| `PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED` | OFF | TC.5 | Verifier claim nội dung (FR-17.22, FR-A.6b) |
+| `PTT_META_AGENT_ASSET_GENERATION_ENABLED` | OFF | TC.3 | `AssetGenerator` sinh ảnh/video, provenance, trần chi phí |
+| `PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED` | OFF | TC.4 | Compliance Checker (FR-17.25–17.31) |
+| `PTT_META_AGENT_CONTENT_APPROVAL_ENABLED` | OFF | TC.6 | Duyệt CA1–CA3, RBAC Editor/AM/Approver/khách |
+| `PTT_META_AGENT_CONTENT_CHANNEL_CONNECT_ENABLED` | OFF | TC.7 | Kết nối kênh FB Page/IG, quyền, PPA |
+| `PTT_META_AGENT_CONTENT_PUBLISH_ENABLED` | OFF | TC.8 | Hàng đợi đăng bài (chưa gọi Meta thật) |
+| `PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED` | OFF | TC.8 | Đăng thật lên Meta. Chỉ có tác dụng khi cờ đăng ở trên cũng bật |
+| `PTT_META_AGENT_CONTENT_KILL_K6_ENABLED` | OFF | TC.9 | Công tắc K6 dừng đăng bài, huỷ bài đã hẹn trên Meta |
+| `PTT_META_AGENT_CONTENT_INSIGHTS_ENABLED` | OFF | TC.10 | Insights organic, xếp hạng bài |
+| `PTT_META_AGENT_CONTENT_CA1_AUTO_ENABLED` | OFF | TC.14 | Tự duyệt CA1 có điều kiện (FR-17.37–17.43). Vẫn cần tenant bật `content_approval.ca1_auto_approve` |
+| `PTT_META_AGENT_CONTENT_ENGAGEMENT_ENABLED` | OFF | TC.11 | Webhook comment/inbox, gợi ý trả lời từ KB |
+| `PTT_META_AGENT_CONTENT_AUTO_REPLY_ENABLED` | OFF | TC.12 | Tự gửi trả lời có allowlist, cửa sổ 24 giờ |
+| `NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED` | OFF | E0 (chưa có trang) | Cờ trang ops-web (`metaAgentContentEnabled` trong `services/ops-web/src/lib/meta-agent/flags.ts`). Chưa có màn hình hay route nào đọc |
+
+Python liệt kê 15 tên qua `content_flag_names()`, Nest qua `contentFlagNames()`.
+
 Cờ giao diện ops-web (biến `NEXT_PUBLIC_*`, đọc lúc build/khởi động server, mặc định OFF, mẫu OFF ở `services/ops-web/.env.example`). Đây là cờ trang, độc lập với cờ API ở trên:
 
 | Tên cờ | Mặc định | Đợt | Tác dụng |

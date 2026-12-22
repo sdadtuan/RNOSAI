@@ -48,3 +48,6 @@ export const metaAgentGd2DashboardEnabled = () => on(process.env.NEXT_PUBLIC_PTT
 
 /* GĐ3: cờ trang, mặc định tắt. D13: tab CR trong Hàng duyệt, trang Policy & tự chủ và An toàn GĐ3. */
 export const metaAgentGd3Enabled = () => on(process.env.NEXT_PUBLIC_PTT_META_AGENT_GD3_ENABLED);
+
+/* Content Agent (E0): cờ trang, mặc định tắt. Chưa có trang hay route nào đọc. */
+export const metaAgentContentEnabled = () => on(process.env.NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED);
