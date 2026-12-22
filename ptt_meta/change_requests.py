@@ -682,6 +682,7 @@ class InMemoryChangeRequestStore:
     role_assignments: list[tuple[str, str, str]] = field(default_factory=list)  # (tenant, user_ref, role_code) (D6)
     verifications: list[dict[str, Any]] = field(default_factory=list)  # meta_change_verifications rows (D8)
     performance: list[dict[str, Any]] = field(default_factory=list)  # daily_performance rows (experiment lock parents)
+    entities: list[dict[str, Any]] = field(default_factory=list)  # meta_entities rows (S2-4 parent columns, read first)
     # client_channel_accounts rows by (tenant, client_id, external_account_id) (S2-1b currency / timezone of a DRAFT)
     accounts: dict[tuple[str, str, str], dict[str, Any]] = field(default_factory=dict)
 

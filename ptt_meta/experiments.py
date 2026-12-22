@@ -376,8 +376,17 @@ def evaluate(state: Mapping[str, Any], metrics: Mapping[str, Mapping[str, Any]] 
 # --- AC-27 lock -----------------------------------------------------------------------------------------------------
 
 
-# Parents of an ad / ad set from the insight rows of the same tenant (meta_entities has no parent columns). An id is
-# looked up both as an ad and as an ad set: the CR items carry no level, and a wider lock is the safe side.
+# Parents of an ad / ad set: first the S2-4 parent columns of meta_entities (latest row with a parent per id, so a new
+# ad with no insight yet still resolves), then the insight rows of the same tenant for the ids still without parents.
+# In daily_performance an id is looked up both as an ad and as an ad set: the CR items carry no level, and a wider
+# lock is the safe side.
+ENTITY_PARENTS_SQL = """
+SELECT DISTINCT ON (external_id) external_id, entity_type, parent_adset_id, parent_campaign_id
+FROM meta_entities
+WHERE tenant_id = %(tenant_id)s AND external_id = ANY(%(ids)s) AND entity_type IN ('ad', 'adset')
+  AND (parent_adset_id IS NOT NULL OR parent_campaign_id IS NOT NULL)
+ORDER BY external_id, created_at DESC
+"""
 ANCESTRY_SQL = """
 SELECT DISTINCT external_ad_id, external_adset_id, external_campaign_id
 FROM daily_performance
@@ -389,21 +398,60 @@ WHERE tenant_id = %(tenant_id)s
 ANCESTRY_LEVELS = ("ad", "adset")
 
 
-def _ancestry_rows(unit: Any, client_id: str | None, ids: Sequence[str]) -> list[tuple[Any, Any, Any]]:
-    """(ad_id, adset_id, campaign_id) rows of the ids. Memory units read store.performance (test rows)."""
-    if _memory_unit(unit):
-        wanted = set(ids)
-        return [(r.get("external_ad_id"), r.get("external_adset_id"), r.get("external_campaign_id"))
-                for r in unit.store.performance
-                if str(r.get("tenant_id")) == unit.tenant
-                and (client_id is None or str(r.get("client_id") or "").lower() == client_id)
-                and ((r.get("insight_level") == "ad" and r.get("external_ad_id") in wanted)
-                     or (r.get("insight_level") in ANCESTRY_LEVELS and r.get("external_adset_id") in wanted))]
-    from ptt_meta.cr_server_inputs import legacy_rls
+def _entity_parent_row(external_id: Any, entity_type: Any, adset: Any, campaign: Any) -> tuple[Any, Any, Any]:
+    if entity_type == "ad":
+        return (external_id, adset, campaign)
+    return (None, external_id, campaign)
 
-    legacy_rls(unit.cur, unit.tenant)
-    unit.cur.execute(ANCESTRY_SQL, {"tenant_id": unit.tenant, "client_id": client_id, "ids": list(ids)})
-    return list(unit.cur.fetchall())
+
+def _entity_parents(unit: Any, ids: Sequence[str]) -> list[tuple[Any, Any, Any]]:
+    """(ad_id, adset_id, campaign_id) from the meta_entities parent columns. Memory units read store.entities.
+
+    On Postgres the read has its own savepoint: a role without SELECT on meta_entities, or a database before S2-4,
+    gives no rows here and the caller falls back to daily_performance (the lock read itself still succeeds)."""
+    wanted = set(ids)
+    if _memory_unit(unit):
+        latest: dict[str, Mapping[str, Any]] = {}
+        for r in unit.store.entities:
+            if (str(r.get("tenant_id")) == unit.tenant and r.get("external_id") in wanted
+                    and r.get("entity_type") in ANCESTRY_LEVELS
+                    and (r.get("parent_adset_id") or r.get("parent_campaign_id"))):
+                latest[str(r["external_id"])] = r
+        return [_entity_parent_row(r["external_id"], r["entity_type"], r.get("parent_adset_id"),
+                                   r.get("parent_campaign_id")) for r in latest.values()]
+    unit.cur.execute("SAVEPOINT s2_4_entity_parents")
+    try:
+        unit.cur.execute(ENTITY_PARENTS_SQL, {"tenant_id": unit.tenant, "ids": list(ids)})
+        rows = list(unit.cur.fetchall())
+    except Exception:  # noqa: BLE001 - no grant / no column: daily_performance answers instead
+        unit.cur.execute("ROLLBACK TO SAVEPOINT s2_4_entity_parents")
+        return []
+    unit.cur.execute("RELEASE SAVEPOINT s2_4_entity_parents")
+    return [_entity_parent_row(*row) for row in rows]
+
+
+def _ancestry_rows(unit: Any, client_id: str | None, ids: Sequence[str]) -> list[tuple[Any, Any, Any]]:
+    """(ad_id, adset_id, campaign_id) rows of the ids: meta_entities parents first, daily_performance only for the ids
+    that have none there. Memory units read store.entities / store.performance (test rows)."""
+    if not _memory_unit(unit):
+        from ptt_meta.cr_server_inputs import legacy_rls
+
+        legacy_rls(unit.cur, unit.tenant)
+    rows = _entity_parents(unit, ids)
+    known = {str(v) for ad, adset, _c in rows for v in (ad, adset) if v}
+    rest = [i for i in ids if i not in known]
+    if not rest:
+        return rows
+    if _memory_unit(unit):
+        wanted = set(rest)
+        return rows + [(r.get("external_ad_id"), r.get("external_adset_id"), r.get("external_campaign_id"))
+                       for r in unit.store.performance
+                       if str(r.get("tenant_id")) == unit.tenant
+                       and (client_id is None or str(r.get("client_id") or "").lower() == client_id)
+                       and ((r.get("insight_level") == "ad" and r.get("external_ad_id") in wanted)
+                            or (r.get("insight_level") in ANCESTRY_LEVELS and r.get("external_adset_id") in wanted))]
+    unit.cur.execute(ANCESTRY_SQL, {"tenant_id": unit.tenant, "client_id": client_id, "ids": rest})
+    return rows + list(unit.cur.fetchall())
 
 
 def lock_facts(unit: Any, row: Mapping[str, Any], items: Sequence[Mapping[str, Any]],
@@ -411,10 +459,10 @@ def lock_facts(unit: Any, row: Mapping[str, Any], items: Sequence[Mapping[str, A
     """Server facts for EXPERIMENT_LOCK; None with the flag off (nothing read). {"read": False} when the ledger or the
     ancestry cannot be read (the check then fails closed).
 
-    For an ad / ad set CR the targets also hold its ad sets and campaigns from daily_performance, since the stored
-    external_campaign_id of a child CR is the object itself when no parent was given. The stored ids are kept (a wrong
-    parent from the caller never narrows the lock). Read only while the tenant has a running test. No insight row ->
-    "ancestry": "unresolved", not locked for that."""
+    For an ad / ad set CR the targets also hold its ad sets and campaigns (meta_entities parent columns, else
+    daily_performance), since the stored external_campaign_id of a child CR is the object itself when no parent was
+    given. The stored ids are kept (a wrong parent from the caller never narrows the lock). Read only while the tenant
+    has a running test. No parent anywhere -> "ancestry": "unresolved", not locked for that."""
     if not experiments_enabled(environ):
         return None
     targets = {str(v) for v in (row.get("external_object_id"), row.get("external_campaign_id")) if v}

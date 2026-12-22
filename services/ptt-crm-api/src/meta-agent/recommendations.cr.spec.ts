@@ -74,9 +74,10 @@ describe('recommendation feedback -> DRAFT ChangeRequest (GĐ3 D2)', () => {
     return { api, calls };
   }
 
-  /** The exact statements feedback ran before D2. */
+  /** The exact statements feedback ran before D2, plus the app.tenant_id of S2-4 (strict meta_recommendations policy). */
   const LEGACY_ACCEPT = [
     'BEGIN',
+    "SELECT set_config('app.tenant_id', $1, true)",
     'SELECT status, (expires_at <= now()) AS expired',
     "SELECT to_regclass('public.meta_policy_evaluations') AS t",
     'UPDATE meta_recommendations SET status = $3',
@@ -93,7 +94,7 @@ describe('recommendation feedback -> DRAFT ChangeRequest (GĐ3 D2)', () => {
         const { api, calls } = build();
         expect(await api.feedback(staff, REC_ID, { decision })).toEqual({ ok: true, status: 'accepted_manual' });
         expect(lines(calls)).toEqual(LEGACY_ACCEPT);
-        expect(calls.some((c) => /campaign_write_requests|meta_cr_object_locks|meta_workflow|set_config/.test(c.text))).toBe(false);
+        expect(calls.some((c) => /campaign_write_requests|meta_cr_object_locks|meta_workflow|app\.meta_tenant_rls/.test(c.text))).toBe(false);
       }
     }
   });
@@ -158,7 +159,7 @@ describe('recommendation feedback -> DRAFT ChangeRequest (GĐ3 D2)', () => {
       const { api, calls } = build();
       const out = await api.feedback(staff, REC_ID, body);
       expect(Object.keys(out).sort()).toEqual(['ok', 'status']);
-      expect(calls.some((c) => /campaign_write_requests|set_config/.test(c.text))).toBe(false);
+      expect(calls.some((c) => /campaign_write_requests|app\.meta_tenant_rls/.test(c.text))).toBe(false);
     }
   });
 

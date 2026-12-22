@@ -289,19 +289,25 @@ class TestRecommendationPgStoreD14(_D14Case):
         self.assertEqual(store.by_id(TENANT_A, first.id).idempotency_key, self.key("rec-once"))
         self.assertIsNone(PostgresRecommendationStore(self.app_connect(), TENANT_B).by_id(TENANT_B, first.id))
 
-    def test_legacy_rls_without_context_does_not_filter(self) -> None:
-        """A6 survey: the meta_recommendations policy filters only with app.meta_tenant_rls = 'on'; the store always
-        sets it and filters tenant_id in SQL (policy unchanged)."""
+    def test_strict_rls_without_context_shows_nothing(self) -> None:
+        """S2-4: meta_recommendations has the strict GĐ3 policy. Without app.tenant_id the application role sees no
+        row, even with app.meta_tenant_rls off; the store sets the tenant context, so its own rows stay readable."""
         PostgresRecommendationStore(self.app_connect(), TENANT_A).put(_rec(TENANT_A, self.key("rec-rls")))
+        count = "SELECT COUNT(*) FROM meta_recommendations WHERE idempotency_key = %s"
         conn = self.app_conn()
         with conn.cursor() as cur:
-            cur.execute("SELECT COUNT(*) FROM meta_recommendations WHERE idempotency_key = %s", (self.key("rec-rls"),))
-            self.assertEqual(cur.fetchone()[0], 1)
+            cur.execute(count, (self.key("rec-rls"),))
+            self.assertEqual(cur.fetchone()[0], 0)
+            cur.execute("SELECT set_config('app.meta_tenant_rls', 'off', true)")
+            cur.execute(count, (self.key("rec-rls"),))
+            self.assertEqual(cur.fetchone()[0], 0)
         conn.rollback()
         conn, cur = self.tenant_b_cursor()
-        cur.execute("SELECT COUNT(*) FROM meta_recommendations WHERE idempotency_key = %s", (self.key("rec-rls"),))
+        cur.execute(count, (self.key("rec-rls"),))
         self.assertEqual(cur.fetchone()[0], 0)
         conn.rollback()
+        store = PostgresRecommendationStore(self.app_connect(), TENANT_A)
+        self.assertEqual(store.get(TENANT_A, self.key("rec-rls")).idempotency_key, self.key("rec-rls"))
 
     def test_get_path_still_writes_nothing(self) -> None:
         """GET budget-recommendations (store=None) stays read only."""

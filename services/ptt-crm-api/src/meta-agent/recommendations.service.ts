@@ -41,6 +41,8 @@ const READ_COLUMNS = `r.id, r.client_id, c.name AS client_name, r.ad_account_id,
        r.created_at, r.weak_label, (r.expires_at <= now()) AS expired`;
 const FROM_ROWS = `FROM meta_recommendations r
        LEFT JOIN clients c ON c.id = r.client_id AND c.tenant_id = r.tenant_id`;
+/** meta_recommendations has the strict GĐ3 policy (S2-4): app.tenant_id is set whatever the RLS flag says. */
+const TENANT_GUC = { alwaysTenant: true } as const;
 
 type PolicyView = { decision: string; explanation: string };
 type Param = { key: string; value: unknown };
@@ -176,6 +178,7 @@ export class RecommendationsService implements OnModuleDestroy {
          WHERE ${where}
          ORDER BY r.created_at DESC, r.id`,
         values,
+        TENANT_GUC,
       );
       const rows = result.rows as Array<Record<string, unknown> & { id: string }>;
       const policy = await this.latestPolicy(
@@ -203,6 +206,7 @@ export class RecommendationsService implements OnModuleDestroy {
       this.db,
       `SELECT 1 FROM clients WHERE id = $1::uuid AND tenant_id = $2::uuid`,
       [clientId, principal.tenantId],
+      TENANT_GUC,
     );
     if ((result.rowCount ?? 0) < 1) throw new ForbiddenException({ error: 'client_scope_denied' });
   }
@@ -232,6 +236,7 @@ export class RecommendationsService implements OnModuleDestroy {
        WHERE tenant_id = $1::uuid AND stage = 'simulate' AND recommendation_id = ANY($2::uuid[])
        ORDER BY recommendation_id, evaluated_at DESC`,
       [tenantId, ids],
+      TENANT_GUC,
     );
     for (const row of result.rows as Array<{ recommendation_id: string; decision: string; explanation: string }>) {
       out.set(row.recommendation_id, { decision: row.decision, explanation: row.explanation });
@@ -256,6 +261,7 @@ export class RecommendationsService implements OnModuleDestroy {
          ${FROM_ROWS}
          WHERE r.id = $1::uuid AND r.tenant_id = $2::uuid${scope}`,
         values,
+        TENANT_GUC,
       );
       const row = result.rows[0] as (Record<string, unknown> & { id: string }) | undefined;
       // Another tenant's row and another client's row look the same as a row that does not exist.
@@ -281,6 +287,7 @@ export class RecommendationsService implements OnModuleDestroy {
          WHERE f.tenant_id = $1::uuid${scope}
          GROUP BY f.decision`,
         values,
+        TENANT_GUC,
       );
       return { ok: true, rows: result.rows };
     });
@@ -369,7 +376,7 @@ export class RecommendationsService implements OnModuleDestroy {
         );
         if (status !== 'accepted_manual' || !crCoreEnabled()) return { ok: true, status };
         return { ok: true, status, ...(await this.draftChangeRequest(client, principal, id)) };
-      }),
+      }, TENANT_GUC),
     );
     if (!('change_request_id' in decided) || !decided.change_request_id || !policyCheckEnabled()) return decided;
     return { ...decided, ...(await this.policyCheck(principal, decided.change_request_id)) };

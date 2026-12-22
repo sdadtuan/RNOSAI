@@ -114,6 +114,22 @@ def persist_manual_edits(
     )
 
 
+def _parent_id(*sources: Any, key: str) -> str | None:
+    for source in sources:
+        value = source.get(key) if isinstance(source, dict) else None
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return None
+
+
+def _parents(entity_type: str, item: dict[str, Any], body: Any) -> dict[str, str | None]:
+    """parent_adset_id only for an ad; the read wins over the item."""
+    return {
+        "parent_adset_id": _parent_id(body, item, key="adset_id") if entity_type == "ad" else None,
+        "parent_campaign_id": _parent_id(body, item, key="campaign_id"),
+    }
+
+
 def sync_entities(
     account: dict[str, Any],
     adsets: list[dict[str, Any]],
@@ -121,12 +137,16 @@ def sync_entities(
     reader: Reader | None = None,
     conn: Any | None = None,
 ) -> dict[str, Any]:
-    """Store learning fields from a read. Flag off does not call the reader."""
+    """Store learning fields from a read. Flag off does not call the reader.
+
+    An item is an ad set unless it says ``entity_type: "ad"``. The parents (an ad set's campaign_id, an ad's adset_id
+    and campaign_id) come from the read or from the item, and are stored as parent_adset_id / parent_campaign_id."""
     if not learning_sync_enabled():
         return {"ok": True, "skipped": True, "reason": "learning_sync_disabled", "entities": [], "snapshots": []}
     entities: list[dict[str, Any]] = []
     snapshots: list[dict[str, Any]] = []
     for adset in adsets:
+        entity_type = "ad" if str(adset.get("entity_type") or "").strip().lower() == "ad" else "adset"
         body = adset
         if reader is not None:
             body = reader({"id": adset.get("id"), "account_id": account.get("external_account_id")})
@@ -135,11 +155,13 @@ def sync_entities(
         else:
             from ptt_meta.gateway import read_graph
 
+            fields = ("effective_status,adset_id,campaign_id" if entity_type == "ad"
+                      else "learning_stage_info,effective_status,campaign_id")
             safe, _record = read_graph(
                 account=account,
                 ad_account_id=str(account.get("external_account_id") or ""),
                 path=f"{adset.get('id')}",
-                params={"fields": "learning_stage_info,effective_status"},
+                params={"fields": fields},
                 purpose="learning_stage_info",
             )
             body = {**adset, **safe}
@@ -152,9 +174,10 @@ def sync_entities(
         entity = {
             "tenant_id": str(account.get("tenant_id") or ""),
             "external_id": str(adset.get("id") or ""),
-            "entity_type": "adset",
+            "entity_type": entity_type,
             "writes_meta": False,
             **parsed,
+            **_parents(entity_type, adset, body),
         }
         entities.append(entity)
         snapshots.append({"tenant_id": entity["tenant_id"], "external_id": entity["external_id"], **parsed})

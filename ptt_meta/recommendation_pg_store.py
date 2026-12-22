@@ -2,8 +2,8 @@
 paths that save rows (save_recommendation, publish_budget_source, run_budget_recommendations_per_tenant): get, by_id,
 put, list_for.
 
-One store is bound to one tenant. meta_recommendations keeps the legacy RLS policy (it filters only when
-app.meta_tenant_rls = 'on'), so every statement sets the tenant context first and also filters tenant_id in SQL.
+One store is bound to one tenant. meta_recommendations has the strict GĐ3 policy since S2-4 (only rows of
+app.tenant_id), so every statement sets the tenant context first and also filters tenant_id in SQL.
 put never overwrites: INSERT ... ON CONFLICT (tenant_id, idempotency_key) DO NOTHING, so a row a person already
 decided ('từ chối', 'accepted_manual', ...) stays as it is. A CHECK violation is raised as RecommendationError with
 the constraint name; nothing is fixed up. No Meta call, no model. Needs SELECT, INSERT on meta_recommendations.

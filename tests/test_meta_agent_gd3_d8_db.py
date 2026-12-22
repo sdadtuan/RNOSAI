@@ -44,9 +44,9 @@ TENANT_B = "d1000000-0000-4000-8000-00000000000b"
 CLIENT_A = "d1000000-0000-4000-8000-0000000000ca"
 APP_ROLE = "gd3_d8_rls_app"
 APP_RW_TABLES = ("campaign_write_requests", "change_request_items", "meta_cr_object_locks", "meta_workflow_state",
-                 "meta_workflow_steps", "meta_workflow_jobs", "meta_workflow_timers", "meta_policies",
+                 "meta_workflow_steps", "meta_workflow_jobs", "meta_workflow_timers",
                  "meta_policy_evaluations")
-APP_INSERT_TABLES = ("change_request_approvals", "meta_change_verifications")
+APP_INSERT_TABLES = ("change_request_approvals", "meta_change_verifications", "meta_policies")
 APP_RO_TABLES = ("tenants", "meta_playbook_runs", "meta_recommendations", "tenant_role_templates", "tenant_role_assignments",
                  "meta_circuit_breakers")
 ENV = {"PTT_META_AGENT_CR_CORE_ENABLED": "1", "PTT_META_AGENT_POLICY_LIVE_ENABLED": "1",

@@ -51,9 +51,10 @@ APP_RW_TABLES = (
     "meta_workflow_steps",
     "meta_workflow_jobs",
     "meta_workflow_timers",
-    "meta_policies",
     "meta_policy_evaluations",
 )
+# S2-4: the application only reads and appends meta_policies (same rights as the pilot role rnosai_meta_app).
+APP_INSERT_TABLES = ("meta_policies",)
 APP_RO_TABLES = ("tenants", "meta_playbook_runs", "meta_recommendations")
 BOTH = {CR_FLAG: "1", POLICY_LIVE_FLAG: "1"}
 AUTO = {CR_FLAG: "1", POLICY_LIVE_FLAG: "1", L2_FLAG: "1"}
@@ -117,6 +118,7 @@ class _D5Case(unittest.TestCase):
             if cur.fetchone() is None:
                 cur.execute(f"CREATE ROLE {APP_ROLE} LOGIN NOSUPERUSER NOBYPASSRLS")
             cur.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {', '.join(APP_RW_TABLES)} TO {APP_ROLE}")
+            cur.execute(f"GRANT SELECT, INSERT ON {', '.join(APP_INSERT_TABLES)} TO {APP_ROLE}")
             cur.execute(f"GRANT SELECT ON {', '.join(APP_RO_TABLES)} TO {APP_ROLE}")
             # Earlier runs: tenant-wide policy rows would change every later resolution.
             cur.execute("DELETE FROM meta_policies WHERE tenant_id IN (%s, %s) AND scope IN ('platform', 'tenant')",
@@ -126,7 +128,7 @@ class _D5Case(unittest.TestCase):
     @classmethod
     def tearDownClass(cls) -> None:
         with cls.admin.cursor() as cur:
-            cur.execute(f"REVOKE ALL ON {', '.join((*APP_RW_TABLES, *APP_RO_TABLES))} FROM {APP_ROLE}")
+            cur.execute(f"REVOKE ALL ON {', '.join((*APP_RW_TABLES, *APP_INSERT_TABLES, *APP_RO_TABLES))} FROM {APP_ROLE}")
         cls.admin.close()
 
     def app_connect(self) -> Callable[[], Any]:

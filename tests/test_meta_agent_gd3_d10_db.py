@@ -63,9 +63,9 @@ CLIENT_A = "d1000000-0000-4000-8000-0000000000ca"
 CLIENT_B = "d1000000-0000-4000-8000-0000000000cb"
 APP_ROLE = "gd3_d10_rls_app"
 APP_RW_TABLES = ("campaign_write_requests", "change_request_items", "meta_cr_object_locks", "meta_workflow_state",
-                 "meta_workflow_steps", "meta_workflow_jobs", "meta_workflow_timers", "meta_policies",
+                 "meta_workflow_steps", "meta_workflow_jobs", "meta_workflow_timers",
                  "meta_policy_evaluations")
-APP_INSERT_TABLES = ("change_request_approvals", "meta_change_verifications")
+APP_INSERT_TABLES = ("change_request_approvals", "meta_change_verifications", "meta_policies")
 APP_RO_TABLES = ("tenants", "meta_playbook_runs", "meta_recommendations", "tenant_role_templates", "tenant_role_assignments",
                  "meta_api_calls", "meta_entity_snapshots", "meta_autonomy_settings", "meta_trust_scores",
                  "meta_backtest_runs", "meta_shadow_actions", "daily_performance", "clients", "hub_campaign_map")
@@ -283,10 +283,14 @@ class TestPromotionOnPostgres(_D10Case):
         conn, cur = self.tenant_b_cursor()
         cur.execute("SELECT COUNT(*) FROM meta_policies WHERE scope_id = %s", (acct,))
         self.assertEqual(cur.fetchone()[0], 0)
-        cur.execute("UPDATE meta_policies SET active = TRUE WHERE scope_id = %s", (acct,))
-        self.assertEqual(cur.rowcount, 0)
-        cur.execute("DELETE FROM meta_policies WHERE scope_id = %s", (acct,))
-        self.assertEqual(cur.rowcount, 0)
+        # S2-4: the application role has SELECT, INSERT only; a change or a removal is refused outright.
+        for statement in ("UPDATE meta_policies SET active = TRUE WHERE scope_id = %s",
+                          "DELETE FROM meta_policies WHERE scope_id = %s"):
+            cur.execute("SAVEPOINT s2_4_no_change")
+            with self.assertRaises(Exception) as refused:
+                cur.execute(statement, (acct,))
+            self.assertIn("permission denied", str(refused.exception))
+            cur.execute("ROLLBACK TO SAVEPOINT s2_4_no_change")
         with self.assertRaises(Exception):
             cur.execute("INSERT INTO meta_policies (id, tenant_id, scope, scope_id, version, document, active) "
                         "VALUES (%s, %s, 'account', %s, 0, '{\"meta_autonomy\": {}}'::jsonb, FALSE)",

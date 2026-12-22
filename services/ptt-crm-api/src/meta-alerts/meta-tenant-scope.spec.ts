@@ -2,8 +2,10 @@ import { MetaAlertsRepository } from './meta-alerts.repository';
 import {
   getMetaTenantSession,
   metaTenantClause,
+  queryWithMetaTenant,
   readMetaTenantScope,
   runWithMetaTenant,
+  withMetaTenantTransaction,
 } from './meta-tenant-scope';
 
 const TENANT_A = '00000000-0000-4000-8000-00000000000a';
@@ -45,6 +47,63 @@ describe('meta tenant scope', () => {
   it('production code cannot bind a tenant to the whole async context any more', async () => {
     const scope = (await import('./meta-tenant-scope')) as Record<string, unknown>;
     expect(scope.setMetaTenantSession).toBeUndefined();
+  });
+});
+
+describe('alwaysTenant (strict GĐ3 tables)', () => {
+  const saved = process.env.PTT_META_AGENT_TENANT_RLS_ENABLED;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.PTT_META_AGENT_TENANT_RLS_ENABLED;
+    else process.env.PTT_META_AGENT_TENANT_RLS_ENABLED = saved;
+  });
+
+  function fakePool() {
+    const texts: Array<[string, unknown[] | undefined]> = [];
+    const client = { query: jest.fn(async (text: string, values?: unknown[]) => (texts.push([text, values]), { rows: [] })), release: jest.fn() };
+    const pool = { query: jest.fn(async () => ({ rows: [] })), connect: jest.fn(async () => client) };
+    return { pool, texts, client };
+  }
+
+  it('flag off: SET LOCAL app.tenant_id from the session inside one transaction, app.meta_tenant_rls untouched', async () => {
+    process.env.PTT_META_AGENT_TENANT_RLS_ENABLED = '0';
+    const { pool, texts } = fakePool();
+    await runWithMetaTenant(TENANT_A, () =>
+      queryWithMetaTenant(pool as never, 'SELECT 1 FROM meta_recommendations', [], { alwaysTenant: true }),
+    );
+    expect(pool.query).not.toHaveBeenCalled();
+    expect(texts.map(([text]) => text)).toEqual([
+      'BEGIN',
+      "SELECT set_config('app.tenant_id', $1, true)",
+      'SELECT 1 FROM meta_recommendations',
+      'COMMIT',
+    ]);
+    expect(texts[1][1]).toEqual([TENANT_A]);
+  });
+
+  it('flag off and no session: app.tenant_id is empty, so the strict policy shows nothing', async () => {
+    process.env.PTT_META_AGENT_TENANT_RLS_ENABLED = '0';
+    const { pool, texts } = fakePool();
+    await queryWithMetaTenant(pool as never, 'SELECT 1', [], { alwaysTenant: true });
+    expect(texts[1]).toEqual(["SELECT set_config('app.tenant_id', $1, true)", ['']]);
+  });
+
+  it('flag off without the option keeps pool.query unchanged', async () => {
+    process.env.PTT_META_AGENT_TENANT_RLS_ENABLED = '0';
+    const { pool, client } = fakePool();
+    await runWithMetaTenant(TENANT_A, () => queryWithMetaTenant(pool as never, 'SELECT 1'));
+    expect(pool.query).toHaveBeenCalledTimes(1);
+    expect(client.query).not.toHaveBeenCalled();
+  });
+
+  it('withMetaTenantTransaction: app.tenant_id with the option, nothing without it (flag off)', async () => {
+    process.env.PTT_META_AGENT_TENANT_RLS_ENABLED = '0';
+    const on = fakePool();
+    await withMetaTenantTransaction(on.pool as never, TENANT_B, async () => undefined, { alwaysTenant: true });
+    expect(on.texts.map(([text]) => text)).toEqual(['BEGIN', "SELECT set_config('app.tenant_id', $1, true)", 'COMMIT']);
+    expect(on.texts[1][1]).toEqual([TENANT_B]);
+    const off = fakePool();
+    await withMetaTenantTransaction(off.pool as never, TENANT_B, async () => undefined);
+    expect(off.texts.map(([text]) => text)).toEqual(['BEGIN', 'COMMIT']);
   });
 });
 
