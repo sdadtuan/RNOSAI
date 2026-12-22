@@ -622,6 +622,36 @@
       ],
       "crm_hub_reminders__btn_create": [
         "create"
+      ],
+      "crm_seo_aeo": [
+        "approve",
+        "configure",
+        "create",
+        "edit",
+        "export",
+        "view"
+      ],
+      "crm_seo_aeo_approve": [
+        "approve"
+      ],
+      "crm_seo_aeo_reports": [
+        "export",
+        "view"
+      ],
+      "crm_seo_aeo_settings": [
+        "configure",
+        "edit",
+        "view"
+      ],
+      "crm_seo_aeo_technical": [
+        "create",
+        "edit",
+        "view"
+      ],
+      "crm_seo_aeo_write": [
+        "create",
+        "edit",
+        "view"
       ]
     },
     "CE": {
@@ -2104,6 +2134,36 @@
       ],
       "crm_hub_reminders__btn_create": [
         "create"
+      ],
+      "crm_seo_aeo": [
+        "approve",
+        "configure",
+        "create",
+        "edit",
+        "export",
+        "view"
+      ],
+      "crm_seo_aeo_approve": [
+        "approve"
+      ],
+      "crm_seo_aeo_reports": [
+        "export",
+        "view"
+      ],
+      "crm_seo_aeo_settings": [
+        "configure",
+        "edit",
+        "view"
+      ],
+      "crm_seo_aeo_technical": [
+        "create",
+        "edit",
+        "view"
+      ],
+      "crm_seo_aeo_write": [
+        "create",
+        "edit",
+        "view"
       ]
     },
     "MKT-01": {

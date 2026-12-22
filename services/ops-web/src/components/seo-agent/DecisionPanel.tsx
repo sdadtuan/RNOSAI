@@ -86,7 +86,7 @@ export function DecisionPanel({ token, item, approver, approveLabel = '✓ Duy�
             </div>
           </>
         ) : (
-          <p className="hint" data-sa="approver-only">Chỉ CEO / MKL được duyệt</p>
+          <p className="hint" data-sa="approver-only">Chỉ CEO / MKL / Account Manager được duyệt</p>
         )}
         <div style={{ marginTop: '0.6rem' }}>
           <NoteSafe>Duyệt chỉ ghi nhận quyết định, <b>không tự sửa website</b>. CRM ghi nhận quyết định.</NoteSafe>

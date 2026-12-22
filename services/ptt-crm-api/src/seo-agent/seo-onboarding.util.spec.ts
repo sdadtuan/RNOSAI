@@ -1,6 +1,6 @@
 import { ForbiddenException, UnauthorizedException, UnprocessableEntityException } from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
-import { StaffAutomationApproverGuard } from '../automation-engine/guards/staff-automation-approver.guard';
+import { StaffSeoApproverGuard } from './guards/staff-seo-approver.guard';
 import { SeoAgentController } from './seo-agent.controller';
 import { decideTestRun, normalizeSiteDomain } from './seo-onboarding.util';
 
@@ -70,12 +70,12 @@ describe('onboarding site and test-run rules', () => {
   it('requires an approver on the test-run route and on key-page edits', () => {
     const testRun = Reflect.getMetadata(GUARDS_METADATA, SeoAgentController.prototype.testRun) as unknown[];
     const setKey = Reflect.getMetadata(GUARDS_METADATA, SeoAgentController.prototype.setPageKey) as unknown[];
-    expect(testRun).toContain(StaffAutomationApproverGuard);
-    expect(setKey).toContain(StaffAutomationApproverGuard);
+    expect(testRun).toContain(StaffSeoApproverGuard);
+    expect(setKey).toContain(StaffSeoApproverGuard);
   });
 
   it('rejects a non-approver and an internal key', async () => {
-    const guard = new StaffAutomationApproverGuard({
+    const guard = new StaffSeoApproverGuard({
       me: async () => ({ position_code: 'sales' }),
     } as never);
     const context = (user: unknown, via: 'jwt' | 'internal') => ({
@@ -83,7 +83,7 @@ describe('onboarding site and test-run rules', () => {
     });
     await expect(guard.canActivate(context({ sub: '1' }, 'jwt') as never)).rejects.toBeInstanceOf(ForbiddenException);
     await expect(guard.canActivate(context(null, 'internal') as never)).rejects.toBeInstanceOf(UnauthorizedException);
-    const allowed = new StaffAutomationApproverGuard({
+    const allowed = new StaffSeoApproverGuard({
       me: async () => ({ position_code: 'ceo-hn' }),
     } as never);
     await expect(allowed.canActivate(context({ sub: '1' }, 'jwt') as never)).resolves.toBe(true);

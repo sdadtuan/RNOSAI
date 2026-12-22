@@ -31,7 +31,7 @@ function dmy(day: string): string {
 
 const NARRATIVE_STATE: Record<string, string> = {
   none: 'Chưa có nhận xét',
-  pending: 'Đang chờ CEO/MKL duyệt',
+  pending: 'Đang chờ CEO / MKL / Account Manager duyệt',
   approved: 'Đã duyệt',
   rejected: 'Đã bị từ chối',
   expired: 'Đã hết hạn',
@@ -118,7 +118,7 @@ function MonthlyInner() {
         <div className="sa-head">
           <div>
             <h1 data-sa="title">Báo cáo SEO tháng</h1>
-            <p className="sub" data-sa="subtitle">Excel nội bộ luôn xuất được. PDF cho khách chỉ xuất khi nhận xét đã được CEO/MKL duyệt và khớp số liệu hiện tại.</p>
+            <p className="sub" data-sa="subtitle">Excel nội bộ luôn xuất được. PDF cho khách chỉ xuất khi nhận xét đã được CEO / MKL / Account Manager duyệt và khớp số liệu hiện tại.</p>
           </div>
           <div className="sa-actions"><Link className="btn btn-secondary sm" href="/seo/agent/reports">Báo cáo tuần</Link></div>
         </div>

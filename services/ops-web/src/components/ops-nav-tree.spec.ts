@@ -283,4 +283,27 @@ describe('buildNavTree IA', () => {
     const iwrLabels = iwr?.kind === 'parent' ? iwr.children.map((c) => c.label) : [];
     expect(iwrLabels).toEqual(['Báo cáo công việc', 'Hộp thư']);
   });
+
+  describe('SEO / AEO menu for Account Manager', () => {
+    const agencyCaps = ['create', 'edit', 'export', 'view'].map((action) => cap('crm_agency', action));
+    function staffWith(position_code: string): StoredStaffUser {
+      return { id: 'u-1', email: 'u@pttads.vn', display_name: 'U', position_id: 4, position_code, caps: agencyCaps };
+    }
+
+    it.each(['ACM', 'KD-01', 'kd01'])('%s sees SEO / AEO with Hub, Khách hàng SEO and SEO Agent', (code) => {
+      const seo = buildNavTree(staffWith(code), {}).find((item) => item.id === 'seo');
+      expect(seo?.kind).toBe('parent');
+      const labels = seo?.kind === 'parent' ? seo.children.map((c) => c.label) : [];
+      expect(labels).toEqual(expect.arrayContaining(['Hub', 'Khách hàng SEO', 'SEO Agent']));
+      expect(collectHrefs(buildNavTree(staffWith(code), {}))).toEqual(
+        expect.arrayContaining(['/seo/hub', '/seo/clients', '/seo/agent']),
+      );
+    });
+
+    it('AE with the same agency caps still has no SEO / AEO menu', () => {
+      const tree = buildNavTree(staffWith('AE'), {});
+      expect(tree.map((item) => item.id)).not.toContain('seo');
+      expect(collectHrefs(tree)).not.toContain('/seo/agent');
+    });
+  });
 });

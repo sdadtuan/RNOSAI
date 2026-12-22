@@ -5,8 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useState } from 'react';
 import { SeoPageShell } from '@/components/seo';
 import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
-import { isAutomationApprover } from '@/lib/automation-approver';
-import { canViewSeoHub } from '@/lib/seo/caps';
+import { canViewSeoHub, isSeoApprover } from '@/lib/seo/caps';
 import { loadItemCounts, loadSeoItems } from '@/lib/seo-agent-adapter';
 import { seoFetch } from '@/lib/seo-agent-api';
 import { isUnavailable, type ItemCounts, type ItemTab, type SeoItem } from '@/lib/seo-agent-contract';
@@ -61,7 +60,7 @@ function ListInner() {
   const [pending, setPending] = useState(true);
   const [exportOpen, setExportOpen] = useState(false);
   const [qInput, setQInput] = useState(params.get('q') ?? '');
-  const approver = isAutomationApprover(user);
+  const approver = isSeoApprover(user);
 
   const filters = {
     tab,
@@ -129,7 +128,7 @@ function ListInner() {
         <div className="sa-head">
           <div>
             <h1 data-sa="title">SEO Agent</h1>
-            <p className="sub" data-sa="subtitle">Kênh tiếp nhận đề xuất, cảnh báo và báo cáo từ AI Agent SEO/GEO. Chỉ CEO / MKL được duyệt.</p>
+            <p className="sub" data-sa="subtitle">Kênh tiếp nhận đề xuất, cảnh báo và báo cáo từ AI Agent SEO/GEO. Chỉ CEO / MKL / Account Manager được duyệt.</p>
           </div>
           <div className="sa-actions">
             <Link className="btn sm" href="/seo/agent/onboarding">＋ Khởi tạo triển khai</Link>
@@ -247,7 +246,7 @@ function ListInner() {
           </div>
         ) : null}
         <div style={{ marginTop: '0.7rem' }}>
-          <div className="note-safe"><span>ℹ</span><span>Duyệt trong CRM chỉ ghi nhận quyết định, <b>không tự sửa website</b>. Việc triển khai vẫn qua Cursor theo quy trình deploy và cần “OK deploy”. {approver ? '' : 'Chỉ CEO / MKL được duyệt.'}</span></div>
+          <div className="note-safe"><span>ℹ</span><span>Duyệt trong CRM chỉ ghi nhận quyết định, <b>không tự sửa website</b>. Việc triển khai vẫn qua Cursor theo quy trình deploy và cần “OK deploy”. {approver ? '' : 'Chỉ CEO / MKL / Account Manager được duyệt.'}</span></div>
         </div>
         {token ? <ExportDialog token={token} open={exportOpen} onClose={() => setExportOpen(false)} initialCustomerId={scope.customerId} siteId={filters.site_id} /> : null}
       </div>

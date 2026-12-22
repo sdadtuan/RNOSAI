@@ -8,7 +8,7 @@ import { SeoScopeBar, type ScopeValue } from '@/components/seo-agent/SeoScopeBar
 import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
 import { ApiError } from '@/lib/api';
 import { isAutomationApprover, isAutomationWorkerEnabled } from '@/lib/automation-approver';
-import { canViewSeoHub } from '@/lib/seo/caps';
+import { canViewSeoHub, isSeoApprover } from '@/lib/seo/caps';
 import { avatarCode } from '@/lib/seo/vi-format';
 import { seoTemplateDisplayName } from '@/lib/seo-template-label';
 import { onboardingProjectMessage } from './project-required';
@@ -66,7 +66,7 @@ function clientErrorText(err: unknown): string {
   if (status === 409 && code.includes('site_domain')) return 'Domain này đã gắn với khách hàng CRM. Không tạo thêm site.';
   if (status === 409 || code.includes('client_ambiguous')) return 'Mã client trùng nhiều dòng. Chọn đúng một client trong danh sách.';
   if (status === 400 || code.includes('invalid_client_id') || code.includes('invalid_uuid')) return 'UUID không đúng định dạng.';
-  if (status === 401 || status === 403 || code.includes('approver_required')) return 'Chỉ CEO hoặc Marketing Leader được sửa trần hoặc kiểm tra điều kiện chạy.';
+  if (status === 401 || status === 403 || code.includes('approver_required')) return 'Chỉ CEO hoặc Marketing Leader được sửa trần. CEO, Marketing Leader hoặc Account Manager được kiểm tra điều kiện chạy.';
   return err instanceof Error && err.message ? err.message : 'Không lưu được. Thử lại.';
 }
 
@@ -141,7 +141,9 @@ function SeoOnboardingPage() {
   const [submitting, setSubmitting] = useState(false);
   const [previewErrors, setPreviewErrors] = useState<Array<{ sheet: string; row: number; message: string }>>([]);
   const [importBundles, setImportBundles] = useState<Array<Record<string, unknown>>>([]);
-  const approver = isAutomationApprover(user);
+  const approver = isSeoApprover(user);
+  // The caps here are the global automation caps, so only CEO / MKL edit them.
+  const capEditor = isAutomationApprover(user);
   const position = String(user?.position_code ?? '').trim().toLowerCase();
   const canPreviewBudget = approver || position === 'super-admin' || position === 'super_admin';
   const workerOn = isAutomationWorkerEnabled(user);
@@ -283,8 +285,8 @@ function SeoOnboardingPage() {
     market,
     channel,
     instantiateWorkflows,
-    aiDailyCapUsd: approver && aiCap.trim() !== loadedAi && aiCap.trim() !== '' ? capNumber : null,
-    dataforseoDailyCapUsd: approver && dfsCap.trim() !== loadedDfs && dfsCap.trim() !== '' ? dfsNumber : null,
+    aiDailyCapUsd: capEditor && aiCap.trim() !== loadedAi && aiCap.trim() !== '' ? capNumber : null,
+    dataforseoDailyCapUsd: capEditor && dfsCap.trim() !== loadedDfs && dfsCap.trim() !== '' ? dfsNumber : null,
     competitors: competitors.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => ({ name: line, domain: line, aliases: [] as string[] })),
     seeds: keywordLines.map((keyword) => ({ industry, keyword, source: 'manual', active: true })),
     brandNames: brand.split(',').map((item) => item.trim()).filter(Boolean),
@@ -314,7 +316,7 @@ function SeoOnboardingPage() {
       setFormError('Chọn hoặc nhập tên dự án.');
       return;
     }
-    if (approver && ((aiCap.trim() && !Number.isFinite(capNumber)) || (dfsCap.trim() && !Number.isFinite(dfsNumber)) || (capNumber != null && capNumber < 0) || (dfsNumber != null && dfsNumber < 0))) {
+    if (capEditor && ((aiCap.trim() && !Number.isFinite(capNumber)) || (dfsCap.trim() && !Number.isFinite(dfsNumber)) || (capNumber != null && capNumber < 0) || (dfsNumber != null && dfsNumber < 0))) {
       setFormError('Trần phải là số không âm. Để trống nếu chưa cấu hình.');
       return;
     }
@@ -694,17 +696,17 @@ function SeoOnboardingPage() {
             </div>
             <div className={styles.pair}>
             <label className={styles.field}>Ngân sách AI / ngày (USD)
-              <input value={aiCap} placeholder="Chưa cấu hình" disabled={!approver} onChange={(event) => setAiCap(event.target.value)} />
-              <span className={styles.hint}>{approver ? 'USD, tính vào trần tổng. Để trống nếu chưa đổi.' : 'Chỉ CEO hoặc Marketing Leader được sửa.'}</span>
+              <input value={aiCap} placeholder="Chưa cấu hình" disabled={!capEditor} onChange={(event) => setAiCap(event.target.value)} />
+              <span className={styles.hint}>{capEditor ? 'USD, tính vào trần tổng. Để trống nếu chưa đổi.' : 'Chỉ CEO hoặc Marketing Leader được sửa.'}</span>
             </label>
             <label className={styles.field}>Trần DataForSEO / ngày
-              <input value={dfsCap} placeholder="Chưa cấu hình" disabled={!approver} onChange={(event) => setDfsCap(event.target.value)} />
+              <input value={dfsCap} placeholder="Chưa cấu hình" disabled={!capEditor} onChange={(event) => setDfsCap(event.target.value)} />
               <span className={styles.hint}>USD, tính vào trần tổng</span>
             </label>
             </div>
             <label className={styles.field}>Người duyệt
-              <input readOnly value="CEO / Marketing Leader (MKL)" />
-              <span className={styles.hint}>Chỉ CEO / MKL được duyệt.</span>
+              <input readOnly value="CEO / Marketing Leader (MKL) / Account Manager" />
+              <span className={styles.hint}>Chỉ CEO / MKL / Account Manager được duyệt.</span>
             </label>
             <div>
               <span className="fl">Kênh nhận</span>
@@ -716,7 +718,7 @@ function SeoOnboardingPage() {
             <h3>Kiểm tra điều kiện chạy</h3>
             <p className={styles.hint}>Kiểm tra trần và worker cho một workflow của site này. Không gọi API trả phí và không sửa website.</p>
             {!siteId ? <p className={styles.hint}>Lưu site trước khi kiểm tra.</p> : null}
-            {!approver ? <p className={styles.hint}>Chỉ CEO hoặc Marketing Leader được kiểm tra.</p> : null}
+            {!approver ? <p className={styles.hint}>Chỉ CEO, Marketing Leader hoặc Account Manager được kiểm tra.</p> : null}
             <label className={styles.field}>Workflow
               <select value={testCode} onChange={(event) => setTestCode(event.target.value)}>
                 <option value="">Chọn workflow</option>

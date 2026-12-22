@@ -9,6 +9,7 @@ import { Request } from 'express';
 import { StaffAuthService } from '../../staff-auth/staff-auth.service';
 import { StaffJwtPayload } from '../../staff-auth/staff-jwt.util';
 import { StaffSectionCap } from '../../staff-auth/staff-auth.types';
+import { isAccountManagerPosition } from '../../b2b-projects/b2b-director.util';
 
 const SEO_VIEW_SECTIONS = [
   'crm_seo_aeo',
@@ -27,9 +28,17 @@ export function staffHasSeoView(caps: StaffSectionCap[]): boolean {
   );
 }
 
+/** Account Manager (acm / kd-01 / kd01) passes every SEO section guard, whatever the position's section grants. */
+export function staffIsSeoAccountManager(positionCode: string | null | undefined): boolean {
+  return isAccountManagerPosition(positionCode);
+}
+
 /** Same SEO-settings check the customers search uses to allow onboarding across clients. */
-export function canOnboardSeo(caps: StaffSectionCap[] | null | undefined): boolean {
-  return staffHasSeoSettings(caps ?? []);
+export function canOnboardSeo(
+  caps: StaffSectionCap[] | null | undefined,
+  positionCode: string | null = null,
+): boolean {
+  return staffIsSeoAccountManager(positionCode) || staffHasSeoSettings(caps ?? []);
 }
 
 export function staffHasSeoSettings(caps: StaffSectionCap[]): boolean {
@@ -91,7 +100,7 @@ export class StaffSeoViewGuard implements CanActivate {
     if (req.staffAuthVia === 'internal') return true;
     if (!req.staffUser) throw new UnauthorizedException({ error: 'Unauthorized' });
     const me = await this.staffAuth.me(req.staffUser);
-    if (!staffHasSeoView(me.caps)) {
+    if (!staffIsSeoAccountManager(me.position_code) && !staffHasSeoView(me.caps)) {
       throw new ForbiddenException({ error: 'missing_cap', section: 'crm_seo_aeo' });
     }
     return true;
@@ -109,7 +118,7 @@ export class StaffSeoSettingsGuard implements CanActivate {
     if (req.staffAuthVia === 'internal') return true;
     if (!req.staffUser) throw new UnauthorizedException({ error: 'Unauthorized' });
     const me = await this.staffAuth.me(req.staffUser);
-    if (!staffHasSeoSettings(me.caps)) {
+    if (!staffIsSeoAccountManager(me.position_code) && !staffHasSeoSettings(me.caps)) {
       throw new ForbiddenException({ error: 'missing_cap', section: 'crm_seo_aeo_settings' });
     }
     return true;
@@ -127,7 +136,7 @@ export class StaffSeoWriteGuard implements CanActivate {
     if (req.staffAuthVia === 'internal') return true;
     if (!req.staffUser) throw new UnauthorizedException({ error: 'Unauthorized' });
     const me = await this.staffAuth.me(req.staffUser);
-    if (!staffHasSeoWrite(me.caps)) {
+    if (!staffIsSeoAccountManager(me.position_code) && !staffHasSeoWrite(me.caps)) {
       throw new ForbiddenException({ error: 'missing_cap', section: 'crm_seo_aeo_write' });
     }
     return true;
@@ -145,7 +154,7 @@ export class StaffSeoApproveGuard implements CanActivate {
     if (req.staffAuthVia === 'internal') return true;
     if (!req.staffUser) throw new UnauthorizedException({ error: 'Unauthorized' });
     const me = await this.staffAuth.me(req.staffUser);
-    if (!staffHasSeoApprove(me.caps)) {
+    if (!staffIsSeoAccountManager(me.position_code) && !staffHasSeoApprove(me.caps)) {
       throw new ForbiddenException({ error: 'missing_cap', section: 'crm_seo_aeo_approve' });
     }
     return true;
@@ -163,7 +172,7 @@ export class StaffSeoTechnicalGuard implements CanActivate {
     if (req.staffAuthVia === 'internal') return true;
     if (!req.staffUser) throw new UnauthorizedException({ error: 'Unauthorized' });
     const me = await this.staffAuth.me(req.staffUser);
-    if (!staffHasSeoTechnical(me.caps)) {
+    if (!staffIsSeoAccountManager(me.position_code) && !staffHasSeoTechnical(me.caps)) {
       throw new ForbiddenException({ error: 'missing_cap', section: 'crm_seo_aeo_technical' });
     }
     return true;
@@ -181,7 +190,7 @@ export class StaffSeoReportsGuard implements CanActivate {
     if (req.staffAuthVia === 'internal') return true;
     if (!req.staffUser) throw new UnauthorizedException({ error: 'Unauthorized' });
     const me = await this.staffAuth.me(req.staffUser);
-    if (!staffHasSeoReports(me.caps)) {
+    if (!staffIsSeoAccountManager(me.position_code) && !staffHasSeoReports(me.caps)) {
       throw new ForbiddenException({ error: 'missing_cap', section: 'crm_seo_aeo_reports' });
     }
     return true;

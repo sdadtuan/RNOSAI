@@ -17,15 +17,15 @@ import { Response } from 'express';
 import { StaffAuthService } from '../staff-auth/staff-auth.service';
 import { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import { StaffOrInternalKeyGuard } from '../staff-auth/staff-or-internal-key.guard';
-import { isAutomationApprover } from '../automation-engine/automation-approver.util';
-import { StaffAutomationApproverGuard } from '../automation-engine/guards/staff-automation-approver.guard';
 import { isSuperAdminPositionCode } from '../staff-client-scope/staff-client-scope.util';
 import { StaffClientScopeService } from '../staff-client-scope/staff-client-scope.service';
 import { resolveStaffClientScope, StaffScopedRequest } from '../staff-client-scope/staff-client-scope.http.util';
 import { canOnboardSeo, StaffSeoSettingsGuard, StaffSeoViewGuard } from '../seo-admin/guards/staff-seo-view.guard';
+import { StaffSeoApproverGuard } from './guards/staff-seo-approver.guard';
 import { SeoImportBundle } from './seo-excel';
 import { SeoAgentService } from './seo-agent.service';
 import { SeoMonthlyReportService } from './seo-monthly-report.service';
+import { isSeoApprover } from './seo-approver.util';
 
 @Controller('api/v1/seo-agent')
 @UseGuards(StaffOrInternalKeyGuard, StaffSeoViewGuard)
@@ -41,11 +41,11 @@ export class SeoAgentController {
     return resolveStaffClientScope(req, this.clientScope);
   }
 
-  /** One SEO-settings check per request. Passed into customer reads that must match search. */
+  /** One SEO-settings (or Account Manager) check per request. Passed into customer reads that must match search. */
   private async canOnboard(req: StaffScopedRequest): Promise<boolean> {
     if (!req.staffUser) return false;
     const me = await this.staffAuth.me(req.staffUser);
-    return canOnboardSeo(me.caps);
+    return canOnboardSeo(me.caps, me.position_code ?? null);
   }
 
   @Get('templates')
@@ -100,7 +100,7 @@ export class SeoAgentController {
   }
 
   @Post('items/:id/approve')
-  @UseGuards(StaffAutomationApproverGuard)
+  @UseGuards(StaffSeoApproverGuard)
   async approve(@Req() req: StaffScopedRequest, @Param('id') id: string, @Body() body: { note?: string; selected_ids?: string[]; excluded_ids?: string[] }) {
     const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
     const decided = await this.seo.decide(id, await this.scope(req), me.position_code ?? null, 'approved', body.note ?? null, me.email, me.id, {
@@ -111,7 +111,7 @@ export class SeoAgentController {
   }
 
   @Post('items/:id/reject')
-  @UseGuards(StaffAutomationApproverGuard)
+  @UseGuards(StaffSeoApproverGuard)
   async reject(@Req() req: StaffScopedRequest, @Param('id') id: string, @Body() body: { note?: string }) {
     const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
     const decided = await this.seo.decide(id, await this.scope(req), me.position_code ?? null, 'rejected', body.note ?? null, me.email);
@@ -164,8 +164,8 @@ export class SeoAgentController {
   async budgetPreview(@Req() req: StaffScopedRequest) {
     const me = req.staffUser ? await this.staffAuth.me(req.staffUser) : null;
     const code = me?.position_code ?? null;
-    if (!isAutomationApprover(code) && !isSuperAdminPositionCode(code)) {
-      throw new ForbiddenException({ error: 'budget_preview_denied', message: 'Chỉ CEO, Marketing Leader hoặc super-admin xem được trần.' });
+    if (!isSeoApprover(code) && !isSuperAdminPositionCode(code)) {
+      throw new ForbiddenException({ error: 'budget_preview_denied', message: 'Chỉ CEO, Marketing Leader, Account Manager hoặc super-admin xem được trần.' });
     }
     return { data: await this.seo.budgetPreview(), errors: [] };
   }
@@ -195,7 +195,7 @@ export class SeoAgentController {
   }
 
   @Put('sites/:id/config')
-  @UseGuards(StaffAutomationApproverGuard)
+  @UseGuards(StaffSeoApproverGuard)
   async siteConfig(
     @Req() req: StaffScopedRequest,
     @Param('id') id: string,
@@ -206,7 +206,7 @@ export class SeoAgentController {
   }
 
   @Patch('sites/:id/pages/:pageId')
-  @UseGuards(StaffAutomationApproverGuard)
+  @UseGuards(StaffSeoApproverGuard)
   async setPageKey(
     @Req() req: StaffScopedRequest,
     @Param('id') id: string,
@@ -302,7 +302,7 @@ export class SeoAgentController {
   }
 
   @Post('sites/:id/test-run')
-  @UseGuards(StaffAutomationApproverGuard)
+  @UseGuards(StaffSeoApproverGuard)
   async testRun(@Req() req: StaffScopedRequest, @Param('id') id: string, @Body() body: { workflow_code?: string }) {
     const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
     return {
