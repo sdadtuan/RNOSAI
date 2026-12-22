@@ -5,8 +5,7 @@ import { Suspense, useEffect, useState } from 'react';
 import { SeoPageShell } from '@/components/seo';
 import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
 import { ApiError } from '@/lib/api';
-import { isAutomationApprover } from '@/lib/automation-approver';
-import { canViewSeoHub } from '@/lib/seo/caps';
+import { canViewSeoHub, isSeoApprover } from '@/lib/seo/caps';
 import { loadWeeklyReports } from '@/lib/seo-agent-adapter';
 import { generateWeeklyReport } from '@/lib/seo-agent-api';
 import type { ReportSummary } from '@/lib/seo-agent-contract';
@@ -25,7 +24,7 @@ function ReportsInner() {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [generateOff, setGenerateOff] = useState(false);
-  const approver = isAutomationApprover(user);
+  const approver = isSeoApprover(user);
 
   const load = () => {
     if (!token) return;
@@ -57,7 +56,7 @@ function ReportsInner() {
           </div>
           <div className="sa-actions">
             <input className="fi" aria-label="Tuần ISO" placeholder="2026-W50" value={week} onChange={(event) => setWeek(event.target.value)} style={{ width: 140 }} />
-            <button type="button" className="btn sm" disabled={!approver || busy || generateOff} title={generateOff ? 'Máy chủ chưa có chức năng tạo báo cáo.' : approver ? '' : 'Chỉ CEO / MKL được tạo báo cáo.'} onClick={() => void create()}>Tạo báo cáo tuần</button>
+            <button type="button" className="btn sm" disabled={!approver || busy || generateOff} title={generateOff ? 'Máy chủ chưa có chức năng tạo báo cáo.' : approver ? '' : 'Chỉ CEO / MKL / Account Manager được tạo báo cáo.'} onClick={() => void create()}>Tạo báo cáo tuần</button>
           </div>
         </div>
         {loading ? <SkeletonRows /> : null}

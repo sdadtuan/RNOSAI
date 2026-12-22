@@ -5,8 +5,7 @@ import { useParams } from 'next/navigation';
 import { Suspense, useEffect, useState } from 'react';
 import { SeoPageShell } from '@/components/seo';
 import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
-import { isAutomationApprover } from '@/lib/automation-approver';
-import { canViewSeoHub } from '@/lib/seo/caps';
+import { canViewSeoHub, isSeoApprover } from '@/lib/seo/caps';
 import { isUnavailable, type WeeklyReport } from '@/lib/seo-agent-contract';
 import { loadWeeklyReport, reportProjectLabel } from '@/lib/seo-agent-adapter';
 import { decideSeoAgentItem, downloadSeoFile } from '@/lib/seo-agent-api';
@@ -39,7 +38,7 @@ function ReportInner() {
   const [formError, setFormError] = useState('');
   const [savedNote, setSavedNote] = useState('');
   const [busy, setBusy] = useState(false);
-  const approver = isAutomationApprover(user);
+  const approver = isSeoApprover(user);
 
   const reload = () => {
     if (!token || !params.id) return Promise.resolve();
@@ -167,7 +166,7 @@ function ReportInner() {
                       <button type="button" className="btn btn-danger sm" disabled={busy} onClick={() => void decide('reject')}>✕ Từ chối</button>
                     </div>
                   </>
-                ) : <p data-sa="approver-only">{approver ? statusLabel(report.status) : 'Chỉ CEO / MKL được duyệt'}</p>}
+                ) : <p data-sa="approver-only">{approver ? statusLabel(report.status) : 'Chỉ CEO / MKL / Account Manager được duyệt'}</p>}
                 {savedNote ? <p className="hint" role="status">{savedNote}</p> : null}
                 <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>
                   <button type="button" className="btn btn-secondary sm" disabled={!report.pdf_url || !token} onClick={() => { if (token && report.pdf_url) void downloadSeoFile(token, report.pdf_url, 'bao-cao-tuan.pdf'); }}>Tải PDF</button>

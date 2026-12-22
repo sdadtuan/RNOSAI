@@ -6,8 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { SeoPageShell } from '@/components/seo';
 import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
-import { isAutomationApprover } from '@/lib/automation-approver';
-import { canConfigureSeoSettings, canViewSeoHub } from '@/lib/seo/caps';
+import { canConfigureSeoSettings, canViewSeoHub, isSeoApprover } from '@/lib/seo/caps';
 import { editMonthlyNarrative } from '@/lib/seo-agent-api';
 import { isUnavailable, type ItemEvent, type LinkRow, type SeoItem } from '@/lib/seo-agent-contract';
 import { loadItemEvents, loadItemLinks, loadSeoItem } from '@/lib/seo-agent-adapter';
@@ -333,7 +332,7 @@ function GenericBody({ item }: { item: SeoItem }) {
 
 const lines = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : []);
 
-/** Monthly report commentary written by AI. Staff may edit it while it is pending; CEO/MKL approve it through the normal panel. */
+/** Monthly report commentary written by AI. Staff may edit it while it is pending; CEO / MKL / Account Manager approve it through the normal panel. */
 function NarrativeBody({ token, item, canEdit, onSaved }: { token: string; item: SeoItem; canEdit: boolean; onSaved: () => void }) {
   const sections = (item.payload.sections ?? {}) as Record<string, unknown>;
   const pdf = (sections.pdf ?? {}) as { done?: unknown; next?: unknown; conclusions?: Record<string, string> };
@@ -438,7 +437,7 @@ function ItemInner() {
     ));
   }, []);
   const [reloadKey, setReloadKey] = useState(0);
-  const approver = isAutomationApprover(user);
+  const approver = isSeoApprover(user);
   const canEditNarrative = canConfigureSeoSettings(user);
 
   useEffect(() => {

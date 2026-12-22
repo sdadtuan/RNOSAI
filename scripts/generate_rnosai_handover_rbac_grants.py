@@ -363,6 +363,8 @@ def main() -> int:
             delivery_view,
             ads_view,
             seo_view,
+            # SEO is full (same set as MKL / ACM), without automation_workflows.
+            seo_approve,
             email_view,
             content_view,
             media_view,
@@ -391,12 +393,14 @@ def main() -> int:
             grant("crm_hdsd", "view", "export"),
         ),
         # Client book and consult. Project menus (Dự án PTT, Project Delivery)
-        # stay with GDKD and delivery. KPI Hub, ads, SEO, email, production,
-        # HR, and finance stay with those teams.
+        # stay with GDKD and delivery. KPI Hub, ads, email, production,
+        # HR, and finance stay with those teams. SEO is full (same set as MKL),
+        # without automation_workflows.
         "ACM": merge(
             csd_write,
             leads_write,
             solution_lead,
+            seo_approve,
             grant("crm_mkt_ai", "generate", "export"),
             grant("crm_quote", "view", "edit"),
             grant("crm_quote.publish", "execute"),

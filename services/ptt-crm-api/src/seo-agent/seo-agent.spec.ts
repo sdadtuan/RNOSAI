@@ -1,7 +1,7 @@
 import ExcelJS from 'exceljs';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { ExecutionContext } from '@nestjs/common';
-import { StaffAutomationApproverGuard } from '../automation-engine/guards/staff-automation-approver.guard';
+import { StaffSeoApproverGuard } from './guards/staff-seo-approver.guard';
 import { readFileSync } from 'fs';
 import { spawnSync } from 'child_process';
 import { join } from 'path';
@@ -303,7 +303,7 @@ describe('SEO agent nodes', () => {
 
 describe('SEO agent approval', () => {
   const staffAuth = { me: jest.fn(), hasCap: jest.fn() };
-  const guard = new StaffAutomationApproverGuard(staffAuth as never);
+  const guard = new StaffSeoApproverGuard(staffAuth as never);
   const context = (req: object): ExecutionContext => ({ switchToHttp: () => ({ getRequest: () => req }) } as ExecutionContext);
 
   it('returns 403 when a non-approver decides an agent item', async () => {

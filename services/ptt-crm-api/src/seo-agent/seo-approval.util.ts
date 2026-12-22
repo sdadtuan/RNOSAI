@@ -1,5 +1,5 @@
-import { isAutomationApprover } from '../automation-engine/automation-approver.util';
 import { DEFAULT_APPROVAL_TTL_HOURS } from '../automation-engine/automation-engine.repository';
+import { isSeoApprover } from './seo-approver.util';
 
 export const SEO_APPROVAL_SETTING_KEY = 'approval_ttl_hours';
 
@@ -33,7 +33,7 @@ export interface AgentDecisionResult {
 }
 
 export function decideAgentItem(input: AgentDecisionInput): AgentDecisionResult {
-  if (!isAutomationApprover(input.positionCode)) {
+  if (!isSeoApprover(input.positionCode)) {
     return { ok: false, httpStatus: 403, error: 'approver_required', siteMutated: false };
   }
   if (input.status === 'expired' || input.expiresAt.getTime() <= input.now.getTime()) {
