@@ -58,10 +58,9 @@ APP_RW_TABLES = (
     "meta_workflow_steps",
     "meta_workflow_jobs",
     "meta_workflow_timers",
-    "meta_policies",
     "meta_policy_evaluations",
 )
-APP_INSERT_TABLES = ("change_request_approvals",)
+APP_INSERT_TABLES = ("change_request_approvals", "meta_policies")
 APP_RO_TABLES = ("tenants", "meta_playbook_runs", "meta_recommendations", "tenant_role_templates", "tenant_role_assignments")
 ENV = {CR_FLAG: "1", POLICY_LIVE_FLAG: "1", FLAG: "1"}
 HCM = "Asia/Ho_Chi_Minh"

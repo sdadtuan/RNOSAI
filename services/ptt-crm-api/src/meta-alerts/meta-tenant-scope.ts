@@ -43,8 +43,16 @@ export function readMetaTenantScope(env: NodeJS.ProcessEnv = process.env): MetaT
   return { enabled, tenantId: enabled ? getMetaTenantSession() : null };
 }
 
+export interface MetaTenantQueryOptions {
+  /**
+   * Set app.tenant_id even with the RLS flag off. Tables on the strict GĐ3 policy (S2-4: meta_recommendations)
+   * show no row to a non-superuser session without it. app.meta_tenant_rls still follows the flag.
+   */
+  alwaysTenant?: boolean;
+}
+
 /**
- * Flag off uses pool.query unchanged.
+ * Flag off uses pool.query unchanged (unless `alwaysTenant`).
  * Flag on opens one transaction and SET LOCAL so RLS sees this session only
  * for that query, then the setting ends at COMMIT.
  */
@@ -52,16 +60,17 @@ export async function queryWithMetaTenant<T extends QueryResultRow = QueryResult
   pool: Pool,
   text: string,
   values: unknown[] = [],
+  options: MetaTenantQueryOptions = {},
 ): Promise<QueryResult<T>> {
   const scope = readMetaTenantScope();
-  if (!scope.enabled) {
+  if (!scope.enabled && !options.alwaysTenant) {
     return pool.query(text, values);
   }
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query("SELECT set_config('app.meta_tenant_rls', 'on', true)");
-    await client.query("SELECT set_config('app.tenant_id', $1, true)", [scope.tenantId ?? '']);
+    if (scope.enabled) await client.query("SELECT set_config('app.meta_tenant_rls', 'on', true)");
+    await client.query("SELECT set_config('app.tenant_id', $1, true)", [getMetaTenantSession() ?? '']);
     const result = await client.query(text, values);
     await client.query('COMMIT');
     return result;
@@ -79,18 +88,21 @@ export async function queryWithMetaTenant<T extends QueryResultRow = QueryResult
 
 /**
  * Several statements in one transaction for one tenant. The tenant GUCs are set
- * only when the RLS flag is on; the caller's SQL still carries tenant_id either way.
+ * only when the RLS flag is on (app.tenant_id always with `alwaysTenant`);
+ * the caller's SQL still carries tenant_id either way.
  */
 export async function withMetaTenantTransaction<T>(
   pool: Pool,
   tenantId: string,
   fn: (client: PoolClient) => Promise<T>,
+  options: MetaTenantQueryOptions = {},
 ): Promise<T> {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    if (readMetaTenantScope().enabled) {
-      await client.query("SELECT set_config('app.meta_tenant_rls', 'on', true)");
+    const enabled = readMetaTenantScope().enabled;
+    if (enabled) await client.query("SELECT set_config('app.meta_tenant_rls', 'on', true)");
+    if (enabled || options.alwaysTenant) {
       await client.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
     }
     const result = await fn(client);

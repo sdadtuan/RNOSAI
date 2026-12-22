@@ -265,4 +265,65 @@ describeDb('recommendations API against real Postgres', () => {
     expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
     expect((await admin.query('SELECT count(*)::int AS n FROM meta_recommendation_feedback WHERE recommendation_id = $1', [R.a1Pending])).rows[0].n).toBe(1);
   });
+
+  /**
+   * S2-4: the strict GĐ3 policy of meta_recommendations, taken from the migration file itself, under a
+   * NOSUPERUSER NOBYPASSRLS role with the RLS flag OFF. Works only because the service always sets app.tenant_id.
+   */
+  describe('S2-4 strict policy, non-superuser role, RLS flag off', () => {
+    const ROLE = 's2_4_rec_rls_test';
+    const TABLES = 'meta_recommendations, meta_recommendation_feedback, meta_policy_evaluations, clients';
+    let rolePool: Pool;
+    let roleApi: RecommendationsService;
+
+    function strictPolicySql(): string {
+      const text = ddl('2026-12-22-meta-agent-s2-4-schema-rls.sql');
+      const start = text.lastIndexOf('-- 3. meta_recommendations');
+      const end = text.lastIndexOf('-- 4. Application role');
+      if (start < 0 || end < start) throw new Error('S2-4 migration sections not found');
+      return text.slice(start, end);
+    }
+
+    beforeAll(async () => {
+      await admin.query(`DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${ROLE}') THEN
+          CREATE ROLE ${ROLE} NOLOGIN NOSUPERUSER NOBYPASSRLS;
+        END IF; END $$`);
+      await admin.query(`GRANT SELECT, INSERT, UPDATE ON ${TABLES} TO ${ROLE}`);
+      await admin.query(strictPolicySql());
+      rolePool = new Pool({ connectionString: DB_URL, options: `-c role=${ROLE}` });
+      roleApi = new RecommendationsService({ databaseUrl: DB_URL } as never, principals);
+      (roleApi as unknown as { pool: Pool }).pool = rolePool;
+    });
+
+    afterAll(async () => {
+      await rolePool?.end();
+      if (roleApi) (roleApi as unknown as { pool: Pool | null }).pool = null;
+      await admin.query(ddl('2026-12-15-meta-agent-gd2-recommendations.sql'));
+      await admin.query(`REVOKE ALL ON ${TABLES} FROM ${ROLE}`);
+      await admin.query(`DROP ROLE IF EXISTS ${ROLE}`);
+    });
+
+    it('the role is really bound by RLS: without app.tenant_id it sees no row at all', async () => {
+      const who = await rolePool.query(
+        'SELECT current_user AS u, r.rolsuper, r.rolbypassrls FROM pg_roles r WHERE r.rolname = current_user',
+      );
+      expect(who.rows[0]).toEqual({ u: ROLE, rolsuper: false, rolbypassrls: false });
+      expect((await rolePool.query('SELECT count(*)::int AS n FROM meta_recommendations')).rows[0].n).toBe(0);
+      expect((await admin.query('SELECT count(*)::int AS n FROM meta_recommendations')).rows[0].n).toBe(6);
+    });
+
+    it('list / detail / kpi / feedback still work per tenant, and never cross tenants', async () => {
+      expect(ids(await roleApi.list(as(ADMIN_A)))).toEqual([R.a1Pending, R.a1Pending2, R.a1Expired, R.a1Deny, R.a2Pending].sort());
+      expect(ids(await roleApi.list(as(ADMIN_B)))).toEqual([R.b1Pending]);
+      expect(ids(await roleApi.list(as(APPROVER_A1)))).toEqual([R.a1Pending, R.a1Pending2, R.a1Expired, R.a1Deny].sort());
+      await expect(roleApi.detail(as(ADMIN_A), R.b1Pending)).rejects.toMatchObject({ status: 404 });
+      expect((await roleApi.detail(as(ADMIN_A), R.a1Deny)).row).toMatchObject({ id: R.a1Deny, policy: { decision: 'DENY' } });
+      expect(await roleApi.feedback(as(ADMIN_A), R.a1Pending, { decision: 'accept' })).toEqual({ ok: true, status: 'accepted_manual' });
+      await expect(roleApi.feedback(as(ADMIN_A), R.b1Pending, { decision: 'accept' })).rejects.toMatchObject({ status: 404 });
+      expect((await roleApi.kpi(as(ADMIN_A))).rows).toEqual([{ decision: 'accept', n: 1 }]);
+      expect((await roleApi.kpi(as(ADMIN_B))).rows).toEqual([]);
+      expect((await admin.query('SELECT status FROM meta_recommendations WHERE id = $1', [R.b1Pending])).rows[0].status).toBe('chờ duyệt');
+    });
+  });
 });

@@ -41,6 +41,10 @@ describe('meta recommendations API (server side)', () => {
     return { api, calls, resolve, pool };
   }
 
+  /** The statements of the service, without the BEGIN / set_config / COMMIT around them. */
+  const sql = <T extends { text: string }>(calls: T[]): T[] =>
+    calls.filter((call) => !/^(BEGIN|COMMIT|ROLLBACK)$|set_config\(/.test(call.text.trim()));
+
   const staff = staffJwt(USER_A);
 
   it('does not mount, resolve a user or query when the flag is off', async () => {
@@ -75,20 +79,20 @@ describe('meta recommendations API (server side)', () => {
     it('always filters by the tenant of the principal, with the RLS flag OFF', async () => {
       const { api, calls } = build(principal({ tenantWide: true, clientIds: [] }));
       await api.list(staff, { status: 'chờ duyệt' });
-      expect(calls[0].text).toContain('r.tenant_id = $1::uuid');
-      expect(calls[0].values?.[0]).toBe(TENANT_A);
-      expect(calls[0].text).toContain('r.status = $2');
-      expect(calls[0].text).toContain('LEFT JOIN clients c ON c.id = r.client_id AND c.tenant_id = r.tenant_id');
-      expect(calls[0].text).toContain('c.name AS client_name');
-      expect(calls[0].text).not.toContain('evidence');
-      expect(calls[0].text).not.toContain('ANY(');
+      expect(sql(calls)[0].text).toContain('r.tenant_id = $1::uuid');
+      expect(sql(calls)[0].values?.[0]).toBe(TENANT_A);
+      expect(sql(calls)[0].text).toContain('r.status = $2');
+      expect(sql(calls)[0].text).toContain('LEFT JOIN clients c ON c.id = r.client_id AND c.tenant_id = r.tenant_id');
+      expect(sql(calls)[0].text).toContain('c.name AS client_name');
+      expect(sql(calls)[0].text).not.toContain('evidence');
+      expect(sql(calls)[0].text).not.toContain('ANY(');
     });
 
     it('limits an assigned staff user to the assigned clients in SQL', async () => {
       const { api, calls } = build(principal({ clientIds: [CLIENT_A1, CLIENT_A2] }));
       await api.list(staff);
-      expect(calls[0].text).toContain('r.client_id = ANY($2::uuid[])');
-      expect(calls[0].values).toEqual([TENANT_A, [CLIENT_A1, CLIENT_A2]]);
+      expect(sql(calls)[0].text).toContain('r.client_id = ANY($2::uuid[])');
+      expect(sql(calls)[0].values).toEqual([TENANT_A, [CLIENT_A1, CLIENT_A2]]);
     });
 
     it('returns an empty list, with no query, for a staff user assigned to nobody', async () => {
@@ -110,8 +114,8 @@ describe('meta recommendations API (server side)', () => {
         text.includes('FROM clients WHERE id') ? { rows: [], rowCount: 0 } : undefined,
       );
       await expect(api.list(staff, { client_id: CLIENT_A2 })).rejects.toBeInstanceOf(ForbiddenException);
-      expect(calls[0].text).toContain('tenant_id = $2::uuid');
-      expect(calls[0].values).toEqual([CLIENT_A2, TENANT_A]);
+      expect(sql(calls)[0].text).toContain('tenant_id = $2::uuid');
+      expect(sql(calls)[0].values).toEqual([CLIENT_A2, TENANT_A]);
     });
 
     it('rejects a bad status or client id without a query', async () => {
@@ -177,9 +181,9 @@ describe('meta recommendations API (server side)', () => {
     it('is tenant and client scoped, and a row outside the scope is a 404', async () => {
       const { api, calls } = build(principal({ clientIds: [CLIENT_A1] }), () => ({ rows: [] }));
       await expect(api.detail(staff, REC_ID)).rejects.toBeInstanceOf(NotFoundException);
-      expect(calls[0].text).toContain('r.tenant_id = $2::uuid');
-      expect(calls[0].text).toContain('r.client_id = ANY($3::uuid[])');
-      expect(calls[0].values).toEqual([REC_ID, TENANT_A, [CLIENT_A1]]);
+      expect(sql(calls)[0].text).toContain('r.tenant_id = $2::uuid');
+      expect(sql(calls)[0].text).toContain('r.client_id = ANY($3::uuid[])');
+      expect(sql(calls)[0].values).toEqual([REC_ID, TENANT_A, [CLIENT_A1]]);
     });
 
     it('rejects a malformed id without a query', async () => {
@@ -193,17 +197,17 @@ describe('meta recommendations API (server side)', () => {
     it('counts only the caller scope, joined back to the recommendation client', async () => {
       const { api, calls } = build(principal({ clientIds: [CLIENT_A1] }));
       await api.kpi(staff);
-      expect(calls[0].text).toContain('JOIN meta_recommendations r ON r.tenant_id = f.tenant_id AND r.id = f.recommendation_id');
-      expect(calls[0].text).toContain('f.tenant_id = $1::uuid');
-      expect(calls[0].text).toContain('r.client_id = ANY($2::uuid[])');
-      expect(calls[0].values).toEqual([TENANT_A, [CLIENT_A1]]);
+      expect(sql(calls)[0].text).toContain('JOIN meta_recommendations r ON r.tenant_id = f.tenant_id AND r.id = f.recommendation_id');
+      expect(sql(calls)[0].text).toContain('f.tenant_id = $1::uuid');
+      expect(sql(calls)[0].text).toContain('r.client_id = ANY($2::uuid[])');
+      expect(sql(calls)[0].values).toEqual([TENANT_A, [CLIENT_A1]]);
     });
 
     it('counts the whole own tenant for a tenant-wide admin, still filtered by tenant', async () => {
       const { api, calls } = build(principal({ tenantWide: true, clientIds: [] }));
       await api.kpi(staff);
-      expect(calls[0].values).toEqual([TENANT_A]);
-      expect(calls[0].text).not.toContain('ANY(');
+      expect(sql(calls)[0].values).toEqual([TENANT_A]);
+      expect(sql(calls)[0].text).not.toContain('ANY(');
     });
 
     it('returns no counts, with no query, for a staff user assigned to nobody', async () => {
@@ -321,6 +325,57 @@ describe('meta recommendations API (server side)', () => {
       expect(await api.feedback(staff, REC_ID, { decision: 'reject' })).toEqual({ ok: false, error: 'reason_required' });
       expect(await api.feedback(staff, 'nope', { decision: 'accept' })).toEqual({ ok: false, error: 'id_invalid' });
       expect(calls).toEqual([]);
+    });
+  });
+
+  describe('app.tenant_id is always set (S2-4 strict policy on meta_recommendations)', () => {
+    /** For each statement on a tenant table: the app.tenant_id set before it in the same transaction. */
+    function tenantBefore(calls: Array<{ text: string; values?: unknown[]; via: string }>, table: string) {
+      const out: Array<string | null> = [];
+      let guc: string | null = null;
+      for (const call of calls) {
+        const text = call.text.trim();
+        if (text === 'BEGIN' || text === 'COMMIT' || text === 'ROLLBACK') guc = null;
+        else if (text.includes("set_config('app.tenant_id'")) guc = String(call.values?.[0]);
+        else if (text.includes(table)) out.push(call.via === 'client' ? guc : 'pool-without-transaction');
+      }
+      return out;
+    }
+
+    it('list, detail and kpi set it with the RLS flag OFF, and never touch app.meta_tenant_rls', async () => {
+      for (const run of [
+        (api: RecommendationsService) => api.list(staff),
+        (api: RecommendationsService) => api.detail(staff, REC_ID).catch(() => undefined),
+        (api: RecommendationsService) => api.kpi(staff),
+      ]) {
+        const { api, calls } = build(principal({ tenantWide: true, clientIds: [] }));
+        await run(api);
+        const seen = tenantBefore(calls, 'meta_recommendations');
+        expect(seen.length).toBeGreaterThan(0);
+        expect(seen.every((tenant) => tenant === TENANT_A)).toBe(true);
+        expect(calls.some((call) => call.text.includes('app.meta_tenant_rls'))).toBe(false);
+      }
+    });
+
+    it('feedback sets it once at the start of its transaction with the RLS flag OFF', async () => {
+      const { api, calls } = build(principal(), (text) => {
+        if (text.includes('FOR UPDATE')) return { rows: [{ status: 'chờ duyệt', expired: false }] };
+        return { rows: [], rowCount: 1 };
+      });
+      await api.feedback(staff, REC_ID, { decision: 'postpone' });
+      const client = calls.filter((call) => call.via === 'client');
+      expect(client[0].text).toBe('BEGIN');
+      expect(client[1].text).toContain("set_config('app.tenant_id'");
+      expect(client[1].values).toEqual([TENANT_A]);
+      expect(tenantBefore(calls, 'meta_recommendations').every((tenant) => tenant === TENANT_A)).toBe(true);
+    });
+
+    it('with the RLS flag ON it also sets app.meta_tenant_rls, as before', async () => {
+      process.env.PTT_META_AGENT_TENANT_RLS_ENABLED = '1';
+      const { api, calls } = build(principal({ tenantWide: true, clientIds: [] }));
+      await api.list(staff);
+      expect(calls.some((call) => call.text.includes("set_config('app.meta_tenant_rls', 'on', true)"))).toBe(true);
+      expect(tenantBefore(calls, 'meta_recommendations')).toEqual([TENANT_A]);
     });
   });
 

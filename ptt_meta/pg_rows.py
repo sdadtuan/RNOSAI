@@ -10,16 +10,19 @@ def _id() -> str:
     return str(uuid.uuid4())
 
 
+ENTITY_PARENT_COLUMNS = ("parent_adset_id", "parent_campaign_id")
+
+
 def save_entity(conn: Any, entity: dict[str, Any]) -> str:
+    """The S2-4 parent columns are sent only when set, so a database without them still takes rows without parents."""
     row_id = _id()
+    parents = [name for name in ENTITY_PARENT_COLUMNS if entity.get(name)]
+    columns = ", ".join(["id", "tenant_id", "external_id", "entity_type", "learning_status", "learning_conversions",
+                         "last_significant_edit_at", "cooldown_until", *parents])
+    marks = ", ".join(["%s::uuid", "%s::uuid", "%s", "%s", "%s", "%s", "%s", "%s"] + ["%s"] * len(parents))
     with conn.cursor() as cur:
         cur.execute(
-            """
-            INSERT INTO meta_entities (
-                id, tenant_id, external_id, entity_type, learning_status,
-                learning_conversions, last_significant_edit_at, cooldown_until
-            ) VALUES (%s::uuid, %s::uuid, %s, %s, %s, %s, %s, %s)
-            """,
+            f"INSERT INTO meta_entities ({columns}) VALUES ({marks})",
             (
                 row_id,
                 entity["tenant_id"],
@@ -29,6 +32,7 @@ def save_entity(conn: Any, entity: dict[str, Any]) -> str:
                 entity.get("learning_conversions"),
                 entity.get("last_significant_edit_at"),
                 entity.get("cooldown_until"),
+                *(str(entity[name]) for name in parents),
             ),
         )
     return row_id

@@ -60,8 +60,9 @@ THRESHOLDS = {
     "blackout.windows_ad_account_tz": [],
 }
 RW = ("campaign_write_requests", "change_request_items", "meta_cr_object_locks", "meta_workflow_state",
-      "meta_workflow_steps", "meta_workflow_jobs", "meta_workflow_timers", "meta_policies", "meta_policy_evaluations")
-INSERT_ONLY = ("change_request_approvals", "meta_change_verifications", "meta_agent_audit_log", "notification_outbox")
+      "meta_workflow_steps", "meta_workflow_jobs", "meta_workflow_timers", "meta_policy_evaluations")
+INSERT_ONLY = ("change_request_approvals", "meta_change_verifications", "meta_agent_audit_log", "notification_outbox",
+               "meta_policies")
 RO = ("tenants", "meta_playbook_runs", "meta_recommendations", "tenant_role_templates", "tenant_role_assignments",
       "meta_api_calls", "meta_entity_snapshots", "meta_autonomy_settings", "meta_trust_scores", "meta_backtest_runs",
       "meta_shadow_actions", "daily_performance", "clients", "hub_campaign_map", "meta_object_pins")
