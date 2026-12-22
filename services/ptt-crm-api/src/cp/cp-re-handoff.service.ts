@@ -1,5 +1,6 @@
 import { HttpException, Inject, Injectable } from '@nestjs/common';
 import { CP_TENANT_ID } from './cp-audit.repository';
+import { clientsTenantInsert } from '../common/clients-tenant-insert.util';
 import { CpPlaybooksService } from './cp-playbooks.service';
 import { CpProjectsService } from './cp-projects.service';
 import {
@@ -196,11 +197,12 @@ export class CpReHandoffService {
     );
     if (found.rows[0]?.id) return String(found.rows[0].id);
 
+    const tenant = await clientsTenantInsert(this.db, 3);
     const inserted = await this.db.query(
-      `INSERT INTO clients (code, name, status, industry_slug)
-       VALUES ($1, $2, 'active', 'real_estate')
+      `INSERT INTO clients (code, name, status, industry_slug${tenant.columns})
+       VALUES ($1, $2, 'active', 'real_estate'${tenant.values})
        RETURNING id`,
-      [code, name],
+      [code, name, ...tenant.params],
     );
     const id = inserted.rows[0]?.id;
     if (!id) cpThrow(500, { error: 'client_create_failed' });

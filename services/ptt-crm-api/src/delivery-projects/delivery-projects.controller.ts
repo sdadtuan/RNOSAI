@@ -70,25 +70,6 @@ export class DeliveryProjectsController {
     return this.svc.create(body, actorStaffId, canManageB2b);
   }
 
-  @Get(':id')
-  @UseGuards(StaffDeliveryProjectsViewGuard)
-  get(@Param('id') id: string) {
-    return this.svc.get(id);
-  }
-
-  @Patch(':id')
-  @UseGuards(StaffDeliveryProjectsEditGuard)
-  patch(@Param('id') id: string, @Body() body: PatchDeliveryBody) {
-    return this.svc.patch(id, body);
-  }
-
-  @Post('backfill')
-  @UseGuards(StaffDeliveryProjectsManageGuard)
-  async backfill(@Req() req: ReqWithStaff) {
-    const actorStaffId = await this.resolveStaffId(req);
-    return this.svc.backfill(actorStaffId);
-  }
-
   @Get('risks')
   @UseGuards(StaffDeliveryProjectsViewGuard)
   listAllRisks() {
@@ -112,6 +93,25 @@ export class DeliveryProjectsController {
   @UseGuards(StaffDeliveryProjectsEditGuard)
   computeAllQuality(@Query('period') period?: string) {
     return this.ops.computeAllQuality(period);
+  }
+
+  @Get(':id')
+  @UseGuards(StaffDeliveryProjectsViewGuard)
+  get(@Param('id') id: string) {
+    return this.svc.get(id);
+  }
+
+  @Patch(':id')
+  @UseGuards(StaffDeliveryProjectsEditGuard)
+  patch(@Param('id') id: string, @Body() body: PatchDeliveryBody) {
+    return this.svc.patch(id, body);
+  }
+
+  @Post('backfill')
+  @UseGuards(StaffDeliveryProjectsManageGuard)
+  async backfill(@Req() req: ReqWithStaff) {
+    const actorStaffId = await this.resolveStaffId(req);
+    return this.svc.backfill(actorStaffId);
   }
 
   @Put(':id/wizard')

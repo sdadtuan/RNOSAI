@@ -8,6 +8,7 @@ import {
   pickDedupClientId,
   resolvePromoteClientName,
 } from './contract-promote-client.util';
+import { clientsTenantInsert } from '../common/clients-tenant-insert.util';
 
 export interface EnsureAgencyClientInput {
   contractId: number;
@@ -123,11 +124,12 @@ export async function ensureAgencyClientOnPromote(
   );
   const notes = buildPromoteClientNotes(input.contractId, input.leadId, input.lifecycleId, needsMerge);
 
+  const tenant = await clientsTenantInsert(client, 5);
   const insert = await client.query<{ id: string }>(
-    `INSERT INTO clients (code, name, industry_slug, status, owner_am_id, notes)
-     VALUES ($1, $2, NULL, 'onboarding', $3, $4)
+    `INSERT INTO clients (code, name, industry_slug, status, owner_am_id, notes${tenant.columns})
+     VALUES ($1, $2, NULL, 'onboarding', $3, $4${tenant.values})
      RETURNING id::text`,
-    [code, name, ownerAmId, notes],
+    [code, name, ownerAmId, notes, ...tenant.params],
   );
   const newClientId = String(insert.rows[0]?.id ?? '').trim();
   if (!newClientId) throw new Error('Không tạo được Agency Client');

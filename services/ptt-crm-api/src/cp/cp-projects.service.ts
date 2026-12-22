@@ -3,6 +3,7 @@ import { Pool } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { CreativesService } from '../creatives/creatives.service';
 import { CpAuditRepository, CP_TENANT_ID } from './cp-audit.repository';
+import { clientsTenantInsert } from '../common/clients-tenant-insert.util';
 import { buildCpCreativeDescription } from './cp-launch-gate.util';
 import { assertNotQcBlocked } from './cp-qc.service';
 import { cpScopeSql, CpScope } from './cp-scope.util';
@@ -272,12 +273,13 @@ export class CpProjectsService {
         .trim()
         .toUpperCase()
         .slice(0, 32) || 'PTT';
+      const tenant = await clientsTenantInsert(this.db, 3);
       const client = await this.db.query(
-        `INSERT INTO clients (code, name, status)
-         VALUES ($1, $2, 'active')
+        `INSERT INTO clients (code, name, status${tenant.columns})
+         VALUES ($1, $2, 'active'${tenant.values})
          ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, updated_at = now()
          RETURNING id::text`,
-        [code, name],
+        [code, name, ...tenant.params],
       );
       const clientId = String(client.rows[0]?.id ?? '').trim();
       if (!clientId) cpThrow(500, { error: 'insert_failed' });

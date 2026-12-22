@@ -251,7 +251,7 @@ export class OwnerWeeklyPgRepository implements OnModuleDestroy {
   }
 
   private async ensureSchema(): Promise<void> {
-    if (!this.schemaReady) this.schemaReady = this.bootstrapSchema();
+    if (!this.schemaReady) this.schemaReady = this.bootstrapSchema().catch((err) => { this.schemaReady = null; throw err; });
     await this.schemaReady;
   }
 

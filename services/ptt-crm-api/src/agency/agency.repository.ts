@@ -26,6 +26,7 @@ import {
 } from './facebook-hub.util';
 import { channelAccountMetaPatch, readFormIdsFromMeta } from './channel-meta.util';
 import { recordLifecycleMilestone } from '../lifecycle-milestone/lifecycle-milestone.pg.util';
+import { clientsTenantInsert } from '../common/clients-tenant-insert.util';
 
 function iso(value: unknown): string | null {
   if (value == null) return null;
@@ -298,9 +299,10 @@ export class AgencyRepository implements OnModuleDestroy {
   }): Promise<AgencyClientRow> {
     const code = body.code.trim().toUpperCase();
     const name = body.name.trim();
+    const tenant = await clientsTenantInsert(this.db, 6);
     const result = await this.db.query(
-      `INSERT INTO clients (code, name, industry_slug, status, owner_am_id, notes)
-       VALUES ($1, $2, $3, 'onboarding', $4, $5)
+      `INSERT INTO clients (code, name, industry_slug, status, owner_am_id, notes${tenant.columns})
+       VALUES ($1, $2, $3, 'onboarding', $4, $5${tenant.values})
        RETURNING id::text, code, name, industry_slug, status, owner_am_id, notes, created_at, updated_at`,
       [
         code,
@@ -308,6 +310,7 @@ export class AgencyRepository implements OnModuleDestroy {
         body.industry_slug?.trim() || null,
         body.owner_am_id?.trim() || null,
         body.notes?.trim() || null,
+        ...tenant.params,
       ],
     );
     const row = result.rows[0];

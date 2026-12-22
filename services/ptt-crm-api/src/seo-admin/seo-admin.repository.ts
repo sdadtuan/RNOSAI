@@ -714,7 +714,7 @@ export class SeoAdminRepository implements OnModuleDestroy {
       title: string;
       due_on: string | null;
     }>(
-      `SELECT t.id, t.lifecycle_id, lc.service_slug, t.stage, t.title, t.due_on::text AS due_on
+      `SELECT t.id, t.lifecycle_id, lc.service_slug, t.stage, t.title, COALESCE(NULLIF(t.form_data->>'due_date', ''), NULLIF(t.form_data->>'due_at', ''), NULLIF(t.form_data->>'due', '')) AS due_on
        FROM crm_svc_tasks t
        INNER JOIN crm_service_lifecycle lc ON lc.id = t.lifecycle_id
        WHERE lc.customer_id = $1

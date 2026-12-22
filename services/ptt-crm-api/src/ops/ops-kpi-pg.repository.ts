@@ -49,7 +49,7 @@ export class OpsKpiPgRepository implements OnModuleDestroy {
   async ensureSchema(): Promise<void> {
     if (!this.canUsePg()) return;
     if (!this.schemaReady) {
-      this.schemaReady = this.bootstrapSchema();
+      this.schemaReady = this.bootstrapSchema().catch((err) => { this.schemaReady = null; throw err; });
     }
     await this.schemaReady;
   }
