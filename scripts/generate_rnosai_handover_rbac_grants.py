@@ -363,6 +363,8 @@ def main() -> int:
             delivery_view,
             ads_view,
             seo_view,
+            # SEO is full (same set as MKL / ACM), without automation_workflows.
+            seo_approve,
             email_view,
             content_view,
             media_view,

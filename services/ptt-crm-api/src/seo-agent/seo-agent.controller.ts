@@ -41,7 +41,7 @@ export class SeoAgentController {
     return resolveStaffClientScope(req, this.clientScope);
   }
 
-  /** One SEO-settings (or Account Manager) check per request. Passed into customer reads that must match search. */
+  /** One SEO-settings (or Account Manager / CEO) check per request. Passed into customer reads that must match search. */
   private async canOnboard(req: StaffScopedRequest): Promise<boolean> {
     if (!req.staffUser) return false;
     const me = await this.staffAuth.me(req.staffUser);

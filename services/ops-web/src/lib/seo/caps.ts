@@ -39,6 +39,17 @@ export function isSeoAccountManager(user: StoredStaffUser | null): boolean {
   return isAccountManagerPositionCode(user?.position_code);
 }
 
+/** ceo, ceo-* and ceo_*, normalised like the API isCeoAutomationPosition. admin / super-admin are not included. */
+export function isCeoUser(user: StoredStaffUser | null): boolean {
+  const code = String(user?.position_code ?? '').trim().toLowerCase().replace(/\s+/g, '');
+  return code === 'ceo' || code.startsWith('ceo-') || code.startsWith('ceo_');
+}
+
+/** Account Manager or CEO: every SEO section, whatever the position's section grants. The API SEO guards match. */
+export function isSeoFullAccessUser(user: StoredStaffUser | null): boolean {
+  return isSeoAccountManager(user) || isCeoUser(user);
+}
+
 /** SEO Agent decisions, site config and test-run: CEO / MKL plus Account Manager. Global cost caps stay CEO / MKL. */
 export function isSeoApprover(user: StoredStaffUser | null): boolean {
   return isAutomationApprover(user) || isSeoAccountManager(user);
@@ -46,7 +57,7 @@ export function isSeoApprover(user: StoredStaffUser | null): boolean {
 
 export function canViewSeoHub(user: StoredStaffUser | null): boolean {
   if (!user || !seoHubEnabled()) return false;
-  if (isSeoAccountManager(user)) return true;
+  if (isSeoFullAccessUser(user)) return true;
   // Do not bridge from crm_agency.view — AE has agency hub but matrix SEO is ◐/— only.
   return hasCap(user, 'crm_seo', 'view') || hasAnySeoSectionView(user);
 }
@@ -58,7 +69,7 @@ export function canViewSeoClientWorkspace(user: StoredStaffUser | null): boolean
 
 export function canConfigureSeoSettings(user: StoredStaffUser | null): boolean {
   if (!user) return false;
-  if (isSeoAccountManager(user)) return true;
+  if (isSeoFullAccessUser(user)) return true;
   if (hasCap(user, 'crm_seo_aeo_settings', 'configure') || hasCap(user, 'crm_seo_aeo_settings', 'edit')) {
     return true;
   }
@@ -80,7 +91,7 @@ export function canViewSeoContent(user: StoredStaffUser | null): boolean {
 
 export function canWriteSeo(user: StoredStaffUser | null): boolean {
   if (!user) return false;
-  if (isSeoAccountManager(user)) return true;
+  if (isSeoFullAccessUser(user)) return true;
   if (hasCap(user, 'crm_seo_aeo_write', 'edit') || hasCap(user, 'crm_seo_aeo_write', 'create')) {
     return true;
   }
@@ -92,7 +103,7 @@ export function canWriteSeo(user: StoredStaffUser | null): boolean {
 
 export function canApproveSeo(user: StoredStaffUser | null): boolean {
   if (!user) return false;
-  if (isSeoAccountManager(user)) return true;
+  if (isSeoFullAccessUser(user)) return true;
   if (hasCap(user, 'crm_seo_aeo_approve', 'approve')) return true;
   if (hasCap(user, 'crm_seo_aeo', 'approve')) return true;
   return hasCap(user, 'crm_board', 'edit');
@@ -106,7 +117,7 @@ export function canViewSeoTechnical(user: StoredStaffUser | null): boolean {
 
 export function canWriteSeoTechnical(user: StoredStaffUser | null): boolean {
   if (!user) return false;
-  if (isSeoAccountManager(user)) return true;
+  if (isSeoFullAccessUser(user)) return true;
   if (hasCap(user, 'crm_seo_aeo_technical', 'edit') || hasCap(user, 'crm_seo_aeo_technical', 'create')) {
     return true;
   }

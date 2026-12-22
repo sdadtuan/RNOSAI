@@ -17,8 +17,10 @@ import {
   canViewSeoTechnical,
   canWriteSeo,
   canWriteSeoTechnical,
+  isCeoUser,
   isSeoAccountManager,
   isSeoApprover,
+  isSeoFullAccessUser,
 } from './caps';
 
 /** ACM / KD-01 handover default: agency only, no crm_seo_aeo* section. */
@@ -83,5 +85,48 @@ describe('isSeoApprover', () => {
     expect(isSeoApprover(staff('ae'))).toBe(false);
     expect(isSeoApprover(staff('mkl', []))).toBe(false);
     expect(isSeoApprover(null)).toBe(false);
+  });
+});
+
+/** CEO handover default before full SEO: view only on three SEO sections. */
+const CEO_VIEW_CAPS = [
+  { section: 'crm_seo_aeo', action: 'view' },
+  { section: 'crm_seo_aeo_reports', action: 'view' },
+  { section: 'crm_seo_aeo_technical', action: 'view' },
+];
+
+describe('SEO caps for CEO', () => {
+  it.each(['ceo', 'CEO', 'ceo-01', 'CEO_HN', ' Ceo-01 '])('%s passes every SEO check with view-only caps and with none', (code) => {
+    for (const caps of [CEO_VIEW_CAPS, []]) {
+      const user = staff(code, caps, { is_automation_approver: true });
+      expect(isCeoUser(user)).toBe(true);
+      expect(isSeoFullAccessUser(user)).toBe(true);
+      for (const [name, check] of Object.entries(ALL_SEO_CHECKS)) {
+        expect([name, check(user)]).toEqual([name, true]);
+      }
+    }
+  });
+
+  it.each(['ceos', 'ceo1', 'ceox', 'admin', 'mkl', 'ae'])('does not treat %s as CEO', (code) => {
+    const user = staff(code, []);
+    expect(isCeoUser(user)).toBe(false);
+    expect(isSeoFullAccessUser(user)).toBe(false);
+    expect(canViewSeoHub(user)).toBe(false);
+  });
+
+  it('keeps a non-CEO with view-only caps at view level', () => {
+    const viewer = staff('ce', CEO_VIEW_CAPS);
+    expect(canViewSeoHub(viewer)).toBe(true);
+    expect(canViewSeoReports(viewer)).toBe(true);
+    expect(canConfigureSeoSettings(viewer)).toBe(false);
+    expect(canWriteSeo(viewer)).toBe(false);
+    expect(canApproveSeo(viewer)).toBe(false);
+    expect(canWriteSeoTechnical(viewer)).toBe(false);
+  });
+
+  it('keeps isSeoApprover on the server flag for CEO', () => {
+    expect(isSeoApprover(staff('ceo-01', CEO_VIEW_CAPS, { is_automation_approver: true }))).toBe(true);
+    expect(isSeoApprover(staff('ceo-01', CEO_VIEW_CAPS))).toBe(false);
+    expect(isSeoFullAccessUser(null)).toBe(false);
   });
 });

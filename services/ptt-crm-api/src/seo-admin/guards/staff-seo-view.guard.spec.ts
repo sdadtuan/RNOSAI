@@ -2,6 +2,7 @@ import { ExecutionContext, ForbiddenException, UnauthorizedException } from '@ne
 import { StaffSectionCap } from '../../staff-auth/staff-auth.types';
 import {
   canOnboardSeo,
+  staffHasSeoFullAccess,
   staffIsSeoAccountManager,
   StaffSeoApproveGuard,
   StaffSeoReportsGuard,
@@ -82,5 +83,48 @@ describe('canOnboardSeo', () => {
     expect(canOnboardSeo(AGENCY_CAPS, 'ae')).toBe(false);
     expect(canOnboardSeo([])).toBe(false);
     expect(canOnboardSeo([{ section: 'crm_seo_aeo_settings', action: 'edit' }], 'sales')).toBe(true);
+  });
+});
+
+/** CEO handover default before full SEO: view only on three SEO sections. */
+const CEO_VIEW_CAPS: StaffSectionCap[] = [
+  { section: 'crm_seo_aeo', action: 'view' },
+  { section: 'crm_seo_aeo_reports', action: 'view' },
+  { section: 'crm_seo_aeo_technical', action: 'view' },
+];
+
+describe('SEO section guards and CEO', () => {
+  describe.each(GUARDS)('%s guard', (_name, Guard) => {
+    it.each(['ceo', 'CEO', 'ceo-01', 'CEO-HN', 'ceo_north', ' Ceo-01 '])('lets %s through with no caps and with view-only caps', async (code) => {
+      await expect(run(Guard, { position_code: code, caps: [] })).resolves.toBe(true);
+      await expect(run(Guard, { position_code: code, caps: CEO_VIEW_CAPS })).resolves.toBe(true);
+    });
+
+    it.each(['ceos', 'ceo1', 'ceox', 'admin', 'super-admin', 'pceo'])('does not treat %s as CEO', async (code) => {
+      await expect(run(Guard, { position_code: code, caps: [] })).rejects.toBeInstanceOf(ForbiddenException);
+    });
+  });
+
+  it('view-only caps alone still stop a non-CEO at settings / write / approve', async () => {
+    const viewer = { position_code: 'ce', caps: CEO_VIEW_CAPS };
+    await expect(run(StaffSeoViewGuard, viewer)).resolves.toBe(true);
+    for (const Guard of [StaffSeoSettingsGuard, StaffSeoWriteGuard, StaffSeoApproveGuard]) {
+      await expect(run(Guard, viewer)).rejects.toMatchObject({ status: 403, response: { error: 'missing_cap' } });
+    }
+  });
+});
+
+describe('staffHasSeoFullAccess and canOnboardSeo for CEO', () => {
+  it('is Account Manager or CEO, by position code', () => {
+    for (const code of ['ceo', 'ceo-01', 'CEO_HN', 'acm', 'KD-01', 'kd01']) expect(staffHasSeoFullAccess(code)).toBe(true);
+    for (const code of ['mkl', 'ae', 'ceos', 'ceo1', 'admin', 'super-admin', '', null, undefined]) {
+      expect(staffHasSeoFullAccess(code)).toBe(false);
+    }
+  });
+
+  it('lets CEO onboard across clients with view-only caps', () => {
+    expect(canOnboardSeo(CEO_VIEW_CAPS, 'ceo')).toBe(true);
+    expect(canOnboardSeo([], 'ceo-01')).toBe(true);
+    expect(canOnboardSeo(CEO_VIEW_CAPS, 'ce')).toBe(false);
   });
 });

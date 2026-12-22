@@ -254,12 +254,20 @@
         "view"
       ],
       "crm_seo_aeo": [
+        "approve",
+        "configure",
+        "create",
+        "edit",
+        "export",
         "view"
       ],
       "crm_seo_aeo_reports": [
+        "export",
         "view"
       ],
       "crm_seo_aeo_technical": [
+        "create",
+        "edit",
         "view"
       ],
       "crm_sop_runs": [
@@ -350,6 +358,19 @@
       ],
       "crm_leads__btn_save": [
         "edit"
+      ],
+      "crm_seo_aeo_approve": [
+        "approve"
+      ],
+      "crm_seo_aeo_settings": [
+        "configure",
+        "edit",
+        "view"
+      ],
+      "crm_seo_aeo_write": [
+        "create",
+        "edit",
+        "view"
       ]
     },
     "AE": {
