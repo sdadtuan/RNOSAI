@@ -147,11 +147,15 @@ class TestContentFlagsEverywhere(unittest.TestCase):
                 names = {name for name in SERVER if name in text}
                 if names or "content_flag_enabled" in text or "contentFlagEnabled" in text or "isContentEnabled" in text:
                     readers[str(path.relative_to(ROOT))] = names
-        # E2 wires the planning flag. E3 wires generation and the claim verifier. Every other content flag is unread.
+        # E2 wires planning. E3 wires generation and the claim verifier. E4 wires compliance. Other content flags stay unread.
         self.assertEqual(sorted(readers), [
             "ptt_meta/content_claim_verifier.py",
+            "ptt_meta/content_compliance.py",
+            "ptt_meta/content_compliance_api.py",
             "ptt_meta/content_generation.py",
             "ptt_meta/content_planning.py",
+            "services/ptt-crm-api/src/meta-agent/content-compliance/content-compliance.http.spec.ts",
+            "services/ptt-crm-api/src/meta-agent/content-compliance/content-compliance.rules.ts",
             "services/ptt-crm-api/src/meta-agent/content-generation/content-generation.http.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-generation/content-generation.rules.ts",
             "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.http.spec.ts",
@@ -163,6 +167,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "PTT_META_AGENT_CONTENT_PLANNING_ENABLED",
             "PTT_META_AGENT_CONTENT_GENERATION_ENABLED",
             "PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED",
+            "PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED",
         }
         for path, names in readers.items():
             self.assertLessEqual(names, allowed_names, path)

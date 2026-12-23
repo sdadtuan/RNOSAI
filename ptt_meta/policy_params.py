@@ -309,6 +309,18 @@ GD3_POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
 )
 
 
+# Content Agent E4. Kept out of POLICY_DEFAULTS and GD3_POLICY_DEFAULTS so the GĐ2 settings catalogue
+# and the GĐ3 key-count stay unchanged. policy_param() reads this tuple too.
+CONTENT_POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
+    _row("ai_disclosure.auto_flag", True, "Spec v2.6, FR-17.27", STATUS_DECIDED),
+    _row("ai_disclosure.real_estate_ai_label_text", "ảnh minh họa", "Spec v2.6, FR-17.30", STATUS_DECIDED),
+    _row("ai_disclosure.real_estate_ai_min_level", "CA2", "Spec v2.6, FR-17.30", STATUS_DECIDED),
+    _row("ai_disclosure.account_label_warn_share", None, "Spec v2.6, FR-17.31", STATUS_UNSET),
+    _row("ai_disclosure.real_estate_ai_label_position", "bottom_left", "QC-06", STATUS_DECIDED),
+    _row("ai_disclosure.real_estate_ai_label_size", "readable", "QC-06", STATUS_DECIDED),
+)
+
+
 def load_policy_defaults() -> tuple[PolicyParam, ...]:
     return POLICY_DEFAULTS
 
@@ -322,6 +334,9 @@ def policy_param(key: str) -> PolicyParam:
         if row.key == key:
             return row
     for row in GD3_POLICY_DEFAULTS:
+        if row.key == key:
+            return row
+    for row in CONTENT_POLICY_DEFAULTS:
         if row.key == key:
             return row
     raise KeyError(key)

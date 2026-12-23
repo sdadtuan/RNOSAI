@@ -7,6 +7,11 @@ DECLARE
 BEGIN
   SET LOCAL row_security = off;
 
+  IF to_regclass('public.schema_migrations') IS NOT NULL
+     AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = 'content-e4-compliance') THEN
+    RAISE EXCEPTION 'content-e3-generation down: roll back content-e4-compliance first';
+  END IF;
+
   IF to_regclass('public.content_items') IS NOT NULL
      AND EXISTS (SELECT 1 FROM information_schema.columns
                  WHERE table_schema = 'public' AND table_name = 'content_items' AND column_name = 'brief') THEN

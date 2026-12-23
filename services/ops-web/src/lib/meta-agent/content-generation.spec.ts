@@ -25,6 +25,9 @@ describe('Content Agent E3: màn Sinh nội dung', () => {
     const screen = readFileSync(resolve(__dirname, '../../components/meta-agent/ContentGenerationScreen.tsx'), 'utf8');
     expect(screen).toContain('featureEnabled={metaAgentContentEnabled()}');
     expect(screen).toContain('Sinh nội dung');
+    expect(screen).toContain('Chạy Compliance');
+    expect(screen).toContain('Không được lên lịch nội dung.');
+    expect(screen).toContain('Khai báo AI');
     expect(verdictLabel('NEEDS_EDIT')).toBe('Cần sửa');
     expect(verdictLabel('BLOCK')).toBe('Chặn');
     expect(screen).not.toMatch(/tiktok|youtube|facebook_group/i);

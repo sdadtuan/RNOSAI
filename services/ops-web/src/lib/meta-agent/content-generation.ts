@@ -48,6 +48,22 @@ export function verifyDraft(token: string, itemId: string, clientId: string) {
   });
 }
 
+export type ComplianceRule = { code: string; verdict: string; reason: string };
+export type ComplianceView = {
+  verdict: 'PASS' | 'NEEDS_EDIT' | 'BLOCK' | null;
+  results: { rules?: ComplianceRule[] } | null;
+  ai_disclosure_required: boolean;
+  schedule_allowed: boolean;
+  stale: boolean;
+};
+
+export function runCompliance(token: string, itemId: string, clientId: string) {
+  return consoleCall<{ ok: boolean; item: ComplianceView }>(token, `/content-compliance/items/${itemId}/check`, {
+    method: 'POST',
+    body: JSON.stringify({ client_id: clientId }),
+  });
+}
+
 export function verdictLabel(verdict: string | null | undefined): string {
   if (verdict === 'PASS') return 'Đạt';
   if (verdict === 'NEEDS_EDIT') return 'Cần sửa';

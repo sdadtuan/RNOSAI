@@ -11,7 +11,9 @@ import {
   generateReels,
   listDrafts,
   verdictLabel,
+  runCompliance,
   verifyDraft,
+  type ComplianceView,
   type DraftItem,
 } from '@/lib/meta-agent/content-generation';
 import { FormField, useLoader } from './console-parts';
@@ -28,6 +30,7 @@ function GenerationBody() {
   const [referenceUrl, setReferenceUrl] = useState('');
   const [format, setFormat] = useState('post');
   const [drafts, setDrafts] = useState<DraftItem[]>([]);
+  const [checks, setChecks] = useState<Record<string, ComplianceView>>({});
   const [error, setError] = useState('');
   const [done, setDone] = useState('');
   const rows: ClientRow[] = clients.data?.rows ?? [];
@@ -149,6 +152,30 @@ function GenerationBody() {
           >
             Chạy lại verifier
           </Button>
+          <Button
+            onClick={() =>
+              run(async () => {
+                const token = getAccessToken();
+                if (!token) throw new Error('Chưa đăng nhập. Đăng nhập lại.');
+                const checked = await runCompliance(token, item.id, clientId);
+                setChecks((current) => ({ ...current, [item.id]: checked.item }));
+              }, 'Đã chạy Compliance.')
+            }
+          >
+            Chạy Compliance
+          </Button>
+          {checks[item.id] ? (
+            <>
+              <p>Compliance: {verdictLabel(checks[item.id].verdict)}</p>
+              <p>Khai báo AI: {checks[item.id].ai_disclosure_required ? 'Bắt buộc' : 'Không bắt buộc'}</p>
+              <p>{checks[item.id].schedule_allowed ? 'Được lên lịch nội dung.' : 'Không được lên lịch nội dung.'}</p>
+              <ul>
+                {(checks[item.id].results?.rules ?? []).map((rule) => (
+                  <li key={rule.code + rule.reason}>{rule.code}: {rule.reason}</li>
+                ))}
+              </ul>
+            </>
+          ) : null}
         </Card>
       ))}
     </>
