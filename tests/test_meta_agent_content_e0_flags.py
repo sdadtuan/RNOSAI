@@ -149,6 +149,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
         self.assertEqual(sorted(readers), [
             "ptt_meta/content_planning.py",
             "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.http.spec.ts",
+            "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.pg.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.rules.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.rules.ts",
         ])

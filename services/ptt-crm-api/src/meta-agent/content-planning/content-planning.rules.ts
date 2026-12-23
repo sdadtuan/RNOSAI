@@ -78,10 +78,14 @@ export function intIn(name: string, value: unknown, low: number, high: number): 
 export function weightToShare(value: unknown): number | null {
   if (value === undefined || value === null) return null;
   const pct = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;
-  if (!Number.isFinite(pct) || pct < 0 || pct > 100 || Math.round(pct * 100) !== pct * 100) {
+  const hundredths = pct * 100;
+  const rounded = Math.round(hundredths);
+  // pct * 100 is not exact in binary floating point (8.2 * 100 !== 820). Compare with a tolerance
+  // far smaller than 0.01 so a third decimal is still refused.
+  if (!Number.isFinite(pct) || pct < 0 || pct > 100 || Math.abs(hundredths - rounded) > 1e-7) {
     throw new PlanningError('invalid_weight', 400, 'weight_pct');
   }
-  return Math.round(pct * 100) / 10000;
+  return rounded / 10000;
 }
 
 export function shareToWeight(share: unknown): number | null {
@@ -104,13 +108,25 @@ export function instant(name: string, value: unknown): Date {
   if (typeof value !== 'string' || !/(Z|[+-]\d{2}:?\d{2})$/.test(value.trim())) {
     throw new PlanningError(typeof value === 'string' ? 'datetime_needs_offset' : 'invalid_datetime', 400, name);
   }
-  const parsed = new Date(value.trim());
+  const textValue = value.trim();
+  const datePart = textValue.slice(0, 10);
+  try {
+    day(name, datePart);
+  } catch {
+    throw new PlanningError('invalid_datetime', 400, name);
+  }
+  const parsed = new Date(textValue);
   if (Number.isNaN(parsed.getTime())) throw new PlanningError('invalid_datetime', 400, name);
   return parsed;
 }
 
 export function day(name: string, value: unknown): string {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00Z`))) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw new PlanningError('invalid_date', 400, name);
+  }
+  const [year, month, date] = value.split('-').map(Number);
+  const utc = new Date(Date.UTC(year, month - 1, date));
+  if (utc.getUTCFullYear() !== year || utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== date) {
     throw new PlanningError('invalid_date', 400, name);
   }
   return value;

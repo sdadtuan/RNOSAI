@@ -65,6 +65,25 @@ class TestChannelsAndWeights(unittest.TestCase):
             with self.assertRaises(cp.PlanningError):
                 cp.weight_to_share(bad)
 
+    def test_every_two_decimal_weight_from_0_to_100_is_accepted(self) -> None:
+        for hundredths in range(0, 10001):
+            pct = Decimal(hundredths) / Decimal(100)
+            self.assertEqual(cp.weight_to_share(pct), (pct / Decimal(100)).quantize(Decimal("0.0001")), str(pct))
+            self.assertEqual(cp.weight_to_share(float(pct)), (pct / Decimal(100)).quantize(Decimal("0.0001")), str(pct))
+
+
+class TestCalendarDates(unittest.TestCase):
+    def test_impossible_dates_are_refused_and_leap_day_2028_is_kept(self) -> None:
+        for bad in ("2027-02-30", "2027-04-31", "2027-02-29"):
+            with self.assertRaises(cp.PlanningError) as caught:
+                cp._day("date_from", bad)
+            self.assertEqual(caught.exception.code, "invalid_date")
+            with self.assertRaises(cp.PlanningError) as caught:
+                cp._instant("planned_at", f"{bad}T09:00:00+07:00")
+            self.assertEqual(caught.exception.code, "invalid_datetime")
+        self.assertEqual(cp._day("date_from", "2028-02-29").isoformat(), "2028-02-29")
+        self.assertEqual(cp._instant("planned_at", "2028-02-29T09:00:00+07:00").isoformat(), "2028-02-29T02:00:00+00:00")
+
 
 class TestProposal(unittest.TestCase):
     def test_counts_follow_the_frequency_parameter_and_every_slot_is_proposed(self) -> None:

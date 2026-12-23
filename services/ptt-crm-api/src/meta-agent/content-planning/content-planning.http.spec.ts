@@ -170,4 +170,41 @@ describe('content planning HTTP', () => {
     expect(update.values?.[3]).toBe(USER_A);
     expect(calls.some((c) => c.text.includes("set_config('app.meta_tenant_rls', 'on', true)"))).toBe(true);
   });
+
+  it('renames a pillar whose stored weight is 8.2 without sending weight_pct', async () => {
+    process.env[FLAG] = '1';
+    handler = (text) => {
+      if (text.includes('FROM clients WHERE')) return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      if (text.includes('SUM(target_share)')) return { rows: [{ total: '0.0820' }], rowCount: 1 };
+      if (text.includes('FROM content_pillars') && text.includes('id = $3::uuid')) {
+        return { rows: [{ id: PILLAR, name: 'FAKE', objective: 'lead', target_share: '0.0820', status: 'active', examples: [] }], rowCount: 1 };
+      }
+      if (text.includes('SELECT 1 FROM content_pillars')) return { rows: [], rowCount: 0 };
+      return { rows: [], rowCount: 1 };
+    };
+    await boot(['content_calendar:manage']);
+    const res = await request(app.getHttpServer()).patch(`${BASE}/pillars/${PILLAR}`).set('Authorization', 'Bearer good-a')
+      .send({ client_id: CLIENT_A1, name: 'FAKE renamed' });
+    expect(res.status).toBe(200);
+    expect(calls.some((c) => c.text.includes('UPDATE content_pillars'))).toBe(true);
+  });
+
+  it('refuses impossible dates on a new slot and on a proposal', async () => {
+    process.env[FLAG] = '1';
+    await boot(['content_calendar:manage']);
+    const auth = { Authorization: 'Bearer good-a' };
+    for (const bad of ['2027-02-30', '2027-04-31', '2027-02-29']) {
+      const slot = await request(app.getHttpServer()).post(`${BASE}/calendar`).set(auth)
+        .send({ client_id: CLIENT_A1, channel: 'instagram', planned_at: `${bad}T09:00:00+07:00` });
+      expect([bad, slot.status, slot.body.error]).toEqual([bad, 400, 'invalid_datetime']);
+      const proposal = await request(app.getHttpServer()).post(`${BASE}/calendar/propose`).set(auth)
+        .send({ client_id: CLIENT_A1, date_from: bad, date_to: '2027-03-14', channels: ['facebook_page'],
+          posts_per_week: { facebook_page: 1 }, post_times: ['09:00'], weekdays: [1] });
+      expect([bad, proposal.status, proposal.body.error]).toEqual([bad, 400, 'invalid_date']);
+    }
+    expect(calls.some((c) => c.text.includes('INSERT INTO content_calendar'))).toBe(false);
+    const leap = await request(app.getHttpServer()).post(`${BASE}/calendar`).set(auth)
+      .send({ client_id: CLIENT_A1, channel: 'instagram', planned_at: '2028-02-29T09:00:00+07:00' });
+    expect(leap.status).toBe(201);
+  });
 });

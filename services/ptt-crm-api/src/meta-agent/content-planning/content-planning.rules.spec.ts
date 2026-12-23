@@ -4,6 +4,8 @@ import {
   buildProposal,
   channelToDb,
   contentPlanningEnabled,
+  day,
+  instant,
   localText,
   weightToShare,
   zonedToUtc,
@@ -56,6 +58,21 @@ describe('content planning rules', () => {
     expect(weightToShare('12.5')).toBe(0.125);
     expect(weightToShare(null)).toBeNull();
     for (const bad of [-1, 100.01, 'abc', 12.345]) expect(() => weightToShare(bad)).toThrow('invalid_weight');
+    for (let hundredths = 0; hundredths <= 10000; hundredths += 1) {
+      const pct = hundredths / 100;
+      expect(weightToShare(pct)).toBe(hundredths / 10000);
+      expect(weightToShare(pct.toFixed(2))).toBe(hundredths / 10000);
+    }
+  });
+
+  it('refuses impossible calendar dates and keeps 29 Feb 2028', () => {
+    for (const bad of ['2027-02-30', '2027-04-31', '2027-02-29']) {
+      expect(() => day('date_from', bad)).toThrow('invalid_date');
+      expect(() => instant('planned_at', `${bad}T09:00:00+07:00`)).toThrow('invalid_datetime');
+      expect(() => buildProposal({ ...BASE, date_from: bad })).toThrow('invalid_date');
+    }
+    expect(day('date_from', '2028-02-29')).toBe('2028-02-29');
+    expect(instant('planned_at', '2028-02-29T09:00:00+07:00').toISOString()).toBe('2028-02-29T02:00:00.000Z');
   });
 
   it('keeps the client local time and stores UTC', () => {

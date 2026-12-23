@@ -223,7 +223,10 @@ export class ContentPlanningService implements OnModuleDestroy {
       const name = 'name' in body ? (text('name', body.name, 120) as string) : String(before.name);
       const objective = 'objective' in body ? choice('objective', body.objective, OBJECTIVES) : String(before.objective);
       const status = 'status' in body ? choice('status', body.status, ['active', 'archived'] as const) : String(before.status);
-      const share = 'weight_pct' in body ? weightToShare(body.weight_pct) : weightToShare(before.weight_pct);
+      // A rename or archive does not resend the weight. Reuse the stored share; do not re-validate it.
+      const share = 'weight_pct' in body
+        ? weightToShare(body.weight_pct)
+        : (before.weight_pct == null ? null : Number(before.weight_pct) / 100);
       const voice = 'voice_notes' in body ? text('voice_notes', body.voice_notes, 2000, false) : (before.voice_notes as string | null);
       const sample = 'examples' in body ? examples(body.examples) : (before.examples as string[]);
       if (status === 'active') await this.checkWeightSum(client, principal.tenantId, clientId, share, id, true);
@@ -407,6 +410,9 @@ export class ContentPlanningService implements OnModuleDestroy {
     const tz = zone(body.timezone);
     const replace = body.replace_proposed === true;
     return this.write(principal, clientId, async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        `content_calendar_propose:${principal.tenantId}:${clientId}`,
+      ]);
       const campaign = await this.campaign(client, principal.tenantId, clientId, body.campaign_ref);
       const pillars = await client.query(
         `SELECT id::text AS id, name, objective, target_share FROM content_pillars
@@ -451,15 +457,26 @@ export class ContentPlanningService implements OnModuleDestroy {
         [principal.tenantId, clientId, channels, rangeStart, endLocal],
       );
       if (existing.rows[0].n > 0 && !replace) throw new PlanningError('calendar_range_not_empty', 409);
+      const occupied = await client.query(
+        `SELECT channel, planned_at FROM content_calendar
+         WHERE tenant_id = $1::uuid AND client_id = $2::uuid AND channel = ANY($3::text[])
+           AND planned_at >= $4 AND planned_at < $5`,
+        [principal.tenantId, clientId, channels, rangeStart, endLocal],
+      );
+      const taken = new Set(occupied.rows.map((row) => `${row.channel}|${new Date(row.planned_at as string).toISOString()}`));
       const ids: string[] = [];
       for (const slot of slots) {
+        const channel = channelToDb(slot.channel);
+        const key = `${channel}|${new Date(slot.planned_at).toISOString()}`;
+        if (taken.has(key)) continue;
+        taken.add(key);
         const id = randomUUID();
         ids.push(id);
         await client.query(
           `INSERT INTO content_calendar (id, tenant_id, client_id, channel, planned_at, timezone, pillar_id, objective, campaign_ref,
              status, created_by)
            VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7::uuid, $8, $9, 'proposed', $10)`,
-          [id, principal.tenantId, clientId, channelToDb(slot.channel), new Date(slot.planned_at), tz, slot.pillar_id, slot.objective,
+          [id, principal.tenantId, clientId, channel, new Date(slot.planned_at), tz, slot.pillar_id, slot.objective,
             campaign, principal.userId],
         );
       }
@@ -564,6 +581,7 @@ export class ContentPlanningService implements OnModuleDestroy {
     return this.write(principal, clientId, async (client) => {
       const before = await this.template(client, principal.tenantId, clientId, id, true);
       if (before.status !== 'draft') throw new PlanningError('template_archived', 409);
+      if (!('channel' in body) && before.channel == null) throw new PlanningError('required', 400, 'channel');
       const channel = 'channel' in body ? channelToDb(body.channel) : channelToDb(before.channel);
       const format = 'format' in body ? choice('format', body.format, FORMATS) : String(before.format);
       const caption = 'caption' in body ? text('caption', body.caption, 5000, false) : (before.caption as string | null);

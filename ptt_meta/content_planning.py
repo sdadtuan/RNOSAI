@@ -382,7 +382,9 @@ class ContentPlanning:
             if "weight_pct" in data:
                 share = weight_to_share(data["weight_pct"]) if data["weight_pct"] is not None else None
             else:
-                share = None if before["weight_pct"] is None else weight_to_share(before["weight_pct"])
+                # Rename and archive keep the stored share. Do not send it back through weight_to_share.
+                share = None if before["weight_pct"] is None else (
+                    Decimal(str(before["weight_pct"])) / Decimal(100)).quantize(Decimal("0.0001"))
             voice = _text("voice_notes", data["voice_notes"], max_len=2000, required=False) \
                 if "voice_notes" in data else before["voice_notes"]
             examples = _examples(data["examples"]) if "examples" in data else before["examples"]
@@ -572,6 +574,8 @@ class ContentPlanning:
             channel_to_db(channel)
         with self._tx(tenant_id) as (cur, tenant):
             client = self._client(cur, tenant, client_id)
+            cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                        (f"content_calendar_propose:{tenant}:{client}",))
             campaign = self._campaign(cur, tenant, client, params.get("campaign_ref"))
             cur.execute(
                 "SELECT id, name, objective, target_share FROM content_pillars WHERE tenant_id = %s::uuid "
@@ -602,11 +606,21 @@ class ContentPlanning:
                 "AND channel = ANY(%s) AND planned_at >= %s AND planned_at < %s",
                 (tenant, client, db_channels, range_start, range_end),
             )
-            # Approved slots left in place by replace_proposed do not block the new proposal.
+            # Without replace, any remaining slot in the range refuses the proposal.
             if cur.fetchone()[0] and params.get("replace_proposed") is not True:
                 raise PlanningError("calendar_range_not_empty")
+            cur.execute(
+                "SELECT channel, planned_at FROM content_calendar WHERE tenant_id = %s::uuid AND client_id = %s::uuid "
+                "AND channel = ANY(%s) AND planned_at >= %s AND planned_at < %s",
+                (tenant, client, db_channels, range_start, range_end),
+            )
+            taken = {(row[0], row[1].astimezone(timezone.utc)) for row in cur.fetchall()}
             ids = []
             for slot in slots:
+                key = (CHANNEL_TO_DB[slot["channel"]], slot["planned_at"].astimezone(timezone.utc))
+                if key in taken:
+                    continue
+                taken.add(key)
                 slot_id = str(uuid.uuid4())
                 ids.append(slot_id)
                 cur.execute(
@@ -714,7 +728,12 @@ class ContentPlanning:
             before = self._template(cur, tenant, client, tid, lock=True)
             if before["status"] != "draft":
                 raise PlanningError("template_archived")
-            channel = channel_to_db(data["channel"]) if "channel" in data else CHANNEL_TO_DB[before["channel"]]
+            if "channel" in data:
+                channel = channel_to_db(data["channel"])
+            elif before["channel"]:
+                channel = channel_to_db(before["channel"])
+            else:
+                raise PlanningError("required", "channel")
             fmt = _choice("format", data["format"], FORMATS) if "format" in data else before["format"]
             caption = _text("caption", data["caption"], max_len=5000, required=False) if "caption" in data \
                 else before["caption"]

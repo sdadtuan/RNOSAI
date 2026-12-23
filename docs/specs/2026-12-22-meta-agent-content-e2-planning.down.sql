@@ -2,6 +2,11 @@
 -- channel, because dropping the columns would lose that data. Removes content_calendar:manage from editor only when
 -- editor has exactly the three E2 caps; it never deletes the editor template (that is E1's down file) and touches no
 -- other template, table or policy.
+--
+-- content_calendar and content_items use FORCE RLS. A table owner without BYPASSRLS would otherwise see 0 rows and
+-- drop the columns. row_security = off makes Postgres raise instead of filtering, when the role cannot bypass RLS.
+
+SET LOCAL row_security = off;
 
 DO $$
 DECLARE

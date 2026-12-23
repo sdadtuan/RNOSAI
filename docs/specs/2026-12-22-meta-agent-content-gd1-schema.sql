@@ -57,9 +57,11 @@ BEGIN
       RAISE EXCEPTION 'content-gd1-schema: table(s) % already exist without this migration', found;
     END IF;
   END IF;
+  -- E2 adds content_calendar:manage. Re-running E1 must accept that exact list and must not overwrite it.
   IF EXISTS (SELECT 1 FROM tenant_role_templates
              WHERE role_code = 'editor'
-               AND caps <> '["content:approve_ca1", "content:approve_ca2_editor"]'::jsonb) THEN
+               AND caps <> '["content:approve_ca1", "content:approve_ca2_editor"]'::jsonb
+               AND caps <> '["content:approve_ca1", "content:approve_ca2_editor", "content_calendar:manage"]'::jsonb) THEN
     RAISE EXCEPTION 'content-gd1-schema: role template editor already exists with other caps';
   END IF;
 END $$;

@@ -10,6 +10,7 @@ token, no network, no model. The module removes its rows and role at the end.
 from __future__ import annotations
 
 import os
+import threading
 import unittest
 import uuid
 from datetime import date
@@ -24,6 +25,9 @@ from tests.test_meta_agent_gd3_d3_db import _connect, _run
 ROOT = Path(__file__).resolve().parents[1]
 UP = ROOT / "docs" / "specs" / "2026-12-22-meta-agent-content-e2-planning.sql"
 DOWN = ROOT / "docs" / "specs" / "2026-12-22-meta-agent-content-e2-planning.down.sql"
+E1_UP = ROOT / "docs" / "specs" / "2026-12-22-meta-agent-content-gd1-schema.sql"
+E1_DOWN = ROOT / "docs" / "specs" / "2026-12-22-meta-agent-content-gd1-schema.down.sql"
+E2_CAPS = ["content:approve_ca1", "content:approve_ca2_editor", "content_calendar:manage"]
 URL_ENV = "PTT_META_CONTENT_E2_TEST_DATABASE_URL"
 APP = "content_e2_rls_app"
 TENANT_A = "e2000000-0000-4000-8000-00000000000a"
@@ -232,6 +236,66 @@ class TestMigrationCycle(_Base):
         self.assertIn("have a channel", str(caught.exception))
         self.assertEqual(self.one("SELECT count(*) FROM schema_migrations WHERE version = 'content-e2-planning'")[0], 1)
 
+    def test_down_by_a_non_superuser_owner_refuses_and_keeps_the_approval(self) -> None:
+        """FORCE RLS hides rows from a table owner that cannot bypass RLS. The down file must fail, not drop the data."""
+        owner = "content_e2_owner"
+        pillars = self.pillars()
+        slot = self.planning.create_slot(TENANT_A, CLIENT_A, {"channel": "instagram",
+                                                               "planned_at": "2027-03-02T09:00:00+07:00",
+                                                               "pillar_id": pillars["A"]["id"]}, actor="e")
+        self.planning.approve_calendar(TENANT_A, CLIENT_A, [slot["id"]], approver="am-a")
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (owner,))
+            if cur.fetchone() is not None:
+                cur.execute(f"REASSIGN OWNED BY {owner} TO postgres")
+                cur.execute(f"DROP ROLE {owner}")
+            cur.execute(f"CREATE ROLE {owner} NOSUPERUSER NOBYPASSRLS NOLOGIN")
+            cur.execute(f"GRANT SELECT, UPDATE, DELETE ON tenant_role_templates, schema_migrations TO {owner}")
+            for table in ("content_calendar", "content_items", "content_pillars"):
+                cur.execute(f"ALTER TABLE {table} OWNER TO {owner}")
+        conn = _connect(self.url, autocommit=False)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f"SET ROLE {owner}")
+                cur.execute("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+                self.assertEqual(cur.fetchone(), (False, False))
+                cur.execute("BEGIN")
+                with self.assertRaises(Exception):
+                    cur.execute(DOWN.read_text(encoding="utf-8"))
+                cur.execute("ROLLBACK")
+        finally:
+            conn.close()
+            with self.admin.cursor() as cur:
+                for table in ("content_calendar", "content_items", "content_pillars"):
+                    cur.execute(f"ALTER TABLE {table} OWNER TO postgres")
+                cur.execute(f"DROP OWNED BY {owner}")
+                cur.execute(f"DROP ROLE {owner}")
+        self.assertEqual(self.one("SELECT approved_by FROM content_calendar WHERE id = %s", (slot["id"],))[0], "am-a")
+        self.assertEqual(self.one("SELECT count(*) FROM information_schema.columns WHERE table_name = 'content_calendar' "
+                                  "AND column_name IN ('approved_by', 'approved_at')")[0], 2)
+        self.assertEqual(self.one("SELECT count(*) FROM schema_migrations WHERE version = 'content-e2-planning'")[0], 1)
+
+    def test_e1_and_e2_rollback_order(self) -> None:
+        _run(self.admin, E1_UP)
+        self.assertEqual(self.one("SELECT caps FROM tenant_role_templates WHERE role_code = 'editor'")[0], E2_CAPS)
+        with self.assertRaises(Exception) as caught:
+            _run(self.admin, E1_DOWN)
+        self.assertIn("content-e2-planning", str(caught.exception))
+        self.assertEqual(self.one("SELECT to_regclass('public.content_calendar')")[0], "content_calendar")
+        self.assertEqual(self.one("SELECT count(*) FROM schema_migrations WHERE version = 'content-e2-planning'")[0], 1)
+        _run(self.admin, DOWN)
+        _run(self.admin, E1_DOWN)
+        _run(self.admin, E1_UP)
+        _run(self.admin, UP)
+        self.assertEqual(self.one("SELECT caps FROM tenant_role_templates WHERE role_code = 'editor'")[0], E2_CAPS)
+        _run(self.admin, E1_UP)
+        self.assertEqual(self.one("SELECT caps FROM tenant_role_templates WHERE role_code = 'editor'")[0], E2_CAPS)
+        # E1 down drops the tables, so the suite role must be granted again on the new ones.
+        with self.admin.cursor() as cur:
+            for table in TABLES:
+                cur.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO {APP}")
+            cur.execute(f"GRANT SELECT ON clients, meta_entities, hub_campaign_map, meta_seasonality_calendar TO {APP}")
+
     def test_up_refuses_an_editor_with_other_caps(self) -> None:
         with self.admin.cursor() as cur:
             cur.execute("UPDATE tenant_role_templates SET caps = '[\"content:edit\"]'::jsonb WHERE role_code = 'editor'")
@@ -267,6 +331,12 @@ class TestPillars(_Base):
             TENANT_A, CLIENT_A, {"name": "FAKE A", "objective": "lead"}, actor="e"))
         self.refused("invalid_weight", lambda: self.planning.create_pillar(
             TENANT_A, CLIENT_A2, {"name": "FAKE", "objective": "lead", "weight_pct": 120}, actor="e"))
+        stored = self.planning.create_pillar(TENANT_A, CLIENT_A2, {"name": "FAKE 8.2", "objective": "lead",
+                                                                   "weight_pct": 8.2}, actor="e")
+        renamed = self.planning.update_pillar(TENANT_A, CLIENT_A2, stored["id"], {"name": "FAKE 8.2 renamed"}, actor="e")
+        self.assertEqual((renamed["name"], renamed["weight_pct"]), ("FAKE 8.2 renamed", 8.2))
+        archived = self.planning.archive_pillar(TENANT_A, CLIENT_A2, stored["id"], actor="e")
+        self.assertEqual(archived["status"], "archived")
         archived = self.planning.archive_pillar(TENANT_A, CLIENT_A, made["A"]["id"], actor="e")
         self.assertEqual(archived["status"], "archived")
         self.assertEqual(len(self.planning.list_pillars(TENANT_A, CLIENT_A)), 3)
@@ -369,6 +439,66 @@ class TestCalendar(_Base):
         self.assertEqual(rerun["replaced"], 3, "replace keeps the 3 approved slots")
         self.refused("calendar_range_not_empty", lambda: self.planning.propose_calendar(
             TENANT_A, CLIENT_A, {**PROPOSAL, "replace_proposed": False}, actor="e"))
+
+    def test_replace_proposed_keeps_approved_and_manual_slots_and_does_not_duplicate_a_time(self) -> None:
+        self.pillars()
+        proposed = self.planning.propose_calendar(TENANT_A, CLIENT_A, PROPOSAL, actor="e")["slots"]
+        approved = self.planning.approve_calendar(TENANT_A, CLIENT_A, [proposed[0]["id"]], approver="am-a")[0]
+        manual = self.planning.create_slot(TENANT_A, CLIENT_A, {
+            "channel": "facebook_page", "planned_at": proposed[1]["planned_at"]}, actor="e")
+        self.assertEqual(manual["status"], "planned")
+        rerun = self.planning.propose_calendar(TENANT_A, CLIENT_A, {**PROPOSAL, "replace_proposed": True}, actor="e")
+        kept = {row["id"]: row for row in self.planning.list_calendar(TENANT_A, CLIENT_A)}
+        self.assertEqual(kept[approved["id"]]["status"], "approved")
+        self.assertEqual(kept[approved["id"]]["approved_by"], "am-a")
+        self.assertEqual(kept[manual["id"]]["status"], "planned")
+        times = [(row["channel"], row["planned_at"]) for row in kept.values()]
+        self.assertEqual(len(times), len(set(times)))
+        self.assertTrue(all(slot["status"] == "proposed" for slot in rerun["slots"]))
+
+    def test_two_proposals_on_separate_connections_write_one_set_of_slots(self) -> None:
+        self.pillars()
+        for replace in (False, True):
+            with self.admin.cursor() as cur:
+                cur.execute("DELETE FROM content_calendar WHERE tenant_id = %s", (TENANT_A,))
+            barrier = threading.Barrier(2)
+            errors: list[BaseException] = []
+
+            def run() -> None:
+                planning = cp.ContentPlanning(self._app_connect)
+                barrier.wait()
+                try:
+                    planning.propose_calendar(TENANT_A, CLIENT_A, {**PROPOSAL, "replace_proposed": replace}, actor="e")
+                except cp.PlanningError as exc:
+                    errors.append(exc)
+                except BaseException as exc:  # noqa: BLE001 - the assertion below reports it
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=run) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            unexpected = [exc for exc in errors if not isinstance(exc, cp.PlanningError)
+                          or exc.code != "calendar_range_not_empty"]
+            self.assertEqual(unexpected, [], replace)
+            rows = self.planning.list_calendar(TENANT_A, CLIENT_A)
+            times = [(row["channel"], row["planned_at"]) for row in rows]
+            self.assertEqual(len(rows), 6, replace)
+            self.assertEqual(len(times), len(set(times)), replace)
+            self.assertTrue(all(row["status"] == "proposed" for row in rows))
+
+    def test_impossible_dates_are_refused_on_create_and_propose(self) -> None:
+        self.pillars()
+        for bad in ("2027-02-30", "2027-04-31", "2027-02-29"):
+            self.refused("invalid_datetime", lambda bad=bad: self.planning.create_slot(
+                TENANT_A, CLIENT_A, {"channel": "instagram", "planned_at": f"{bad}T09:00:00+07:00"}, actor="e"))
+            self.refused("invalid_date", lambda bad=bad: self.planning.propose_calendar(
+                TENANT_A, CLIENT_A, {**PROPOSAL, "date_from": bad, "date_to": "2027-03-14"}, actor="e"))
+        slot = self.planning.create_slot(TENANT_A, CLIENT_A, {"channel": "instagram",
+                                                               "planned_at": "2028-02-29T09:00:00+07:00"}, actor="e")
+        self.assertEqual(slot["planned_at"], "2028-02-29T02:00:00+00:00")
+        self.assertEqual(self.one("SELECT count(*) FROM content_calendar WHERE tenant_id = %s", (TENANT_A,))[0], 1)
 
     def test_approval_is_all_or_nothing_and_needs_an_approver(self) -> None:
         self.pillars()

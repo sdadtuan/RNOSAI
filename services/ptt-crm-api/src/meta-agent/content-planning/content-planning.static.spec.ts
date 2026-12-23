@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
+import { dbHandleViolations } from './content-planning.static-check';
 
 /**
  * S2-4 lesson: every statement on the content tables runs with app.tenant_id set. This scans every non-spec file in
@@ -31,7 +32,34 @@ describe('content-planning static check', () => {
       'content-planning.module.ts',
       'content-planning.rules.ts',
       'content-planning.service.ts',
+      'content-planning.static-check.ts',
     ]);
+  });
+
+  it('flags a copied database handle before it can query', () => {
+    const bad = `
+      class Sample {
+        private get db() { return this.pool; }
+        async leak() {
+          const raw = this.db;
+          await raw.query('SELECT * FROM content_pillars');
+        }
+      }
+    `;
+    expect(dbHandleViolations('sample.ts', bad).length).toBeGreaterThan(0);
+    const good = `
+      class Sample {
+        private get db() { return this.pool; }
+        read() { return queryWithMetaTenant(this.db, 'SELECT 1', [], { alwaysTenant: true }); }
+      }
+    `;
+    expect(dbHandleViolations('sample.ts', good)).toEqual([]);
+  });
+
+  it('every content-planning file passes the database-handle check', () => {
+    for (const { name, text } of sources) {
+      expect({ name, violations: dbHandleViolations(name, text) }).toEqual({ name, violations: [] });
+    }
   });
 
   it('never queries the pool directly', () => {
