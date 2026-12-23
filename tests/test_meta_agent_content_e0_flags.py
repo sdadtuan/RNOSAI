@@ -111,36 +111,50 @@ class TestContentFlagsEverywhere(unittest.TestCase):
         self.assertEqual(_TS_ENTRY.findall(text), [(flag.name, flag.batch) for flag in CONTENT_CATALOG])
         self.assertIn(f'META_AGENT_CONTENT_UI_FLAGS: readonly string[] = ["{UI}"]', text)
 
-    def test_ops_web_reads_the_page_flag_default_off_and_nothing_uses_it_yet(self) -> None:
+    def test_ops_web_reads_the_page_flag_default_off_and_only_the_e2_pages_use_it(self) -> None:
         source = WEB_FLAGS.read_text(encoding="utf-8")
         self.assertIn(f"export const metaAgentContentEnabled = () => on(process.env.{UI});", source)
         self.assertIn("return TRUTHY.includes((value ?? '0').trim().toLowerCase());", source)
-        users = [path for path in (ROOT / "services/ops-web/src").rglob("*.ts*")
-                 if path != WEB_FLAGS and "metaAgentContentEnabled" in path.read_text(encoding="utf-8")]
-        self.assertEqual(users, [], "E0 adds no page or route")
+        users = sorted(str(path.relative_to(ROOT)) for path in (ROOT / "services/ops-web/src").rglob("*.ts*")
+                       if path != WEB_FLAGS and "metaAgentContentEnabled" in path.read_text(encoding="utf-8"))
+        # E0 added no page. E2 put the two planning pages and their menu entries behind the flag.
+        self.assertEqual(users, [
+            "services/ops-web/src/components/meta-agent/ContentPlanningScreens.tsx",
+            "services/ops-web/src/components/ops-nav-meta-agent.ts",
+            "services/ops-web/src/lib/meta-agent/content-planning.spec.ts",
+        ])
 
     def test_docs_list_every_name_off(self) -> None:
         doc = FLAGS_DOC.read_text(encoding="utf-8")
         for name in SERVER + (UI,):
             self.assertRegex(doc, rf"\| `{name}` \| OFF \|")
 
-    def test_no_python_or_nest_code_reads_the_content_flags_yet(self) -> None:
+    def test_only_e2_planning_reads_a_content_flag(self) -> None:
         allowed = {
             ROOT / "ptt_meta/agent_flags.py",
             TS_FLAGS,
             ROOT / "services/ptt-crm-api/src/meta-agent/meta-agent-flags.service.ts",
             ROOT / "services/ptt-crm-api/src/meta-agent/meta-agent-flags.spec.ts",
         }
-        readers = []
+        readers: dict[str, set[str]] = {}
         for base, pattern in ((ROOT / "ptt_meta", "*.py"), (ROOT / "services/ptt-crm-api/src", "*.ts")):
             for path in base.rglob(pattern):
                 if path in allowed:
                     continue
                 text = path.read_text(encoding="utf-8")
-                if any(name in text for name in SERVER) or "content_flag_enabled" in text \
-                        or "contentFlagEnabled" in text or "isContentEnabled" in text:
-                    readers.append(str(path.relative_to(ROOT)))
-        self.assertEqual(readers, [])
+                names = {name for name in SERVER if name in text}
+                if names or "content_flag_enabled" in text or "contentFlagEnabled" in text or "isContentEnabled" in text:
+                    readers[str(path.relative_to(ROOT))] = names
+        # E2 wires exactly one flag, the planning flag. Every other content flag is still read by nothing.
+        self.assertEqual(sorted(readers), [
+            "ptt_meta/content_planning.py",
+            "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.http.spec.ts",
+            "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.pg.spec.ts",
+            "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.rules.spec.ts",
+            "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.rules.ts",
+        ])
+        for path, names in readers.items():
+            self.assertLessEqual(names, {"PTT_META_AGENT_CONTENT_PLANNING_ENABLED"}, path)
 
 
 if __name__ == "__main__":

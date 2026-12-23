@@ -5,6 +5,10 @@
 
 DO $$
 BEGIN
+  IF to_regclass('public.schema_migrations') IS NOT NULL
+     AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = 'content-e2-planning') THEN
+    RAISE EXCEPTION 'content-gd1-schema down: roll back content-e2-planning first';
+  END IF;
   IF to_regclass('public.tenant_role_assignments') IS NOT NULL
      AND EXISTS (SELECT 1 FROM tenant_role_assignments WHERE role_code = 'editor') THEN
     RAISE EXCEPTION 'content-gd1-schema down: the editor role is assigned; remove the assignments first';

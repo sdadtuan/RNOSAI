@@ -23,6 +23,9 @@ from tests.test_meta_agent_gd3_d3_db import _connect, _run
 ROOT = Path(__file__).resolve().parents[1]
 UP = ROOT / "docs" / "specs" / "2026-12-22-meta-agent-content-gd1-schema.sql"
 DOWN = ROOT / "docs" / "specs" / "2026-12-22-meta-agent-content-gd1-schema.down.sql"
+E2_UP = ROOT / "docs" / "specs" / "2026-12-22-meta-agent-content-e2-planning.sql"
+E2_DOWN = ROOT / "docs" / "specs" / "2026-12-22-meta-agent-content-e2-planning.down.sql"
+_E2_WAS_APPLIED = False
 URL_ENV = "PTT_META_CONTENT_E1_TEST_DATABASE_URL"
 APP = "content_e1_rls_app"
 TENANT_A = "e1000000-0000-4000-8000-00000000000a"
@@ -122,9 +125,20 @@ def _delete_rows(cur: Any, tenants: tuple[str, ...]) -> None:
 
 
 def setUpModule() -> None:
+    global _E2_WAS_APPLIED
     url = _require_safe_url()
     admin = _connect(url)
     try:
+        with admin.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.schema_migrations') IS NOT NULL")
+            if cur.fetchone()[0]:
+                cur.execute("SELECT 1 FROM schema_migrations WHERE version = 'content-e2-planning'")
+                _E2_WAS_APPLIED = cur.fetchone() is not None
+            else:
+                _E2_WAS_APPLIED = False
+        # E1 down refuses while E2 is applied. Roll E2 back for this suite, then put it back.
+        if _E2_WAS_APPLIED:
+            _run(admin, E2_DOWN)
         with admin.cursor() as cur:
             for tenant, client, code in ((TENANT_A, CLIENT_A, "E1-FAKE-A"), (TENANT_B, CLIENT_B, "E1-FAKE-B")):
                 cur.execute("INSERT INTO tenants (id, name) VALUES (%s, %s) ON CONFLICT (id) DO NOTHING",
@@ -148,6 +162,9 @@ def tearDownModule() -> None:
                 cur.execute(f"DROP ROLE {APP}")
             cur.execute("DELETE FROM clients WHERE id = ANY(%s::uuid[])", ([CLIENT_A, CLIENT_B],))
             cur.execute("DELETE FROM tenants WHERE id = ANY(%s::uuid[])", ([TENANT_A, TENANT_B],))
+        if _E2_WAS_APPLIED:
+            _run(admin, UP)
+            _run(admin, E2_UP)
     finally:
         admin.close()
 
