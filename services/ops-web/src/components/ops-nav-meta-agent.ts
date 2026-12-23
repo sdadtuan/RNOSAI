@@ -63,6 +63,7 @@ export function buildMetaAgentNav(user: StoredStaffUser | null): NavParent | nul
   if (metaAgentContentEnabled()) {
     gd2.push(child('maa-content-pillars', 'Content pillar', '/meta/agent/content-pillars'));
     gd2.push(child('maa-content-calendar', 'Lịch nội dung', '/meta/agent/content-calendar'));
+    gd2.push(child('maa-content-generation', 'Sinh nội dung', '/meta/agent/content-generation'));
   }
   return {
     kind: 'parent',

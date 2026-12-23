@@ -166,24 +166,43 @@ def approve_source(
     return {"ok": True, "status": APPROVED}
 
 
-def get_kb_claims(conn: Any, *, client_id: str, as_of: date) -> list[dict[str, Any]]:
+def get_kb_claims(conn: Any, *, client_id: str, as_of: date, tenant_id: str | None = None) -> list[dict[str, Any]]:
+    """Approved claims of one client that are valid on as_of.
+
+    tenant_id, when given, keeps another tenant's rows out even if a client id were reused. Callers that omit it
+    keep the previous signature. Extra keys (text, unit, currency) do not remove claim_id, type, value or valid_to.
+    """
+    tenant_sql = ""
+    args: list[Any] = [client_id, as_of, as_of, APPROVED, as_of, as_of]
+    if tenant_id:
+        tenant_sql = " AND c.tenant_id = %s::uuid AND s.tenant_id = %s::uuid"
+        args.extend([tenant_id, tenant_id])
     with conn.cursor() as cur:
         cur.execute(
-            """
-            SELECT c.id::text, c.claim_type, c.value_num, c.valid_to
+            f"""
+            SELECT c.id::text, c.claim_type, c.value_num, c.valid_to, c.text, c.unit, c.currency
             FROM kb_claims c
             JOIN kb_sources s ON s.id = c.kb_source_id
             WHERE c.client_id = %s::uuid
               AND c.valid_from <= %s AND c.valid_to >= %s
               AND s.status = %s
               AND s.valid_from <= %s AND s.valid_to >= %s
+              {tenant_sql}
             ORDER BY c.claim_type
             """,
-            (client_id, as_of, as_of, APPROVED, as_of, as_of),
+            args,
         )
         rows = cur.fetchall()
     return [
-        {"claim_id": row[0], "type": row[1], "value": None if row[2] is None else float(row[2]), "valid_to": row[3].isoformat()}
+        {
+            "claim_id": row[0],
+            "type": row[1],
+            "value": None if row[2] is None else float(row[2]),
+            "valid_to": row[3].isoformat(),
+            "text": row[4],
+            "unit": row[5],
+            "currency": row[6],
+        }
         for row in rows
     ]
 

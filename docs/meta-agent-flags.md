@@ -88,15 +88,15 @@ Python liệt kê 16 tên qua `gd3_flag_names()`, Nest qua `gd3FlagNames()`. C�
 
 E0 chỉ thêm tên. Cột "Đợt gắn hành vi" là hạng mục TC.x của spec v2.6 (mục 9). E1 thêm schema GĐC1 (migration `docs/specs/2026-12-22-meta-agent-content-gd1-schema.sql`) nhưng không có code nào đọc bảng mới.
 
-E2 gắn hai cờ. `PTT_META_AGENT_CONTENT_PLANNING_ENABLED`: tắt thì module `content-planning` của ptt-crm-api không được nạp và mọi route `/api/v1/meta-agent/content/*` trả 404; `ptt_meta/content_planning.py` không mở kết nối. `NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED`: tắt thì hai trang Content pillar và Lịch nội dung hiện "Tính năng đang tắt" và không có mục menu. 13 cờ còn lại chưa có code nào đọc. Cờ tắt thì hành vi phần ads không đổi.
+E2 gắn hai cờ. `PTT_META_AGENT_CONTENT_PLANNING_ENABLED`: tắt thì module `content-planning` của ptt-crm-api không được nạp và mọi route `/api/v1/meta-agent/content/*` trả 404; `ptt_meta/content_planning.py` không mở kết nối. `NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED`: tắt thì các trang Content hiện "Tính năng đang tắt" và không có mục menu. E3 gắn thêm `PTT_META_AGENT_CONTENT_GENERATION_ENABLED` (chỉ có hiệu lực khi `PTT_META_AGENT_LLM_ENABLED` cũng bật) và `PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED`. Tắt thì route sinh hoặc verifier trả 404 và không gọi LLM. 11 cờ còn lại chưa có code nào đọc. Cờ tắt thì hành vi phần ads không đổi.
 
 Các cờ này nằm ở `CONTENT_CATALOG` (Python) / `META_AGENT_CONTENT_FLAG_CATALOG` (Nest), tách khỏi `CATALOG` của phần ads: `flag_enabled()` / `agentFlagEnabled()` không nhận tên content, đọc bằng `content_flag_enabled()` / `contentFlagEnabled()`. Thiếu biến, giá trị khác `1`/`true`/`yes`/`on`, hoặc tên lạ đều là OFF. Chưa thêm mẫu vào `.env.example` (đợt này không sửa file `.env*`); thiếu biến đã là OFF.
 
 | Tên cờ | Mặc định | Đợt gắn hành vi | Tác dụng dự kiến (khi bật; chưa gắn) |
 |---|---|---|---|
 | `PTT_META_AGENT_CONTENT_PLANNING_ENABLED` | OFF | TC.1 | Đã gắn ở E2: pillar, lịch nội dung, đề xuất và duyệt lịch, template theo pillar (FR-17.1, 17.2, 17.7) |
-| `PTT_META_AGENT_CONTENT_GENERATION_ENABLED` | OFF | TC.2 | Sinh caption, kịch bản Reels, biến thể qua LLMGateway |
-| `PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED` | OFF | TC.5 | Verifier claim nội dung (FR-17.22, FR-A.6b) |
+| `PTT_META_AGENT_CONTENT_GENERATION_ENABLED` | OFF | TC.2 | Đã gắn ở E3: caption, kịch bản Reels, biến thể qua LLMGateway. Chỉ có hiệu lực khi `PTT_META_AGENT_LLM_ENABLED` bật |
+| `PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED` | OFF | TC.5 | Đã gắn ở E3: verifier claim bằng code (FR-17.22, FR-A.6b) và nối job hết hạn KB |
 | `PTT_META_AGENT_ASSET_GENERATION_ENABLED` | OFF | TC.3 | `AssetGenerator` sinh ảnh/video, provenance, trần chi phí |
 | `PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED` | OFF | TC.4 | Compliance Checker (FR-17.25–17.31) |
 | `PTT_META_AGENT_CONTENT_APPROVAL_ENABLED` | OFF | TC.6 | Duyệt CA1–CA3, RBAC Editor/AM/Approver/khách |

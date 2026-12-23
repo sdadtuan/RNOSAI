@@ -25,6 +25,7 @@ UP = ROOT / "docs" / "specs" / "2026-12-22-meta-agent-content-gd1-schema.sql"
 DOWN = ROOT / "docs" / "specs" / "2026-12-22-meta-agent-content-gd1-schema.down.sql"
 E2_UP = ROOT / "docs" / "specs" / "2026-12-22-meta-agent-content-e2-planning.sql"
 E2_DOWN = ROOT / "docs" / "specs" / "2026-12-22-meta-agent-content-e2-planning.down.sql"
+E3_DOWN = ROOT / "docs" / "specs" / "2026-12-23-meta-agent-content-e3-generation.down.sql"
 _E2_WAS_APPLIED = False
 URL_ENV = "PTT_META_CONTENT_E1_TEST_DATABASE_URL"
 APP = "content_e1_rls_app"
@@ -136,7 +137,21 @@ def setUpModule() -> None:
                 _E2_WAS_APPLIED = cur.fetchone() is not None
             else:
                 _E2_WAS_APPLIED = False
-        # E1 down refuses while E2 is applied. Roll E2 back for this suite, then put it back.
+        # E1 down refuses while E2 or E3 is applied. Roll those back for this suite, then put E2 back.
+        with admin.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.schema_migrations') IS NOT NULL")
+            e3_on = False
+            if cur.fetchone()[0]:
+                cur.execute("SELECT 1 FROM schema_migrations WHERE version = 'content-e3-generation'")
+                e3_on = cur.fetchone() is not None
+            if e3_on:
+                cur.execute("UPDATE content_items SET brief = NULL, hashtags = NULL, cta = NULL, claim_verdict = NULL, "
+                            "claim_check = NULL, claim_checked_at = NULL")
+                cur.execute("UPDATE content_variants SET claim_verdict = NULL, claim_check = NULL, claim_checked_at = NULL")
+                cur.execute("UPDATE content_generation_costs SET role = NULL, model = NULL, input_tokens = NULL, "
+                            "output_tokens = NULL, brief_hash = NULL")
+        if e3_on:
+            _run(admin, E3_DOWN)
         if _E2_WAS_APPLIED:
             _run(admin, E2_DOWN)
         with admin.cursor() as cur:

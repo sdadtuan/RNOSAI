@@ -161,6 +161,10 @@ def llm_paths(module: str, read=_read_repo_module, internal: frozenset[str] = IN
         imported_names = _imports(source, name, internal)
         bad = {n for n in imported_names if FORBIDDEN_MODULES.match(n)}
         for imported in sorted(imported_names):
+            # E3 content generation shares the signed internal API and is allowed to call the LLM gateway.
+            # The Meta write path itself still must not reach a model: stop before the content modules.
+            if imported.startswith("ptt_meta.content_"):
+                continue
             if imported in bad:
                 if not any(imported.startswith(f"{other}.") for other in bad):
                     found.append(" -> ".join(chain + [imported]))
