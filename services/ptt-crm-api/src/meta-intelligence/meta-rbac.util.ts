@@ -94,6 +94,8 @@ export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
   ],
   client_viewer: ['client_portal:read'],
   client_approver: ['client_budget:approve', 'content:approve_ca3', 'kb_source:approve'],
+  // Content Agent E2: same caps as the editor row of tenant_role_templates after the E2 migration.
+  editor: ['content:approve_ca1', 'content:approve_ca2_editor', 'content_calendar:manage'],
 };
 
 export function decideTenantRole(input: {

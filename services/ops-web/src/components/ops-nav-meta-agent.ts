@@ -5,6 +5,7 @@ import {
   metaAgentBacktestEnabled,
   metaAgentChatEnabled,
   metaAgentClientReportEnabled,
+  metaAgentContentEnabled,
   metaAgentGd2DashboardEnabled,
   metaAgentGd3Enabled,
   metaAgentHealthEnabled,
@@ -57,6 +58,11 @@ export function buildMetaAgentNav(user: StoredStaffUser | null): NavParent | nul
   if (metaAgentGd3Enabled() && canOpenRecommendationPages(user)) {
     gd2.push(child('maa-gd3-autonomy', 'Policy & tự chủ', '/meta/agent/autonomy'));
     gd2.push(child('maa-gd3-safety', 'An toàn GĐ3', '/meta/agent/safety'));
+  }
+  // Content Agent E2: hai trang sau cờ trang Content. Quyền chi tiết do máy chủ kiểm (content_calendar:manage).
+  if (metaAgentContentEnabled()) {
+    gd2.push(child('maa-content-pillars', 'Content pillar', '/meta/agent/content-pillars'));
+    gd2.push(child('maa-content-calendar', 'Lịch nội dung', '/meta/agent/content-calendar'));
   }
   return {
     kind: 'parent',

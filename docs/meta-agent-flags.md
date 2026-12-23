@@ -84,15 +84,17 @@ Python liệt kê 16 tên qua `gd3_flag_names()`, Nest qua `gd3FlagNames()`. C�
 
 **Công tắc khẩn cấp `PTT_META_AGENT_KILL_K0`** (mặc định `0`). Đây không phải cờ bật tính năng. Khi đặt `1` (hoặc `true`/`yes`/`on`), mọi lệnh ghi Meta bị chặn, **luôn có hiệu lực** bất kể các cờ GĐ3 ở trên đang bật hay tắt, kể cả khi `PTT_META_AGENT_KILL_SWITCH_ENABLED` tắt. Đọc qua `kill_k0_engaged()` (Python) và `killK0Engaged()` (Nest). D0 chưa có đường ghi nào. Cổng ghi D4 phải kiểm công tắc này trước mọi lệnh ghi, và bộ mock `ptt_meta/meta_write_mock.py` đã từ chối ghi với `E_KILL_K0` khi công tắc bật.
 
-## Cờ Content Agent (khai ở E0, chưa gắn hành vi)
+## Cờ Content Agent (khai ở E0)
 
-E0 chỉ thêm tên. Chưa có code nào đọc 15 cờ này, nên bật hay tắt đều không đổi hành vi đang chạy, kể cả phần ads. Cột "Đợt gắn hành vi" là hạng mục TC.x của spec v2.6 (mục 9). E1 thêm schema GĐC1 (migration `docs/specs/2026-12-22-meta-agent-content-gd1-schema.sql`) nhưng không có code nào đọc bảng mới.
+E0 chỉ thêm tên. Cột "Đợt gắn hành vi" là hạng mục TC.x của spec v2.6 (mục 9). E1 thêm schema GĐC1 (migration `docs/specs/2026-12-22-meta-agent-content-gd1-schema.sql`) nhưng không có code nào đọc bảng mới.
+
+E2 gắn hai cờ. `PTT_META_AGENT_CONTENT_PLANNING_ENABLED`: tắt thì module `content-planning` của ptt-crm-api không được nạp và mọi route `/api/v1/meta-agent/content/*` trả 404; `ptt_meta/content_planning.py` không mở kết nối. `NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED`: tắt thì hai trang Content pillar và Lịch nội dung hiện "Tính năng đang tắt" và không có mục menu. 13 cờ còn lại chưa có code nào đọc. Cờ tắt thì hành vi phần ads không đổi.
 
 Các cờ này nằm ở `CONTENT_CATALOG` (Python) / `META_AGENT_CONTENT_FLAG_CATALOG` (Nest), tách khỏi `CATALOG` của phần ads: `flag_enabled()` / `agentFlagEnabled()` không nhận tên content, đọc bằng `content_flag_enabled()` / `contentFlagEnabled()`. Thiếu biến, giá trị khác `1`/`true`/`yes`/`on`, hoặc tên lạ đều là OFF. Chưa thêm mẫu vào `.env.example` (đợt này không sửa file `.env*`); thiếu biến đã là OFF.
 
 | Tên cờ | Mặc định | Đợt gắn hành vi | Tác dụng dự kiến (khi bật; chưa gắn) |
 |---|---|---|---|
-| `PTT_META_AGENT_CONTENT_PLANNING_ENABLED` | OFF | TC.1 | Pillar, lịch nội dung, template theo pillar (FR-17.1, 17.2, 17.7) |
+| `PTT_META_AGENT_CONTENT_PLANNING_ENABLED` | OFF | TC.1 | Đã gắn ở E2: pillar, lịch nội dung, đề xuất và duyệt lịch, template theo pillar (FR-17.1, 17.2, 17.7) |
 | `PTT_META_AGENT_CONTENT_GENERATION_ENABLED` | OFF | TC.2 | Sinh caption, kịch bản Reels, biến thể qua LLMGateway |
 | `PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED` | OFF | TC.5 | Verifier claim nội dung (FR-17.22, FR-A.6b) |
 | `PTT_META_AGENT_ASSET_GENERATION_ENABLED` | OFF | TC.3 | `AssetGenerator` sinh ảnh/video, provenance, trần chi phí |
@@ -106,7 +108,7 @@ Các cờ này nằm ở `CONTENT_CATALOG` (Python) / `META_AGENT_CONTENT_FLAG_C
 | `PTT_META_AGENT_CONTENT_CA1_AUTO_ENABLED` | OFF | TC.14 | Tự duyệt CA1 có điều kiện (FR-17.37–17.43). Vẫn cần tenant bật `content_approval.ca1_auto_approve` |
 | `PTT_META_AGENT_CONTENT_ENGAGEMENT_ENABLED` | OFF | TC.11 | Webhook comment/inbox, gợi ý trả lời từ KB |
 | `PTT_META_AGENT_CONTENT_AUTO_REPLY_ENABLED` | OFF | TC.12 | Tự gửi trả lời có allowlist, cửa sổ 24 giờ |
-| `NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED` | OFF | E0 (chưa có trang) | Cờ trang ops-web (`metaAgentContentEnabled` trong `services/ops-web/src/lib/meta-agent/flags.ts`). Chưa có màn hình hay route nào đọc |
+| `NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED` | OFF | E0, gắn ở E2 | Cờ trang ops-web (`metaAgentContentEnabled` trong `services/ops-web/src/lib/meta-agent/flags.ts`). E2: trang `/meta/agent/content-pillars` và `/meta/agent/content-calendar` |
 
 Python liệt kê 15 tên qua `content_flag_names()`, Nest qua `contentFlagNames()`.
 
