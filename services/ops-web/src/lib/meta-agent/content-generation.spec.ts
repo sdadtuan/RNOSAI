@@ -2,7 +2,7 @@ import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildMetaAgentNav } from '@/components/ops-nav-meta-agent';
-import { verdictLabel } from './content-generation';
+import { complianceScheduleText, verdictLabel } from './content-generation';
 
 const user = { id: 1, email: 'a@b.c', caps: [{ section: 'crm_facebook_ads', action: 'view' }] } as never;
 
@@ -26,8 +26,15 @@ describe('Content Agent E3: màn Sinh nội dung', () => {
     expect(screen).toContain('featureEnabled={metaAgentContentEnabled()}');
     expect(screen).toContain('Sinh nội dung');
     expect(screen).toContain('Chạy Compliance');
-    expect(screen).toContain('Không được lên lịch nội dung.');
+    expect(screen).toContain('complianceScheduleText');
+    expect(screen).toContain('latestCompliance');
     expect(screen).toContain('Khai báo AI');
+    expect(complianceScheduleText({ verdict: 'PASS', results: null, ai_disclosure_required: false, schedule_allowed: true, stale: true }))
+      .toBe('Kết quả Compliance đã cũ, cần chạy lại.');
+    expect(complianceScheduleText({ verdict: 'PASS', results: null, ai_disclosure_required: false, schedule_allowed: true, stale: false }))
+      .toBe('Được lên lịch nội dung.');
+    expect(complianceScheduleText({ verdict: 'BLOCK', results: null, ai_disclosure_required: false, schedule_allowed: false, stale: false }))
+      .toBe('Không được lên lịch nội dung.');
     expect(verdictLabel('NEEDS_EDIT')).toBe('Cần sửa');
     expect(verdictLabel('BLOCK')).toBe('Chặn');
     expect(screen).not.toMatch(/tiktok|youtube|facebook_group/i);

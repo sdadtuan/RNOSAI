@@ -49,12 +49,20 @@ export function verifyDraft(token: string, itemId: string, clientId: string) {
 }
 
 export type ComplianceRule = { code: string; verdict: string; reason: string };
+export type ComplianceVariant = {
+  variant_id: string;
+  verdict: 'PASS' | 'NEEDS_EDIT' | 'BLOCK' | null;
+  stale: boolean;
+  schedule_allowed: boolean;
+  ai_disclosure_required: boolean;
+};
 export type ComplianceView = {
   verdict: 'PASS' | 'NEEDS_EDIT' | 'BLOCK' | null;
   results: { rules?: ComplianceRule[] } | null;
   ai_disclosure_required: boolean;
   schedule_allowed: boolean;
   stale: boolean;
+  variants?: ComplianceVariant[];
 };
 
 export function runCompliance(token: string, itemId: string, clientId: string) {
@@ -62,6 +70,18 @@ export function runCompliance(token: string, itemId: string, clientId: string) {
     method: 'POST',
     body: JSON.stringify({ client_id: clientId }),
   });
+}
+
+export function latestCompliance(token: string, itemId: string, clientId: string) {
+  return consoleCall<{ ok: boolean; item: ComplianceView }>(
+    token,
+    `/content-compliance/items/${itemId}?client_id=${encodeURIComponent(clientId)}`,
+  );
+}
+
+export function complianceScheduleText(view: ComplianceView | undefined): string {
+  if (!view || view.stale) return 'Kết quả Compliance đã cũ, cần chạy lại.';
+  return view.schedule_allowed ? 'Được lên lịch nội dung.' : 'Không được lên lịch nội dung.';
 }
 
 export function verdictLabel(verdict: string | null | undefined): string {

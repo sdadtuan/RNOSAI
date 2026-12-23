@@ -7,15 +7,17 @@ from unittest import mock
 
 from ptt_meta.content_compliance import (
     FLAG,
+    RULESET,
     ComplianceDisabled,
     ContentCompliance,
+    _urls,
     compliance_enabled,
     content_compliance_gate,
     content_fingerprint,
     infer_placement,
 )
 from ptt_meta.policy_params import CONTENT_POLICY_DEFAULTS, POLICY_DEFAULTS, load_all_policy_defaults, policy_param
-from ptt_meta.preflight import run_preflight
+from ptt_meta.preflight import TrustedConfig, _industry, run_preflight
 
 
 class TestPlacementAndFingerprint(unittest.TestCase):
@@ -26,6 +28,7 @@ class TestPlacementAndFingerprint(unittest.TestCase):
         self.assertEqual(infer_placement("ig", "reel"), "ig_reels")
         self.assertEqual(infer_placement("fb_page", "photo"), "fb_feed")
         self.assertEqual(infer_placement("ig", "post"), "ig_feed")
+        self.assertEqual(infer_placement("fb_page", "carousel"), "carousel")
 
     def test_fingerprint_changes_when_caption_or_asset_changes(self) -> None:
         item = {"caption": "A", "script": "", "hashtags": [], "cta": ""}
@@ -37,6 +40,14 @@ class TestPlacementAndFingerprint(unittest.TestCase):
         self.assertNotEqual(first, content_fingerprint(changed, assets))
         other = [dict(assets[0], aspect_ratio="9:16")]
         self.assertNotEqual(first, content_fingerprint(item, other))
+        self.assertEqual(RULESET, "content-e4.1")
+        self.assertNotEqual(first, content_fingerprint(dict(item, claims_used=[{"kb_claim_id": "c1"}]), assets))
+
+    def test_http_and_hashtag_urls_are_found_and_trailing_punctuation_is_dropped(self) -> None:
+        self.assertEqual(_urls({"caption": "Xem http://example.invalid/a.", "cta": "", "script": "", "hashtags": []}),
+                         ["http://example.invalid/a"])
+        self.assertEqual(_urls({"caption": "", "cta": "", "script": "", "hashtags": ["https://example.invalid/b"]}),
+                         ["https://example.invalid/b"])
 
 
 class TestFlagsAndPolicy(unittest.TestCase):
@@ -75,12 +86,18 @@ class TestFlagsAndPolicy(unittest.TestCase):
         self.assertIs(policy_param("ai_disclosure.auto_flag").value, True)
         self.assertEqual(policy_param("ai_disclosure.real_estate_ai_min_level").value, "CA2")
         self.assertIsNone(policy_param("ai_disclosure.account_label_warn_share").value)
+        self.assertIsNone(policy_param("content_compliance.restricted_industries").value)
         self.assertTrue(keys.isdisjoint({row.key for row in POLICY_DEFAULTS}))
 
     def test_ads_preflight_still_reports_not_run_when_its_flag_is_off(self) -> None:
         with mock.patch.dict(os.environ, {"PTT_META_AGENT_PREFLIGHT_ENABLED": "0"}, clear=False):
             result = run_preflight({"text": "xin chào"})
         self.assertIs(result["ran"], False)
+
+    def test_ads_industry_rule_still_warns_when_restricted_list_is_unset(self) -> None:
+        source = TrustedConfig(loaded=True, industry="dịch vụ", restricted_industries=None)
+        checked = _industry({}, source)
+        self.assertEqual(checked["verdict"], "WARN")
 
 
 class TestApiFlagOff(unittest.TestCase):

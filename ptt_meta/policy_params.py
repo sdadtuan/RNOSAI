@@ -318,7 +318,72 @@ CONTENT_POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
     _row("ai_disclosure.account_label_warn_share", None, "Spec v2.6, FR-17.31", STATUS_UNSET),
     _row("ai_disclosure.real_estate_ai_label_position", "bottom_left", "QC-06", STATUS_DECIDED),
     _row("ai_disclosure.real_estate_ai_label_size", "readable", "QC-06", STATUS_DECIDED),
+    # null: restricted industries are not configured, so content FR-10.11 is NEEDS_EDIT.
+    # []: confirmed that no industry is restricted. A non-empty list raises approval to CA3.
+    _row("content_compliance.restricted_industries", None, "FR-10.11", STATUS_UNSET),
 )
+
+
+def load_content_policy(cur: Any, tenant_id: str, client_id: str) -> dict[str, Any]:
+    """Content keys only. Reads meta_policies for this tenant and client. Does not call resolve_policy_params."""
+    values = {row.key: row.value for row in CONTENT_POLICY_DEFAULTS}
+    cur.execute("SELECT to_regclass('public.meta_policies')")
+    if cur.fetchone()[0] is None:
+        return values
+    cur.execute(STRICT_LEGACY_RLS_SQL, {"tenant_id": tenant_id})
+    cur.execute(
+        """
+        SELECT scope, scope_id, version, document
+        FROM meta_policies
+        WHERE tenant_id = %s::uuid AND active = TRUE
+          AND scope IN ('platform', 'tenant', 'client')
+        ORDER BY version
+        """,
+        (tenant_id,),
+    )
+    chosen: dict[str, tuple[int, int, dict[str, Any]]] = {}
+    rank = {"platform": 0, "tenant": 1, "client": 2}
+    for scope, scope_id, version, document in cur.fetchall():
+        sid = str(scope_id or "").strip().lower()
+        if scope == "tenant" and sid not in ("", tenant_id.lower()):
+            continue
+        if scope == "client" and sid != client_id.lower():
+            continue
+        if isinstance(document, str):
+            document = json.loads(document or "{}")
+        current = chosen.get(scope)
+        if current is None or int(version) >= current[0]:
+            chosen[scope] = (int(version), rank[scope], document or {})
+    for scope in ("platform", "tenant", "client"):
+        packed = chosen.get(scope)
+        if packed is None:
+            continue
+        for key, value in _content_policy_keys(packed[2]).items():
+            values[key] = value
+    return values
+
+
+def _content_policy_keys(document: Mapping[str, Any]) -> dict[str, Any]:
+    """Read content keys from a policy document. Ads flatten_policy_document stays unchanged."""
+    known = {row.key for row in CONTENT_POLICY_DEFAULTS}
+    found: dict[str, Any] = {}
+
+    def walk(prefix: str, node: Any) -> None:
+        if prefix in known:
+            found[prefix] = node
+            return
+        if isinstance(node, Mapping):
+            for key, value in node.items():
+                name = str(key)
+                if name.startswith("_"):
+                    continue
+                walk(f"{prefix}.{name}" if prefix else name, value)
+
+    for key, value in (document or {}).items():
+        name = str(key)
+        if not name.startswith("_"):
+            walk(name, value)
+    return found
 
 
 def load_policy_defaults() -> tuple[PolicyParam, ...]:

@@ -11,11 +11,14 @@ import {
   generateReels,
   listDrafts,
   verdictLabel,
+  complianceScheduleText,
+  latestCompliance,
   runCompliance,
   verifyDraft,
   type ComplianceView,
   type DraftItem,
 } from '@/lib/meta-agent/content-generation';
+import { ConsoleApiError } from '@/lib/meta-agent/console';
 import { FormField, useLoader } from './console-parts';
 import { MetaAgentPageShell } from './MetaAgentPageShell';
 
@@ -40,7 +43,19 @@ function GenerationBody() {
     if (!token || !id) return;
     const [calendar, items] = await Promise.all([listCalendar(token, id), listDrafts(token, id)]);
     setSlots(calendar.rows ?? []);
-    setDrafts(items.rows ?? []);
+    const rows = items.rows ?? [];
+    setDrafts(rows);
+    const next: Record<string, ComplianceView> = {};
+    for (const item of rows) {
+      try {
+        const latest = await latestCompliance(token, item.id, id);
+        next[item.id] = latest.item;
+      } catch (caught) {
+        if (caught instanceof ConsoleApiError && caught.kind === 'flag_off') continue;
+        throw caught;
+      }
+    }
+    setChecks(next);
   }
 
   async function run(action: () => Promise<void>, ok: string) {
@@ -168,7 +183,13 @@ function GenerationBody() {
             <>
               <p>Compliance: {verdictLabel(checks[item.id].verdict)}</p>
               <p>Khai báo AI: {checks[item.id].ai_disclosure_required ? 'Bắt buộc' : 'Không bắt buộc'}</p>
-              <p>{checks[item.id].schedule_allowed ? 'Được lên lịch nội dung.' : 'Không được lên lịch nội dung.'}</p>
+              <p>{complianceScheduleText(checks[item.id])}</p>
+              {(checks[item.id].variants ?? []).map((variant) => (
+                <p key={variant.variant_id}>
+                  Biến thể {variant.variant_id}: {verdictLabel(variant.verdict)}
+                  {variant.stale ? ' · kết quả đã cũ' : ''}
+                </p>
+              ))}
               <ul>
                 {(checks[item.id].results?.rules ?? []).map((rule) => (
                   <li key={rule.code + rule.reason}>{rule.code}: {rule.reason}</li>
