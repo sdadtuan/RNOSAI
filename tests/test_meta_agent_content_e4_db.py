@@ -104,6 +104,7 @@ def setUpModule() -> None:
                 "content_compliance_checks", "brand_kits", "kb_sources", "kb_claims", "clients",
                 "meta_client_preflight_config", "meta_preflight_dictionaries", "meta_client_context",
                 "meta_preflight_checks", "meta_policies", "hub_campaign_map", "meta_entity_snapshots",
+                "meta_entities",
             ):
                 cur.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO {APP}")
     finally:
@@ -866,6 +867,333 @@ class TestCompliance(_Base):
         ai_view = self.checker().check_item(TENANT_A, CLIENT_A, disclosed)
         self.assertFalse(ai_view["ai_disclosure_required"])
         self.assertTrue(self.one("SELECT ai_disclosure_required FROM content_variants WHERE id = %s", (ai_variant,))[0])
+
+    def _fresh(self, item: str) -> None:
+        view = self.checker(trusted=None).check_item(TENANT_A, CLIENT_A, item)
+        self.assertEqual(view["verdict"], PASS, view["results"])
+        self.assertTrue(self.gate(item)["allowed"])
+
+    def _assert_stale_without_write(self, item: str) -> None:
+        before = self.one("SELECT count(*) FROM content_compliance_checks WHERE content_item_id = %s", (item,))[0]
+        checked = self.one("SELECT claim_checked_at FROM content_items WHERE id = %s", (item,))[0]
+        decision = self.gate(item)
+        self.assertFalse(decision["allowed"], decision)
+        self.assertEqual(decision["reason"], "compliance_stale")
+        latest = self.checker(trusted=None).latest(TENANT_A, CLIENT_A, item)
+        self.assertTrue(latest["stale"])
+        self.assertFalse(latest["schedule_allowed"])
+        self.assertEqual(self.one("SELECT count(*) FROM content_compliance_checks WHERE content_item_id = %s", (item,))[0], before)
+        self.assertEqual(self.one("SELECT claim_checked_at FROM content_items WHERE id = %s", (item,))[0], checked)
+
+    def test_gate_goes_stale_when_review_inputs_change(self) -> None:
+        item = self._item(caption="Bài giới thiệu kit-moi")
+        self._approve_kit(CLIENT_A, "kit-rieng")
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO meta_preflight_dictionaries (id, tenant_id, client_id, industry, term, severity)
+                VALUES (%s, %s, %s, 'kit-rieng', 'không-khớp', 'WARN')
+                """,
+                (str(uuid.uuid4()), TENANT_A, CLIENT_A),
+            )
+        self._fresh(item)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO meta_preflight_dictionaries (id, tenant_id, client_id, industry, term, severity)
+                VALUES (%s, %s, %s, 'kit-rieng', 'kit-moi', 'BLOCK')
+                """,
+                (str(uuid.uuid4()), TENANT_A, CLIENT_A),
+            )
+        self._assert_stale_without_write(item)
+
+        locations = self._item()
+        self._fresh(locations)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE meta_client_preflight_config SET allowed_locations = '[\"TH\"]'::jsonb WHERE client_id = %s",
+                (CLIENT_A,),
+            )
+        self._assert_stale_without_write(locations)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE meta_client_preflight_config SET allowed_locations = '[\"VN\"]'::jsonb WHERE client_id = %s",
+                (CLIENT_A,),
+            )
+
+        country = self._item()
+        self._fresh(country)
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE meta_client_context SET advertiser_country = 'US' WHERE client_id = %s", (CLIENT_A,))
+        self._assert_stale_without_write(country)
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE meta_client_context SET advertiser_country = 'VN' WHERE client_id = %s", (CLIENT_A,))
+
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO hub_campaign_map (client_id, hub_campaign_id, external_campaign_id, active)
+                VALUES (%s, 11, 'camp-stale', true)
+                """,
+                (CLIENT_A,),
+            )
+            cur.execute(
+                """
+                INSERT INTO meta_entity_snapshots (id, tenant_id, external_id, body)
+                VALUES (%s, %s, 'camp-stale', %s::jsonb)
+                """,
+                (str(uuid.uuid4()), TENANT_A, json.dumps({"special_ad_categories": ["NONE"], "target_countries": ["VN"]})),
+            )
+        campaign = self._item(campaign="camp-stale")
+        self._fresh(campaign)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO meta_entity_snapshots (id, tenant_id, external_id, body, captured_at)
+                VALUES (%s, %s, 'camp-stale', %s::jsonb, NOW() + interval '1 minute')
+                """,
+                (str(uuid.uuid4()), TENANT_A, json.dumps({"special_ad_categories": ["NONE"], "target_countries": ["US"]})),
+            )
+        self._assert_stale_without_write(campaign)
+
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO hub_campaign_map (client_id, hub_campaign_id, external_campaign_id, active)
+                VALUES (%s, 14, 'camp-map', true)
+                """,
+                (CLIENT_A,),
+            )
+            cur.execute(
+                """
+                INSERT INTO meta_entity_snapshots (id, tenant_id, external_id, body)
+                VALUES (%s, %s, 'camp-map', %s::jsonb)
+                """,
+                (str(uuid.uuid4()), TENANT_A, json.dumps({"special_ad_categories": ["NONE"], "target_countries": ["VN"]})),
+            )
+        mapped = self._item(campaign="camp-map")
+        self._fresh(mapped)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE hub_campaign_map SET active = false WHERE client_id = %s AND external_campaign_id = 'camp-map'",
+                (CLIENT_A,),
+            )
+        self._assert_stale_without_write(mapped)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE hub_campaign_map SET active = true WHERE client_id = %s AND external_campaign_id = 'camp-map'",
+                (CLIENT_A,),
+            )
+
+        adset_item = self._item(campaign="camp-map")
+        self._fresh(adset_item)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE content_calendar SET adset_ref = 'adset-stale' WHERE id = (SELECT calendar_id FROM content_items WHERE id = %s)",
+                (adset_item,),
+            )
+        self._assert_stale_without_write(adset_item)
+
+        project = str(uuid.uuid4())
+        _source, claim = self._claim(CLIENT_A, text="Dự án mẫu", project=project, claim_type="du_an")
+        projected = self._item(caption="Giới thiệu dự án. Ảnh minh họa.", claims=[{"kb_claim_id": claim}])
+        self._asset(projected, origin="ai_generated", params={"photorealistic": True})
+        view = self.checker(trusted=None, ocr=FakeOcr("ẢNH MINH HỌA")).check_item(TENANT_A, CLIENT_A, projected)
+        self.assertEqual(view["verdict"], PASS, view["results"])
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE kb_claims SET re_project_id = NULL WHERE id = %s", (claim,))
+        self._assert_stale_without_write(projected)
+
+        with self.admin.cursor() as cur:
+            cur.execute("DELETE FROM brand_kits WHERE client_id = %s", (CLIENT_A,))
+        plain = self._item()
+        self._fresh(plain)
+        create_brand_kit(self.admin, tenant_id=TENANT_A, client_id=CLIENT_A, voice="ấm")
+        self._assert_stale_without_write(plain)
+
+        with self.admin.cursor() as cur:
+            cur.execute("DELETE FROM brand_kits WHERE client_id = %s", (CLIENT_A,))
+            cur.execute(
+                "UPDATE meta_policies SET document = %s::jsonb WHERE tenant_id = %s AND scope_id = %s",
+                (json.dumps({"content_compliance": {"restricted_industries": []},
+                             "ai_disclosure": {"account_label_warn_share": 0.5}}), TENANT_A, CLIENT_A),
+            )
+        share_item = self._item()
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "DELETE FROM content_compliance_checks WHERE content_item_id <> %s AND tenant_id = %s",
+                (share_item, TENANT_A),
+            )
+            cur.execute("DELETE FROM content_items WHERE tenant_id = %s AND id <> %s", (TENANT_A, share_item))
+        self._fresh(share_item)
+        other = self._item()
+        self._asset(other, origin="ai_generated", params={"has_real_person": True, "photorealistic": False},
+                    talent="đã xác nhận")
+        third = self._item()
+        self._asset(third, origin="ai_edited", params={"has_real_person": True, "photorealistic": False},
+                    talent="đã xác nhận")
+        fourth = self._item()
+        self._asset(fourth, origin="ai_generated", params={"identifiable_real_person": True, "photorealistic": False},
+                    talent="đã xác nhận")
+        self._assert_stale_without_write(share_item)
+
+    def test_claims_are_reverified_and_borrowed_variant_claims_are_kept(self) -> None:
+        item = self._item()
+        self.assertEqual(self.checker().check_item(TENANT_A, CLIENT_A, item)["verdict"], PASS)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE content_items
+                SET hashtags = '["999999 đồng"]'::jsonb, claim_checked_at = NOW(), updated_at = NOW() - interval '1 minute'
+                WHERE id = %s
+                """,
+                (item,),
+            )
+        blocked = self.checker().check_item(TENANT_A, CLIENT_A, item)
+        self.assertEqual(blocked["verdict"], BLOCK, blocked["results"])
+
+        parent = self._item(caption="Bài gốc")
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE content_items SET script = 'Kịch bản sạch' WHERE id = %s", (parent,))
+        variant = self._variant(parent, caption="Biến thể sạch")
+        self.assertEqual(self.checker().check_item(TENANT_A, CLIENT_A, parent)["verdict"], PASS)
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE content_items SET script = 'Giá 999999 đồng', updated_at = NOW() WHERE id = %s", (parent,))
+            cur.execute(
+                "UPDATE content_variants SET claim_verdict = 'PASS', claim_checked_at = NOW(), updated_at = NOW() - interval '1 minute' WHERE id = %s",
+                (variant,),
+            )
+        again = self.checker().check_item(TENANT_A, CLIENT_A, parent)
+        self.assertEqual(again["verdict"], BLOCK, again["results"])
+        self.assertEqual(next(row["verdict"] for row in again["variants"] if row["variant_id"] == variant), BLOCK)
+
+        source, claim = self._claim(CLIENT_A, text="Giá", value=1200000, unit="đồng")
+        priced = self._item(caption="Giá 1200000 đồng", claims=[{"kb_claim_id": claim}])
+        self.assertEqual(self.checker().check_item(TENANT_A, CLIENT_A, priced)["verdict"], PASS)
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE kb_sources SET status = 'thu hồi' WHERE id = %s", (source,))
+            cur.execute(
+                "UPDATE content_items SET claim_verdict = 'PASS', claim_checked_at = NOW(), updated_at = NOW() - interval '1 minute' WHERE id = %s",
+                (priced,),
+            )
+        expired = self.checker().check_item(TENANT_A, CLIENT_A, priced)
+        self.assertEqual(expired["verdict"], NEEDS_EDIT, expired["results"])
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE content_items SET caption = 'Bài đã sửa', hashtags = '[]'::jsonb, updated_at = NOW() WHERE id = %s",
+                        (item,))
+        fixed = self.checker().check_item(TENANT_A, CLIENT_A, item)
+        self.assertEqual(fixed["verdict"], PASS, fixed["results"])
+        self.assertFalse(fixed["stale"])
+        self.assertTrue(self.gate(item)["allowed"])
+
+        project = str(uuid.uuid4())
+        _src, project_claim = self._claim(CLIENT_A, text="Dự án mẫu", project=project, claim_type="du_an")
+        borrowed = self._item(caption="Giới thiệu dự án", claims=[{"kb_claim_id": project_claim}])
+        borrowed_variant = self._variant(borrowed, caption=None)
+        self._asset(borrowed, origin="ai_generated", params={"photorealistic": True}, variant=borrowed_variant)
+        borrowed_view = self.checker(ocr=FakeOcr("không có nhãn")).check_item(TENANT_A, CLIENT_A, borrowed)
+        found = next(row for row in borrowed_view["variants"] if row["variant_id"] == borrowed_variant)
+        self.assertEqual(found["verdict"], BLOCK, borrowed_view)
+        self.assertEqual(self.one("SELECT claims_used FROM content_variants WHERE id = %s", (borrowed_variant,))[0], [])
+
+    def test_instagram_carousel_requires_jpeg_under_8mb(self) -> None:
+        png = self._item(channel="ig", fmt="carousel")
+        asset = self._asset(png, mime="image/png", ratio="1:1")
+        self.assertEqual(self.checker().check_item(TENANT_A, CLIENT_A, png)["verdict"], NEEDS_EDIT)
+        big = self._item(channel="ig", fmt="carousel")
+        big_asset = self._asset(big, mime="image/jpeg", ratio="1:1")
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE content_assets SET bytes = %s WHERE id = %s", (8 * 1024 * 1024 + 1, big_asset))
+        self.assertEqual(self.checker().check_item(TENANT_A, CLIENT_A, big)["verdict"], NEEDS_EDIT)
+        ok = self._item(channel="ig", fmt="carousel")
+        self._asset(ok, mime="image/jpeg", ratio="1:1")
+        self.assertEqual(self.checker().check_item(TENANT_A, CLIENT_A, ok)["verdict"], PASS)
+        facebook = self._item(channel="fb_page", fmt="carousel")
+        self._asset(facebook, mime="image/png", ratio="1:1")
+        self.assertEqual(self.checker().check_item(TENANT_A, CLIENT_A, facebook)["verdict"], PASS)
+        del asset
+
+    def test_geo_block_is_not_downgraded_when_sac_reason_mentions_missing(self) -> None:
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE meta_client_context SET sac_categories = '[\"HOUSING\"]'::jsonb WHERE client_id = %s",
+                (CLIENT_A,),
+            )
+            cur.execute(
+                """
+                INSERT INTO hub_campaign_map (client_id, hub_campaign_id, external_campaign_id, active)
+                VALUES (%s, 12, 'camp-geo', true)
+                """,
+                (CLIENT_A,),
+            )
+            cur.execute(
+                """
+                INSERT INTO meta_entity_snapshots (id, tenant_id, external_id, body)
+                VALUES (%s, %s, 'camp-geo', %s::jsonb)
+                """,
+                (str(uuid.uuid4()), TENANT_A,
+                 json.dumps({"special_ad_categories": ["HOUSING"], "target_countries": ["US"]})),
+            )
+        item = self._item(campaign="camp-geo", caption="Giới thiệu. Ảnh minh họa.")
+        view = self.checker().check_item(TENANT_A, CLIENT_A, item)
+        rule = next(row for row in view["results"]["rules"] if row["code"] == "FR-10.12")
+        self.assertEqual(rule["verdict"], BLOCK, view["results"])
+        self.assertIn("địa lý", rule["reason"])
+        missing = self._item(campaign="camp-absent")
+        missing_view = self.checker().check_item(TENANT_A, CLIENT_A, missing)
+        missing_rule = next(row for row in missing_view["results"]["rules"] if row["code"] == "FR-10.12")
+        self.assertEqual(missing_rule["verdict"], NEEDS_EDIT)
+
+    def test_broken_landing_url_is_block_not_an_exception(self) -> None:
+        item = self._item(caption="Xem https://[abc và https://example.invalid/ok")
+        view = self.checker().check_item(TENANT_A, CLIENT_A, item)
+        self.assertEqual(view["verdict"], BLOCK, view["results"])
+        reasons = [row["reason"] for row in view["results"]["rules"] if row["code"] == "FR-10.13"]
+        self.assertTrue(any("URL" in reason or "landing" in reason.lower() or "hỏng" in reason for reason in reasons))
+
+    def test_variant_approval_keeps_the_highest_level_and_foreign_adset_is_ignored(self) -> None:
+        item = self._item(caption="Bài gốc. Ảnh minh họa.")
+        high = self._variant(item, caption="Biến thể dự án. Ảnh minh họa.", key="high")
+        self._asset(item, origin="ai_generated", params={"photorealistic": True, "real_estate_project": True}, variant=high)
+        low = self._variant(item, caption="Biến thể thường", key="low")
+        view = self.checker(ocr=FakeOcr("ẢNH MINH HỌA")).check_item(TENANT_A, CLIENT_A, item)
+        self.assertEqual(view["approval_level"], "CA2", view)
+        self.assertEqual(self.one("SELECT approval_level FROM content_items WHERE id = %s", (item,))[0], "CA2")
+        del low
+
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO hub_campaign_map (client_id, hub_campaign_id, external_campaign_id, active)
+                VALUES (%s, 13, 'camp-own', true)
+                """,
+                (CLIENT_A,),
+            )
+            cur.execute(
+                """
+                INSERT INTO meta_entity_snapshots (id, tenant_id, external_id, body)
+                VALUES (%s, %s, 'camp-own', %s::jsonb)
+                """,
+                (str(uuid.uuid4()), TENANT_A, json.dumps({"special_ad_categories": ["NONE"], "target_countries": ["VN"]})),
+            )
+            cur.execute(
+                """
+                INSERT INTO meta_entity_snapshots (id, tenant_id, external_id, body, captured_at)
+                VALUES (%s, %s, 'adset-foreign', %s::jsonb, NOW() + interval '1 minute')
+                """,
+                (str(uuid.uuid4()), TENANT_A, json.dumps({
+                    "special_ad_categories": ["NONE"], "target_countries": ["US"], "parent_campaign_id": "camp-other",
+                })),
+            )
+        owned = self._item(campaign="camp-own")
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE content_calendar SET adset_ref = 'adset-foreign' WHERE id = (SELECT calendar_id FROM content_items WHERE id = %s)",
+                (owned,),
+            )
+        owned_view = self.checker().check_item(TENANT_A, CLIENT_A, owned)
+        rule = next(row for row in owned_view["results"]["rules"] if row["code"] == "FR-10.12")
+        self.assertEqual(rule["verdict"], PASS, owned_view["results"])
 
     def test_app_role_cannot_read_another_tenant_item(self) -> None:
         item = self._item(client=CLIENT_B, tenant=TENANT_B)

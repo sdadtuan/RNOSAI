@@ -29,7 +29,7 @@ from ptt_meta.policy_params import load_content_policy, policy_param
 from ptt_meta.preflight import TrustedConfig, _geo, _host_allowed, _internal_host, _sac, _terms
 
 FLAG = "PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED"
-RULESET = "content-e4.1"
+RULESET = "content-e4.2"
 _URL = re.compile(r"https?://[^\s<>\"]+", re.IGNORECASE)
 _LEVEL = {None: 0, "CA1": 1, "CA2": 2, "CA3": 3}
 _RANK = {PASS: 0, NEEDS_EDIT: 1, BLOCK: 2}
@@ -129,6 +129,7 @@ def content_fingerprint(item: Mapping[str, Any], assets: list[Mapping[str, Any]]
         "placement": infer_placement(item.get("channel"), item.get("format")),
         "planned_at": _jsonable(item.get("planned_at")),
         "campaign_ref": item.get("campaign_ref"),
+        "adset_ref": item.get("adset_ref"),
         "trusted": trusted or {},
         "assets": [
             {
@@ -221,15 +222,17 @@ class ContentCompliance:
                 shared = self._load_assets(cur, tenant_id, item_id, shared_only=True)
                 policy = load_content_policy(cur, tenant_id, client_id)
                 trusted = self._trusted if self._trusted is not None else self._load_trusted(cur, tenant_id, client_id)
-                mark = self._trusted_mark(cur, tenant_id, client_id, trusted, policy)
                 parent_assets_required = not variants
+                mark = self._subject_inputs(cur, tenant_id, client_id, item, shared, trusted, policy)
                 results, verdict, level = self._evaluate(
                     cur, tenant_id, client_id, item, shared, trusted, policy, mark,
                     assets_required=parent_assets_required or item.get("format") == "post",
                 )
+                mark = self._subject_inputs(cur, tenant_id, client_id, item, shared, trusted, policy)
                 fingerprint = content_fingerprint(item, shared, mark)
                 self._store(cur, tenant_id, item_id, None, fingerprint, results, verdict)
-                self._raise_level(cur, tenant_id, item_id, item.get("approval_level"), level)
+                current_level = self._higher_level(item.get("approval_level"), level)
+                self._raise_level(cur, tenant_id, item_id, item.get("approval_level"), current_level)
                 if item.get("ai_disclosure_required"):
                     cur.execute(
                         """
@@ -242,12 +245,15 @@ class ContentCompliance:
                     own = self._load_assets(cur, tenant_id, item_id, variant_id=variant["id"])
                     assets = shared + own
                     subject = self._variant_subject(item, variant)
+                    v_mark = self._subject_inputs(cur, tenant_id, client_id, subject, assets, trusted, policy)
                     v_results, v_verdict, v_level = self._evaluate(
-                        cur, tenant_id, client_id, subject, assets, trusted, policy, mark, assets_required=True,
+                        cur, tenant_id, client_id, subject, assets, trusted, policy, v_mark, assets_required=True,
                     )
-                    v_print = content_fingerprint(subject, assets, mark)
+                    v_mark = self._subject_inputs(cur, tenant_id, client_id, subject, assets, trusted, policy)
+                    v_print = content_fingerprint(subject, assets, v_mark)
                     self._store(cur, tenant_id, item_id, variant["id"], v_print, v_results, v_verdict)
-                    self._raise_level(cur, tenant_id, item_id, level, v_level)
+                    current_level = self._higher_level(current_level, v_level)
+                    self._raise_level(cur, tenant_id, item_id, item.get("approval_level"), current_level)
                     if subject.get("ai_disclosure_required"):
                         cur.execute(
                             """
@@ -275,15 +281,16 @@ class ContentCompliance:
                 shared = self._load_assets(cur, tenant_id, item_id, shared_only=True)
                 policy = load_content_policy(cur, tenant_id, client_id)
                 trusted = self._trusted if self._trusted is not None else self._load_trusted(cur, tenant_id, client_id)
-                mark = self._trusted_mark(cur, tenant_id, client_id, trusted, policy)
                 parent = self._latest_row(cur, tenant_id, item_id, None)
+                mark = self._subject_inputs(cur, tenant_id, client_id, item, shared, trusted, policy)
                 parent_view = self._view(cur, tenant_id, client_id, item, shared, mark, parent)
                 variant_views = []
                 for variant in variants:
                     own = self._load_assets(cur, tenant_id, item_id, variant_id=variant["id"])
                     subject = self._variant_subject(item, variant)
                     row = self._latest_row(cur, tenant_id, item_id, variant["id"])
-                    view = self._view(cur, tenant_id, client_id, subject, shared + own, mark, row)
+                    v_mark = self._subject_inputs(cur, tenant_id, client_id, subject, shared + own, trusted, policy)
+                    view = self._view(cur, tenant_id, client_id, subject, shared + own, v_mark, row)
                     view["variant_id"] = variant["id"]
                     view["ai_disclosure_required"] = bool(variant.get("ai_disclosure_required"))
                     variant_views.append(view)
@@ -388,9 +395,15 @@ class ContentCompliance:
     def _variant_subject(self, item: Mapping[str, Any], variant: Mapping[str, Any]) -> dict[str, Any]:
         subject = dict(item)
         subject["id"] = variant["id"]
-        subject["caption"] = variant["caption"] if str(variant.get("caption") or "").strip() else item.get("caption")
-        subject["script"] = variant["script"] if str(variant.get("script") or "").strip() else item.get("script")
-        subject["claims_used"] = variant.get("claims_used") or []
+        borrowed_caption = not str(variant.get("caption") or "").strip()
+        borrowed_script = not str(variant.get("script") or "").strip()
+        subject["caption"] = item.get("caption") if borrowed_caption else variant.get("caption")
+        subject["script"] = item.get("script") if borrowed_script else variant.get("script")
+        variant_claims = list(variant.get("claims_used") or [])
+        if borrowed_caption or borrowed_script:
+            subject["claims_used"] = list(item.get("claims_used") or []) + variant_claims
+        else:
+            subject["claims_used"] = variant_claims
         subject["claim_verdict"] = variant.get("claim_verdict")
         subject["claim_checked_at"] = variant.get("claim_checked_at")
         subject["updated_at"] = variant.get("updated_at")
@@ -471,12 +484,14 @@ class ContentCompliance:
             "schedule_allowed": bool(row is not None and not stale and row[0] == PASS and compliance_enabled()),
         }
 
-    def _claims_still_pass(self, cur: Any, tenant: str, client: str, subject: Mapping[str, Any]) -> bool:
+    def _verify_claims(self, cur: Any, tenant: str, client: str, subject: Mapping[str, Any]) -> dict[str, Any]:
         planned = _as_of(subject.get("planned_at"))
         valid, stale = load_claim_sets(cur, tenant_id=tenant, client_id=client, as_of=planned)
-        checked = verify_text(_scan_text(subject), claims=valid, stale_claims=stale,
-                              claims_used=subject.get("claims_used") or [], planned_on=planned)
-        return checked["verdict"] == PASS
+        return verify_text(_scan_text(subject), claims=valid, stale_claims=stale,
+                           claims_used=subject.get("claims_used") or [], planned_on=planned)
+
+    def _claims_still_pass(self, cur: Any, tenant: str, client: str, subject: Mapping[str, Any]) -> bool:
+        return self._verify_claims(cur, tenant, client, subject)["verdict"] == PASS
 
     def _evaluate(self, cur: Any, tenant: str, client: str, item: dict[str, Any], assets: list[dict[str, Any]],
                   trusted: TrustedConfig, policy: Mapping[str, Any], mark: Mapping[str, Any],
@@ -588,7 +603,7 @@ class ContentCompliance:
                 elif found:
                     results.append(_result("FR-17.14", NEEDS_EDIT, "Hình bị méo.", asset_id=asset["id"]))
                     verdict = _worse(verdict, NEEDS_EDIT)
-            format_row = self._format_rule(placement, asset)
+            format_row = self._format_rule(placement, asset, item.get("channel"))
             if format_row is not None:
                 results.append(format_row)
                 verdict = _worse(verdict, format_row["verdict"])
@@ -638,12 +653,19 @@ class ContentCompliance:
         verdict = PASS
         domains = trusted.allowed_domains
         for url in urls:
-            parsed = urlparse(url)
-            if parsed.scheme.lower() != "https":
+            try:
+                parsed = urlparse(url)
+                scheme = parsed.scheme
+                host = parsed.hostname
+            except ValueError:
+                rows.append(_result("FR-10.13", BLOCK, "URL landing không đọc được.", url=url))
+                verdict = BLOCK
+                continue
+            if scheme.lower() != "https":
                 rows.append(_result("FR-10.13", BLOCK, "Landing phải là HTTPS.", url=url))
                 verdict = BLOCK
                 continue
-            if _internal_host(parsed.hostname):
+            if _internal_host(host):
                 rows.append(_result("FR-10.13", BLOCK, "Chặn địa chỉ nội bộ.", url=url))
                 verdict = BLOCK
                 continue
@@ -651,7 +673,7 @@ class ContentCompliance:
                 rows.append(_result("FR-10.13", BLOCK, "Khách chưa khai danh sách tên miền.", url=url))
                 verdict = BLOCK
                 continue
-            if not _host_allowed(parsed.hostname, list(domains)):
+            if not _host_allowed(host, list(domains)):
                 rows.append(_result("FR-10.13", BLOCK, "Tên miền landing chưa được khách khai.", url=url))
                 verdict = BLOCK
                 continue
@@ -674,18 +696,49 @@ class ContentCompliance:
         draft = self._campaign_draft(cur, tenant, client, item)
         if draft is None:
             return _result("FR-10.12", NEEDS_EDIT, "Thiếu dữ liệu chiến dịch đã lưu cho campaign_ref.")
-        sac = _sac(draft, trusted)
-        geo = _geo(draft, trusted)
-        mapped = _worse(_map_preflight(str(sac.get("verdict"))), _map_preflight(str(geo.get("verdict"))))
-        if mapped == BLOCK:
-            # Missing ad targeting must not block a content post. A present but failing campaign rule still blocks.
-            reason = str(sac.get("reason") or geo.get("reason") or "Chiến dịch không đạt luật SAC hoặc địa lý.")
-            if "thiếu" in reason or "không đọc" in reason:
-                return _result("FR-10.12", NEEDS_EDIT, "Thiếu dữ liệu chiến dịch đã lưu cho campaign_ref.")
-            return _result("FR-10.12", BLOCK, reason)
-        if mapped == NEEDS_EDIT:
-            return _result("FR-10.12", NEEDS_EDIT, str(sac.get("reason") or geo.get("reason") or "Chiến dịch cần sửa."))
-        return _result("FR-10.12", PASS, "Chiến dịch đạt luật SAC và địa lý.")
+        sac_verdict, sac_reason = self._campaign_part(_sac(draft, trusted))
+        geo_verdict, geo_reason = self._campaign_part(_geo(draft, trusted))
+        mapped = _worse(sac_verdict, geo_verdict)
+        reasons = [reason for reason in (sac_reason, geo_reason) if reason]
+        if mapped == PASS:
+            return _result("FR-10.12", PASS, "Chiến dịch đạt luật SAC và địa lý.")
+        return _result("FR-10.12", mapped, "; ".join(reasons) or "Chiến dịch chưa đạt.")
+
+    def _campaign_part(self, checked: Mapping[str, Any]) -> tuple[str, str | None]:
+        raw = str(checked.get("verdict") or "")
+        reason = str(checked.get("reason") or "")
+        if raw == "PASS":
+            return PASS, None
+        mapped = _map_preflight(raw)
+        missing = any(token in reason for token in ("thiếu", "không đọc", "chưa khai", "chưa đủ căn cứ"))
+        if mapped == BLOCK and missing:
+            return NEEDS_EDIT, "Thiếu dữ liệu chiến dịch đã lưu cho campaign_ref."
+        return mapped, reason or "Chiến dịch chưa đạt."
+
+    def _campaign_source(self, cur: Any, tenant: str, client: str, item: Mapping[str, Any]) -> dict[str, Any]:
+        ref = str(item.get("campaign_ref") or "")
+        adset = None if not item.get("adset_ref") else str(item.get("adset_ref"))
+        mapped = False
+        data = None
+        if ref:
+            cur.execute("SELECT to_regclass('public.hub_campaign_map')")
+            if cur.fetchone()[0] is not None:
+                cur.execute(
+                    """
+                    SELECT 1 FROM hub_campaign_map
+                    WHERE client_id = %s::uuid AND external_campaign_id = %s AND active IS TRUE
+                    """,
+                    (client, ref),
+                )
+                mapped = cur.fetchone() is not None
+            if mapped:
+                data = self._campaign_draft(cur, tenant, client, item)
+        return {
+            "campaign_ref": ref or None,
+            "adset_ref": adset,
+            "mapped": mapped,
+            "data": data if data is not None else "missing",
+        }
 
     def _campaign_draft(self, cur: Any, tenant: str, client: str, item: Mapping[str, Any]) -> dict[str, Any] | None:
         ref = str(item.get("campaign_ref") or "")
@@ -703,23 +756,27 @@ class ContentCompliance:
         if cur.fetchone() is None:
             return None
         ids = [ref]
-        if item.get("adset_ref"):
-            ids.append(str(item["adset_ref"]))
+        adset = str(item.get("adset_ref") or "")
+        if adset and self._adset_belongs(cur, tenant, adset, ref):
+            ids.append(adset)
         cur.execute(
             """
             SELECT body FROM meta_entity_snapshots
             WHERE tenant_id = %s::uuid AND external_id = ANY(%s::text[])
             ORDER BY captured_at DESC
-            LIMIT 1
             """,
             (tenant, ids),
         )
-        row = cur.fetchone()
-        if row is None:
-            return None
-        body = row[0] or {}
+        for row in cur.fetchall():
+            draft = self._draft_from_body(row[0])
+            if draft is not None:
+                return draft
+        return None
+
+    def _draft_from_body(self, body: Any) -> dict[str, Any] | None:
         if isinstance(body, str):
             body = json.loads(body or "{}")
+        body = body or {}
         if "special_ad_categories" not in body:
             return None
         countries = body.get("target_countries")
@@ -734,27 +791,60 @@ class ContentCompliance:
             "target_countries": countries,
         }
 
-    def _claim_rule(self, cur: Any, tenant: str, client: str, item: dict[str, Any], text: str) -> dict[str, Any]:
-        claim_verdict = item.get("claim_verdict")
-        stale_claim = item.get("claim_checked_at") is None or (
-            item.get("updated_at") is not None and item["claim_checked_at"] < item["updated_at"]
-        )
-        if not claim_verdict or stale_claim:
-            planned = _as_of(item.get("planned_at"))
-            valid, stale = load_claim_sets(cur, tenant_id=tenant, client_id=client, as_of=planned)
-            checked = verify_text(text, claims=valid, stale_claims=stale, claims_used=item.get("claims_used") or [],
-                                  planned_on=planned)
-            claim_verdict = checked["verdict"]
-            table = "content_variants" if item.get("claim_table") == "content_variants" else "content_items"
+    def _adset_belongs(self, cur: Any, tenant: str, adset: str, campaign: str) -> bool:
+        cur.execute("SELECT to_regclass('public.meta_entity_snapshots')")
+        if cur.fetchone()[0] is not None:
             cur.execute(
-                f"""
-                UPDATE {table}
-                SET claim_verdict = %s, claim_check = %s::jsonb, claim_checked_at = NOW()
-                WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """
+                SELECT body FROM meta_entity_snapshots
+                WHERE tenant_id = %s::uuid AND external_id = %s
+                ORDER BY captured_at DESC
+                LIMIT 1
                 """,
-                (claim_verdict, json.dumps(checked, ensure_ascii=False), tenant, item["id"]),
+                (tenant, adset),
             )
-            item["claim_verdict"] = claim_verdict
+            row = cur.fetchone()
+            if row is not None:
+                body = row[0] or {}
+                if isinstance(body, str):
+                    body = json.loads(body or "{}")
+                parent = body.get("parent_campaign_id") or body.get("campaign_id")
+                if parent:
+                    return str(parent) == campaign
+        cur.execute(
+            """
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'meta_entities' AND column_name = 'parent_campaign_id'
+            """
+        )
+        if cur.fetchone() is None:
+            return False
+        cur.execute(
+            """
+            SELECT parent_campaign_id FROM meta_entities
+            WHERE tenant_id = %s::uuid AND external_id = %s
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (tenant, adset),
+        )
+        found = cur.fetchone()
+        return bool(found and str(found[0] or "") == campaign)
+
+    def _claim_rule(self, cur: Any, tenant: str, client: str, item: dict[str, Any], text: str) -> dict[str, Any]:
+        del text
+        checked = self._verify_claims(cur, tenant, client, item)
+        claim_verdict = checked["verdict"]
+        table = "content_variants" if item.get("claim_table") == "content_variants" else "content_items"
+        cur.execute(
+            f"""
+            UPDATE {table}
+            SET claim_verdict = %s, claim_check = %s::jsonb, claim_checked_at = NOW()
+            WHERE tenant_id = %s::uuid AND id = %s::uuid
+            """,
+            (claim_verdict, json.dumps(checked, ensure_ascii=False), tenant, item["id"]),
+        )
+        item["claim_verdict"] = claim_verdict
         if claim_verdict == BLOCK:
             return _result("FR-17.22", BLOCK, "Verifier claim đang BLOCK.")
         if claim_verdict == NEEDS_EDIT:
@@ -781,7 +871,7 @@ class ContentCompliance:
         )
         return cur.fetchone() is not None
 
-    def _format_rule(self, placement: str, asset: Mapping[str, Any]) -> dict[str, Any] | None:
+    def _format_rule(self, placement: str, asset: Mapping[str, Any], channel: str | None = None) -> dict[str, Any] | None:
         ratio = str(asset.get("aspect_ratio") or "")
         mime = str(asset.get("mime") or "")
         size = asset.get("bytes")
@@ -805,6 +895,11 @@ class ContentCompliance:
         if placement in {"fb_feed", "carousel"} and image:
             if ratio not in {"1:1", "4:5"}:
                 return _result("FR-17.9", NEEDS_EDIT, "Ảnh vị trí này phải là 1:1 hoặc 4:5.", asset_id=asset_id)
+            if placement == "carousel" and channel == "ig":
+                if mime not in {"image/jpeg", "image/jpg"}:
+                    return _result("FR-17.9", NEEDS_EDIT, "Ảnh carousel Instagram phải là JPEG.", asset_id=asset_id)
+                if size is not None and int(size) > 8 * 1024 * 1024:
+                    return _result("FR-17.9", NEEDS_EDIT, "Ảnh carousel Instagram vượt 8 MB.", asset_id=asset_id)
             return _result("FR-17.9", PASS, "Tỷ lệ ảnh phù hợp vị trí đăng.", asset_id=asset_id)
         if placement in {"fb_reels", "ig_reels"} and video and ratio != "9:16":
             return _result("AC-36", BLOCK, "Video Reels sai tỷ lệ.", asset_id=asset_id)
@@ -951,6 +1046,11 @@ class ContentCompliance:
     def _trusted_mark(self, cur: Any, tenant: str, client: str, trusted: TrustedConfig,
                       policy: Mapping[str, Any]) -> dict[str, Any]:
         cur.execute(
+            "SELECT count(*) FROM brand_kits WHERE tenant_id = %s::uuid AND client_id = %s::uuid",
+            (tenant, client),
+        )
+        kit_count = int(cur.fetchone()[0])
+        cur.execute(
             """
             SELECT id::text, version, banned_terms_ref FROM brand_kits
             WHERE tenant_id = %s::uuid AND client_id = %s::uuid AND approved_at IS NOT NULL
@@ -959,6 +1059,12 @@ class ContentCompliance:
             (tenant, client),
         )
         kit = cur.fetchone()
+        if kit_count == 0:
+            brand_state = "none"
+        elif kit is None:
+            brand_state = "unapproved"
+        else:
+            brand_state = "approved"
         dictionary = []
         if trusted.industry:
             cur.execute(
@@ -972,18 +1078,54 @@ class ContentCompliance:
             dictionary = [{"term": row[0], "severity": row[1]} for row in cur.fetchall()]
         elif trusted.dictionary:
             dictionary = list(trusted.dictionary)
+        brand_dictionary: list[dict[str, Any]] = []
+        if kit is not None:
+            industry = str(kit[2] or "").strip() or (trusted.industry or "")
+            if industry:
+                cur.execute(
+                    """
+                    SELECT term, severity FROM meta_preflight_dictionaries
+                    WHERE tenant_id = %s::uuid AND client_id = %s::uuid AND industry = %s
+                    ORDER BY term, severity
+                    """,
+                    (tenant, client, industry),
+                )
+                brand_dictionary = [{"term": row[0], "severity": row[1]} for row in cur.fetchall()]
         restricted = trusted.restricted_industries
         if restricted is None:
             restricted = policy.get("content_compliance.restricted_industries")
+        share = policy.get("ai_disclosure.account_label_warn_share")
+        share_over = None
+        if share is not None:
+            share_over = self._share_rule(cur, tenant, client, policy)["verdict"] != PASS
         return {
+            "loaded": trusted.loaded,
+            "client_loaded": trusted.client_loaded,
             "industry": trusted.industry,
             "dictionary": dictionary,
+            "brand_dictionary": brand_dictionary,
             "allowed_domains": trusted.allowed_domains,
+            "allowed_locations": trusted.allowed_locations,
+            "advertiser_country": trusted.advertiser_country,
             "sac_categories": trusted.sac_categories,
             "restricted_industries": restricted,
+            "brand_state": brand_state,
             "brand_kit": None if kit is None else {"id": kit[0], "version": kit[1], "banned_terms_ref": kit[2]},
+            "share_over": share_over,
             "policy": {key: policy.get(key) for key in sorted(policy)},
         }
+
+    def _subject_inputs(self, cur: Any, tenant: str, client: str, subject: Mapping[str, Any],
+                        assets: list[dict[str, Any]], trusted: TrustedConfig,
+                        policy: Mapping[str, Any]) -> dict[str, Any]:
+        del assets
+        mark = self._trusted_mark(cur, tenant, client, trusted, policy)
+        mark["re_project"] = self._re_project(cur, tenant, client, list(subject.get("claims_used") or []))
+        mark["campaign"] = self._campaign_source(cur, tenant, client, subject)
+        return mark
+
+    def _higher_level(self, left: str | None, right: str | None) -> str | None:
+        return left if _LEVEL.get(left, 0) >= _LEVEL.get(right, 0) else right
 
     def _raise_level(self, cur: Any, tenant: str, item_id: str, current: str | None, wanted: str | None) -> None:
         if _LEVEL.get(wanted, 0) <= _LEVEL.get(current, 0):
@@ -1022,7 +1164,6 @@ def content_compliance_gate(conn: Any, *, tenant_id: str, client_id: str, item_i
         shared = checker._load_assets(cur, tenant_id, item_id, shared_only=True)
         policy = load_content_policy(cur, tenant_id, client_id)
         trusted = checker._load_trusted(cur, tenant_id, client_id)
-        mark = checker._trusted_mark(cur, tenant_id, client_id, trusted, policy)
         targets: list[tuple[str | None, dict[str, Any], list[dict[str, Any]]]] = []
         if variant_id:
             match = next((row for row in variants if row["id"] == variant_id), None)
@@ -1039,6 +1180,7 @@ def content_compliance_gate(conn: Any, *, tenant_id: str, client_id: str, item_i
             check = checker._latest_row(cur, tenant_id, item_id, current_variant)
             if check is None:
                 return {"allowed": False, "reason": "compliance_missing", "variant_id": current_variant}
+            mark = checker._subject_inputs(cur, tenant_id, client_id, subject, assets, trusted, policy)
             if check[2] != RULESET or (check[1] or {}).get("fingerprint") != content_fingerprint(subject, assets, mark):
                 return {"allowed": False, "reason": "compliance_stale", "variant_id": current_variant}
             if not checker._claims_still_pass(cur, tenant_id, client_id, subject):
