@@ -27,6 +27,7 @@ UP = ROOT / "docs" / "specs" / "2026-12-22-meta-agent-content-e2-planning.sql"
 DOWN = ROOT / "docs" / "specs" / "2026-12-22-meta-agent-content-e2-planning.down.sql"
 E1_UP = ROOT / "docs" / "specs" / "2026-12-22-meta-agent-content-gd1-schema.sql"
 E1_DOWN = ROOT / "docs" / "specs" / "2026-12-22-meta-agent-content-gd1-schema.down.sql"
+E3_DOWN = ROOT / "docs" / "specs" / "2026-12-23-meta-agent-content-e3-generation.down.sql"
 E2_CAPS = ["content:approve_ca1", "content:approve_ca2_editor", "content_calendar:manage"]
 URL_ENV = "PTT_META_CONTENT_E2_TEST_DATABASE_URL"
 APP = "content_e2_rls_app"
@@ -79,6 +80,24 @@ def setUpModule() -> None:
     url = _require_safe_url()
     admin = _connect(url)
     try:
+        with admin.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.schema_migrations') IS NOT NULL")
+            e3_on = False
+            if cur.fetchone()[0]:
+                cur.execute("SELECT 1 FROM schema_migrations WHERE version = 'content-e3-generation'")
+                e3_on = cur.fetchone() is not None
+            if e3_on and cur.execute("SELECT 1 FROM information_schema.columns WHERE table_name = 'content_items' AND column_name = 'brief'") is None:
+                pass
+            if e3_on:
+                cur.execute("SELECT 1 FROM information_schema.columns WHERE table_name = 'content_items' AND column_name = 'brief'")
+                if cur.fetchone() is not None:
+                    cur.execute("UPDATE content_items SET brief = NULL, hashtags = NULL, cta = NULL, claim_verdict = NULL, "
+                                "claim_check = NULL, claim_checked_at = NULL")
+                    cur.execute("UPDATE content_variants SET claim_verdict = NULL, claim_check = NULL, claim_checked_at = NULL")
+                    cur.execute("UPDATE content_generation_costs SET role = NULL, model = NULL, input_tokens = NULL, "
+                                "output_tokens = NULL, brief_hash = NULL")
+        if e3_on:
+            _run(admin, E3_DOWN)
         _run(admin, UP)
         with admin.cursor() as cur:
             _cleanup_rows(cur)

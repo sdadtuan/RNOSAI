@@ -119,8 +119,10 @@ class TestContentFlagsEverywhere(unittest.TestCase):
                        if path != WEB_FLAGS and "metaAgentContentEnabled" in path.read_text(encoding="utf-8"))
         # E0 added no page. E2 put the two planning pages and their menu entries behind the flag.
         self.assertEqual(users, [
+            "services/ops-web/src/components/meta-agent/ContentGenerationScreen.tsx",
             "services/ops-web/src/components/meta-agent/ContentPlanningScreens.tsx",
             "services/ops-web/src/components/ops-nav-meta-agent.ts",
+            "services/ops-web/src/lib/meta-agent/content-generation.spec.ts",
             "services/ops-web/src/lib/meta-agent/content-planning.spec.ts",
         ])
 
@@ -145,16 +147,25 @@ class TestContentFlagsEverywhere(unittest.TestCase):
                 names = {name for name in SERVER if name in text}
                 if names or "content_flag_enabled" in text or "contentFlagEnabled" in text or "isContentEnabled" in text:
                     readers[str(path.relative_to(ROOT))] = names
-        # E2 wires exactly one flag, the planning flag. Every other content flag is still read by nothing.
+        # E2 wires the planning flag. E3 wires generation and the claim verifier. Every other content flag is unread.
         self.assertEqual(sorted(readers), [
+            "ptt_meta/content_claim_verifier.py",
+            "ptt_meta/content_generation.py",
             "ptt_meta/content_planning.py",
+            "services/ptt-crm-api/src/meta-agent/content-generation/content-generation.http.spec.ts",
+            "services/ptt-crm-api/src/meta-agent/content-generation/content-generation.rules.ts",
             "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.http.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.pg.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.rules.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.rules.ts",
         ])
+        allowed_names = {
+            "PTT_META_AGENT_CONTENT_PLANNING_ENABLED",
+            "PTT_META_AGENT_CONTENT_GENERATION_ENABLED",
+            "PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED",
+        }
         for path, names in readers.items():
-            self.assertLessEqual(names, {"PTT_META_AGENT_CONTENT_PLANNING_ENABLED"}, path)
+            self.assertLessEqual(names, allowed_names, path)
 
 
 if __name__ == "__main__":

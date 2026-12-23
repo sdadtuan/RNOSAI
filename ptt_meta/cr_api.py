@@ -1189,6 +1189,10 @@ def _exception_answer(exc: Exception) -> tuple[int, dict[str, Any]]:
 def dispatch(deps: Deps, who: Identity, method: str, path: str, query: Mapping[str, str],
              body: bytes) -> tuple[int, dict[str, Any]]:
     """One request. Returns (HTTP status, JSON body). Never touches the database while a route flag is off."""
+    if path.startswith("/content-generation"):
+        from ptt_meta.content_generation_api import dispatch_content
+
+        return dispatch_content(deps, who, method, path, query, body)
     route, params, known = _match(method.upper(), path)
     if route is None:
         return (405 if known else 404), {"error": "method_not_allowed" if known else "not_found"}

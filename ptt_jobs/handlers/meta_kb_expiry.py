@@ -22,6 +22,19 @@ def warn_days_from_env() -> int | None:
         return None
 
 
+def _mark_expired_posts(conn: Any, result: dict[str, Any]) -> dict[str, Any]:
+    """FR-17.23. Off unless the claim verifier flag is on. Published posts are only listed; E3 has none."""
+    from ptt_meta.content_claim_verifier import mark_expired_source_posts, verifier_enabled
+
+    if result.get("skipped") or not verifier_enabled():
+        return result
+    marked = mark_expired_source_posts(conn)
+    result = dict(result)
+    result["content_needs_edit"] = marked["needs_edit"]
+    result["published_posts"] = marked["published"]
+    return result
+
+
 def run_meta_kb_expiry_job(job: dict[str, Any], conn: Any | None = None) -> dict[str, Any]:
     job_id = str(job["id"])
     if not brand_kb_enabled():
@@ -33,9 +46,11 @@ def run_meta_kb_expiry_job(job: dict[str, Any], conn: Any | None = None) -> dict
 
         with pg_connection() as live:
             result = expire_sources(live, today=date.today(), warn_days=warn_days_from_env())
+            result = _mark_expired_posts(live, result)
             live.commit()
     else:
         result = expire_sources(conn, today=date.today(), warn_days=warn_days_from_env())
+        result = _mark_expired_posts(conn, result)
     mark_job_done(job_id)
     logger.info("meta_kb_expiry done job_id=%s expired=%s", job_id, result.get("expired"))
     return result

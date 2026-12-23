@@ -39,6 +39,8 @@ export const GD3_FLAG_OFF_CODES = [
 const FLAG_OFF_CODES = new Set<string>([
   ...GD3_FLAG_OFF_CODES,
   'content_planning_disabled',
+  'content_generation_disabled',
+  'content_claim_verifier_disabled',
   'settings_disabled',
   'llm_disabled',
   'preflight_disabled',
