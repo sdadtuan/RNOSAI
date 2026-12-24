@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { assetErrorText, checklistReady, importPayload, placementWarning } from './content-assets';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { AssetCheckRadios, ContentAssetPanel } from '../../components/meta-agent/ContentAssetPanel';
+import { assetErrorText, checklistReady, importPayload, panelVariantOptions, placementWarning } from './content-assets';
 
 const panel = readFileSync(resolve(__dirname, '../../components/meta-agent/ContentAssetPanel.tsx'), 'utf8');
 
@@ -63,5 +66,30 @@ describe('Content Agent E5 asset panel', () => {
     expect(panel).toContain('useEffect');
     expect(panel).toContain('setHidden(true)');
     expect(assetErrorText('source_too_small')).toContain('Ảnh nguồn nhỏ hơn');
+  });
+
+  it('biến thể của bài hiện thành lựa chọn trên panel', () => {
+    const options = panelVariantOptions({
+      variants: [{ id: 'var-1', variant_key: 'hook-a' }],
+    });
+    expect(options).toEqual([{ id: 'var-1', label: 'hook-a' }]);
+    const html = renderToStaticMarkup(createElement(ContentAssetPanel, {
+      clientId: 'client',
+      itemId: 'item',
+      channel: 'fb_page',
+      variants: options,
+      onChanged: () => undefined,
+    }));
+    expect(html).toContain('hook-a');
+    const checks = renderToStaticMarkup(createElement(AssetCheckRadios, {
+      name: 'hands',
+      value: null,
+      onPick: () => undefined,
+    }));
+    expect(checks).toContain('Đạt');
+    expect(checks).toContain('Không đạt');
+    expect(checks).not.toContain('checked');
+    const screen = readFileSync(resolve(__dirname, '../../components/meta-agent/ContentGenerationScreen.tsx'), 'utf8');
+    expect(screen).toContain('panelVariantOptions');
   });
 });

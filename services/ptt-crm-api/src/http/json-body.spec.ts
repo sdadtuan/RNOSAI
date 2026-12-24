@@ -74,6 +74,9 @@ describe('json body limits', () => {
       const anon = await request(probe).post('/api/v1/meta-agent/content-assets/import').send(body);
       expect(anon.status).toBe(401);
       expect(parsed).toBe(false);
+      const slashed = await request(probe).post('/api/v1/meta-agent/content-assets/import/').send(body);
+      expect(slashed.status).toBe(401);
+      expect(parsed).toBe(false);
     } finally {
       if (previousFlag === undefined) delete process.env.PTT_META_AGENT_ASSET_GENERATION_ENABLED;
       else process.env.PTT_META_AGENT_ASSET_GENERATION_ENABLED = previousFlag;

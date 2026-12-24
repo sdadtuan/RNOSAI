@@ -38,6 +38,10 @@ export function importPayload(input: {
   };
 }
 
+export function panelVariantOptions(item: { variants?: Array<{ id: string; variant_key: string }> }): Array<{ id: string; label: string }> {
+  return (item.variants ?? []).map((variant) => ({ id: variant.id, label: variant.variant_key }));
+}
+
 export function checklistReady(answers: Record<string, boolean | null>): boolean {
   return ['hands_face_ok', 'text_ok', 'logo_ok', 'figures_ok', 'identifiable_real_person'].every(
     (key) => answers[key] === true || answers[key] === false,

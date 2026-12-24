@@ -107,6 +107,10 @@ class CommercialAdapter:
             raise AssetError("vendor_failed")
         return {"bytes": data, "mime": _mime(data), "model_or_workflow": model}
 
+    def fetch(self, vendor_job_id: str) -> dict[str, Any]:
+        del vendor_job_id
+        raise AssetError("vendor_result_unknown")
+
 
 def _mime(data: bytes) -> str:
     if data.startswith(b"\xff\xd8\xff"):
@@ -118,7 +122,3 @@ def _mime(data: bytes) -> str:
     if len(data) >= 12 and data[4:8] == b"ftyp":
         return "video/mp4"
     raise AssetError("media_magic_invalid")
-
-    def fetch(self, vendor_job_id: str) -> dict[str, Any]:
-        del vendor_job_id
-        raise AssetError("vendor_result_unknown")

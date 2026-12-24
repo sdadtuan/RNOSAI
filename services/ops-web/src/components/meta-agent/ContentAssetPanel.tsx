@@ -27,6 +27,29 @@ const CHECKS = [
   ['figures_ok', 'Số liệu khớp'],
 ] as const;
 
+export function AssetCheckRadios({
+  name,
+  value,
+  onPick,
+}: {
+  name: string;
+  value: boolean | null | undefined;
+  onPick: (next: boolean) => void;
+}) {
+  return (
+    <>
+      <label>
+        <input type="radio" name={name} checked={value === true} onChange={() => onPick(true)} />
+        Đạt
+      </label>
+      <label>
+        <input type="radio" name={name} checked={value === false} onChange={() => onPick(false)} />
+        Không đạt
+      </label>
+    </>
+  );
+}
+
 export function ContentAssetPanel({
   clientId,
   itemId,
@@ -249,17 +272,17 @@ export function ContentAssetPanel({
               {row.selected ? 'Bỏ chọn' : 'Chọn cho bài'}
             </Button>
             {CHECKS.map(([key, label]) => (
-              <label key={key}>
-                <input
-                  type="checkbox"
-                  checked={current[key] === true}
-                  onChange={(event) => setAnswers((prev) => ({
+              <fieldset key={key}>
+                <legend>{label}</legend>
+                <AssetCheckRadios
+                  name={`${row.id}-${key}`}
+                  value={current[key]}
+                  onPick={(next) => setAnswers((prev) => ({
                     ...prev,
-                    [row.id]: { ...current, [key]: event.target.checked },
+                    [row.id]: { ...current, [key]: next },
                   }))}
                 />
-                {label}
-              </label>
+              </fieldset>
             ))}
             <Select
               id={`ident-${row.id}`}

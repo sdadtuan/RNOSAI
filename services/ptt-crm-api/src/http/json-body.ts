@@ -39,7 +39,8 @@ export function mountJsonBody(app: INestApplication): void {
   app.use(P13_CATALOG_IMPORT_PATH, json({ limit: P13_CATALOG_IMPORT_JSON_LIMIT, verify: keepRawBody }));
   const assetImportJson = json({ limit: CONTENT_ASSET_IMPORT_JSON_LIMIT, verify: keepRawBody });
   app.use((req: Request, res: Response, next: NextFunction) => {
-    if (req.method !== 'POST' || req.path !== CONTENT_ASSET_IMPORT_PATH) return next();
+    const importPath = req.path.replace(/\/+$/, '').toLowerCase();
+    if (req.method !== 'POST' || importPath !== CONTENT_ASSET_IMPORT_PATH) return next();
     if (!assetGenerationEnabled()) {
       req.resume();
       res.status(404).json({ ok: false, error: 'asset_generation_disabled' });

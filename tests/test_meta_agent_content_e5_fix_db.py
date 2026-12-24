@@ -680,6 +680,366 @@ class EditFake:
         return {"bytes": _jpeg(), "mime": "image/jpeg", "model_or_workflow": "edit@1"}
 
 
+class TestReviewFixesTwo(TestReviewFixes):
+    def test_broken_providers_during_poll_keeps_reserved_cost(self) -> None:
+        item = self.item()
+        self._ready({"still_image": "still"}, daily=1, monthly=1)
+        with tempfile.TemporaryDirectory() as folder:
+            env = self._env(folder)
+            fake = ResumeComfy()
+            with mock.patch.dict(os.environ, env):
+                job = self.assets().create_job(TENANT_A, CLIENT_A, item, {
+                    "job_kind": "still_image", "prompt": "studio", "idempotency_key": "poll-cost",
+                }, "editor")
+                run_once(self.app_connect, adapters={"comfyui": fake, "commercial": fake}, environ=env)
+                self.assertEqual(self.one("SELECT status FROM asset_generation_jobs WHERE id = %s", (job["id"],))[0], "submitted")
+                Path(env["PTT_META_ASSET_PROVIDERS_FILE"]).write_text("{", encoding="utf-8")
+                with self.admin.cursor() as cur:
+                    cur.execute("UPDATE asset_generation_jobs SET lease_until = NOW() - interval '1 minute' WHERE id = %s", (job["id"],))
+                run_once(self.app_connect, adapters={"comfyui": fake}, environ=env)
+                row = self.one("SELECT status, reserved_cost FROM asset_generation_jobs WHERE id = %s", (job["id"],))
+                self.assertEqual(row[0], "submitted")
+                self.assertEqual(row[1], 1)
+                Path(env["PTT_META_ASSET_PROVIDERS_FILE"]).write_text(json.dumps({"profiles": [
+                    {"id": "still", "adapter": "commercial", "kinds": ["still_image"], "unit_cost_usd": "1.00",
+                     "endpoint": "https://images.example.invalid/v1", "model": "m", "secret_env": "PTT_META_ASSET_FAKE_KEY"},
+                ]}), encoding="utf-8")
+                self.assets().create_job(TENANT_A, CLIENT_A, item, {
+                    "job_kind": "still_image", "prompt": "next", "idempotency_key": "poll-cost-next",
+                }, "editor")
+                nxt = CommercialOnce()
+                run_once(self.app_connect, adapters={"commercial": nxt, "comfyui": fake}, environ=env)
+                self.assertEqual(nxt.calls, 0)
+
+    def test_transient_poll_error_keeps_submitted_and_retries_same_prompt(self) -> None:
+        item = self.item()
+        self.policy(TENANT_A, {
+            "asset_generation.tenant_daily_cap_usd": 5,
+            "asset_generation.tenant_monthly_cap_usd": 5,
+            "asset_generation.routing": {"still_image": "still"},
+        })
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "providers.json"
+            path.write_text(json.dumps({"profiles": [
+                {"id": "still", "adapter": "comfyui", "kinds": ["still_image"], "unit_cost_usd": "1",
+                 "workflow": "sample-still", "poll_timeout_s": 600},
+            ]}), encoding="utf-8")
+            env = {FLAG: "1", "PTT_META_ASSET_PROVIDERS_FILE": str(path), "PTT_META_ASSET_STORAGE_DIR": self.store_dir}
+            fake = FlakyComfy()
+            with mock.patch.dict(os.environ, env):
+                job = self.assets().create_job(TENANT_A, CLIENT_A, item, {
+                    "job_kind": "still_image", "prompt": "studio", "idempotency_key": "flaky-1",
+                }, "editor")
+                run_once(self.app_connect, adapters={"comfyui": fake}, environ=env)
+                self.assertEqual(self.one("SELECT status, vendor_job_id FROM asset_generation_jobs WHERE id = %s", (job["id"],)),
+                                 ("submitted", "prompt-1"))
+                run_once(self.app_connect, adapters={"comfyui": fake}, environ=env)
+                self.assertEqual(fake.submits, 1)
+                self.assertEqual(fake.fetches, ["prompt-1", "prompt-1"])
+                self.assertEqual(self.one("SELECT status FROM asset_generation_jobs WHERE id = %s", (job["id"],))[0], "succeeded")
+
+    def test_late_worker_still_downloads_finished_comfy_result(self) -> None:
+        item = self.item()
+        self.policy(TENANT_A, {
+            "asset_generation.tenant_daily_cap_usd": 5,
+            "asset_generation.tenant_monthly_cap_usd": 5,
+            "asset_generation.routing": {"still_image": "still"},
+        })
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "providers.json"
+            path.write_text(json.dumps({"profiles": [
+                {"id": "still", "adapter": "comfyui", "kinds": ["still_image"], "unit_cost_usd": "1",
+                 "workflow": "sample-still", "poll_timeout_s": 600},
+            ]}), encoding="utf-8")
+            env = {FLAG: "1", "PTT_META_ASSET_PROVIDERS_FILE": str(path), "PTT_META_ASSET_STORAGE_DIR": self.store_dir}
+            fake = DoneComfy()
+            with mock.patch.dict(os.environ, env):
+                job = self.assets().create_job(TENANT_A, CLIENT_A, item, {
+                    "job_kind": "still_image", "prompt": "studio", "idempotency_key": "late-1",
+                }, "editor")
+                with self.admin.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE asset_generation_jobs
+                           SET status = 'submitted', vendor_job_id = 'prompt-late', submitted_at = NOW() - interval '11 minutes',
+                               reserved_cost = 1, reserved_at = NOW() - interval '11 minutes', lease_until = NOW() - interval '1 minute'
+                         WHERE id = %s
+                        """,
+                        (job["id"],),
+                    )
+                run_once(self.app_connect, adapters={"comfyui": fake}, environ=env)
+                self.assertEqual(fake.fetches, ["prompt-late"])
+                self.assertEqual(self.one("SELECT status FROM asset_generation_jobs WHERE id = %s", (job["id"],))[0], "succeeded")
+
+    def test_submitted_job_is_polled_before_queued_backlog(self) -> None:
+        item = self.item()
+        self.policy(TENANT_A, {
+            "asset_generation.tenant_daily_cap_usd": 20,
+            "asset_generation.tenant_monthly_cap_usd": 20,
+            "asset_generation.routing": {"still_image": "still"},
+        })
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "providers.json"
+            path.write_text(json.dumps({"profiles": [
+                {"id": "still", "adapter": "comfyui", "kinds": ["still_image"], "unit_cost_usd": "1",
+                 "workflow": "sample-still", "poll_timeout_s": 600},
+            ]}), encoding="utf-8")
+            env = {FLAG: "1", "PTT_META_ASSET_PROVIDERS_FILE": str(path), "PTT_META_ASSET_STORAGE_DIR": self.store_dir}
+            fake = DoneComfy()
+            with mock.patch.dict(os.environ, env):
+                waiting = self.assets().create_job(TENANT_A, CLIENT_A, item, {
+                    "job_kind": "still_image", "prompt": "waiting", "idempotency_key": "wait-1",
+                }, "editor")
+                with self.admin.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE asset_generation_jobs
+                           SET status = 'submitted', vendor_job_id = 'prompt-wait', submitted_at = NOW(),
+                               reserved_cost = 1, reserved_at = NOW(), lease_until = NOW() - interval '1 minute',
+                               created_at = NOW() - interval '2 minutes'
+                         WHERE id = %s
+                        """,
+                        (waiting["id"],),
+                    )
+                for index in range(3):
+                    self.assets().create_job(TENANT_A, CLIENT_A, item, {
+                        "job_kind": "still_image", "prompt": "queued", "idempotency_key": f"queued-{index}",
+                    }, "editor")
+                run_once(self.app_connect, adapters={"comfyui": fake}, environ=env)
+                self.assertEqual(fake.fetches, ["prompt-wait"])
+                self.assertEqual(self.one("SELECT status FROM asset_generation_jobs WHERE id = %s", (waiting["id"],))[0], "succeeded")
+                self.assertEqual(self.one(
+                    "SELECT count(*) FROM asset_generation_jobs WHERE tenant_id = %s AND status = 'queued'",
+                    (TENANT_A,),
+                )[0], 3)
+
+    def test_finished_cost_counts_on_reservation_day(self) -> None:
+        item = self.item()
+        self._ready({"still_image": "still"}, daily=1, monthly=5)
+        with tempfile.TemporaryDirectory() as folder:
+            env = self._env(folder)
+            with mock.patch.dict(os.environ, env):
+                job = self.assets().create_job(TENANT_A, CLIENT_A, item, {
+                    "job_kind": "still_image", "prompt": "studio", "idempotency_key": "yday",
+                }, "editor")
+                with self.admin.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE asset_generation_jobs
+                           SET reserved_cost = 1, reserved_at = NOW() - interval '1 day', created_at = NOW() - interval '1 day'
+                         WHERE id = %s
+                        """,
+                        (job["id"],),
+                    )
+                run_once(self.app_connect, adapters={"commercial": CommercialOnce()}, environ=env)
+                self.assertEqual(self.one("SELECT status FROM asset_generation_jobs WHERE id = %s", (job["id"],))[0], "succeeded")
+                self.assets().create_job(TENANT_A, CLIENT_A, item, {
+                    "job_kind": "still_image", "prompt": "today", "idempotency_key": "today-cost",
+                }, "editor")
+                nxt = CommercialOnce()
+                run_once(self.app_connect, adapters={"commercial": nxt}, environ=env)
+                self.assertEqual(nxt.calls, 1)
+
+    def test_fallback_before_send_refunds_and_keeps_inputs(self) -> None:
+        item = self.item()
+        source = self.import_real(item)
+        self.policy(TENANT_A, {
+            "asset_generation.tenant_daily_cap_usd": 5,
+            "asset_generation.tenant_monthly_cap_usd": 5,
+            "asset_generation.routing": {
+                "image_edit": {"profile": "edit", "fallback": ["backup"], "fallback_tenants": [TENANT_A]},
+            },
+        })
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "providers.json"
+            path.write_text(json.dumps({"profiles": [
+                {"id": "edit", "adapter": "commercial", "kinds": ["image_edit"], "unit_cost_usd": "1",
+                 "accepts_negative_prompt": True, "endpoint": "https://images.example.invalid/v1", "model": "m",
+                 "secret_env": "PTT_META_ASSET_FAKE_KEY"},
+                {"id": "backup", "adapter": "commercial", "kinds": ["image_edit"], "unit_cost_usd": "1",
+                 "accepts_negative_prompt": True, "endpoint": "https://images.example.invalid/v1", "model": "m",
+                 "secret_env": "PTT_META_ASSET_FAKE_KEY"},
+            ]}), encoding="utf-8")
+            env = {FLAG: "1", "PTT_META_ASSET_PROVIDERS_FILE": str(path), "PTT_META_ASSET_STORAGE_DIR": self.store_dir,
+                   "PTT_META_ASSET_URL_SIGNING_KEY": KEY}
+            fake = FallbackEdit()
+            with mock.patch.dict(os.environ, env):
+                job = self.assets().create_job(TENANT_A, CLIENT_A, item, {
+                    "job_kind": "image_edit", "prompt": "edit", "idempotency_key": "fb-inputs",
+                    "input_assets": [source["id"]],
+                }, "editor")
+                run_once(self.app_connect, adapters={"commercial": fake}, environ=env)
+                self.assertEqual(len(fake.seen), 2)
+                self.assertTrue(fake.seen[1].get("input_bytes"))
+                self.assertEqual(self.one("SELECT status FROM asset_generation_jobs WHERE id = %s", (job["id"],))[0], "succeeded")
+            broken = FallbackCapUnset()
+            with mock.patch.dict(os.environ, env):
+                job2 = self.assets().create_job(TENANT_A, CLIENT_A, item, {
+                    "job_kind": "image_edit", "prompt": "edit", "idempotency_key": "fb-unset",
+                    "input_assets": [source["id"]],
+                }, "editor")
+                run_once(self.app_connect, adapters={"commercial": broken}, environ=env)
+                row = self.one("SELECT status, reserved_cost FROM asset_generation_jobs WHERE id = %s", (job2["id"],))
+                self.assertIn(row[0], {"failed", "blocked"})
+                self.assertEqual(row[1], 0)
+
+    def test_comfy_workflow_binding_accepts_negative_prompt(self) -> None:
+        item = self.item()
+        self.policy(TENANT_A, {
+            "asset_generation.tenant_daily_cap_usd": 5,
+            "asset_generation.tenant_monthly_cap_usd": 5,
+            "asset_generation.routing": {"still_image": "still"},
+        })
+        with tempfile.TemporaryDirectory() as folder:
+            workflow_dir = Path(folder) / "workflows"
+            workflow_dir.mkdir()
+            (workflow_dir / "bound.json").write_text(json.dumps({
+                "name": "bound", "version": "1",
+                "bindings": {
+                    "prompt": {"node": "6", "input": "text"},
+                    "seed": {"node": "3", "input": "seed"},
+                    "negative_prompt": {"node": "7", "input": "text"},
+                },
+                "workflow": {
+                    "3": {"class_type": "KSampler", "inputs": {"seed": 0}},
+                    "6": {"class_type": "CLIPTextEncode", "inputs": {"text": ""}},
+                    "7": {"class_type": "CLIPTextEncode", "inputs": {"text": ""}},
+                },
+            }), encoding="utf-8")
+            path = Path(folder) / "providers.json"
+            path.write_text(json.dumps({"profiles": [
+                {"id": "still", "adapter": "comfyui", "kinds": ["still_image"], "unit_cost_usd": "1",
+                 "workflow": "bound", "endpoint": "http://127.0.0.1:9"},
+            ]}), encoding="utf-8")
+            env = {FLAG: "1", "PTT_META_ASSET_PROVIDERS_FILE": str(path), "PTT_META_ASSET_STORAGE_DIR": self.store_dir}
+            fake = BoundComfy(workflow_dir)
+            with mock.patch.dict(os.environ, env):
+                self.assets().create_job(TENANT_A, CLIENT_A, item, {
+                    "job_kind": "still_image", "prompt": "studio", "negative_prompt": "blur",
+                    "idempotency_key": "neg-bind",
+                }, "editor")
+                run_once(self.app_connect, adapters={"comfyui": fake}, environ=env)
+                self.assertEqual(fake.seen.get("negative_prompt"), "blur")
+
+    def test_still_image_rejects_foreign_input_assets(self) -> None:
+        item = self.item()
+        other = self.item(client=CLIENT_A2)
+        foreign = self.import_real(other, client=CLIENT_A2)
+        self._ready({"still_image": "still"})
+        with tempfile.TemporaryDirectory() as folder:
+            env = self._env(folder)
+            with mock.patch.dict(os.environ, env):
+                with self.assertRaises(AssetError):
+                    self.assets().create_job(TENANT_A, CLIENT_A, item, {
+                        "job_kind": "still_image", "prompt": "studio", "idempotency_key": "still-input",
+                        "input_assets": [foreign["id"]],
+                    }, "editor")
+
+
+class FlakyComfy:
+    adapter = "comfyui"
+
+    def __init__(self) -> None:
+        self.submits = 0
+        self.fetches: list[str] = []
+
+    def estimate_cost(self, job: Any) -> str:
+        del job
+        return "1"
+
+    def submit(self, job: Any) -> dict[str, Any]:
+        self.submits += 1
+        return {"vendor_job_id": "prompt-1", "workflow_hash": "hash-1", "model_or_workflow": "sample-still@1"}
+
+    def fetch(self, vendor_job_id: str) -> dict[str, Any]:
+        from ptt_meta.asset_generation.errors import PollTransient
+        self.fetches.append(vendor_job_id)
+        if len(self.fetches) == 1:
+            raise PollTransient()
+        return {"bytes": _jpeg(), "mime": "image/jpeg"}
+
+
+class DoneComfy:
+    adapter = "comfyui"
+
+    def __init__(self) -> None:
+        self.fetches: list[str] = []
+
+    def estimate_cost(self, job: Any) -> str:
+        del job
+        return "1"
+
+    def submit(self, job: Any) -> dict[str, Any]:
+        return {"vendor_job_id": "prompt-done", "workflow_hash": "hash-1", "model_or_workflow": "sample-still@1"}
+
+    def fetch(self, vendor_job_id: str) -> dict[str, Any]:
+        self.fetches.append(vendor_job_id)
+        return {"bytes": _jpeg(), "mime": "image/jpeg"}
+
+
+class BoundComfy:
+    adapter = "comfyui"
+
+    def __init__(self, workflow_dir: Path) -> None:
+        self.workflow_dir = workflow_dir
+        self.seen: dict[str, Any] = {}
+
+    def estimate_cost(self, job: Any) -> str:
+        del job
+        return "1"
+
+    def submit(self, job: Any) -> dict[str, Any]:
+        from ptt_meta.asset_generation.comfy import ComfyAdapter
+        adapter = ComfyAdapter({"workflow": "bound", "unit_cost_usd": "1", "endpoint": "http://127.0.0.1:9"},
+                               transport=lambda *args: (200, b'{"prompt_id":"p"}'), workflow_dir=self.workflow_dir)
+        self.seen = dict(job)
+        adapter.submit(job)
+        return {"vendor_job_id": "p", "workflow_hash": "h", "model_or_workflow": "bound@1"}
+
+    def fetch(self, vendor_job_id: str) -> dict[str, Any]:
+        del vendor_job_id
+        return {"bytes": _jpeg(), "mime": "image/jpeg"}
+
+
+class FallbackEdit:
+    adapter = "commercial"
+    supports_image_edit = True
+    accepts_negative_prompt = True
+
+    def __init__(self) -> None:
+        self.seen: list[dict[str, Any]] = []
+
+    def estimate_cost(self, job: Any) -> str:
+        del job
+        return "1"
+
+    def submit(self, job: Any) -> dict[str, Any]:
+        from ptt_meta.asset_generation.errors import BeforeSendError
+        self.seen.append(dict(job))
+        if len(self.seen) == 1:
+            raise BeforeSendError("provider_config_incomplete")
+        return {"bytes": _jpeg(), "mime": "image/jpeg", "model_or_workflow": "edit@1"}
+
+
+class FallbackCapUnset:
+    adapter = "commercial"
+    supports_image_edit = True
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def estimate_cost(self, job: Any) -> str:
+        del job
+        self.calls += 1
+        if self.calls > 1:
+            raise AssetError("asset_cap_unset")
+        return "1"
+
+    def submit(self, job: Any) -> dict[str, Any]:
+        from ptt_meta.asset_generation.errors import BeforeSendError
+        raise BeforeSendError("provider_config_incomplete")
+
+
 def _run_file(conn: Any, path: str) -> None:
     sql = Path(path).read_text(encoding="utf-8")
     with conn.cursor() as cur:

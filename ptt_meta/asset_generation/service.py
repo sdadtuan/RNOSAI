@@ -98,6 +98,8 @@ class ContentAssets:
                 if body.get("negative_prompt") and not profile.get("accepts_negative_prompt") and profile.get("adapter") == "commercial":
                     raise AssetError("negative_prompt_unsupported")
                 inputs = body.get("input_assets") or []
+                if inputs and kind != "image_edit":
+                    raise AssetError("input_asset_invalid")
                 if kind == "image_edit":
                     if not isinstance(inputs, list) or not inputs:
                         raise AssetError("input_assets_required")

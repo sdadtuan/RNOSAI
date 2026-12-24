@@ -8,7 +8,7 @@ import zlib
 from io import BytesIO
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageCms, ImageDraw, ImageFont, ImageOps
 
 from ptt_meta.asset_generation.errors import AssetError
 
@@ -58,9 +58,27 @@ def digital_source_type(data: bytes) -> str | None:
     return None
 
 
+def _icc_space(icc: bytes | None) -> bytes:
+    if isinstance(icc, (bytes, bytearray)) and len(icc) >= 20:
+        return bytes(icc[16:20])
+    return b""
+
+
 def _open(data: bytes) -> Image.Image:
     image = Image.open(BytesIO(data))
     image = ImageOps.exif_transpose(image)
+    icc = image.info.get("icc_profile")
+    space = _icc_space(icc if isinstance(icc, (bytes, bytearray)) else None)
+    if image.mode != "RGB" or (space and space != b"RGB "):
+        converted = None
+        if isinstance(icc, (bytes, bytearray)) and icc:
+            try:
+                source = ImageCms.ImageCmsProfile(BytesIO(bytes(icc)))
+                converted = ImageCms.profileToProfile(image, source, ImageCms.createProfile("sRGB"), outputMode="RGB")
+            except Exception:
+                converted = None
+        image = converted if converted is not None else image.convert("RGB")
+        image.info.pop("icc_profile", None)
     return image
 
 
@@ -109,7 +127,7 @@ def stamp_label(data: bytes, text: str, jpeg: bool = False) -> bytes:
 
 def write_ai_source(data: bytes, edited: bool) -> tuple[bytes, bool]:
     marker = AI_EDIT if edited else AI_FULL
-    if digital_source_type(data):
+    if digital_source_type(data) and _xmp_source_ok(data, digital_source_type(data) or marker):
         return data, True
     packet = _xmp_packet(marker)
     if data.startswith(b"\xff\xd8\xff"):
@@ -117,10 +135,11 @@ def write_ai_source(data: bytes, edited: bool) -> tuple[bytes, bool]:
     elif data.startswith(b"\x89PNG\r\n\x1a\n"):
         written = _png_upsert_xmp(data, packet)
     elif len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        written = _webp_upsert_xmp(data, packet)
+        existing = _webp_chunk(data, b"XMP ")
+        written = _webp_upsert_xmp(data, _merge_source_type(existing, marker) if existing else packet)
     else:
         raise AssetError("iptc_format_unsupported")
-    if digital_source_type(written) != marker:
+    if not _xmp_source_ok(written, marker):
         raise AssetError("iptc_unreadable")
     return written, True
 
@@ -139,6 +158,9 @@ def _encode(image: Image.Image, source: bytes, jpeg: bool) -> bytes:
     snap = metadata_snapshot(source)
     exif = _clean_exif(snap["exif"]) if isinstance(snap["exif"], (bytes, bytearray)) else None
     icc = snap["icc"] if isinstance(snap["icc"], (bytes, bytearray)) else None
+    source_mode = Image.open(BytesIO(source)).mode
+    if source_mode != "RGB" or (_icc_space(icc) and _icc_space(icc) != b"RGB "):
+        icc = None
     out = BytesIO()
     save_kw: dict[str, object] = {}
     if exif:
@@ -213,9 +235,36 @@ def _merge_source_type(existing: bytes, marker: str) -> bytes:
             count=1,
         )
     insert = b' Iptc4xmpExt:DigitalSourceType="' + marker.encode("ascii") + b'"'
+    xmlns = b' xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/"'
     if b"<rdf:Description" in packet:
+        if b"xmlns:Iptc4xmpExt=" not in packet:
+            packet = packet.replace(b"<rdf:Description", b"<rdf:Description" + xmlns, 1)
         return packet.replace(b"<rdf:Description", b"<rdf:Description" + insert, 1)
-    return _xmp_packet(marker)
+    if b"<rdf:RDF" in packet and b"xmlns:Iptc4xmpExt=" not in packet:
+        packet = packet.replace(b"<rdf:RDF", b"<rdf:RDF" + xmlns, 1)
+    return _xmp_packet(marker) if b"Iptc4xmpExt:DigitalSourceType=" not in packet else packet
+
+
+def _xmp_source_ok(data: bytes, marker: str) -> bool:
+    import xml.etree.ElementTree as ET
+    packet = _source_xmp_packet(data)
+    if not packet:
+        return False
+    text = packet.decode("utf-8", "replace")
+    start = text.find("<")
+    if start < 0:
+        return False
+    try:
+        root = ET.fromstring(text[start:])
+    except ET.ParseError:
+        return False
+    for element in root.iter():
+        for key, value in element.attrib.items():
+            if key.endswith("DigitalSourceType") and value == marker:
+                return True
+        if element.tag.endswith("DigitalSourceType") and (element.text or "") == marker:
+            return True
+    return False
 
 
 def _jpeg_segments(data: bytes) -> list[tuple[int, bytes]]:
@@ -266,25 +315,43 @@ def _jpeg_upsert_xmp(data: bytes, packet: bytes) -> bytes:
     return bytes(body)
 
 
+def _source_xmp_packet(source: bytes) -> bytes | None:
+    if source.startswith(b"\xff\xd8"):
+        xmp = _jpeg_app(source, b"http://ns.adobe.com/xap/1.0/\x00")
+        if not xmp:
+            return None
+        return xmp[len(b"http://ns.adobe.com/xap/1.0/\x00"):] if xmp.startswith(b"http://ns.adobe.com/xap/1.0/\x00") else xmp
+    if source.startswith(b"\x89PNG\r\n\x1a\n"):
+        raw = _png_xmp(source)
+        if not raw:
+            return None
+        return raw.split(b"\x00", 5)[-1] if raw.count(b"\x00") >= 5 else raw
+    if len(source) >= 12 and source[:4] == b"RIFF" and source[8:12] == b"WEBP":
+        packet = _webp_chunk(source, b"XMP ")
+        return packet or None
+    return None
+
+
 def _restore_jpeg_metadata(encoded: bytes, source: bytes, exif: bytes | None, icc: bytes | None) -> bytes:
-    if not encoded.startswith(b"\xff\xd8") or not source.startswith(b"\xff\xd8"):
+    if not encoded.startswith(b"\xff\xd8"):
         return encoded
     kept = bytearray(encoded[:2])
     if exif:
         payload = exif if exif.startswith(b"Exif\x00\x00") else b"Exif\x00\x00" + exif
         kept += b"\xff\xe1" + (len(payload) + 2).to_bytes(2, "big") + payload
-    icc_chunks = [payload for kind, payload in _jpeg_segments(source) if kind == 0xE2 and payload.startswith(b"ICC_PROFILE")]
-    if icc_chunks:
-        for payload in icc_chunks:
+    if source.startswith(b"\xff\xd8") and icc:
+        icc_chunks = [payload for kind, payload in _jpeg_segments(source) if kind == 0xE2 and payload.startswith(b"ICC_PROFILE")]
+        if icc_chunks and _icc_space(icc) in {b"", b"RGB "}:
+            for payload in icc_chunks:
+                kept += b"\xff\xe2" + (len(payload) + 2).to_bytes(2, "big") + payload
+        elif icc:
+            payload = b"ICC_PROFILE\x00\x01\x01" + icc
             kept += b"\xff\xe2" + (len(payload) + 2).to_bytes(2, "big") + payload
-    elif icc:
-        payload = b"ICC_PROFILE\x00\x01\x01" + icc
-        kept += b"\xff\xe2" + (len(payload) + 2).to_bytes(2, "big") + payload
-    xmp = _jpeg_app(source, b"http://ns.adobe.com/xap/1.0/\x00")
-    if xmp:
-        cleaned = b"http://ns.adobe.com/xap/1.0/\x00" + _strip_xmp_gps(xmp[len(b"http://ns.adobe.com/xap/1.0/\x00"):] if xmp.startswith(b"http://ns.adobe.com/xap/1.0/\x00") else xmp)
+    packet = _source_xmp_packet(source)
+    if packet:
+        cleaned = b"http://ns.adobe.com/xap/1.0/\x00" + _strip_xmp_gps(packet)
         kept += b"\xff\xe1" + (len(cleaned) + 2).to_bytes(2, "big") + cleaned
-    iptc = _jpeg_app(source, b"Photoshop 3.0")
+    iptc = _jpeg_app(source, b"Photoshop 3.0") if source.startswith(b"\xff\xd8") else None
     if iptc and b"GPS" not in iptc:
         kept += b"\xff\xed" + (len(iptc) + 2).to_bytes(2, "big") + iptc
     i = 2

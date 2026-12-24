@@ -21,6 +21,13 @@ class PollPending(AssetError):
         super().__init__("poll_pending")
 
 
+class PollTransient(AssetError):
+    """A temporary poll failure. The worker keeps the same vendor id and tries again."""
+
+    def __init__(self) -> None:
+        super().__init__("poll_transient")
+
+
 class AssetDisabled(AssetError):
     def __init__(self) -> None:
         super().__init__("asset_generation_disabled")

@@ -394,5 +394,73 @@ class TestSignAndStore(unittest.TestCase):
         self.assertEqual(prompt_hash("  a   b "), prompt_hash("a b"))
 
 
+class TestReviewFixesTwo(unittest.TestCase):
+    def test_existing_xmp_without_iptc_namespace_stays_parseable(self) -> None:
+        import xml.etree.ElementTree as ET
+        packet = (
+            b"<x:xmpmeta xmlns:x='adobe:ns:meta/'>"
+            b"<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>"
+            b"<rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/' dc:title='keep'/>"
+            b"</rdf:RDF></x:xmpmeta>"
+        )
+        jpeg = _jpeg()
+        xmp = b"http://ns.adobe.com/xap/1.0/\x00" + packet
+        jpeg = jpeg[:2] + b"\xff\xe1" + (len(xmp) + 2).to_bytes(2, "big") + xmp + jpeg[2:]
+        png_io = io.BytesIO()
+        Image.new("RGB", (32, 32), (4, 5, 6)).save(png_io, format="PNG")
+        from ptt_meta.asset_generation.image_ops import _png_upsert_xmp
+        png = _png_upsert_xmp(png_io.getvalue(), packet)
+        for raw in (jpeg, png):
+            written, flag = write_ai_source(raw, False)
+            self.assertTrue(flag)
+            blob = written
+            if written.startswith(b"\x89PNG"):
+                from ptt_meta.asset_generation.image_ops import _png_xmp
+                blob = _png_xmp(written) or b""
+                blob = blob.split(b"\x00", 5)[-1]
+            else:
+                blob = metadata_snapshot(written)["xmp"] or b""
+                if blob.startswith(b"http://ns.adobe.com/xap/1.0/\x00"):
+                    blob = blob[len(b"http://ns.adobe.com/xap/1.0/\x00"):]
+            root = ET.fromstring(blob)
+            found = [
+                value for element in root.iter()
+                for key, value in element.attrib.items()
+                if key.endswith("DigitalSourceType") or key == "DigitalSourceType"
+            ]
+            self.assertTrue(any("trainedAlgorithmicMedia" in value for value in found))
+
+    def test_cmyk_icc_is_not_copied_onto_rgb_crop(self) -> None:
+        image = Image.new("CMYK", (1400, 1400), (10, 20, 30, 40))
+        icc = bytearray(128)
+        icc[16:20] = b"CMYK"
+        out = io.BytesIO()
+        image.save(out, format="JPEG", quality=90, icc_profile=bytes(icc))
+        cropped, _w, _h, _r = crop_ratio(out.getvalue(), "1:1", jpeg=True)
+        opened = Image.open(io.BytesIO(cropped))
+        self.assertEqual(opened.mode, "RGB")
+        profile = opened.info.get("icc_profile") or b""
+        self.assertFalse(len(profile) >= 20 and profile[16:20] == b"CMYK")
+
+    def test_png_xmp_survives_jpeg_crop_for_instagram(self) -> None:
+        packet = (
+            b"<x:xmpmeta xmlns:x='adobe:ns:meta/'>"
+            b"<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>"
+            b"<rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/' dc:rights='KeepXMP'/>"
+            b"</rdf:RDF></x:xmpmeta>"
+        )
+        png_io = io.BytesIO()
+        Image.new("RGB", (1400, 1400), (9, 8, 7)).save(png_io, format="PNG")
+        from ptt_meta.asset_generation.image_ops import _png_upsert_xmp
+        png = _png_upsert_xmp(png_io.getvalue(), packet)
+        cropped, _w, _h, _r = crop_ratio(png, "1:1", jpeg=True)
+        self.assertTrue(cropped.startswith(b"\xff\xd8"))
+        self.assertIn(b"KeepXMP", metadata_snapshot(cropped)["xmp"] or b"")
+
+    def test_commercial_adapter_has_fetch(self) -> None:
+        adapter = CommercialAdapter({"unit_cost_usd": "1"})
+        self.assertTrue(callable(getattr(adapter, "fetch", None)))
+
+
 if __name__ == "__main__":
     unittest.main()

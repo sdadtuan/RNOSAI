@@ -10,7 +10,7 @@ from typing import Any, Callable, Mapping, Optional
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
-from ptt_meta.asset_generation.errors import AssetError, BeforeSendError, PollPending
+from ptt_meta.asset_generation.errors import AssetError, BeforeSendError, PollPending, PollTransient
 from ptt_meta.asset_generation.hashing import workflow_hash
 
 Transport = Callable[[str, str, Optional[bytes], float], tuple[int, bytes]]
@@ -109,12 +109,20 @@ class ComfyAdapter:
     def fetch(self, vendor_job_id: str) -> dict[str, Any]:
         deadline = time.time() + self.poll_slice
         while True:
-            status, raw = self.transport(
-                "GET", f"{self._gateway()}/history/{quote(vendor_job_id)}", None, self.timeout,
-            )
+            try:
+                status, raw = self.transport(
+                    "GET", f"{self._gateway()}/history/{quote(vendor_job_id)}", None, self.timeout,
+                )
+            except (AssetError, BeforeSendError, PollPending, PollTransient):
+                raise
+            except Exception as exc:
+                raise PollTransient() from exc
             if status >= 400:
                 raise AssetError("vendor_failed")
-            body = json.loads(raw.decode("utf-8") or "{}")
+            try:
+                body = json.loads(raw.decode("utf-8") or "{}")
+            except (UnicodeError, json.JSONDecodeError) as exc:
+                raise PollTransient() from exc
             record = body.get(vendor_job_id) or body
             state = record.get("status") or {}
             if str(state.get("status_str") or "").lower() == "error" or record.get("error"):
@@ -130,7 +138,12 @@ class ComfyAdapter:
                         "subfolder": chosen.get("subfolder") or "",
                         "type": chosen.get("type") or "output",
                     })
-                    view_status, data = self.transport("GET", f"{self._gateway()}/view?{query}", None, self.timeout)
+                    try:
+                        view_status, data = self.transport("GET", f"{self._gateway()}/view?{query}", None, self.timeout)
+                    except (AssetError, BeforeSendError, PollPending, PollTransient):
+                        raise
+                    except Exception as exc:
+                        raise PollTransient() from exc
                     if view_status >= 400 or not data:
                         raise AssetError("vendor_failed")
                     limit = 25 * 1024 * 1024 if videos else 8 * 1024 * 1024

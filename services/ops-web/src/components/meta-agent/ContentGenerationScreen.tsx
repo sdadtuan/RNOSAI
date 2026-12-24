@@ -19,6 +19,7 @@ import {
   type DraftItem,
 } from '@/lib/meta-agent/content-generation';
 import { ConsoleApiError } from '@/lib/meta-agent/console';
+import { panelVariantOptions } from '@/lib/meta-agent/content-assets';
 import { ContentAssetPanel } from './ContentAssetPanel';
 import { FormField, useLoader } from './console-parts';
 import { MetaAgentPageShell } from './MetaAgentPageShell';
@@ -161,6 +162,7 @@ function GenerationBody() {
             clientId={clientId}
             itemId={item.id}
             channel={item.channel}
+            variants={panelVariantOptions(item)}
             onChanged={() => {
               void reload(clientId);
             }}

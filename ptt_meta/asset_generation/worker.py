@@ -18,7 +18,7 @@ from typing import Any, Callable
 from ptt_meta.asset_generation.caps import cap_timezone, notify_cap_reached, period_bounds, reserve_cost
 from ptt_meta.asset_generation.comfy import ComfyAdapter
 from ptt_meta.asset_generation.commercial import CommercialAdapter
-from ptt_meta.asset_generation.errors import AssetError, BeforeSendError, PollPending
+from ptt_meta.asset_generation.errors import AssetError, BeforeSendError, PollPending, PollTransient
 from ptt_meta.asset_generation.flags import asset_generation_enabled
 from ptt_meta.asset_generation.hashing import prompt_hash
 from ptt_meta.asset_generation.image_ops import detect_c2pa, digital_source_type, ratio_label, write_ai_source
@@ -83,7 +83,10 @@ def _tenant_pass(connect: Callable[[], Any], tenant: str, adapters: dict[str, An
                     status = 'queued'
                     OR (status IN ('leased', 'submitted') AND (lease_until IS NULL OR lease_until < NOW()))
                   )
-                ORDER BY CASE WHEN status = 'queued' THEN 0 ELSE 1 END, created_at
+                ORDER BY CASE
+                  WHEN status IN ('leased', 'submitted') AND (submitted_at IS NOT NULL OR vendor_job_id IS NOT NULL) THEN 0
+                  ELSE 1
+                END, created_at
                 FOR UPDATE SKIP LOCKED
                 LIMIT 1
                 """,
@@ -130,7 +133,10 @@ def _tenant_pass(connect: Callable[[], Any], tenant: str, adapters: dict[str, An
         _run_job(connect, tenant, job_id, job, adapters, env)
     except Exception:
         log.exception("asset job failed")
-        _fail(connect, tenant, job_id, "worker_failed", "failed", refund=True)
+        if _already_sent(connect, tenant, job_id):
+            _release_poll(connect, tenant, job_id)
+        else:
+            _fail(connect, tenant, job_id, "worker_failed", "failed", refund=True)
     return 1
 
 
@@ -182,7 +188,7 @@ def _run_job(connect: Callable[[], Any], tenant: str, job_id: str, job: tuple[An
                 cur.execute(
                     """
                     UPDATE asset_generation_jobs
-                       SET reserved_cost = %s, reserved_at = NOW()
+                       SET reserved_cost = %s, reserved_at = COALESCE(reserved_at, NOW())
                      WHERE tenant_id = %s::uuid AND id = %s::uuid AND status = 'leased'
                     """,
                     (cost, tenant, job_id),
@@ -192,6 +198,9 @@ def _run_job(connect: Callable[[], Any], tenant: str, job_id: str, job: tuple[An
         conn.commit()
     except AssetError as exc:
         conn.rollback()
+        if vendor_id or submitted_at is not None:
+            _poll_setup_failed(connect, tenant, job_id, submitted_at, profile, env)
+            return
         if exc.code == "asset_cap_reached":
             _notify(connect, tenant, exc.detail or "daily")
         status = "blocked" if exc.code.startswith("asset_cap") else "failed"
@@ -200,6 +209,9 @@ def _run_job(connect: Callable[[], Any], tenant: str, job_id: str, job: tuple[An
     except Exception:
         conn.rollback()
         log.exception("asset job setup failed")
+        if vendor_id or submitted_at is not None:
+            _poll_setup_failed(connect, tenant, job_id, submitted_at, profile, env)
+            return
         _fail(connect, tenant, job_id, "worker_failed", "failed", refund=True)
         return
     finally:
@@ -223,7 +235,7 @@ def _run_job(connect: Callable[[], Any], tenant: str, job_id: str, job: tuple[An
             return
         _store_result(connect, tenant, job_id, client, item_id, variant_id, kind, actor, profile, submitted,
                       prompt, seed, cost, env, inputs)
-    except PollPending:
+    except (PollPending, PollTransient):
         _release_poll(connect, tenant, job_id)
     except BeforeSendError as exc:
         if sent:
@@ -251,11 +263,10 @@ def _assert_supported(adapter: Any, profile: dict[str, Any], kind: str, negative
     if kind != "still_image" and supported is not True:
         if profile.get("adapter") in {"comfyui", "commercial"} or supported is False:
             raise BeforeSendError("provider_kind_unsupported")
-    if negative and not profile.get("accepts_negative_prompt") and not getattr(adapter, "accepts_negative_prompt", False):
-        if profile.get("adapter") in {"comfyui", "commercial"}:
-            bindings_ok = profile.get("adapter") == "comfyui" and profile.get("accepts_negative_prompt")
-            if not bindings_ok:
-                raise BeforeSendError("negative_prompt_unsupported")
+    if negative and profile.get("adapter") == "commercial" and not profile.get("accepts_negative_prompt") and not getattr(
+        adapter, "accepts_negative_prompt", False
+    ):
+        raise BeforeSendError("negative_prompt_unsupported")
 
 
 def _submit(connect: Callable[[], Any], tenant: str, job_id: str, adapter: Any, profile: dict[str, Any],
@@ -341,49 +352,55 @@ def _fallback_or_fail(connect: Callable[[], Any], tenant: str, job_id: str, clie
             raise
         finally:
             conn.close()
-        submitted = _submit(connect, tenant, job_id, adapter, fallback, prompt, negative, seed, [], kind, client)
+        inputs = _job_inputs(connect, tenant, job_id)
+        submitted = _submit(connect, tenant, job_id, adapter, fallback, prompt, negative, seed, inputs, kind, client)
         vendor = submitted.get("vendor_job_id")
         if vendor:
             _persist_vendor(connect, tenant, job_id, str(vendor), seed, submitted)
             _finish_fetch(connect, tenant, job_id, client, item_id, variant_id, kind, actor, adapter, fallback,
-                          prompt, negative, seed, submitted, cost, env)
+                          prompt, negative, seed, submitted, cost, env, inputs)
             return
         _store_result(connect, tenant, job_id, client, item_id, variant_id, kind, actor, fallback, submitted,
-                      prompt, seed, cost, env, [])
-    except PollPending:
+                      prompt, seed, cost, env, inputs)
+    except (PollPending, PollTransient):
         _release_poll(connect, tenant, job_id)
     except AssetError as exc:
-        if exc.code == "asset_cap_reached":
-            _notify(connect, tenant, exc.detail or "daily")
-            _fail(connect, tenant, job_id, exc.code, "blocked", refund=True)
+        sent = _intent_marked(connect, tenant, job_id)
+        if not sent:
+            if exc.code == "asset_cap_reached":
+                _notify(connect, tenant, exc.detail or "daily")
+                _fail(connect, tenant, job_id, exc.code, "blocked", refund=True)
+                return
+            code = primary.code if exc.code == "provider_route_missing" else exc.code
+            status = "blocked" if code.startswith("asset_cap") else "failed"
+            _fail(connect, tenant, job_id, code, status, refund=True)
             return
-        if isinstance(exc, BeforeSendError) or exc.code == "provider_route_missing":
-            _fail(connect, tenant, job_id, primary.code if exc.code == "provider_route_missing" else exc.code, "failed", refund=True)
-            return
-        _fail(connect, tenant, job_id, exc.code, "failed_unknown", refund=False)
+        _fail(connect, tenant, job_id, exc.code if exc.code == "vendor_failed" else "failed_unknown",
+              "failed" if exc.code == "vendor_failed" else "failed_unknown", refund=False)
     except Exception:
-        _fail(connect, tenant, job_id, "failed_unknown", "failed_unknown", refund=False)
+        if _intent_marked(connect, tenant, job_id):
+            _fail(connect, tenant, job_id, "failed_unknown", "failed_unknown", refund=False)
+        else:
+            _fail(connect, tenant, job_id, "worker_failed", "failed", refund=True)
 
 
 def _poll_existing(connect: Callable[[], Any], tenant: str, job_id: str, job: tuple[Any, ...], adapter: Any,
                    profile: dict[str, Any], prompt: str, cost: Decimal, kind: str, env: dict[str, str]) -> None:
     client, item_id, variant_id, _kind, _profile, vendor_id, _status, actor, seed, workflow_digest, model_name, submitted_at = job
-    timeout_s = float(profile.get("poll_timeout_s") or env.get("PTT_META_ASSET_POLL_TIMEOUT_S") or 600)
-    if submitted_at is not None:
-        started = submitted_at if submitted_at.tzinfo else submitted_at.replace(tzinfo=timezone.utc)
-        if datetime.now(timezone.utc) - started > timedelta(seconds=timeout_s):
-            _fail(connect, tenant, job_id, "failed_unknown", "failed_unknown", refund=False)
-            return
     submitted = {
         "vendor_job_id": vendor_id,
         "workflow_hash": workflow_digest,
         "model_or_workflow": model_name or profile.get("model") or "comfy@1",
     }
+    expired = _poll_expired(submitted_at, profile, env)
     try:
         _finish_fetch(connect, tenant, job_id, client, item_id, variant_id, kind, actor, adapter, profile,
                       prompt, "", int(seed or 0), submitted, cost, env)
-    except PollPending:
-        _release_poll(connect, tenant, job_id)
+    except (PollPending, PollTransient):
+        if expired:
+            _fail(connect, tenant, job_id, "failed_unknown", "failed_unknown", refund=False)
+        else:
+            _release_poll(connect, tenant, job_id)
     except AssetError as exc:
         _fail(connect, tenant, job_id, exc.code if exc.code == "vendor_failed" else "failed_unknown",
               "failed" if exc.code == "vendor_failed" else "failed_unknown", refund=False)
@@ -561,11 +578,18 @@ def _succeed(connect: Callable[[], Any], tenant: str, job_id: str, client: str, 
                 conn.rollback()
                 return
             cur.execute(
+                "SELECT reserved_at FROM asset_generation_jobs WHERE tenant_id = %s::uuid AND id = %s::uuid",
+                (tenant, job_id),
+            )
+            reserved = cur.fetchone()
+            cur.execute(
                 """
-                INSERT INTO content_generation_costs (tenant_id, content_item_id, kind, adapter, units, cost_estimate, currency)
-                VALUES (%s, %s, %s, %s, 1, %s, 'USD')
+                INSERT INTO content_generation_costs (
+                  tenant_id, content_item_id, kind, adapter, units, cost_estimate, currency, created_at
+                ) VALUES (%s, %s, %s, %s, 1, %s, 'USD', COALESCE(%s, NOW()))
                 """,
-                (tenant, item_id, "video" if kind == "short_video" else "image", profile.get("adapter"), cost),
+                (tenant, item_id, "video" if kind == "short_video" else "image", profile.get("adapter"), cost,
+                 reserved[0] if reserved else None),
             )
         conn.commit()
     finally:
@@ -573,7 +597,43 @@ def _succeed(connect: Callable[[], Any], tenant: str, job_id: str, client: str, 
     del client
 
 
+def _already_sent(connect: Callable[[], Any], tenant: str, job_id: str) -> bool:
+    conn = connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT set_config('app.tenant_id', %s, true)", (tenant,))
+            cur.execute(
+                """
+                SELECT submitted_at IS NOT NULL OR vendor_job_id IS NOT NULL
+                FROM asset_generation_jobs WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """,
+                (tenant, job_id),
+            )
+            row = cur.fetchone()
+            return bool(row and row[0])
+    finally:
+        conn.close()
+
+
+def _poll_expired(submitted_at: Any, profile: dict[str, Any], env: dict[str, str]) -> bool:
+    if submitted_at is None:
+        return False
+    timeout_s = float(profile.get("poll_timeout_s") or env.get("PTT_META_ASSET_POLL_TIMEOUT_S") or 600)
+    started = submitted_at if getattr(submitted_at, "tzinfo", None) else submitted_at.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - started > timedelta(seconds=timeout_s)
+
+
+def _poll_setup_failed(connect: Callable[[], Any], tenant: str, job_id: str, submitted_at: Any,
+                       profile: dict[str, Any], env: dict[str, str]) -> None:
+    if _poll_expired(submitted_at, profile, env):
+        _fail(connect, tenant, job_id, "failed_unknown", "failed_unknown", refund=False)
+        return
+    _release_poll(connect, tenant, job_id)
+
+
 def _fail(connect: Callable[[], Any], tenant: str, job_id: str, code: str, status: str, *, refund: bool) -> None:
+    if refund and _already_sent(connect, tenant, job_id):
+        refund = False
     conn = connect()
     try:
         with conn.cursor() as cur:
