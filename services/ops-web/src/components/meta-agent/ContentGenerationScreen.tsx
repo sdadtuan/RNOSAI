@@ -19,6 +19,7 @@ import {
   type DraftItem,
 } from '@/lib/meta-agent/content-generation';
 import { ConsoleApiError } from '@/lib/meta-agent/console';
+import { ContentAssetPanel } from './ContentAssetPanel';
 import { FormField, useLoader } from './console-parts';
 import { MetaAgentPageShell } from './MetaAgentPageShell';
 
@@ -156,6 +157,14 @@ function GenerationBody() {
           >
             Sinh nháp
           </Button>
+          <ContentAssetPanel
+            clientId={clientId}
+            itemId={item.id}
+            channel={item.channel}
+            onChanged={() => {
+              void reload(clientId);
+            }}
+          />
           <Button
             onClick={() =>
               run(async () => {

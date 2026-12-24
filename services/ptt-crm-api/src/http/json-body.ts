@@ -10,6 +10,9 @@ export const MARKETING_PLAN_JSON_LIMIT = '24mb';
 export const IMPL_TASK_BODY_JSON_LIMIT = '15mb';
 const MARKETING_PLAN_PATCH = /^\/api\/v1\/leads\/\d+\/presales\/marketing-plan\/?$/;
 const IMPL_TASK_BODY_PATH = /^\/api\/v1\/impl\/tasks\/\d+\/(logs|submit)\/?$/;
+/** 25 MB video as base64 plus JSON fields. Other routes stay at 100kb. */
+export const CONTENT_ASSET_IMPORT_JSON_LIMIT = '36mb';
+const CONTENT_ASSET_IMPORT_PATH = '/api/v1/meta-agent/content-assets/import';
 
 function keepRawBody(req: Request, _res: unknown, buffer: Buffer): void {
   if (Buffer.isBuffer(buffer) && buffer.length) req.rawBody = buffer;
@@ -32,6 +35,7 @@ export function mountJsonBody(app: INestApplication): void {
     return implTaskJson(req, res, next);
   });
   app.use(P13_CATALOG_IMPORT_PATH, json({ limit: P13_CATALOG_IMPORT_JSON_LIMIT, verify: keepRawBody }));
+  app.use(CONTENT_ASSET_IMPORT_PATH, json({ limit: CONTENT_ASSET_IMPORT_JSON_LIMIT, verify: keepRawBody }));
   app.use(json({ limit: DEFAULT_JSON_LIMIT, verify: keepRawBody }));
   app.use(urlencoded({ extended: true, limit: DEFAULT_JSON_LIMIT }));
 }

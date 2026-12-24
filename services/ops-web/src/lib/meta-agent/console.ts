@@ -42,6 +42,7 @@ const FLAG_OFF_CODES = new Set<string>([
   'content_generation_disabled',
   'content_claim_verifier_disabled',
   'content_compliance_disabled',
+  'asset_generation_disabled',
   'settings_disabled',
   'llm_disabled',
   'preflight_disabled',

@@ -1,5 +1,9 @@
 # Content Agent: baseline trước E0 + E1
 
+## Quyết định E5
+
+`AssetGenerator` nằm ở Python (`ptt_meta/`), cùng mẫu E3/E4. Nest chỉ kiểm quyền rồi chuyển tiếp có chữ ký. E0 chưa ghi quyết định này; E5 chốt như trên.
+
 Số liệu pass/fail/skip của `main` tại `20224b17` (merge PR #89 S2-4), đo ngày 2026-12-22 trước khi thêm cờ và schema Content Agent. Mọi đợt Content Agent sau so với bảng này: không được có fail mới, không có lỗi `tsc` mới.
 
 ## Cách đo

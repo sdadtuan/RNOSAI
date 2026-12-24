@@ -321,6 +321,11 @@ CONTENT_POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
     # null: restricted industries are not configured, so content FR-10.11 is NEEDS_EDIT.
     # []: confirmed that no industry is restricted. A non-empty list raises approval to CA3.
     _row("content_compliance.restricted_industries", None, "FR-10.11", STATUS_UNSET),
+    # Proposal for E5: original prompts expire after this many days. Hashes stay on provenance.
+    _row("asset_generation.prompt_retention_days", 90, "FR-17.11 (đề xuất)", STATUS_MD),
+    _row("asset_generation.routing", None, "FR-17.10", STATUS_UNSET),
+    _row("asset_generation.cap_timezone", "Asia/Ho_Chi_Minh", "FR-17.15", STATUS_DECIDED),
+    _row("asset_generation.max_upscale", "1", "FR-17.9", STATUS_DECIDED),
 )
 
 
@@ -383,6 +388,67 @@ def _content_policy_keys(document: Mapping[str, Any]) -> dict[str, Any]:
         name = str(key)
         if not name.startswith("_"):
             walk(name, value)
+    return found
+
+
+_CAP_KEYS = (
+    "asset_generation.tenant_daily_cap_usd",
+    "asset_generation.tenant_monthly_cap_usd",
+)
+
+
+def load_asset_caps(cur: Any, tenant_id: str) -> dict[str, Any]:
+    """Daily and monthly image/video caps. Platform then tenant only. Client scope cannot raise them."""
+    values = {key: policy_param(key).value for key in _CAP_KEYS}
+    cur.execute("SELECT to_regclass('public.meta_policies')")
+    if cur.fetchone()[0] is None:
+        return values
+    cur.execute(STRICT_LEGACY_RLS_SQL, {"tenant_id": tenant_id})
+    cur.execute(
+        """
+        SELECT scope, scope_id, version, document
+        FROM meta_policies
+        WHERE tenant_id = %s::uuid AND active = TRUE
+          AND scope IN ('platform', 'tenant')
+        ORDER BY version
+        """,
+        (tenant_id,),
+    )
+    chosen: dict[str, tuple[int, dict[str, Any]]] = {}
+    for scope, scope_id, version, document in cur.fetchall():
+        sid = str(scope_id or "").strip().lower()
+        if scope == "tenant" and sid not in ("", tenant_id.lower()):
+            continue
+        if isinstance(document, str):
+            document = json.loads(document or "{}")
+        current = chosen.get(scope)
+        if current is None or int(version) >= current[0]:
+            chosen[scope] = (int(version), document or {})
+    for scope in ("platform", "tenant"):
+        packed = chosen.get(scope)
+        if packed is None:
+            continue
+        found = _keys_named(packed[1], set(_CAP_KEYS))
+        values.update(found)
+    return values
+
+
+def _keys_named(document: Mapping[str, Any], known: set[str]) -> dict[str, Any]:
+    found: dict[str, Any] = {}
+
+    def walk(prefix: str, node: Any) -> None:
+        if prefix in known:
+            found[prefix] = node
+            return
+        if isinstance(node, Mapping):
+            for key, value in node.items():
+                name = str(key)
+                if not name.startswith("_"):
+                    walk(f"{prefix}.{name}" if prefix else name, value)
+
+    for key, value in (document or {}).items():
+        if not str(key).startswith("_"):
+            walk(str(key), value)
     return found
 
 

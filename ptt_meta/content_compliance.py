@@ -29,7 +29,7 @@ from ptt_meta.policy_params import load_content_policy, policy_param
 from ptt_meta.preflight import TrustedConfig, _geo, _host_allowed, _internal_host, _sac, _terms
 
 FLAG = "PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED"
-RULESET = "content-e4.2"
+RULESET = "content-e5.1"
 _URL = re.compile(r"https?://[^\s<>\"]+", re.IGNORECASE)
 _LEVEL = {None: 0, "CA1": 1, "CA2": 2, "CA3": 3}
 _RANK = {PASS: 0, NEEDS_EDIT: 1, BLOCK: 2}
@@ -141,6 +141,9 @@ def content_fingerprint(item: Mapping[str, Any], assets: list[Mapping[str, Any]]
                 "storage_ref": asset.get("storage_ref"),
                 "params": asset.get("params") or {},
                 "talent_release": asset.get("talent_release"),
+                "content_sha256": asset.get("content_sha256"),
+                "review_passed": asset.get("review_passed"),
+                "selected": asset.get("selected", True),
             }
             for asset in assets
         ],
@@ -420,25 +423,51 @@ class ContentCompliance:
             clause = "AND a.variant_id = %s::uuid"
             args = (tenant, item_id, variant_id)
         cur.execute(
+            """
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'content_assets' AND column_name = 'selected'
+            """
+        )
+        has_selected = cur.fetchone() is not None
+        selected_sql = "AND a.selected IS TRUE" if has_selected else ""
+        sha_sql = "a.content_sha256" if has_selected else "NULL"
+        cur.execute(
             f"""
             SELECT a.id::text, a.aspect_ratio, a.mime, a.bytes, a.origin, a.storage_ref,
-                   p.params, p.talent_release, a.variant_id::text
+                   p.params, p.talent_release, a.variant_id::text, {sha_sql}
             FROM content_assets a
             LEFT JOIN asset_provenance p ON p.tenant_id = a.tenant_id AND p.asset_id = a.id
             WHERE a.tenant_id = %s::uuid AND a.content_item_id = %s::uuid
               {clause}
+              {selected_sql}
             ORDER BY a.id
             """,
             args,
         )
         assets = []
-        for row in cur.fetchall():
+        rows = cur.fetchall()
+        cur.execute("SELECT to_regclass('public.asset_reviews')")
+        review_table = cur.fetchone()[0] is not None
+        for row in rows:
             params = row[6] or {}
             if isinstance(params, str):
                 params = json.loads(params or "{}")
+            review_passed = None
+            if review_table and row[4] in {"ai_generated", "ai_edited"} and row[9]:
+                cur.execute(
+                    """
+                    SELECT passed FROM asset_reviews
+                    WHERE tenant_id = %s::uuid AND asset_id = %s::uuid AND content_sha256 = %s
+                    ORDER BY reviewed_at DESC LIMIT 1
+                    """,
+                    (tenant, row[0], row[9]),
+                )
+                found = cur.fetchone()
+                review_passed = bool(found and found[0])
             assets.append({
                 "id": row[0], "aspect_ratio": row[1], "mime": row[2], "bytes": row[3], "origin": row[4],
                 "storage_ref": row[5], "params": params, "talent_release": row[7], "variant_id": row[8],
+                "content_sha256": row[9], "review_passed": review_passed, "selected": True,
             })
         return assets
 
@@ -592,6 +621,10 @@ class ContentCompliance:
                 else:
                     results.append(_result("FR-17.30", PASS, "Đã có chữ ảnh minh họa trên hình và trong caption.",
                                            asset_id=asset["id"], position=label_position, size=label_size))
+            if asset.get("origin") in {"ai_generated", "ai_edited"} and asset.get("review_passed") is False:
+                results.append(_result("FR-17.14", NEEDS_EDIT, "Asset AI chưa có checklist duyệt đạt cho đúng file.",
+                                       asset_id=asset["id"]))
+                verdict = _worse(verdict, NEEDS_EDIT)
             if str(asset.get("mime") or "").startswith("image/") and self._distortion is None:
                 results.append(_result("FR-17.14", NEEDS_EDIT, "Chưa có bộ phát hiện hình méo.", asset_id=asset["id"]))
                 verdict = _worse(verdict, NEEDS_EDIT)
@@ -965,11 +998,19 @@ class ContentCompliance:
             return _result("FR-17.31", PASS, "Cảnh báo nhãn tài khoản AI đang tắt.")
         cur.execute(
             """
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'content_assets' AND column_name = 'selected'
+            """
+        )
+        selected_sql = "AND a.selected IS TRUE" if cur.fetchone() is not None else ""
+        cur.execute(
+            f"""
             SELECT i.id::text,
                    EXISTS (
                      SELECT 1 FROM content_assets a
                      JOIN asset_provenance p ON p.tenant_id = a.tenant_id AND p.asset_id = a.id
                      WHERE a.tenant_id = i.tenant_id AND a.content_item_id = i.id
+                       {selected_sql}
                        AND a.origin IN ('ai_generated', 'ai_edited')
                        AND (
                          COALESCE(p.params->>'has_real_person', '') IN ('true', '1', 'yes')

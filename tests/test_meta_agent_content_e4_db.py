@@ -354,6 +354,28 @@ class TestCompliance(_Base):
                 "INSERT INTO asset_provenance (tenant_id, asset_id, params, talent_release) VALUES (%s, %s, %s::jsonb, %s)",
                 (tenant, asset, json.dumps(params or {}), talent),
             )
+            cur.execute(
+                """
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'content_assets' AND column_name = 'content_sha256'
+                """
+            )
+            if cur.fetchone() and origin in {"ai_generated", "ai_edited"}:
+                digest = f"e4-{asset}"
+                cur.execute("UPDATE content_assets SET content_sha256 = %s WHERE id = %s", (digest, asset))
+                cur.execute("SELECT client_id::text FROM content_items WHERE id = %s", (item,))
+                client_id = cur.fetchone()[0]
+                cur.execute("SELECT to_regclass('public.asset_reviews')")
+                if cur.fetchone()[0] is not None and client_id:
+                    cur.execute(
+                        """
+                        INSERT INTO asset_reviews (
+                          tenant_id, client_id, asset_id, content_sha256, reviewed_by,
+                          hands_face_ok, text_ok, logo_ok, figures_ok, identifiable_real_person, passed
+                        ) VALUES (%s, %s, %s, %s, 'e4-fixture', true, true, true, true, false, true)
+                        """,
+                        (tenant, client_id, asset, digest),
+                    )
         return asset
 
     def _approve_kit(self, client: str, ref: str | None, version: int = 1) -> str:

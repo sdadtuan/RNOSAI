@@ -1,0 +1,12 @@
+{
+  "name": "sample-still",
+  "version": "1",
+  "bindings": {
+    "prompt": {"node": "6", "input": "text"},
+    "seed": {"node": "3", "input": "seed"}
+  },
+  "workflow": {
+    "3": {"class_type": "KSampler", "inputs": {"seed": 0, "steps": 4}},
+    "6": {"class_type": "CLIPTextEncode", "inputs": {"text": ""}}
+  }
+}

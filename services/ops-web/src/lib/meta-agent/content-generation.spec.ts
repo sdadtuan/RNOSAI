@@ -26,6 +26,7 @@ describe('Content Agent E3: màn Sinh nội dung', () => {
     expect(screen).toContain('featureEnabled={metaAgentContentEnabled()}');
     expect(screen).toContain('Sinh nội dung');
     expect(screen).toContain('Chạy Compliance');
+    expect(screen).toContain('ContentAssetPanel');
     expect(screen).toContain('complianceScheduleText');
     expect(screen).toContain('latestCompliance');
     expect(screen).toContain('Khai báo AI');
