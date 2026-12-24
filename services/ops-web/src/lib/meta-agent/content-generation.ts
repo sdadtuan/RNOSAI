@@ -17,6 +17,7 @@ export type DraftItem = {
   channel: string | null;
   calendar_id: string | null;
   brief: { text?: string } | null;
+  variants?: Array<{ id: string; variant_key: string }>;
 };
 
 export function createBrief(token: string, body: Record<string, unknown>) {

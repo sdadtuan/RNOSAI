@@ -39,6 +39,7 @@ import { metaGd3Imports } from './meta-agent/meta-gd3.module';
 import { contentPlanningImports } from './meta-agent/content-planning/content-planning.module';
 import { contentGenerationImports } from './meta-agent/content-generation/content-generation.module';
 import { contentComplianceImports } from './meta-agent/content-compliance/content-compliance.module';
+import { contentAssetsImports } from './meta-agent/content-assets/content-assets.module';
 import { MetaTenantRbacModule } from './meta-agent/meta-tenant-rbac.module';
 import { AiIntelligenceModule } from './ai-intelligence/ai-intelligence.module';
 import { AutomationEngineModule } from './automation-engine/automation-engine.module';
@@ -263,6 +264,7 @@ import { P13Module } from './p13/p13.module';
     ...contentPlanningImports(),
     ...contentGenerationImports(),
     ...contentComplianceImports(),
+    ...contentAssetsImports(),
     AiIntelligenceModule,
     AutomationWorkflowsModule,
     AutomationEngineModule,

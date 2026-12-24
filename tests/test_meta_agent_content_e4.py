@@ -40,7 +40,7 @@ class TestPlacementAndFingerprint(unittest.TestCase):
         self.assertNotEqual(first, content_fingerprint(changed, assets))
         other = [dict(assets[0], aspect_ratio="9:16")]
         self.assertNotEqual(first, content_fingerprint(item, other))
-        self.assertEqual(RULESET, "content-e4.2")
+        self.assertEqual(RULESET, "content-e5.1")
         self.assertNotEqual(first, content_fingerprint(dict(item, claims_used=[{"kb_claim_id": "c1"}]), assets))
 
     def test_http_and_hashtag_urls_are_found_and_trailing_punctuation_is_dropped(self) -> None:

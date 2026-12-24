@@ -1197,6 +1197,10 @@ def dispatch(deps: Deps, who: Identity, method: str, path: str, query: Mapping[s
         from ptt_meta.content_compliance_api import dispatch_compliance
 
         return dispatch_compliance(deps, who, method, path, query, body)
+    if path.startswith("/content-assets"):
+        from ptt_meta.content_assets_api import dispatch_assets
+
+        return dispatch_assets(deps, who, method, path, query, body)
     route, params, known = _match(method.upper(), path)
     if route is None:
         return (405 if known else 404), {"error": "method_not_allowed" if known else "not_found"}

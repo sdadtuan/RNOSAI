@@ -29,7 +29,7 @@ from ptt_meta.policy_params import load_content_policy, policy_param
 from ptt_meta.preflight import TrustedConfig, _geo, _host_allowed, _internal_host, _sac, _terms
 
 FLAG = "PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED"
-RULESET = "content-e4.2"
+RULESET = "content-e5.1"
 _URL = re.compile(r"https?://[^\s<>\"]+", re.IGNORECASE)
 _LEVEL = {None: 0, "CA1": 1, "CA2": 2, "CA3": 3}
 _RANK = {PASS: 0, NEEDS_EDIT: 1, BLOCK: 2}
@@ -114,6 +114,59 @@ def _jsonable(value: Any) -> Any:
     return value
 
 
+def illustration_visual(origin: str, params: Mapping[str, Any]) -> bool:
+    return origin in {"ai_generated", "ai_edited"} or (origin == "designer" and _truthy(params.get("designer_3d")))
+
+
+def project_context(cur: Any, tenant: str, client: str, item_id: str, variant_id: str | None) -> tuple[bool, bool]:
+    cur.execute(
+        "SELECT sac_categories FROM meta_client_context WHERE tenant_id = %s::uuid AND client_id = %s::uuid",
+        (tenant, client),
+    )
+    row = cur.fetchone()
+    categories = row[0] if row else []
+    if isinstance(categories, str):
+        categories = json.loads(categories or "[]")
+    housing = "HOUSING" in {str(value).upper() for value in (categories or [])}
+    cur.execute(
+        "SELECT claims_used FROM content_items WHERE tenant_id = %s::uuid AND client_id = %s::uuid AND id = %s::uuid",
+        (tenant, client, item_id),
+    )
+    item = cur.fetchone()
+    claims = list(item[0] or []) if item else []
+    if variant_id:
+        cur.execute(
+            """
+            SELECT caption, claims_used FROM content_variants
+            WHERE tenant_id = %s::uuid AND id = %s::uuid
+            """,
+            (tenant, variant_id),
+        )
+        variant = cur.fetchone()
+        if variant:
+            variant_claims = list(variant[1] or [])
+            claims = claims + variant_claims if not str(variant[0] or "").strip() else variant_claims
+    ids = []
+    for raw in ids_from_claims_used(claims):
+        try:
+            ids.append(str(uuid.UUID(str(raw))))
+        except ValueError:
+            continue
+    project = False
+    if ids:
+        cur.execute(
+            """
+            SELECT 1 FROM kb_claims
+            WHERE tenant_id = %s::uuid AND client_id = %s::uuid AND id = ANY(%s::uuid[])
+              AND re_project_id IS NOT NULL
+            LIMIT 1
+            """,
+            (tenant, client, ids),
+        )
+        project = cur.fetchone() is not None
+    return housing, project
+
+
 def content_fingerprint(item: Mapping[str, Any], assets: list[Mapping[str, Any]],
                         trusted: Mapping[str, Any] | None = None) -> str:
     payload = {
@@ -141,6 +194,9 @@ def content_fingerprint(item: Mapping[str, Any], assets: list[Mapping[str, Any]]
                 "storage_ref": asset.get("storage_ref"),
                 "params": asset.get("params") or {},
                 "talent_release": asset.get("talent_release"),
+                "content_sha256": asset.get("content_sha256"),
+                "review_passed": asset.get("review_passed"),
+                "selected": asset.get("selected", True),
             }
             for asset in assets
         ],
@@ -420,25 +476,51 @@ class ContentCompliance:
             clause = "AND a.variant_id = %s::uuid"
             args = (tenant, item_id, variant_id)
         cur.execute(
+            """
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'content_assets' AND column_name = 'selected'
+            """
+        )
+        has_selected = cur.fetchone() is not None
+        selected_sql = "AND a.selected IS TRUE" if has_selected else ""
+        sha_sql = "a.content_sha256" if has_selected else "NULL"
+        cur.execute(
             f"""
             SELECT a.id::text, a.aspect_ratio, a.mime, a.bytes, a.origin, a.storage_ref,
-                   p.params, p.talent_release, a.variant_id::text
+                   p.params, p.talent_release, a.variant_id::text, {sha_sql}
             FROM content_assets a
             LEFT JOIN asset_provenance p ON p.tenant_id = a.tenant_id AND p.asset_id = a.id
             WHERE a.tenant_id = %s::uuid AND a.content_item_id = %s::uuid
               {clause}
+              {selected_sql}
             ORDER BY a.id
             """,
             args,
         )
         assets = []
-        for row in cur.fetchall():
+        rows = cur.fetchall()
+        cur.execute("SELECT to_regclass('public.asset_reviews')")
+        review_table = cur.fetchone()[0] is not None
+        for row in rows:
             params = row[6] or {}
             if isinstance(params, str):
                 params = json.loads(params or "{}")
+            review_passed = None
+            if review_table and row[4] in {"ai_generated", "ai_edited"} and row[9]:
+                cur.execute(
+                    """
+                    SELECT passed FROM asset_reviews
+                    WHERE tenant_id = %s::uuid AND asset_id = %s::uuid AND content_sha256 = %s
+                    ORDER BY reviewed_at DESC LIMIT 1
+                    """,
+                    (tenant, row[0], row[9]),
+                )
+                found = cur.fetchone()
+                review_passed = bool(found and found[0])
             assets.append({
                 "id": row[0], "aspect_ratio": row[1], "mime": row[2], "bytes": row[3], "origin": row[4],
                 "storage_ref": row[5], "params": params, "talent_release": row[7], "variant_id": row[8],
+                "content_sha256": row[9], "review_passed": review_passed, "selected": True,
             })
         return assets
 
@@ -592,6 +674,10 @@ class ContentCompliance:
                 else:
                     results.append(_result("FR-17.30", PASS, "Đã có chữ ảnh minh họa trên hình và trong caption.",
                                            asset_id=asset["id"], position=label_position, size=label_size))
+            if asset.get("origin") in {"ai_generated", "ai_edited"} and asset.get("review_passed") is False:
+                results.append(_result("FR-17.14", NEEDS_EDIT, "Asset AI chưa có checklist duyệt đạt cho đúng file.",
+                                       asset_id=asset["id"]))
+                verdict = _worse(verdict, NEEDS_EDIT)
             if str(asset.get("mime") or "").startswith("image/") and self._distortion is None:
                 results.append(_result("FR-17.14", NEEDS_EDIT, "Chưa có bộ phát hiện hình méo.", asset_id=asset["id"]))
                 verdict = _worse(verdict, NEEDS_EDIT)
@@ -965,11 +1051,19 @@ class ContentCompliance:
             return _result("FR-17.31", PASS, "Cảnh báo nhãn tài khoản AI đang tắt.")
         cur.execute(
             """
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'content_assets' AND column_name = 'selected'
+            """
+        )
+        selected_sql = "AND a.selected IS TRUE" if cur.fetchone() is not None else ""
+        cur.execute(
+            f"""
             SELECT i.id::text,
                    EXISTS (
                      SELECT 1 FROM content_assets a
                      JOIN asset_provenance p ON p.tenant_id = a.tenant_id AND p.asset_id = a.id
                      WHERE a.tenant_id = i.tenant_id AND a.content_item_id = i.id
+                       {selected_sql}
                        AND a.origin IN ('ai_generated', 'ai_edited')
                        AND (
                          COALESCE(p.params->>'has_real_person', '') IN ('true', '1', 'yes')
