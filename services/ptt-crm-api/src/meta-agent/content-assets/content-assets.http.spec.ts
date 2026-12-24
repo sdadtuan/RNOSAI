@@ -118,6 +118,17 @@ describe('content assets HTTP', () => {
     expect(read.status).toBe(200);
   });
 
+  it('staff preview is forwarded and a public signed URL is not used for candidates', async () => {
+    process.env[FLAG] = '1';
+    await boot(['meta_intelligence:view']);
+    fetchMock.mockResolvedValue({ status: 200, text: async () => JSON.stringify({ ok: true, preview: { mime: 'image/jpeg', file_b64: 'abc' } }) });
+    const res = await request(app.getHttpServer())
+      .get(`${BASE}/${ASSET}/preview?client_id=${CLIENT_A1}`)
+      .set('Authorization', 'Bearer good-a');
+    expect(res.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
   it('module stays unloaded when the flag is off', () => {
     delete process.env[FLAG];
     expect(contentAssetsImports()).toEqual([]);

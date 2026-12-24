@@ -12,8 +12,8 @@ from ptt_meta.asset_generation.caps import parse_cap, reserve_cost
 from ptt_meta.asset_generation.errors import AssetError
 from ptt_meta.asset_generation.flags import require_asset_generation
 from ptt_meta.asset_generation.hashing import prompt_hash, sha256_bytes
-from ptt_meta.asset_generation.image_ops import crop_ratio, has_c2pa, ratio_label, stamp_label, write_ai_source
-from ptt_meta.asset_generation.media import declares_ai, inspect_upload
+from ptt_meta.asset_generation.image_ops import crop_ratio, detect_c2pa, digital_source_type, ratio_label, stamp_label, write_ai_source
+from ptt_meta.asset_generation.media import declares_ai, inspect_upload, sniff
 from ptt_meta.asset_generation.providers import load_profiles
 from ptt_meta.asset_generation.routing import choose_profile
 from ptt_meta.asset_generation.sign import sign_asset
@@ -22,7 +22,13 @@ from ptt_meta.policy_params import load_asset_caps, load_content_policy
 
 # E8 may publish only a selected asset that has passed the compliance gate.
 
-CHECKLIST = ("hands_face_ok", "text_ok", "logo_ok", "figures_ok")
+CHECKLIST = ("hands_face_ok", "text_ok", "logo_ok", "figures_ok", "identifiable_real_person")
+
+
+def require_bool(body: Mapping[str, Any], name: str) -> bool:
+    if name not in body or not isinstance(body.get(name), bool):
+        raise AssetError("declaration_invalid")
+    return bool(body.get(name))
 
 
 class ContentAssets:
@@ -54,6 +60,21 @@ class ContentAssets:
         if cur.fetchone() is None:
             raise AssetError("item_not_found")
 
+    def _variant(self, cur: Any, tenant: str, client: str, item_id: str, variant_id: Any) -> None:
+        if variant_id in (None, ""):
+            return
+        cur.execute(
+            """
+            SELECT 1 FROM content_variants v
+            JOIN content_items i ON i.tenant_id = v.tenant_id AND i.id = v.content_item_id
+            WHERE v.tenant_id = %s::uuid AND i.client_id = %s::uuid
+              AND v.content_item_id = %s::uuid AND v.id = %s::uuid
+            """,
+            (tenant, client, item_id, str(variant_id)),
+        )
+        if cur.fetchone() is None:
+            raise AssetError("variant_not_found")
+
     def create_job(self, tenant: str, client: str, item_id: str, body: Mapping[str, Any], actor: str) -> dict[str, Any]:
         require_asset_generation(self._environ)
         kind = str(body.get("job_kind") or "")
@@ -66,11 +87,30 @@ class ContentAssets:
             with conn.cursor() as cur:
                 self._scope(cur, tenant, client)
                 self._item(cur, tenant, client, item_id)
+                self._variant(cur, tenant, client, item_id, body.get("variant_id"))
                 policy = load_content_policy(cur, tenant, client)
                 profiles = load_profiles(self._environ)
                 profile = choose_profile(policy.get("asset_generation.routing"), tenant, kind, profiles)
                 if profile.get("adapter") == "import":
                     raise AssetError("provider_kind_unsupported")
+                if kind in {"short_video", "image_edit", "text_overlay"} and kind not in set(profile.get("kinds") or []):
+                    raise AssetError("provider_kind_unsupported")
+                if body.get("negative_prompt") and not profile.get("accepts_negative_prompt") and profile.get("adapter") == "commercial":
+                    raise AssetError("negative_prompt_unsupported")
+                inputs = body.get("input_assets") or []
+                if kind == "image_edit":
+                    if not isinstance(inputs, list) or not inputs:
+                        raise AssetError("input_assets_required")
+                    for asset_id in inputs:
+                        cur.execute(
+                            """
+                            SELECT 1 FROM content_assets
+                            WHERE tenant_id = %s::uuid AND client_id = %s::uuid AND content_item_id = %s::uuid AND id = %s::uuid
+                            """,
+                            (tenant, client, item_id, str(asset_id)),
+                        )
+                        if cur.fetchone() is None:
+                            raise AssetError("input_asset_invalid")
                 caps = load_asset_caps(cur, tenant)
                 if parse_cap(caps.get("asset_generation.tenant_daily_cap_usd")) is None or parse_cap(
                     caps.get("asset_generation.tenant_monthly_cap_usd")
@@ -81,18 +121,22 @@ class ContentAssets:
                     """
                     INSERT INTO asset_generation_jobs (
                       id, tenant_id, client_id, content_item_id, variant_id, job_kind, provider_profile,
-                      status, idempotency_key, created_by
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'queued', %s, %s)
-                    ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
+                      status, idempotency_key, created_by, input_assets
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'queued', %s, %s, %s::jsonb)
+                    ON CONFLICT (tenant_id, client_id, idempotency_key) DO NOTHING
                     RETURNING id::text
                     """,
-                    (job_id, tenant, client, item_id, body.get("variant_id"), kind, profile["id"], key, actor),
+                    (job_id, tenant, client, item_id, body.get("variant_id"), kind, profile["id"], key, actor,
+                     json.dumps(list(body.get("input_assets") or []))),
                 )
                 row = cur.fetchone()
                 if row is None:
                     cur.execute(
-                        "SELECT id::text, status FROM asset_generation_jobs WHERE tenant_id = %s::uuid AND idempotency_key = %s",
-                        (tenant, key),
+                        """
+                        SELECT id::text, status FROM asset_generation_jobs
+                        WHERE tenant_id = %s::uuid AND client_id = %s::uuid AND idempotency_key = %s
+                        """,
+                        (tenant, client, key),
                     )
                     existing = cur.fetchone()
                     conn.commit()
@@ -145,17 +189,18 @@ class ContentAssets:
         origin = str(body.get("origin") or "")
         if origin not in {"real", "designer"}:
             raise AssetError("origin_invalid")
-        if "has_real_person" not in body or "real_estate_project" not in body or "designer_3d" not in body:
-            raise AssetError("declaration_required")
+        has_person = require_bool(body, "has_real_person")
+        real_estate = require_bool(body, "real_estate_project")
+        designer_3d = require_bool(body, "designer_3d")
         if declares_ai(raw) and origin in {"real", "designer"}:
             raise AssetError("ai_metadata_refused")
         talent = str(body.get("talent_release") or "").strip() or None
         params = {
-            "photorealistic": bool(body.get("photorealistic", origin == "real")),
-            "has_real_person": bool(body.get("has_real_person")),
+            "photorealistic": origin == "real",
+            "has_real_person": has_person,
             "identifiable_real_person": False,
-            "real_estate_project": bool(body.get("real_estate_project")),
-            "designer_3d": bool(body.get("designer_3d")),
+            "real_estate_project": real_estate,
+            "designer_3d": designer_3d,
         }
         ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "video/mp4": "mp4"}[str(info["mime"])]
         ratio = None
@@ -164,10 +209,22 @@ class ContentAssets:
         if str(info["mime"]).startswith("video/") and self._video is not None:
             probed = self._video(raw) or {}
             ratio = probed.get("aspect_ratio")
+        conn = self._connect()
+        try:
+            with conn.cursor() as cur:
+                self._scope(cur, tenant, client)
+                self._item(cur, tenant, client, item_id)
+                self._variant(cur, tenant, client, item_id, body.get("variant_id"))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
         return self._save_asset(
             tenant, client, item_id, body.get("variant_id"), raw, str(info["mime"]), ratio,
             info.get("width"), info.get("height"), origin, actor, "import", "import@1", None, None, None,
-            params, talent, [], False, False, None,
+            params, talent, [], detect_c2pa(raw), bool(digital_source_type(raw)), None,
         )
 
     def crop(self, tenant: str, client: str, asset_id: str, body: Mapping[str, Any], actor: str) -> dict[str, Any]:
@@ -192,24 +249,43 @@ class ContentAssets:
         cropped, width, height, label = crop_ratio(
             data, ratio, str(body.get("anchor") or "center"), policy_upscale, jpeg=jpeg,
         )
-        params_now = source["params"]
-        labeled = bool(body.get("stamp_label")) or bool(params_now.get("real_estate_project")) or bool(params_now.get("designer_3d"))
-        if labeled:
-            label_text = str(policy.get("ai_disclosure.real_estate_ai_label_text") or body.get("label_text") or "ảnh minh họa")
-            cropped = stamp_label(cropped, label_text, jpeg=jpeg or True)
         origin = source["origin"]
+        params_now = source["params"]
+        labeled = origin != "real" and self._needs_label(tenant, client, source)
+        if labeled:
+            label_text = str(policy.get("ai_disclosure.real_estate_ai_label_text") or "ảnh minh họa")
+            cropped = stamp_label(cropped, label_text, jpeg=jpeg)
         written = False
         if origin in {"ai_generated", "ai_edited"}:
             cropped, written = write_ai_source(cropped, origin == "ai_edited")
-        source_c2pa = has_c2pa(data)
-        params = dict(source["params"])
-        params["c2pa_source_present"] = source_c2pa
+        elif digital_source_type(cropped):
+            written = True
+        mime = sniff(cropped)
+        params = dict(params_now)
+        params["c2pa_source_present"] = detect_c2pa(data)
         return self._save_asset(
             tenant, client, source["content_item_id"], source["variant_id"], cropped,
-            "image/jpeg" if (jpeg or labeled) else source["mime"], label, width, height, origin, actor,
+            mime, label, width, height, origin, actor,
             "crop", "crop@1", None, None, None, params, source["talent_release"], [asset_id],
             False, written, asset_id,
         )
+
+    def _needs_label(self, tenant: str, client: str, source: Mapping[str, Any]) -> bool:
+        from ptt_meta.content_compliance import illustration_visual, project_context
+        origin = str(source.get("origin") or "")
+        params = source.get("params") or {}
+        if not illustration_visual(origin, params):
+            return False
+        conn = self._connect()
+        try:
+            with conn.cursor() as cur:
+                self._scope(cur, tenant, client)
+                housing, project_claim = project_context(
+                    cur, tenant, client, source["content_item_id"], source.get("variant_id"),
+                )
+        finally:
+            conn.close()
+        return housing or project_claim or bool(params.get("real_estate_project"))
 
     def set_selected(self, tenant: str, client: str, asset_id: str, selected: bool) -> dict[str, Any]:
         require_asset_generation(self._environ)
@@ -241,9 +317,9 @@ class ContentAssets:
         source = self._asset_row(tenant, client, asset_id)
         if not source.get("content_sha256"):
             raise AssetError("asset_hash_missing")
-        flags = {name: bool(body.get(name)) for name in CHECKLIST}
-        identifiable = bool(body.get("identifiable_real_person"))
-        passed = all(flags.values()) and not identifiable
+        flags = {name: require_bool(body, name) for name in CHECKLIST}
+        identifiable = flags["identifiable_real_person"]
+        passed = all(flags[name] for name in CHECKLIST if name != "identifiable_real_person") and not identifiable
         conn = self._connect()
         try:
             with conn.cursor() as cur:
@@ -262,11 +338,20 @@ class ContentAssets:
                 if identifiable:
                     cur.execute(
                         """
+                        WITH RECURSIVE family AS (
+                          SELECT id, source_asset_id FROM content_assets
+                           WHERE tenant_id = %s::uuid AND client_id = %s::uuid AND id = %s::uuid
+                          UNION
+                          SELECT a.id, a.source_asset_id
+                            FROM content_assets a
+                            JOIN family f ON a.tenant_id = %s::uuid AND a.client_id = %s::uuid
+                             AND (a.id = f.source_asset_id OR a.source_asset_id = f.id)
+                        )
                         UPDATE asset_provenance
                            SET params = COALESCE(params, '{}'::jsonb) || '{"identifiable_real_person": true}'::jsonb
-                         WHERE tenant_id = %s::uuid AND asset_id = %s::uuid
+                         WHERE tenant_id = %s::uuid AND asset_id IN (SELECT id FROM family)
                         """,
-                        (tenant, asset_id),
+                        (tenant, client, asset_id, tenant, client, tenant),
                     )
             conn.commit()
         except Exception:
@@ -313,6 +398,13 @@ class ContentAssets:
                 return rows
         finally:
             conn.close()
+
+    def preview(self, tenant: str, client: str, asset_id: str) -> dict[str, Any]:
+        require_asset_generation(self._environ)
+        row = self._asset_row(tenant, client, asset_id)
+        data = self.store().read(row["storage_ref"])
+        import base64
+        return {"id": asset_id, "mime": row["mime"], "file_b64": base64.b64encode(data).decode("ascii")}
 
     def signed_url(self, tenant: str, client: str, asset_id: str) -> dict[str, Any]:
         require_asset_generation(self._environ)

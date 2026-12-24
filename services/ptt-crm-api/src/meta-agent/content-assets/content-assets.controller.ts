@@ -64,4 +64,9 @@ export class ContentAssetsController {
   signed(@StaffUser() staff: StaffJwtPayload | undefined, @Param('id') id: string, @Body() body: Body_) {
     return this.answer(this.assets.signedUrl(staff, id, body ?? {}));
   }
+
+  @Get(':id/preview')
+  preview(@StaffUser() staff: StaffJwtPayload | undefined, @Param('id') id: string, @Query() query: Body_) {
+    return this.answer(this.assets.preview(staff, id, query));
+  }
 }

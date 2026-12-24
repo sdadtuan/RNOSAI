@@ -1,5 +1,7 @@
 import { json, urlencoded, type NextFunction, type Request, type Response } from 'express';
 import type { INestApplication } from '@nestjs/common';
+import { verifyStaffJwt } from '../staff-auth/staff-jwt.util';
+import { assetGenerationEnabled } from '../meta-agent/content-assets/content-assets.rules';
 
 export const DEFAULT_JSON_LIMIT = '100kb';
 export const P13_CATALOG_IMPORT_JSON_LIMIT = '5mb';
@@ -35,7 +37,25 @@ export function mountJsonBody(app: INestApplication): void {
     return implTaskJson(req, res, next);
   });
   app.use(P13_CATALOG_IMPORT_PATH, json({ limit: P13_CATALOG_IMPORT_JSON_LIMIT, verify: keepRawBody }));
-  app.use(CONTENT_ASSET_IMPORT_PATH, json({ limit: CONTENT_ASSET_IMPORT_JSON_LIMIT, verify: keepRawBody }));
+  const assetImportJson = json({ limit: CONTENT_ASSET_IMPORT_JSON_LIMIT, verify: keepRawBody });
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== 'POST' || req.path !== CONTENT_ASSET_IMPORT_PATH) return next();
+    if (!assetGenerationEnabled()) {
+      req.resume();
+      res.status(404).json({ ok: false, error: 'asset_generation_disabled' });
+      return;
+    }
+    const header = String(req.headers.authorization ?? '').trim();
+    const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+    const secret = process.env.PTT_STAFF_JWT_SECRET ?? '';
+    const payload = token && secret ? verifyStaffJwt(token, secret) : null;
+    if (!payload || payload.token_type !== 'access' || payload.scope) {
+      req.resume();
+      res.status(401).json({ ok: false, error: 'unauthorized' });
+      return;
+    }
+    return assetImportJson(req, res, next);
+  });
   app.use(json({ limit: DEFAULT_JSON_LIMIT, verify: keepRawBody }));
   app.use(urlencoded({ extended: true, limit: DEFAULT_JSON_LIMIT }));
 }

@@ -394,6 +394,7 @@ def _content_policy_keys(document: Mapping[str, Any]) -> dict[str, Any]:
 _CAP_KEYS = (
     "asset_generation.tenant_daily_cap_usd",
     "asset_generation.tenant_monthly_cap_usd",
+    "asset_generation.cap_timezone",
 )
 
 

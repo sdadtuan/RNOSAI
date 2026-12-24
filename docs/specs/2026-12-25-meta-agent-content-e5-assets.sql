@@ -87,11 +87,48 @@ CREATE TABLE IF NOT EXISTS asset_generation_jobs (
     created_by        TEXT,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    submitted_at      TIMESTAMPTZ,
+    reserved_at       TIMESTAMPTZ,
+    seed              BIGINT,
+    workflow_hash     TEXT,
+    model_or_workflow TEXT,
+    input_assets      JSONB NOT NULL DEFAULT '[]'::jsonb,
     UNIQUE (tenant_id, id),
-    UNIQUE (tenant_id, idempotency_key),
+    UNIQUE (tenant_id, client_id, idempotency_key),
     FOREIGN KEY (tenant_id, content_item_id) REFERENCES content_items (tenant_id, id),
     FOREIGN KEY (tenant_id, variant_id) REFERENCES content_variants (tenant_id, id)
 );
+ALTER TABLE asset_generation_jobs ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMPTZ;
+ALTER TABLE asset_generation_jobs ADD COLUMN IF NOT EXISTS reserved_at TIMESTAMPTZ;
+ALTER TABLE asset_generation_jobs ADD COLUMN IF NOT EXISTS seed BIGINT;
+ALTER TABLE asset_generation_jobs ADD COLUMN IF NOT EXISTS workflow_hash TEXT;
+ALTER TABLE asset_generation_jobs ADD COLUMN IF NOT EXISTS model_or_workflow TEXT;
+ALTER TABLE asset_generation_jobs ADD COLUMN IF NOT EXISTS input_assets JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+DO $$
+DECLARE
+  cname text;
+BEGIN
+  SELECT c.conname INTO cname
+    FROM pg_constraint c
+   WHERE c.conrelid = 'public.asset_generation_jobs'::regclass
+     AND c.contype = 'u'
+     AND pg_get_constraintdef(c.oid) = 'UNIQUE (tenant_id, idempotency_key)';
+  IF cname IS NOT NULL THEN
+    EXECUTE format('ALTER TABLE asset_generation_jobs DROP CONSTRAINT %I', cname);
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint c
+     WHERE c.conrelid = 'public.asset_generation_jobs'::regclass
+       AND c.contype = 'u'
+       AND pg_get_constraintdef(c.oid) = 'UNIQUE (tenant_id, client_id, idempotency_key)'
+  ) THEN
+    ALTER TABLE asset_generation_jobs
+      ADD CONSTRAINT asset_generation_jobs_client_idempotency_key
+      UNIQUE (tenant_id, client_id, idempotency_key);
+  END IF;
+END $$;
+
 CREATE INDEX IF NOT EXISTS idx_asset_generation_jobs_tenant
   ON asset_generation_jobs (tenant_id, status, created_at);
 

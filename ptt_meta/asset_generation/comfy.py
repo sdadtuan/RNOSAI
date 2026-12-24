@@ -10,7 +10,7 @@ from typing import Any, Callable, Mapping, Optional
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
-from ptt_meta.asset_generation.errors import AssetError, BeforeSendError
+from ptt_meta.asset_generation.errors import AssetError, BeforeSendError, PollPending
 from ptt_meta.asset_generation.hashing import workflow_hash
 
 Transport = Callable[[str, str, Optional[bytes], float], tuple[int, bytes]]
@@ -33,6 +33,8 @@ class ComfyAdapter:
         self.transport = transport or _default_transport
         self.workflow_dir = workflow_dir or Path(__file__).resolve().parent / "workflows"
         self.timeout = float(profile.get("timeout_s") or 20)
+        self.poll_interval = float(profile.get("poll_interval_s") if profile.get("poll_interval_s") is not None else 1.5)
+        self.poll_slice = float(profile.get("poll_slice_s") if profile.get("poll_slice_s") is not None else self.timeout)
 
     def capabilities(self) -> set[str]:
         return set(self.profile.get("kinds") or [])
@@ -75,6 +77,14 @@ class ComfyAdapter:
         template = self.load_workflow()
         digest = workflow_hash(template["workflow"])
         values = {"prompt": job.get("prompt") or "", "seed": int(job["seed"])}
+        bindings = template.get("bindings") or {}
+        negative = job.get("negative_prompt")
+        if negative:
+            if "negative_prompt" not in bindings:
+                raise BeforeSendError("negative_prompt_unsupported")
+            values["negative_prompt"] = negative
+        if job.get("input_bytes"):
+            raise BeforeSendError("image_edit_unsupported")
         extra = set(job.get("bind") or {}) - set(values)
         if extra:
             raise AssetError("unsafe_binding")
@@ -97,8 +107,8 @@ class ComfyAdapter:
                 "model_or_workflow": f"{template.get('name')}@{template.get('version')}"}
 
     def fetch(self, vendor_job_id: str) -> dict[str, Any]:
-        deadline = time.time() + self.timeout
-        while time.time() < deadline:
+        deadline = time.time() + self.poll_slice
+        while True:
             status, raw = self.transport(
                 "GET", f"{self._gateway()}/history/{quote(vendor_job_id)}", None, self.timeout,
             )
@@ -106,19 +116,32 @@ class ComfyAdapter:
                 raise AssetError("vendor_failed")
             body = json.loads(raw.decode("utf-8") or "{}")
             record = body.get(vendor_job_id) or body
+            state = record.get("status") or {}
+            if str(state.get("status_str") or "").lower() == "error" or record.get("error"):
+                raise AssetError("vendor_failed")
             outputs = record.get("outputs") or {}
             for node in outputs.values():
+                videos = node.get("gifs") or node.get("videos") or []
                 images = node.get("images") or []
-                if images:
-                    image = images[0]
+                chosen = (videos or images or [None])[0]
+                if chosen:
                     query = urlencode({
-                        "filename": image.get("filename"),
-                        "subfolder": image.get("subfolder") or "",
-                        "type": image.get("type") or "output",
+                        "filename": chosen.get("filename"),
+                        "subfolder": chosen.get("subfolder") or "",
+                        "type": chosen.get("type") or "output",
                     })
                     view_status, data = self.transport("GET", f"{self._gateway()}/view?{query}", None, self.timeout)
                     if view_status >= 400 or not data:
                         raise AssetError("vendor_failed")
-                    return {"bytes": data, "mime": "image/png"}
-            time.sleep(0.01)
-        raise AssetError("vendor_timeout")
+                    limit = 25 * 1024 * 1024 if videos else 8 * 1024 * 1024
+                    if len(data) > limit:
+                        raise AssetError("response_too_large")
+                    mime = "video/mp4" if data[4:8] == b"ftyp" else (
+                        "image/jpeg" if data.startswith(b"\xff\xd8\xff") else
+                        "image/png" if data.startswith(b"\x89PNG") else
+                        "image/webp" if data[:4] == b"RIFF" else "application/octet-stream"
+                    )
+                    return {"bytes": data, "mime": mime}
+            if time.time() >= deadline:
+                raise PollPending()
+            time.sleep(max(0.0, self.poll_interval))

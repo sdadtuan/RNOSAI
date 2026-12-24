@@ -1,42 +1,65 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button, Input, Select } from '@rnosai/ui';
 import { getAccessToken } from '@/lib/auth';
-import { META_API_BASE } from '@/lib/meta/api';
 import {
   assetErrorText,
+  checklistReady,
   createAssetJob,
   cropAsset,
   getAssetJob,
   importAsset,
+  importPayload,
   listAssets,
   placementWarning,
+  previewAsset,
   reviewAsset,
   selectAsset,
-  signedAssetUrl,
   type AssetRow,
 } from '@/lib/meta-agent/content-assets';
 import { ConsoleApiError } from '@/lib/meta-agent/console';
+
+const CHECKS = [
+  ['hands_face_ok', 'Tay và mặt ổn'],
+  ['text_ok', 'Chữ trên hình và chính tả ổn'],
+  ['logo_ok', 'Logo ổn'],
+  ['figures_ok', 'Số liệu khớp'],
+] as const;
 
 export function ContentAssetPanel({
   clientId,
   itemId,
   channel,
+  variants = [],
   onChanged,
 }: {
   clientId: string;
   itemId: string;
   channel: string | null;
+  variants?: { id: string; label: string }[];
   onChanged: () => void;
 }) {
   const [hidden, setHidden] = useState(false);
   const [rows, setRows] = useState<AssetRow[]>([]);
   const [prompt, setPrompt] = useState('');
+  const [negative, setNegative] = useState('');
   const [kind, setKind] = useState('still_image');
+  const [variantId, setVariantId] = useState('');
+  const [anchor, setAnchor] = useState('center');
+  const [origin, setOrigin] = useState<'real' | 'designer'>('real');
+  const [hasPerson, setHasPerson] = useState(false);
+  const [realEstate, setRealEstate] = useState(false);
+  const [designer3d, setDesigner3d] = useState(false);
+  const [talent, setTalent] = useState('');
   const [job, setJob] = useState('');
   const [message, setMessage] = useState('');
   const [preview, setPreview] = useState<Record<string, string>>({});
+  const [answers, setAnswers] = useState<Record<string, Record<string, boolean | null>>>({});
+
+  function note(caught: unknown, fallback: string) {
+    setMessage(caught instanceof Error ? assetErrorText(caught.message) : fallback);
+  }
 
   async function load() {
     const token = getAccessToken();
@@ -50,9 +73,13 @@ export function ContentAssetPanel({
         setHidden(true);
         return;
       }
-      setMessage(caught instanceof Error ? assetErrorText(caught.message) : 'Không tải được asset.');
+      note(caught, 'Không tải được asset.');
     }
   }
+
+  useEffect(() => {
+    void load();
+  }, [clientId, itemId]);
 
   if (hidden) return null;
 
@@ -66,7 +93,14 @@ export function ContentAssetPanel({
         <option value="short_video">Video ngắn</option>
         <option value="text_overlay">Chữ trên ảnh</option>
       </Select>
+      <Select id={`variant-${itemId}`} value={variantId} onChange={(event) => setVariantId(event.target.value)}>
+        <option value="">Bài gốc</option>
+        {variants.map((variant) => (
+          <option key={variant.id} value={variant.id}>{variant.label}</option>
+        ))}
+      </Select>
       <Input id={`prompt-${itemId}`} value={prompt} onChange={(event) => setPrompt(event.target.value)} />
+      <Input id={`negative-${itemId}`} value={negative} onChange={(event) => setNegative(event.target.value)} />
       <Button
         onClick={async () => {
           const token = getAccessToken();
@@ -77,6 +111,8 @@ export function ContentAssetPanel({
               item_id: itemId,
               job_kind: kind,
               prompt,
+              negative_prompt: negative || undefined,
+              variant_id: variantId || undefined,
               idempotency_key: `${itemId}-${Date.now()}`,
             });
             setJob(created.job.status);
@@ -85,17 +121,29 @@ export function ContentAssetPanel({
             await load();
             onChanged();
           } catch (caught) {
-            setMessage(caught instanceof Error ? assetErrorText(caught.message) : 'Không tạo được job.');
+            note(caught, 'Không tạo được job.');
           }
         }}
       >
         Yêu cầu sinh asset
       </Button>
       {job ? <p>Job: {job}</p> : null}
+      <Select id={`origin-${itemId}`} value={origin} onChange={(event) => setOrigin(event.target.value as 'real' | 'designer')}>
+        <option value="real">Ảnh thật</option>
+        <option value="designer">Designer</option>
+      </Select>
+      <label><input type="checkbox" checked={hasPerson} onChange={(event) => setHasPerson(event.target.checked)} /> Có người thật</label>
+      <label><input type="checkbox" checked={realEstate} onChange={(event) => setRealEstate(event.target.checked)} /> Dự án bất động sản</label>
+      <label><input type="checkbox" checked={designer3d} onChange={(event) => setDesigner3d(event.target.checked)} /> Phối cảnh 3D</label>
+      <Input id={`talent-${itemId}`} value={talent} onChange={(event) => setTalent(event.target.value)} />
       <Button
         onClick={async () => {
           const token = getAccessToken();
           if (!token) return;
+          if (hasPerson && !talent.trim()) {
+            setMessage('Ảnh có người thật cần xác nhận quyền hình ảnh.');
+            return;
+          }
           const input = document.getElementById(`file-${itemId}`) as HTMLInputElement | null;
           const file = input?.files?.[0];
           if (!file) return;
@@ -109,79 +157,143 @@ export function ContentAssetPanel({
             await importAsset(token, {
               client_id: clientId,
               item_id: itemId,
+              variant_id: variantId || undefined,
               file_b64: btoa(binary),
-              origin: 'real',
-              has_real_person: false,
-              real_estate_project: false,
-              designer_3d: false,
+              ...importPayload({
+                origin,
+                hasRealPerson: hasPerson,
+                realEstate,
+                designer3d,
+                talentRelease: talent,
+              }),
             });
             await load();
             onChanged();
           } catch (caught) {
-            setMessage(caught instanceof Error ? assetErrorText(caught.message) : 'Không nhập được ảnh.');
+            note(caught, 'Không nhập được ảnh.');
           }
         }}
       >
-        Nhập ảnh thật
+        Nhập ảnh
       </Button>
       <input id={`file-${itemId}`} type="file" accept="image/jpeg,image/png,image/webp,video/mp4" />
+      <Select id={`anchor-${itemId}`} value={anchor} onChange={(event) => setAnchor(event.target.value)}>
+        <option value="center">Giữa</option>
+        <option value="top">Trên</option>
+        <option value="bottom">Dưới</option>
+        <option value="left">Trái</option>
+        <option value="right">Phải</option>
+      </Select>
       <Button onClick={() => load()}>Tải danh sách asset</Button>
       {message ? <p>{message}</p> : null}
-      {rows.map((row) => (
-        <div key={row.id}>
-          <p>
-            {row.origin} · {row.aspect_ratio ?? 'chưa có tỷ lệ'} · {row.selected ? 'đã chọn' : 'ứng viên'}
-          </p>
-          <p>{placementWarning(channel, row.aspect_ratio)}</p>
-          <p>Provenance: {row.provenance?.adapter ?? '—'} {row.provenance?.model_or_workflow ?? ''}</p>
-          {preview[row.id] ? <img alt="Asset đã chọn" src={`${META_API_BASE}${preview[row.id]}`} /> : null}
-          <Button
-            onClick={async () => {
-              const token = getAccessToken();
-              if (!token) return;
-              await cropAsset(token, row.id, { client_id: clientId, aspect_ratio: '1:1', channel: channel === 'ig' ? 'ig' : 'fb' });
-              await cropAsset(token, row.id, { client_id: clientId, aspect_ratio: '4:5', channel: channel === 'ig' ? 'ig' : 'fb' });
-              await cropAsset(token, row.id, { client_id: clientId, aspect_ratio: '9:16', channel: channel === 'ig' ? 'ig' : 'fb' });
-              await load();
-              onChanged();
-            }}
-          >
-            Cắt 1:1, 4:5, 9:16
-          </Button>
-          <Button
-            onClick={async () => {
-              const token = getAccessToken();
-              if (!token) return;
-              await selectAsset(token, row.id, { client_id: clientId, selected: !row.selected });
-              if (!row.selected) {
-                const signed = await signedAssetUrl(token, row.id, clientId);
-                setPreview((current) => ({ ...current, [row.id]: signed.download }));
-              }
-              await load();
-              onChanged();
-            }}
-          >
-            {row.selected ? 'Bỏ chọn' : 'Chọn cho bài'}
-          </Button>
-          <Button
-            onClick={async () => {
-              const token = getAccessToken();
-              if (!token) return;
-              await reviewAsset(token, row.id, {
-                client_id: clientId,
-                hands_face_ok: true,
-                text_ok: true,
-                logo_ok: true,
-                figures_ok: true,
-                identifiable_real_person: false,
-              });
-              onChanged();
-            }}
-          >
-            Nộp checklist đạt
-          </Button>
-        </div>
-      ))}
+      {rows.map((row) => {
+        const current = answers[row.id] ?? {};
+        return (
+          <div key={row.id}>
+            <p>
+              {row.origin} · {row.aspect_ratio ?? 'chưa có tỷ lệ'} · {row.selected ? 'đã chọn' : 'ứng viên'}
+            </p>
+            <p>{placementWarning(channel, row.aspect_ratio)}</p>
+            <p>Provenance: {row.provenance?.adapter ?? '—'} {row.provenance?.model_or_workflow ?? ''}</p>
+            {preview[row.id] ? <img alt="Ứng viên asset" src={preview[row.id]} /> : null}
+            <Button
+              onClick={async () => {
+                const token = getAccessToken();
+                if (!token) return;
+                try {
+                  const shown = await previewAsset(token, row.id, clientId);
+                  setPreview((prev) => ({ ...prev, [row.id]: `data:${shown.preview.mime};base64,${shown.preview.file_b64}` }));
+                } catch (caught) {
+                  note(caught, 'Không xem được asset.');
+                }
+              }}
+            >
+              Xem trước
+            </Button>
+            {(['1:1', '4:5', '9:16'] as const).map((ratio) => (
+              <Button
+                key={ratio}
+                onClick={async () => {
+                  const token = getAccessToken();
+                  if (!token) return;
+                  try {
+                    await cropAsset(token, row.id, {
+                      client_id: clientId,
+                      aspect_ratio: ratio,
+                      anchor,
+                      channel: channel === 'ig' ? 'ig' : 'fb',
+                    });
+                    await load();
+                    onChanged();
+                  } catch (caught) {
+                    note(caught, 'Không cắt được ảnh.');
+                  }
+                }}
+              >
+                Cắt {ratio}
+              </Button>
+            ))}
+            <Button
+              onClick={async () => {
+                const token = getAccessToken();
+                if (!token) return;
+                try {
+                  await selectAsset(token, row.id, { client_id: clientId, selected: !row.selected });
+                  await load();
+                  onChanged();
+                } catch (caught) {
+                  note(caught, 'Không chọn được asset.');
+                }
+              }}
+            >
+              {row.selected ? 'Bỏ chọn' : 'Chọn cho bài'}
+            </Button>
+            {CHECKS.map(([key, label]) => (
+              <label key={key}>
+                <input
+                  type="checkbox"
+                  checked={current[key] === true}
+                  onChange={(event) => setAnswers((prev) => ({
+                    ...prev,
+                    [row.id]: { ...current, [key]: event.target.checked },
+                  }))}
+                />
+                {label}
+              </label>
+            ))}
+            <Select
+              id={`ident-${row.id}`}
+              value={current.identifiable_real_person == null ? '' : current.identifiable_real_person ? 'yes' : 'no'}
+              onChange={(event) => setAnswers((prev) => ({
+                ...prev,
+                [row.id]: { ...current, identifiable_real_person: event.target.value === '' ? null : event.target.value === 'yes' },
+              }))}
+            >
+              <option value="">Người nhận diện được?</option>
+              <option value="yes">Có</option>
+              <option value="no">Không</option>
+            </Select>
+            <Button
+              onClick={async () => {
+                const token = getAccessToken();
+                if (!token) return;
+                if (!checklistReady(current)) {
+                  setMessage('Cần trả lời đủ từng mục checklist trước khi nộp.');
+                  return;
+                }
+                try {
+                  await reviewAsset(token, row.id, { client_id: clientId, ...current });
+                  onChanged();
+                } catch (caught) {
+                  note(caught, 'Không nộp được checklist.');
+                }
+              }}
+            >
+              Nộp checklist
+            </Button>
+          </div>
+        );
+      })}
     </div>
   );
 }

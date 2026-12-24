@@ -132,6 +132,35 @@ class TestComfy(unittest.TestCase):
         self.assertEqual(fetched["bytes"], png)
         self.assertTrue(any("/history/p1" in item for item in calls))
 
+    def test_comfy_timeout_is_pending_and_vendor_error_fails(self) -> None:
+        def pending(method: str, url: str, body: bytes | None, timeout: float) -> tuple[int, bytes]:
+            del method, body, timeout
+            if "/history/" in url:
+                return 200, b"{}"
+            return 404, b""
+
+        waiting = ComfyAdapter(
+            {"workflow": "sample-still", "unit_cost_usd": "0.02", "endpoint": "http://127.0.0.1:9",
+             "timeout_s": 1, "poll_slice_s": 0, "poll_interval_s": 0},
+            transport=pending,
+        )
+        from ptt_meta.asset_generation.errors import PollPending
+        with self.assertRaises(PollPending):
+            waiting.fetch("p1")
+
+        def failed(method: str, url: str, body: bytes | None, timeout: float) -> tuple[int, bytes]:
+            del method, body, timeout
+            return 200, json.dumps({"p1": {"status": {"status_str": "error"}}}).encode()
+
+        broken = ComfyAdapter(
+            {"workflow": "sample-still", "unit_cost_usd": "0.02", "endpoint": "http://127.0.0.1:9",
+             "poll_slice_s": 0, "poll_interval_s": 0},
+            transport=failed,
+        )
+        with self.assertRaises(AssetError) as caught:
+            broken.fetch("p1")
+        self.assertEqual(caught.exception.code, "vendor_failed")
+
     def test_missing_gateway_fails_before_send(self) -> None:
         adapter = ComfyAdapter({"workflow": "sample-still", "unit_cost_usd": "0.01"})
         with self.assertRaises(BeforeSendError) as caught:
@@ -245,14 +274,84 @@ class TestMediaAndImage(unittest.TestCase):
         self.assertTrue(flag)
         self.assertIn(b"trainedAlgorithmicMedia", written)
         again, second = write_ai_source(written, False)
-        self.assertFalse(second)
+        self.assertTrue(second)
         self.assertEqual(again, written)
         edited, _flag = write_ai_source(raw, True)
         self.assertIn(b"compositeWithTrainedAlgorithmicMedia", edited)
-        marked = raw[:2] + b"c2pa-jumb" + raw[2:]
+        payload = b"jumbc2pa"
+        segment = b"\xff\xeb" + (len(payload) + 2).to_bytes(2, "big") + payload
+        marked = raw[:2] + segment + raw[2:]
         self.assertTrue(has_c2pa(marked))
+        self.assertFalse(has_c2pa(raw[:2] + b"c2pa-jumb" + raw[2:]))
         cropped, _w, _h, _r = crop_ratio(_jpeg(1600, 1600), "1:1", jpeg=True)
         self.assertFalse(has_c2pa(cropped))
+
+    def test_crop_keeps_metadata_without_gps_or_second_rotation(self) -> None:
+        image = Image.new("RGB", (40, 20), (10, 20, 30))
+        exif = Image.Exif()
+        exif[0x010F] = "MakeCo"
+        exif[0x0110] = "ModelCo"
+        exif[0x8298] = "Copyright Co"
+        exif[0x0112] = 6
+        exif[0x8825] = {1: "N", 2: (10.0, 0.0, 0.0)}
+        raw_io = io.BytesIO()
+        image.save(raw_io, format="JPEG", quality=90, exif=exif)
+        raw = raw_io.getvalue()
+        xmp = (
+            b"http://ns.adobe.com/xap/1.0/\x00"
+            b"<x:xmpmeta xmlns:x='adobe:ns:meta/'>"
+            b"<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>"
+            b"<rdf:Description rdf:about='' xmlns:exif='http://ns.adobe.com/exif/1.0/' "
+            b"exif:GPSLatitude='10,0' xmlns:dc='http://purl.org/dc/elements/1.1/' dc:rights='Copyright Co'/>"
+            b"</rdf:RDF></x:xmpmeta>"
+        )
+        iptc = b"Photoshop 3.0\x008BIM" + b"\x04\x04" + b"\x00\x00" + (2).to_bytes(2, "big") + b"ok"
+        icc = b"ICC_PROFILE\x00\x01\x01" + b"fake-icc-profile"
+        raw = (
+            raw[:2]
+            + b"\xff\xe1" + (len(xmp) + 2).to_bytes(2, "big") + xmp
+            + b"\xff\xe2" + (len(icc) + 2).to_bytes(2, "big") + icc
+            + b"\xff\xed" + (len(iptc) + 2).to_bytes(2, "big") + iptc
+            + raw[2:]
+        )
+        # Source is 40x20 with orientation 6, so the upright image is 20x40. Crop needs a larger source.
+        big = Image.new("RGB", (1600, 2000), (10, 20, 30))
+        big_io = io.BytesIO()
+        big.save(big_io, format="JPEG", quality=90, exif=exif)
+        source = big_io.getvalue()
+        source = (
+            source[:2]
+            + b"\xff\xe1" + (len(xmp) + 2).to_bytes(2, "big") + xmp
+            + b"\xff\xe2" + (len(icc) + 2).to_bytes(2, "big") + icc
+            + b"\xff\xed" + (len(iptc) + 2).to_bytes(2, "big") + iptc
+            + source[2:]
+        )
+        cropped, width, height, _ratio = crop_ratio(source, "1:1", jpeg=True)
+        self.assertEqual((width, height), (1080, 1080))
+        snap = metadata_snapshot(cropped)
+        parsed = Image.Exif()
+        parsed.load(snap["exif"])
+        self.assertEqual(parsed.get(0x010F), "MakeCo")
+        self.assertEqual(parsed.get(0x0110), "ModelCo")
+        self.assertEqual(parsed.get(0x8298), "Copyright Co")
+        self.assertNotIn(0x8825, parsed)
+        self.assertIn(parsed.get(0x0112), (1, None))
+        self.assertTrue(snap["icc"])
+        self.assertIn(b"Copyright Co", snap["xmp"] or b"")
+        self.assertNotIn(b"GPSLatitude", snap["xmp"] or b"")
+        self.assertTrue(snap["iptc"])
+        opened = Image.open(io.BytesIO(cropped))
+        self.assertEqual(opened.size, (1080, 1080))
+        del raw
+
+    def test_png_ai_source_type_is_readable(self) -> None:
+        image = Image.new("RGB", (32, 32), (1, 2, 3))
+        out = io.BytesIO()
+        image.save(out, format="PNG")
+        written, flag = write_ai_source(out.getvalue(), False)
+        self.assertTrue(flag)
+        from ptt_meta.asset_generation.image_ops import digital_source_type
+        self.assertIn("trainedAlgorithmicMedia", digital_source_type(written) or "")
 
     def test_gps_is_stripped_from_derivative(self) -> None:
         image = Image.new("RGB", (1200, 1200), (8, 8, 8))

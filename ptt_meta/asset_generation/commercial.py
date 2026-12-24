@@ -63,7 +63,16 @@ class CommercialAdapter:
 
     def submit(self, job: Mapping[str, Any]) -> dict[str, Any]:
         endpoint, model, secret = self._ready()
-        payload = json.dumps({"model": model, "prompt": job.get("prompt") or ""}).encode("utf-8")
+        if job.get("negative_prompt") and not self.profile.get("accepts_negative_prompt"):
+            raise BeforeSendError("negative_prompt_unsupported")
+        if job.get("input_bytes") and "image_edit" not in set(self.profile.get("kinds") or []):
+            raise BeforeSendError("image_edit_unsupported")
+        body = {"model": model, "prompt": job.get("prompt") or ""}
+        if job.get("negative_prompt"):
+            body["negative_prompt"] = job.get("negative_prompt")
+        if job.get("input_b64"):
+            body["input_b64"] = job.get("input_b64")
+        payload = json.dumps(body).encode("utf-8")
         headers = {"content-type": "application/json", "authorization": f"Bearer {secret}"}
         try:
             status, raw, final = self.transport("POST", endpoint, payload, headers, self.timeout)
@@ -81,7 +90,7 @@ class CommercialAdapter:
         if body.get("b64"):
             import base64
             data = base64.b64decode(body["b64"])
-            return {"bytes": data, "mime": "image/png", "model_or_workflow": model}
+            return {"bytes": data, "mime": _mime(data), "model_or_workflow": model}
         url = str(body.get("url") or "")
         if not url:
             raise AssetError("vendor_failed")
@@ -96,7 +105,19 @@ class CommercialAdapter:
             raise AssetError("response_too_large")
         if status >= 400 or not data:
             raise AssetError("vendor_failed")
-        return {"bytes": data, "mime": "image/png", "model_or_workflow": model}
+        return {"bytes": data, "mime": _mime(data), "model_or_workflow": model}
+
+
+def _mime(data: bytes) -> str:
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if len(data) >= 12 and data[4:8] == b"ftyp":
+        return "video/mp4"
+    raise AssetError("media_magic_invalid")
 
     def fetch(self, vendor_job_id: str) -> dict[str, Any]:
         del vendor_job_id

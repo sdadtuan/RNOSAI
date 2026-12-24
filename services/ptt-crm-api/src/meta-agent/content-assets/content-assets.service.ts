@@ -96,6 +96,12 @@ export class ContentAssetsService {
     return this.forward(principal, 'POST', `/content-assets/${assetId}/review`, {}, { ...body, client_id: clientId });
   }
 
+  async preview(staff: StaffJwtPayload | undefined, assetId: string, query: Body) {
+    const principal = await this.gate(staff, false);
+    const clientId = this.clientOf(principal, query.client_id);
+    return this.forward(principal, 'GET', `/content-assets/${assetId}/preview`, { client_id: clientId }, null);
+  }
+
   async signedUrl(staff: StaffJwtPayload | undefined, assetId: string, query: Body) {
     const principal = await this.gate(staff, false);
     const clientId = this.clientOf(principal, query.client_id);

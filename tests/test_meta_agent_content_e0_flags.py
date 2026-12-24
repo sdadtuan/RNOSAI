@@ -156,6 +156,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "ptt_meta/content_compliance_api.py",
             "ptt_meta/content_generation.py",
             "ptt_meta/content_planning.py",
+            "services/ptt-crm-api/src/http/json-body.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-assets/content-assets.http.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-assets/content-assets.rules.ts",
             "services/ptt-crm-api/src/meta-agent/content-compliance/content-compliance.http.spec.ts",

@@ -114,6 +114,59 @@ def _jsonable(value: Any) -> Any:
     return value
 
 
+def illustration_visual(origin: str, params: Mapping[str, Any]) -> bool:
+    return origin in {"ai_generated", "ai_edited"} or (origin == "designer" and _truthy(params.get("designer_3d")))
+
+
+def project_context(cur: Any, tenant: str, client: str, item_id: str, variant_id: str | None) -> tuple[bool, bool]:
+    cur.execute(
+        "SELECT sac_categories FROM meta_client_context WHERE tenant_id = %s::uuid AND client_id = %s::uuid",
+        (tenant, client),
+    )
+    row = cur.fetchone()
+    categories = row[0] if row else []
+    if isinstance(categories, str):
+        categories = json.loads(categories or "[]")
+    housing = "HOUSING" in {str(value).upper() for value in (categories or [])}
+    cur.execute(
+        "SELECT claims_used FROM content_items WHERE tenant_id = %s::uuid AND client_id = %s::uuid AND id = %s::uuid",
+        (tenant, client, item_id),
+    )
+    item = cur.fetchone()
+    claims = list(item[0] or []) if item else []
+    if variant_id:
+        cur.execute(
+            """
+            SELECT caption, claims_used FROM content_variants
+            WHERE tenant_id = %s::uuid AND id = %s::uuid
+            """,
+            (tenant, variant_id),
+        )
+        variant = cur.fetchone()
+        if variant:
+            variant_claims = list(variant[1] or [])
+            claims = claims + variant_claims if not str(variant[0] or "").strip() else variant_claims
+    ids = []
+    for raw in ids_from_claims_used(claims):
+        try:
+            ids.append(str(uuid.UUID(str(raw))))
+        except ValueError:
+            continue
+    project = False
+    if ids:
+        cur.execute(
+            """
+            SELECT 1 FROM kb_claims
+            WHERE tenant_id = %s::uuid AND client_id = %s::uuid AND id = ANY(%s::uuid[])
+              AND re_project_id IS NOT NULL
+            LIMIT 1
+            """,
+            (tenant, client, ids),
+        )
+        project = cur.fetchone() is not None
+    return housing, project
+
+
 def content_fingerprint(item: Mapping[str, Any], assets: list[Mapping[str, Any]],
                         trusted: Mapping[str, Any] | None = None) -> str:
     payload = {

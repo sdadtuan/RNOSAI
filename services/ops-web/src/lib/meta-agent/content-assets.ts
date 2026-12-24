@@ -16,7 +16,32 @@ export function assetErrorText(code: string): string {
   if (code === 'asset_cap_unset') return 'Chưa đặt trần chi phí ngày và tháng. Sinh AI đang tắt.';
   if (code === 'asset_cap_reached') return 'Đã chạm trần chi phí. Sinh AI đã dừng.';
   if (code === 'provider_route_missing' || code === 'provider_config_incomplete') return 'Chưa cấu hình nhà cung cấp cho loại việc này.';
+  if (code === 'source_too_small') return 'Ảnh nguồn nhỏ hơn tỷ lệ cắt. Chỉ phóng to trong giới hạn đã cấu hình.';
+  if (code === 'declaration_invalid') return 'Khai báo nhập ảnh phải là lựa chọn thật, không phải chữ.';
+  if (code === 'talent_release_required') return 'Ảnh có người thật cần xác nhận quyền hình ảnh.';
   return code;
+}
+
+export function importPayload(input: {
+  origin: 'real' | 'designer';
+  hasRealPerson: boolean;
+  realEstate: boolean;
+  designer3d: boolean;
+  talentRelease: string;
+}): Record<string, unknown> {
+  return {
+    origin: input.origin,
+    has_real_person: input.hasRealPerson,
+    real_estate_project: input.realEstate,
+    designer_3d: input.designer3d,
+    talent_release: input.talentRelease,
+  };
+}
+
+export function checklistReady(answers: Record<string, boolean | null>): boolean {
+  return ['hands_face_ok', 'text_ok', 'logo_ok', 'figures_ok', 'identifiable_real_person'].every(
+    (key) => answers[key] === true || answers[key] === false,
+  );
 }
 
 export function placementWarning(channel: string | null, ratio: string | null): string {
@@ -62,6 +87,13 @@ export function reviewAsset(token: string, assetId: string, body: Record<string,
     method: 'POST',
     body: JSON.stringify(body),
   });
+}
+
+export function previewAsset(token: string, assetId: string, clientId: string) {
+  return consoleCall<{ ok: boolean; preview: { mime: string; file_b64: string } }>(
+    token,
+    `${BASE}/${assetId}/preview?client_id=${encodeURIComponent(clientId)}`,
+  );
 }
 
 export function signedAssetUrl(token: string, assetId: string, clientId: string) {

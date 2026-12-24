@@ -21,6 +21,7 @@ ROUTES = (
     ("POST", re.compile(rf"^/content-assets/(?P<asset_id>{_ID})/select$"), "write"),
     ("POST", re.compile(rf"^/content-assets/(?P<asset_id>{_ID})/review$"), "write"),
     ("POST", re.compile(rf"^/content-assets/(?P<asset_id>{_ID})/signed-url$"), "read"),
+    ("GET", re.compile(rf"^/content-assets/(?P<asset_id>{_ID})/preview$"), "read"),
 )
 MAX_IMPORT = 36 * 1024 * 1024
 
@@ -28,7 +29,7 @@ MAX_IMPORT = 36 * 1024 * 1024
 def _status(code: str) -> int:
     if code.endswith("_disabled"):
         return 404
-    if code in {"client_not_found", "item_not_found", "job_not_found", "asset_not_found", "not_found"}:
+    if code in {"client_not_found", "item_not_found", "job_not_found", "asset_not_found", "not_found", "variant_not_found"}:
         return 404
     if code in {"client_scope_denied", "forbidden"}:
         return 403
@@ -97,6 +98,8 @@ def dispatch_assets(deps: Any, who: Any, method: str, path: str, query: Mapping[
             return 200, {"ok": True, "asset": service.set_selected(who.tenant, client_id, params["asset_id"], bool(payload.get("selected", True)))}
         if path.endswith("/review"):
             return 200, {"ok": True, "review": service.review(who.tenant, client_id, params["asset_id"], payload, who.actor)}
+        if path.endswith("/preview"):
+            return 200, {"ok": True, "preview": service.preview(who.tenant, client_id, params["asset_id"])}
         return 200, {"ok": True, "url": service.signed_url(who.tenant, client_id, params["asset_id"])}
     except AssetError as exc:
         return _status(exc.code), {"error": exc.code}
