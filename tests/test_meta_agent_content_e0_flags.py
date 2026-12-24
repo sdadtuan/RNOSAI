@@ -119,6 +119,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
                        if path != WEB_FLAGS and "metaAgentContentEnabled" in path.read_text(encoding="utf-8"))
         # E0 added no page. E2 put the two planning pages and their menu entries behind the flag.
         self.assertEqual(users, [
+            "services/ops-web/src/components/meta-agent/ContentApprovalScreen.tsx",
             "services/ops-web/src/components/meta-agent/ContentGenerationScreen.tsx",
             "services/ops-web/src/components/meta-agent/ContentPlanningScreens.tsx",
             "services/ops-web/src/components/ops-nav-meta-agent.ts",
@@ -151,12 +152,17 @@ class TestContentFlagsEverywhere(unittest.TestCase):
         self.assertEqual(sorted(readers), [
             "ptt_meta/asset_generation/__init__.py",
             "ptt_meta/asset_generation/flags.py",
+            "ptt_meta/content_approval.py",
+            "ptt_meta/content_approval_api.py",
+            "ptt_meta/content_approval_worker.py",
             "ptt_meta/content_claim_verifier.py",
             "ptt_meta/content_compliance.py",
             "ptt_meta/content_compliance_api.py",
             "ptt_meta/content_generation.py",
             "ptt_meta/content_planning.py",
             "services/ptt-crm-api/src/http/json-body.spec.ts",
+            "services/ptt-crm-api/src/meta-agent/content-approval/content-approval.http.spec.ts",
+            "services/ptt-crm-api/src/meta-agent/content-approval/content-approval.rules.ts",
             "services/ptt-crm-api/src/meta-agent/content-assets/content-assets.http.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-assets/content-assets.rules.ts",
             "services/ptt-crm-api/src/meta-agent/content-compliance/content-compliance.http.spec.ts",
@@ -167,6 +173,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.pg.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.rules.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.rules.ts",
+            "services/ptt-crm-api/src/portal/portal-content-approvals.http.spec.ts",
         ])
         allowed_names = {
             "PTT_META_AGENT_CONTENT_PLANNING_ENABLED",
@@ -174,6 +181,8 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED",
             "PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED",
             "PTT_META_AGENT_ASSET_GENERATION_ENABLED",
+            "PTT_META_AGENT_CONTENT_APPROVAL_ENABLED",
+            "PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED",
         }
         for path, names in readers.items():
             self.assertLessEqual(names, allowed_names, path)

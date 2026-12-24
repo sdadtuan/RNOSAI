@@ -1,0 +1,45 @@
+/** Portal Content Agent E6. Flag default off. The browser never sends client_id. */
+import { API_BASE } from '@/lib/api';
+
+export type PortalApproval = {
+  id: string;
+  state: string;
+  fingerprint: string | null;
+  variant_id: string | null;
+  caption?: string | null;
+  expedited?: boolean;
+  total_due_at?: string | null;
+  responsibilities?: string[];
+  assets?: Array<{ id: string; mime?: string }>;
+};
+
+export function portalContentEnabled(env: Record<string, string | undefined> = process.env as Record<string, string | undefined>): boolean {
+  return ['1', 'true', 'yes', 'on'].includes((env.NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED ?? '0').trim().toLowerCase());
+}
+
+export function rejectReasonReady(reason: string): boolean {
+  return reason.trim().length > 0;
+}
+
+async function call<T>(token: string, path: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(init.headers ?? {}) },
+    cache: 'no-store',
+  });
+  const body = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) throw new Error(String(body.error ?? `http_${res.status}`));
+  return body;
+}
+
+export function listPortalApprovals(token: string) {
+  return call<{ ok: boolean; rows: PortalApproval[] }>(token, '/api/v1/portal/meta/content-approvals');
+}
+
+export function portalApprovalDetail(token: string, id: string) {
+  return call<{ ok: boolean; cycle: PortalApproval }>(token, `/api/v1/portal/meta/content-approvals/${id}`);
+}
+
+export function decidePortalApproval(token: string, id: string, body: { decision: string; cycle_id: string; fingerprint: string | null; reason?: string }) {
+  return call(token, `/api/v1/portal/meta/content-approvals/${id}/decide`, { method: 'POST', body: JSON.stringify(body) });
+}

@@ -57,6 +57,10 @@ export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
     'meta_agent_audit:view',
     'meta_agent_audit:export',
     'meta_agent_chat:read',
+    'content_calendar_hours:manage',
+    'content_delegation:manage',
+    'content:expedite_ca3',
+    'content:crisis_mode',
   ],
   approver: [
     'meta_campaign_write:approve_high',
