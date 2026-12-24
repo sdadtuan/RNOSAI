@@ -16,6 +16,18 @@ from ptt_meta.asset_generation.hashing import workflow_hash
 Transport = Callable[[str, str, Optional[bytes], float], tuple[int, bytes]]
 
 
+def _seconds(value: Any, default: float, *, allow_zero: bool = False) -> float:
+    if value is None or value == "":
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if number != number or number < 0 or (number == 0 and not allow_zero):
+        return default
+    return number
+
+
 def _default_transport(method: str, url: str, body: bytes | None, timeout: float) -> tuple[int, bytes]:
     req = Request(url, data=body, method=method)
     if body is not None:
@@ -32,9 +44,9 @@ class ComfyAdapter:
         self.profile = dict(profile)
         self.transport = transport or _default_transport
         self.workflow_dir = workflow_dir or Path(__file__).resolve().parent / "workflows"
-        self.timeout = float(profile.get("timeout_s") or 20)
-        self.poll_interval = float(profile.get("poll_interval_s") if profile.get("poll_interval_s") is not None else 1.5)
-        self.poll_slice = float(profile.get("poll_slice_s") if profile.get("poll_slice_s") is not None else self.timeout)
+        self.timeout = _seconds(profile.get("timeout_s"), 20.0)
+        self.poll_interval = _seconds(profile.get("poll_interval_s"), 1.5, allow_zero=True)
+        self.poll_slice = _seconds(profile.get("poll_slice_s"), self.timeout, allow_zero=True)
 
     def capabilities(self) -> set[str]:
         return set(self.profile.get("kinds") or [])

@@ -64,20 +64,51 @@ def _icc_space(icc: bytes | None) -> bytes:
     return b""
 
 
+_NON_RGB_MODES = {"CMYK", "YCbCr", "LAB", "HSV"}
+
+
+def _scale_to_gray8(image: Image.Image) -> Image.Image:
+    raw = image.tobytes()
+    if image.mode.startswith("I;16"):
+        step = 2
+        big_endian = image.mode == "I;16B"
+        samples = []
+        for index in range(0, len(raw), step):
+            pair = raw[index:index + 2]
+            value = int.from_bytes(pair, "big" if big_endian else "little")
+            samples.append(value // 257)
+        return Image.frombytes("L", image.size, bytes(samples))
+    samples = []
+    pixels = image.load()
+    width, height = image.size
+    for y in range(height):
+        for x in range(width):
+            value = int(pixels[x, y])
+            samples.append(0 if value < 0 else 255 if value > 65535 else value // 257)
+    return Image.frombytes("L", image.size, bytes(samples))
+
+
 def _open(data: bytes) -> Image.Image:
     image = Image.open(BytesIO(data))
     image = ImageOps.exif_transpose(image)
     icc = image.info.get("icc_profile")
     space = _icc_space(icc if isinstance(icc, (bytes, bytearray)) else None)
-    if image.mode != "RGB" or (space and space != b"RGB "):
+    if image.mode in _NON_RGB_MODES or (space and space != b"RGB " and image.mode not in {"RGBA", "LA", "RGBa"}):
         converted = None
-        if isinstance(icc, (bytes, bytearray)) and icc:
+        if isinstance(icc, (bytes, bytearray)) and icc and image.mode in {"RGB", "CMYK", "L"}:
             try:
                 source = ImageCms.ImageCmsProfile(BytesIO(bytes(icc)))
                 converted = ImageCms.profileToProfile(image, source, ImageCms.createProfile("sRGB"), outputMode="RGB")
             except Exception:
                 converted = None
         image = converted if converted is not None else image.convert("RGB")
+        image.info.pop("icc_profile", None)
+        return image
+    if image.mode == "P":
+        image = image.convert("RGBA" if "transparency" in image.info else "RGB")
+    elif image.mode in {"I", "I;16", "I;16L", "I;16B", "I;16N"} or image.mode.startswith("I;16"):
+        image = _scale_to_gray8(image)
+    if space and space != b"RGB ":
         image.info.pop("icc_profile", None)
     return image
 
@@ -158,8 +189,7 @@ def _encode(image: Image.Image, source: bytes, jpeg: bool) -> bytes:
     snap = metadata_snapshot(source)
     exif = _clean_exif(snap["exif"]) if isinstance(snap["exif"], (bytes, bytearray)) else None
     icc = snap["icc"] if isinstance(snap["icc"], (bytes, bytearray)) else None
-    source_mode = Image.open(BytesIO(source)).mode
-    if source_mode != "RGB" or (_icc_space(icc) and _icc_space(icc) != b"RGB "):
+    if _icc_space(icc) and _icc_space(icc) != b"RGB ":
         icc = None
     out = BytesIO()
     save_kw: dict[str, object] = {}

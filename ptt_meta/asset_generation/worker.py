@@ -83,10 +83,7 @@ def _tenant_pass(connect: Callable[[], Any], tenant: str, adapters: dict[str, An
                     status = 'queued'
                     OR (status IN ('leased', 'submitted') AND (lease_until IS NULL OR lease_until < NOW()))
                   )
-                ORDER BY CASE
-                  WHEN status IN ('leased', 'submitted') AND (submitted_at IS NOT NULL OR vendor_job_id IS NOT NULL) THEN 0
-                  ELSE 1
-                END, created_at
+                ORDER BY COALESCE(updated_at, created_at), created_at
                 FOR UPDATE SKIP LOCKED
                 LIMIT 1
                 """,
@@ -615,10 +612,23 @@ def _already_sent(connect: Callable[[], Any], tenant: str, job_id: str) -> bool:
         conn.close()
 
 
+def _positive_seconds(value: Any, default: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if number <= 0 or number != number:
+        return default
+    return number
+
+
 def _poll_expired(submitted_at: Any, profile: dict[str, Any], env: dict[str, str]) -> bool:
     if submitted_at is None:
         return False
-    timeout_s = float(profile.get("poll_timeout_s") or env.get("PTT_META_ASSET_POLL_TIMEOUT_S") or 600)
+    raw = profile.get("poll_timeout_s")
+    if raw in (None, ""):
+        raw = env.get("PTT_META_ASSET_POLL_TIMEOUT_S")
+    timeout_s = _positive_seconds(raw, 600.0)
     started = submitted_at if getattr(submitted_at, "tzinfo", None) else submitted_at.replace(tzinfo=timezone.utc)
     return datetime.now(timezone.utc) - started > timedelta(seconds=timeout_s)
 

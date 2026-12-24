@@ -462,5 +462,56 @@ class TestReviewFixesTwo(unittest.TestCase):
         self.assertTrue(callable(getattr(adapter, "fetch", None)))
 
 
+class TestReviewFixesThree(unittest.TestCase):
+    def _alpha_extrema(self, data: bytes) -> tuple[int, int]:
+        opened = Image.open(io.BytesIO(data))
+        self.assertIn(opened.mode, {"RGBA", "LA"})
+        return opened.getchannel("A").getextrema()
+
+    def test_crop_keeps_transparency_for_png_and_webp(self) -> None:
+        rgba = Image.new("RGBA", (1400, 1400), (10, 20, 30, 0))
+        for x in range(700, 1400):
+            for y in range(1400):
+                rgba.putpixel((x, y), (200, 10, 10, 255))
+        png_io = io.BytesIO()
+        rgba.save(png_io, format="PNG")
+        cropped, _w, _h, _r = crop_ratio(png_io.getvalue(), "1:1")
+        self.assertTrue(cropped.startswith(b"\x89PNG"))
+        low, high = self._alpha_extrema(cropped)
+        self.assertEqual(low, 0)
+        self.assertEqual(high, 255)
+
+        palette = rgba.convert("P")
+        pal_io = io.BytesIO()
+        palette.save(pal_io, format="PNG", transparency=0)
+        cropped, _w, _h, _r = crop_ratio(pal_io.getvalue(), "1:1")
+        low, high = self._alpha_extrema(cropped)
+        self.assertEqual(low, 0)
+        self.assertEqual(high, 255)
+
+        webp_io = io.BytesIO()
+        rgba.save(webp_io, format="WEBP", lossless=True)
+        cropped, _w, _h, _r = crop_ratio(webp_io.getvalue(), "1:1")
+        self.assertEqual(cropped[:4], b"RIFF")
+        low, high = self._alpha_extrema(cropped)
+        self.assertEqual(low, 0)
+        self.assertEqual(high, 255)
+
+        jpeg, _w, _h, _r = crop_ratio(png_io.getvalue(), "1:1", jpeg=True)
+        self.assertTrue(jpeg.startswith(b"\xff\xd8"))
+        self.assertEqual(Image.open(io.BytesIO(jpeg)).mode, "RGB")
+
+    def test_sixteen_bit_gray_crop_keeps_mid_tone(self) -> None:
+        image = Image.new("I;16", (1400, 1400), 20000)
+        out = io.BytesIO()
+        image.save(out, format="PNG")
+        cropped, _w, _h, _r = crop_ratio(out.getvalue(), "1:1")
+        opened = Image.open(io.BytesIO(cropped))
+        sample = opened.convert("L").getpixel((20, 20))
+        self.assertNotEqual(sample, 255)
+        self.assertGreaterEqual(sample, 70)
+        self.assertLessEqual(sample, 86)
+
+
 if __name__ == "__main__":
     unittest.main()

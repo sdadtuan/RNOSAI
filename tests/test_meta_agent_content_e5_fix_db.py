@@ -1047,5 +1047,115 @@ def _run_file(conn: Any, path: str) -> None:
     conn.commit()
 
 
+class TestReviewFixesThree(TestReviewFixes):
+    def test_waiting_submitted_job_does_not_block_ready_and_queued_jobs(self) -> None:
+        item = self.item()
+        self.policy(TENANT_A, {
+            "asset_generation.tenant_daily_cap_usd": 20,
+            "asset_generation.tenant_monthly_cap_usd": 20,
+            "asset_generation.routing": {"still_image": "still"},
+        })
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "providers.json"
+            path.write_text(json.dumps({"profiles": [
+                {"id": "still", "adapter": "comfyui", "kinds": ["still_image"], "unit_cost_usd": "1",
+                 "workflow": "sample-still", "poll_timeout_s": 600},
+            ]}), encoding="utf-8")
+            env = {FLAG: "1", "PTT_META_ASSET_PROVIDERS_FILE": str(path), "PTT_META_ASSET_STORAGE_DIR": self.store_dir}
+            fake = SplitComfy()
+            with mock.patch.dict(os.environ, env):
+                waiting = self.assets().create_job(TENANT_A, CLIENT_A, item, {
+                    "job_kind": "still_image", "prompt": "waiting", "idempotency_key": "fair-wait",
+                }, "editor")
+                ready = self.assets().create_job(TENANT_A, CLIENT_A, item, {
+                    "job_kind": "still_image", "prompt": "ready", "idempotency_key": "fair-ready",
+                }, "editor")
+                queued = self.assets().create_job(TENANT_A, CLIENT_A, item, {
+                    "job_kind": "still_image", "prompt": "queued", "idempotency_key": "fair-queued",
+                }, "editor")
+                with self.admin.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE asset_generation_jobs
+                           SET status = 'submitted', vendor_job_id = 'prompt-wait', submitted_at = NOW(),
+                               reserved_cost = 1, reserved_at = NOW(), lease_until = NOW() - interval '1 minute',
+                               updated_at = NOW() - interval '2 minutes'
+                         WHERE id = %s
+                        """,
+                        (waiting["id"],),
+                    )
+                    cur.execute(
+                        """
+                        UPDATE asset_generation_jobs
+                           SET status = 'submitted', vendor_job_id = 'prompt-ready', submitted_at = NOW(),
+                               reserved_cost = 1, reserved_at = NOW(), lease_until = NOW() - interval '1 minute',
+                               updated_at = NOW() - interval '1 minute'
+                         WHERE id = %s
+                        """,
+                        (ready["id"],),
+                    )
+                for _ in range(4):
+                    run_once(self.app_connect, adapters={"comfyui": fake}, environ=env)
+                self.assertEqual(self.one("SELECT status FROM asset_generation_jobs WHERE id = %s", (ready["id"],))[0], "succeeded")
+                self.assertEqual(self.one("SELECT status FROM asset_generation_jobs WHERE id = %s", (queued["id"],))[0], "succeeded")
+                self.assertEqual(self.one("SELECT status FROM asset_generation_jobs WHERE id = %s", (waiting["id"],))[0], "submitted")
+
+    def test_invalid_poll_timeout_still_fetches_submitted_job(self) -> None:
+        item = self.item()
+        self.policy(TENANT_A, {
+            "asset_generation.tenant_daily_cap_usd": 5,
+            "asset_generation.tenant_monthly_cap_usd": 5,
+            "asset_generation.routing": {"still_image": "still"},
+        })
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "providers.json"
+            path.write_text(json.dumps({"profiles": [
+                {"id": "still", "adapter": "comfyui", "kinds": ["still_image"], "unit_cost_usd": "1",
+                 "workflow": "sample-still", "poll_timeout_s": "10m"},
+            ]}), encoding="utf-8")
+            env = {FLAG: "1", "PTT_META_ASSET_PROVIDERS_FILE": str(path), "PTT_META_ASSET_STORAGE_DIR": self.store_dir}
+            fake = DoneComfy()
+            with mock.patch.dict(os.environ, env):
+                job = self.assets().create_job(TENANT_A, CLIENT_A, item, {
+                    "job_kind": "still_image", "prompt": "studio", "idempotency_key": "bad-timeout",
+                }, "editor")
+                with self.admin.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE asset_generation_jobs
+                           SET status = 'submitted', vendor_job_id = 'prompt-done', submitted_at = NOW(),
+                               reserved_cost = 1, reserved_at = NOW(), lease_until = NOW() - interval '1 minute'
+                         WHERE id = %s
+                        """,
+                        (job["id"],),
+                    )
+                run_once(self.app_connect, adapters={"comfyui": fake}, environ=env)
+                self.assertEqual(fake.fetches, ["prompt-done"])
+                self.assertEqual(self.one("SELECT status FROM asset_generation_jobs WHERE id = %s", (job["id"],))[0], "succeeded")
+
+
+class SplitComfy:
+    adapter = "comfyui"
+
+    def __init__(self) -> None:
+        self.fetches: list[str] = []
+        self.submits = 0
+
+    def estimate_cost(self, job: Any) -> str:
+        del job
+        return "1"
+
+    def submit(self, job: Any) -> dict[str, Any]:
+        self.submits += 1
+        return {"vendor_job_id": "prompt-queued", "workflow_hash": "hash-1", "model_or_workflow": "sample-still@1"}
+
+    def fetch(self, vendor_job_id: str) -> dict[str, Any]:
+        from ptt_meta.asset_generation.errors import PollPending
+        self.fetches.append(vendor_job_id)
+        if vendor_job_id == "prompt-wait":
+            raise PollPending()
+        return {"bytes": _jpeg(), "mime": "image/jpeg"}
+
+
 if __name__ == "__main__":
     unittest.main()
