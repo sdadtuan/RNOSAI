@@ -554,7 +554,6 @@ class ContentApproval:
                 try:
                     uuid.UUID(ref)
                 except ValueError:
-                    found.append(ref)
                     continue
                 cur.execute(
                     "SELECT 1 FROM staff_user_clients WHERE user_id = %s::uuid AND client_id = %s::uuid",
@@ -1194,6 +1193,7 @@ class ContentApproval:
                 }
                 stage_due = None
                 total_due = None
+                expedited = False
                 if level == "CA3":
                     calendar = self._require_calendar(cur, tenant)
                     calendar_snap = calendar
@@ -1240,8 +1240,22 @@ class ContentApproval:
                     "ai_disclosure_required": bool(subject.get("ai_disclosure_required")),
                 }
                 if cycle and cycle["state"] == "DRAFT":
-                    cur.execute(
+                    keep_expedite = bool(
+                        expedited
+                        and cycle.get("expedite_fingerprint") == subject["fingerprint"]
+                    )
+                    expedite_sql = (
+                        ""
+                        if keep_expedite
+                        else """
+                               expedite_requested = false, expedite_reason = NULL, expedite_requested_by = NULL,
+                               expedite_requested_at = NULL, expedite_request_fingerprint = NULL,
+                               expedite_confirmed_by = NULL, expedite_confirmed_at = NULL,
+                               expedite_confirm_reason = NULL, expedite_fingerprint = NULL,
                         """
+                    )
+                    cur.execute(
+                        f"""
                         UPDATE content_approvals
                            SET level = %s, state = 'PENDING_INTERNAL', stage = 'internal', fingerprint = %s,
                                content_snapshot = %s::jsonb, submitted_by = %s, submitted_at = %s,
@@ -1251,10 +1265,7 @@ class ContentApproval:
                                client_approver_id = NULL, client_visible_at = NULL, decision = NULL,
                                invalidated_reason = NULL, delegation_id = NULL, escalated_to = NULL,
                                approved_at = NULL, approval_expires_at = NULL,
-                               expedite_requested = false, expedite_reason = NULL, expedite_requested_by = NULL,
-                               expedite_requested_at = NULL, expedite_request_fingerprint = NULL,
-                               expedite_confirmed_by = NULL, expedite_confirmed_at = NULL,
-                               expedite_confirm_reason = NULL, expedite_fingerprint = NULL,
+                               {expedite_sql}
                                updated_at = NOW()
                          WHERE tenant_id = %s::uuid AND id = %s::uuid
                         """,
@@ -2362,6 +2373,7 @@ class ContentApproval:
                     raise ApprovalError("not_found", 404)
                 cycle = self._refresh(cur, conn, tenant, cycle)
                 if cycle.get("client_visible_at") is None or cycle["state"] == "DRAFT":
+                    conn.commit()
                     raise ApprovalError("not_found", 404)
             conn.commit()
         except Exception:
@@ -2404,8 +2416,11 @@ class ContentApproval:
                         cur.execute(
                             """
                             UPDATE content_approvals
-                               SET state = 'EXPIRED', expedite_requested = false, expedite_confirmed_by = NULL,
-                                   expedite_fingerprint = NULL, expedite_request_fingerprint = NULL, updated_at = NOW()
+                               SET state = 'EXPIRED', expedite_requested = false, expedite_reason = NULL,
+                                   expedite_requested_by = NULL, expedite_requested_at = NULL,
+                                   expedite_request_fingerprint = NULL, expedite_confirmed_by = NULL,
+                                   expedite_confirmed_at = NULL, expedite_confirm_reason = NULL,
+                                   expedite_fingerprint = NULL, updated_at = NOW()
                              WHERE tenant_id = %s::uuid AND id = %s::uuid
                             """,
                             (tenant, approval_id),
@@ -2651,6 +2666,7 @@ class ContentApproval:
                         raise ApprovalError("not_found", 404)
                 cycle = self._refresh(cur, conn, tenant, cycle)
                 if kind == "client" and (cycle["state"] not in {"PENDING_CLIENT", "APPROVED"} or cycle.get("client_visible_at") is None):
+                    conn.commit()
                     raise ApprovalError("not_found", 404)
                 snapshot = cycle.get("content_snapshot") or {}
                 match = next((asset for asset in snapshot.get("assets") or [] if str(asset.get("id")) == asset_id), None)

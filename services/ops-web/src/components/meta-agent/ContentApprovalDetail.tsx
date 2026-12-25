@@ -3,17 +3,15 @@ import { complianceRuleCodes, packageText } from '@/lib/meta-agent/content-appro
 
 export function ContentApprovalDetail({
   detail,
-  caps,
   pack,
   previews,
 }: {
   detail: ApprovalCycle;
-  caps: string[];
+  caps?: string[];
   pack?: ExportPackage | null;
   previews?: Record<string, string>;
 }) {
   const snapshot = detail.snapshot ?? {};
-  const can = (cap: string) => caps.includes(cap);
   const text = pack ? packageText(pack) : '';
   return (
     <section data-testid="content-approval-detail">
@@ -45,16 +43,9 @@ export function ContentApprovalDetail({
           <li key={`${event.event_type}-${event.created_at}`}>{event.event_type}</li>
         ))}
       </ol>
-      {can('content_calendar:manage') ? <button type="button">Duyệt</button> : null}
-      {can('content:approve_ca3') ? <button type="button">Duyệt CA3</button> : null}
-      {can('content:expedite_ca3') ? <button type="button">Xác nhận khẩn</button> : null}
-      {can('content_calendar_hours:manage') ? <button type="button">Giờ làm việc</button> : null}
-      {can('content_delegation:manage') ? <button type="button">Uỷ quyền</button> : null}
-      {can('content:crisis_mode') ? <button type="button">Khủng hoảng</button> : null}
       {pack ? (
         <div>
           <pre>{text}</pre>
-          <button type="button">Sao chép gói</button>
           <a download="bai-dang.txt" href={`data:text/plain;charset=utf-8,${encodeURIComponent(text)}`}>Tải .txt</a>
         </div>
       ) : null}

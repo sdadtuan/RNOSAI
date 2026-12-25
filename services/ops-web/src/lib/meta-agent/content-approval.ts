@@ -169,6 +169,21 @@ export function rejectReasonReady(reason: string): boolean {
   return reason.trim().length > 0;
 }
 
+const DECIDE_CAPS = [
+  'content:approve_ca1',
+  'content:approve_ca2_editor',
+  'content:approve_ca2_am',
+  'content:approve_ca3',
+];
+
+export function canDecideApproval(caps: string[]): boolean {
+  return DECIDE_CAPS.some((cap) => caps.includes(cap));
+}
+
+export function canExportApproval(caps: string[]): boolean {
+  return caps.includes('content_calendar:manage');
+}
+
 export function complianceRuleCodes(results: unknown): string[] {
   if (!Array.isArray(results)) return [];
   return results.flatMap((row) => {

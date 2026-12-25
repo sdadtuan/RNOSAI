@@ -4,7 +4,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ContentApprovalDetail } from '@/components/meta-agent/ContentApprovalDetail';
 import { ContentApprovalScreen } from '@/components/meta-agent/ContentApprovalScreen';
 import { buildMetaAgentNav } from '@/components/ops-nav-meta-agent';
-import { complianceRuleCodes, decideApproval, packageText, rejectReasonReady } from './content-approval';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  canDecideApproval,
+  canExportApproval,
+  complianceRuleCodes,
+  decideApproval,
+  packageText,
+  rejectReasonReady,
+} from './content-approval';
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: () => undefined }),
@@ -126,17 +136,20 @@ describe('Content Agent E6 ops-web', () => {
     expect(html).toContain('submitted');
     expect(complianceRuleCodes([{ code: 'FR-10.10', verdict: 'PASS' }])).toEqual(['FR-10.10:PASS']);
     expect(html).toContain('blob:preview');
-    expect(html).toContain('Duyệt CA3');
+    expect(html).not.toContain('Duyệt CA3');
     expect(html).not.toContain('Giờ làm việc');
     expect(html).not.toContain('storage_ref');
     const ops = renderToStaticMarkup(createElement(ContentApprovalDetail, {
       detail,
       caps: ['content_calendar_hours:manage', 'content_delegation:manage', 'content:crisis_mode', 'content:expedite_ca3'],
+      pack: { caption: 'Caption đã duyệt' },
     }));
-    expect(ops).toContain('Giờ làm việc');
-    expect(ops).toContain('Uỷ quyền');
-    expect(ops).toContain('Khủng hoảng');
-    expect(ops).toContain('Xác nhận khẩn');
+    expect(ops).not.toContain('Giờ làm việc');
+    expect(ops).not.toContain('Uỷ quyền');
+    expect(ops).not.toContain('Khủng hoảng');
+    expect(ops).not.toContain('Xác nhận khẩn');
+    expect(ops).not.toContain('Sao chép gói');
+    expect(ops).toContain('Tải .txt');
     expect(packageText({
       caption: 'A',
       hashtags: ['#x'],
@@ -147,5 +160,23 @@ describe('Content Agent E6 ops-web', () => {
       ai_disclosure: 'AI',
       illustration_note: 'ảnh minh họa',
     })).toContain('ảnh minh họa');
+  });
+
+  it('nút Duyệt Từ chối Xuất bài theo cap thật từ GET /me', () => {
+    expect(canDecideApproval([])).toBe(false);
+    expect(canDecideApproval(['content_calendar:manage'])).toBe(false);
+    expect(canDecideApproval(['content:approve_ca1'])).toBe(true);
+    expect(canDecideApproval(['content:approve_ca2_editor'])).toBe(true);
+    expect(canDecideApproval(['content:approve_ca2_am'])).toBe(true);
+    expect(canDecideApproval(['content:approve_ca3'])).toBe(true);
+    expect(canExportApproval([])).toBe(false);
+    expect(canExportApproval(['content:approve_ca3'])).toBe(false);
+    expect(canExportApproval(['content_calendar:manage'])).toBe(true);
+    const screen = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), '../../components/meta-agent/ContentApprovalScreen.tsx'),
+      'utf8',
+    );
+    expect(screen).toContain('canDecideApproval(caps)');
+    expect(screen).toContain('canExportApproval(caps)');
   });
 });

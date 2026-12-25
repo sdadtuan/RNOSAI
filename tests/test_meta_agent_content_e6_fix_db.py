@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
@@ -757,11 +757,36 @@ class TestE6Fixes(_Base):
         with self.assertRaises(ApprovalError) as stale:
             self._stored_service().read_asset(TENANT_A, CLIENT_A, portal, cycle["id"], asset, kind="client")
         self.assertEqual(stale.exception.status, 404)
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT state, client_visible_at FROM content_approvals WHERE id = %s", (cycle["id"],))
+            state, visible = cur.fetchone()
+        self.assertEqual(state, "DRAFT")
+        self.assertIsNone(visible)
 
     def test_worker_cli_reminds_escalates_and_expires(self) -> None:
         from datetime import datetime, timezone
         self.configure_calendar()
         self.portal_user()
+        scoped = str(uuid.uuid4())
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.staff_user_clients')")
+            if cur.fetchone()[0] is not None:
+                cur.execute(
+                    """
+                    INSERT INTO staff_users (id, email, password_hash, display_name, position_id)
+                    VALUES (%s, %s, 'x', 'FAKE', 1)
+                    ON CONFLICT (id) DO NOTHING
+                    """,
+                    (scoped, f"{scoped}@example.invalid"),
+                )
+                cur.execute(
+                    "INSERT INTO staff_user_clients (user_id, client_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                    (scoped, CLIENT_A),
+                )
+                cur.execute(
+                    "INSERT INTO tenant_role_assignments (id, tenant_id, user_ref, role_code) VALUES (%s, %s, %s, 'approver')",
+                    (str(uuid.uuid4()), TENANT_A, scoped),
+                )
         item = self.item(sac=["HOUSING"], creator="creator-a")
         cycle = self.service().submit(TENANT_A, CLIENT_A, "editor-a", item)
         now = datetime.now(timezone.utc)
@@ -816,8 +841,18 @@ class TestE6Fixes(_Base):
             cur.execute("SELECT count(*) FROM notification_outbox WHERE tenant_id = %s", (TENANT_A,))
             self.assertGreaterEqual(cur.fetchone()[0], count)
             cur.execute(
-                "UPDATE content_approvals SET total_due_at = %s WHERE id = %s",
-                (now - timedelta(minutes=1), cycle["id"]),
+                """
+                UPDATE content_approvals
+                   SET total_due_at = %s,
+                       expedite_requested = true, expedite_reason = 'còn sót sau xác nhận khẩn',
+                       expedite_requested_by = 'editor-a', expedite_requested_at = %s,
+                       expedite_request_fingerprint = fingerprint,
+                       expedite_confirmed_by = 'admin-a', expedite_confirmed_at = %s,
+                       expedite_confirm_reason = 'xác nhận khẩn còn sót',
+                       expedite_fingerprint = fingerprint
+                 WHERE id = %s
+                """,
+                (now - timedelta(minutes=1), now, now, cycle["id"]),
             )
         fourth = subprocess.run(
             [sys.executable, "-m", "ptt_meta.content_approval_worker", "--once"],
@@ -825,8 +860,208 @@ class TestE6Fixes(_Base):
         )
         self.assertEqual(fourth.returncode, 0, fourth.stderr)
         with self.admin.cursor() as cur:
-            cur.execute("SELECT state FROM content_approvals WHERE id = %s", (cycle["id"],))
-            self.assertEqual(cur.fetchone()[0], "EXPIRED")
+            cur.execute(
+                """
+                SELECT state, expedite_requested, expedite_reason, expedite_requested_by, expedite_requested_at,
+                       expedite_request_fingerprint, expedite_confirmed_by, expedite_confirmed_at,
+                       expedite_confirm_reason, expedite_fingerprint
+                  FROM content_approvals WHERE id = %s
+                """,
+                (cycle["id"],),
+            )
+            row = cur.fetchone()
+        self.assertEqual(row[0], "EXPIRED")
+        self.assertFalse(row[1])
+        self.assertEqual(row[2:], (None, None, None, None, None, None, None, None))
+
+    def _set_planned(self, item: str, planned) -> None:
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE content_calendar SET planned_at = %s WHERE id = (SELECT calendar_id FROM content_items WHERE id = %s)",
+                (planned, item),
+            )
+        self.service()._checker().check_item(TENANT_A, CLIENT_A, item)
+
+    def _expedite_columns(self, approval_id: str) -> tuple:
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                SELECT expedite_requested, expedite_reason, expedite_requested_by, expedite_requested_at,
+                       expedite_request_fingerprint, expedite_confirmed_by, expedite_confirmed_at,
+                       expedite_confirm_reason, expedite_fingerprint
+                  FROM content_approvals WHERE id = %s
+                """,
+                (approval_id,),
+            )
+            return cur.fetchone()
+
+    def test_housing_30h_expedite_submit_keeps_confirmation_and_client_can_approve(self) -> None:
+        self.configure_calendar()
+        portal = self.portal_user()
+        item = self.item(sac=["HOUSING"], creator="creator-a")
+        planned = CLOCK + timedelta(hours=30)
+        self._set_planned(item, planned)
+        with self.assertRaises(ApprovalError) as short:
+            self.service().submit(TENANT_A, CLIENT_A, "editor-a", item)
+        self.assertEqual(short.exception.code, "lead_time_short")
+        self.assertEqual(short.exception.status, 409)
+        requested = self.service().request_expedite(TENANT_A, CLIENT_A, "editor-a", item, "khách cần đăng trong 30 giờ")
+        with mock_audit():
+            confirmed = self.service().confirm_expedite(
+                TENANT_A, CLIENT_A, "admin-a", requested["id"], "ban giám đốc xác nhận bài gấp",
+            )
+        self.assertTrue(confirmed["expedited"])
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "SELECT action FROM meta_agent_audit_log WHERE tenant_id = %s AND object_ref = %s",
+                (TENANT_A, requested["id"]),
+            )
+            actions = [row[0] for row in cur.fetchall()]
+        self.assertIn("content_approval.expedite", actions)
+        cycle = self.service().submit(TENANT_A, CLIENT_A, "editor-a", item, expedite=True)
+        self.assertEqual(cycle["state"], "PENDING_INTERNAL")
+        self.assertTrue(cycle["expedited"])
+        kept = self._expedite_columns(cycle["id"])
+        self.assertEqual(kept[5], "admin-a")
+        self.assertIsNotNone(kept[6])
+        self.assertEqual(kept[8], cycle["fingerprint"])
+        ops = self.service().detail(TENANT_A, CLIENT_A, "approver-a", cycle["id"])
+        self.assertTrue(ops["expedited"])
+        internal = self.service().decide(
+            TENANT_A, CLIENT_A, "approver-a", cycle["id"], decision="approved",
+            cycle_id=cycle["id"], fingerprint=cycle["fingerprint"],
+        )
+        self.assertEqual(internal["state"], "PENDING_CLIENT")
+        self.assertEqual(internal["stage_due_at"], internal["total_due_at"])
+        self.assertEqual(datetime.fromisoformat(internal["total_due_at"]), planned)
+        visible = self.service().portal_detail(TENANT_A, CLIENT_A, portal, cycle["id"])
+        self.assertTrue(visible["expedited"])
+        done = self.service().decide(
+            TENANT_A, CLIENT_A, portal, cycle["id"], decision="approved",
+            cycle_id=cycle["id"], fingerprint=cycle["fingerprint"], kind="client",
+        )
+        self.assertEqual(done["state"], "APPROVED")
+        self.assertTrue(done["expedited"])
+
+    def test_stale_expedite_columns_cleared_on_normal_resubmit(self) -> None:
+        self.configure_calendar()
+        self.portal_user()
+        item = self.item(sac=["HOUSING"], creator="creator-a")
+        requested = self.service().request_expedite(TENANT_A, CLIENT_A, "editor-a", item, "khách cần đăng gấp trong ngày")
+        with mock_audit():
+            self.service().confirm_expedite(TENANT_A, CLIENT_A, "admin-a", requested["id"], "ban giám đốc xác nhận bài gấp")
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE content_items SET caption = 'Bài đã sửa sau xác nhận khẩn.' WHERE id = %s", (item,))
+        self.service()._checker().check_item(TENANT_A, CLIENT_A, item)
+        cycle = self.service().submit(TENANT_A, CLIENT_A, "editor-a", item)
+        self.assertEqual(cycle["state"], "PENDING_INTERNAL")
+        self.assertFalse(cycle["expedited"])
+        cleared = self._expedite_columns(cycle["id"])
+        self.assertFalse(cleared[0])
+        self.assertEqual(cleared[1:], (None, None, None, None, None, None, None, None))
+
+    def test_portal_stale_404_commits_draft_invalidation(self) -> None:
+        self.configure_calendar()
+        portal = self.portal_user()
+        item = self.item(sac=["HOUSING"], creator="creator-a")
+        cycle = self.service().submit(TENANT_A, CLIENT_A, "editor-a", item)
+        internal = self.service().decide(
+            TENANT_A, CLIENT_A, "approver-a", cycle["id"], decision="approved",
+            cycle_id=cycle["id"], fingerprint=cycle["fingerprint"],
+        )
+        self.assertEqual(internal["state"], "PENDING_CLIENT")
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE content_items SET caption = 'Caption portal đã sửa.' WHERE id = %s", (item,))
+        with self.assertRaises(ApprovalError) as stale:
+            self.service().portal_detail(TENANT_A, CLIENT_A, portal, cycle["id"])
+        self.assertEqual(stale.exception.status, 404)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "SELECT state, client_visible_at, invalidated_reason FROM content_approvals WHERE id = %s",
+                (cycle["id"],),
+            )
+            state, visible, reason = cur.fetchone()
+        self.assertEqual(state, "DRAFT")
+        self.assertIsNone(visible)
+        self.assertEqual(reason, "fingerprint_changed")
+
+    def test_users_with_cap_filters_non_uuid_by_client_scope(self) -> None:
+        from tests.test_meta_agent_content_e6_db import APP
+
+        scoped = str(uuid.uuid4())
+        foreign = str(uuid.uuid4())
+        created_users = False
+        created_scope = False
+        try:
+            with self.admin.cursor() as cur:
+                cur.execute("SELECT to_regclass('public.staff_users')")
+                if cur.fetchone()[0] is None:
+                    cur.execute("CREATE TABLE staff_users (id UUID PRIMARY KEY)")
+                    created_users = True
+                cur.execute("SELECT to_regclass('public.staff_user_clients')")
+                if cur.fetchone()[0] is None:
+                    cur.execute(
+                        """
+                        CREATE TABLE staff_user_clients (
+                          user_id UUID NOT NULL REFERENCES staff_users(id) ON DELETE CASCADE,
+                          client_id UUID NOT NULL,
+                          PRIMARY KEY (user_id, client_id)
+                        )
+                        """
+                    )
+                    created_scope = True
+                for uid in (scoped, foreign):
+                    cur.execute(
+                        """
+                        INSERT INTO staff_users (id, email, password_hash, display_name, position_id)
+                        VALUES (%s, %s, 'x', 'FAKE', 1)
+                        ON CONFLICT (id) DO NOTHING
+                        """,
+                        (uid, f"{uid}@example.invalid"),
+                    )
+                cur.execute(
+                    "INSERT INTO staff_user_clients (user_id, client_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                    (scoped, CLIENT_A),
+                )
+                cur.execute(
+                    "INSERT INTO staff_user_clients (user_id, client_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                    (foreign, CLIENT_A2),
+                )
+                cur.execute(
+                    "INSERT INTO tenant_role_assignments (id, tenant_id, user_ref, role_code) VALUES (%s, %s, %s, 'approver')",
+                    (str(uuid.uuid4()), TENANT_A, scoped),
+                )
+                cur.execute(
+                    "INSERT INTO tenant_role_assignments (id, tenant_id, user_ref, role_code) VALUES (%s, %s, %s, 'approver')",
+                    (str(uuid.uuid4()), TENANT_A, foreign),
+                )
+                cur.execute(f"GRANT SELECT ON staff_users, staff_user_clients TO {APP}")
+            conn = self.app_connect()
+            try:
+                with conn.cursor() as cur:
+                    found = self.service()._users_with_cap(cur, TENANT_A, CLIENT_A, "content:approve_ca3")
+            finally:
+                conn.close()
+            self.assertIn(scoped, found)
+            self.assertNotIn(foreign, found)
+            self.assertNotIn("approver-a", found)
+        finally:
+            with self.admin.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM tenant_role_assignments WHERE user_ref = ANY(%s)",
+                    ([scoped, foreign],),
+                )
+                if created_scope:
+                    cur.execute("DROP TABLE IF EXISTS staff_user_clients")
+                else:
+                    cur.execute(
+                        "DELETE FROM staff_user_clients WHERE user_id = ANY(%s::uuid[])",
+                        ([scoped, foreign],),
+                    )
+                if created_users:
+                    cur.execute("DROP TABLE IF EXISTS staff_users")
+                elif not created_scope:
+                    cur.execute("DELETE FROM staff_users WHERE id = ANY(%s::uuid[])", ([scoped, foreign],))
 
 
 class TestMigrationOwner(_Base):

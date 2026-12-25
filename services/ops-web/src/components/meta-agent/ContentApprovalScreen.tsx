@@ -8,6 +8,8 @@ import { listClients, type ClientRow } from '@/lib/meta-agent/content-planning';
 import { ContentApprovalDetail } from './ContentApprovalDetail';
 import {
   approvalDetail,
+  canDecideApproval,
+  canExportApproval,
   decideApproval,
   exportApproval,
   listApprovals,
@@ -249,9 +251,15 @@ function ApprovalBody() {
           <FormField id="approval-reason" label="Lý do">
             <Input value={reason} onChange={(event) => setReason(event.target.value)} />
           </FormField>
-          <Button type="button" onClick={() => void decide('approved')}>Duyệt</Button>
-          <Button type="button" onClick={() => void decide('rejected')}>Từ chối</Button>
-          <Button type="button" onClick={() => void exportPost()}>Xuất bài</Button>
+          {canDecideApproval(caps) ? (
+            <>
+              <Button type="button" onClick={() => void decide('approved')}>Duyệt</Button>
+              <Button type="button" onClick={() => void decide('rejected')}>Từ chối</Button>
+            </>
+          ) : null}
+          {canExportApproval(caps) ? (
+            <Button type="button" onClick={() => void exportPost()}>Xuất bài</Button>
+          ) : null}
           {caps.includes('content_calendar:manage') ? (
             <Button type="button" onClick={() => void act('/expedite', { client_id: detail.client_id, content_item_id: detail.content_item_id, variant_id: detail.variant_id, reason }, 'Đã xin duyệt khẩn')}>Xin khẩn</Button>
           ) : null}
