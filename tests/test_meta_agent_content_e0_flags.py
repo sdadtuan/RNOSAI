@@ -120,6 +120,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
         # E0 added no page. E2 put the two planning pages and their menu entries behind the flag.
         self.assertEqual(users, [
             "services/ops-web/src/components/meta-agent/ContentApprovalScreen.tsx",
+            "services/ops-web/src/components/meta-agent/ContentChannelsScreen.tsx",
             "services/ops-web/src/components/meta-agent/ContentGenerationScreen.tsx",
             "services/ops-web/src/components/meta-agent/ContentPlanningScreens.tsx",
             "services/ops-web/src/components/ops-nav-meta-agent.ts",
@@ -155,6 +156,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "ptt_meta/content_approval.py",
             "ptt_meta/content_approval_api.py",
             "ptt_meta/content_approval_worker.py",
+            "ptt_meta/content_channels.py",
             "ptt_meta/content_claim_verifier.py",
             "ptt_meta/content_compliance.py",
             "ptt_meta/content_compliance_api.py",
@@ -165,6 +167,8 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "services/ptt-crm-api/src/meta-agent/content-approval/content-approval.rules.ts",
             "services/ptt-crm-api/src/meta-agent/content-assets/content-assets.http.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-assets/content-assets.rules.ts",
+            "services/ptt-crm-api/src/meta-agent/content-channels/content-channels.http.spec.ts",
+            "services/ptt-crm-api/src/meta-agent/content-channels/content-channels.rules.ts",
             "services/ptt-crm-api/src/meta-agent/content-compliance/content-compliance.http.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-compliance/content-compliance.rules.ts",
             "services/ptt-crm-api/src/meta-agent/content-generation/content-generation.http.spec.ts",
@@ -182,6 +186,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED",
             "PTT_META_AGENT_ASSET_GENERATION_ENABLED",
             "PTT_META_AGENT_CONTENT_APPROVAL_ENABLED",
+            "PTT_META_AGENT_CONTENT_CHANNEL_CONNECT_ENABLED",
             "PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED",
         }
         for path, names in readers.items():

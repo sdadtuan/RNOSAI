@@ -65,6 +65,7 @@ export function buildMetaAgentNav(user: StoredStaffUser | null): NavParent | nul
     gd2.push(child('maa-content-calendar', 'Lịch nội dung', '/meta/agent/content-calendar'));
     gd2.push(child('maa-content-generation', 'Sinh nội dung', '/meta/agent/content-generation'));
     gd2.push(child('maa-content-approvals', 'Duyệt nội dung', '/meta/agent/content-approvals'));
+    gd2.push(child('maa-content-channels', 'Kết nối kênh', '/meta/agent/content-channels'));
   }
   return {
     kind: 'parent',

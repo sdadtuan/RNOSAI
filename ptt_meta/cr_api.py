@@ -1205,6 +1205,10 @@ def dispatch(deps: Deps, who: Identity, method: str, path: str, query: Mapping[s
         from ptt_meta.content_approval_api import dispatch_approvals
 
         return dispatch_approvals(deps, who, method, path, query, body)
+    if path.startswith("/content-channels"):
+        from ptt_meta.content_channels_api import dispatch_channels
+
+        return dispatch_channels(deps, who, method, path, query, body)
     route, params, known = _match(method.upper(), path)
     if route is None:
         return (405 if known else 404), {"error": "method_not_allowed" if known else "not_found"}
