@@ -21,7 +21,7 @@ import { isSuperAdminPositionCode } from '../staff-client-scope/staff-client-sco
 import { StaffClientScopeService } from '../staff-client-scope/staff-client-scope.service';
 import { resolveStaffClientScope, StaffScopedRequest } from '../staff-client-scope/staff-client-scope.http.util';
 import { canOnboardSeo, StaffSeoSettingsGuard, StaffSeoViewGuard } from '../seo-admin/guards/staff-seo-view.guard';
-import { StaffSeoApproverGuard } from './guards/staff-seo-approver.guard';
+import { StaffSeoApproverGuard, StaffSeoDecisionGuard } from './guards/staff-seo-approver.guard';
 import { SeoImportBundle } from './seo-excel';
 import { SeoAgentService } from './seo-agent.service';
 import { SeoMonthlyReportService } from './seo-monthly-report.service';
@@ -100,7 +100,7 @@ export class SeoAgentController {
   }
 
   @Post('items/:id/approve')
-  @UseGuards(StaffSeoApproverGuard)
+  @UseGuards(StaffSeoDecisionGuard)
   async approve(@Req() req: StaffScopedRequest, @Param('id') id: string, @Body() body: { note?: string; selected_ids?: string[]; excluded_ids?: string[] }) {
     const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
     const decided = await this.seo.decide(id, await this.scope(req), me.position_code ?? null, 'approved', body.note ?? null, me.email, me.id, {
@@ -111,10 +111,18 @@ export class SeoAgentController {
   }
 
   @Post('items/:id/reject')
-  @UseGuards(StaffSeoApproverGuard)
-  async reject(@Req() req: StaffScopedRequest, @Param('id') id: string, @Body() body: { note?: string }) {
+  @UseGuards(StaffSeoDecisionGuard)
+  async reject(@Req() req: StaffScopedRequest, @Param('id') id: string, @Body() body: { note?: string; request_changes?: boolean }) {
     const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
-    const decided = await this.seo.decide(id, await this.scope(req), me.position_code ?? null, 'rejected', body.note ?? null, me.email);
+    const decided = await this.seo.decide(
+      id,
+      await this.scope(req),
+      me.position_code ?? null,
+      body.request_changes ? 'changes_requested' : 'rejected',
+      body.note ?? null,
+      me.email,
+      me.id,
+    );
     return { data: { item: decided?.item ?? { id, status: decided?.status }, site_mutated: false }, errors: [] };
   }
 

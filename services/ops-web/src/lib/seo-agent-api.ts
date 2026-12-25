@@ -47,7 +47,7 @@ export function decideSeoAgentItem(
   token: string,
   id: string,
   action: 'approve' | 'reject',
-  body: { note?: string; selected_ids?: string[]; excluded_ids?: string[] } = {},
+  body: { note?: string; selected_ids?: string[]; excluded_ids?: string[]; request_changes?: boolean } = {},
 ) {
   return seoFetch<{ data: { item?: { id: string; status: string }; id?: string; status?: string; site_mutated: boolean } }>(token, `/api/v1/seo-agent/items/${id}/${action}`, {
     method: 'POST',

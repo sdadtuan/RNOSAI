@@ -14,6 +14,7 @@ import { isAutomationApprover } from '../automation-engine/automation-approver.u
 import { ClientScope, assertClientAllowed } from './seo-scope.util';
 import { isRecordUuid } from './seo-client-ref';
 import { decideAgentItem, approvalTtlHours, itemExpiresAt } from './seo-approval.util';
+import { detectSeoEscalation } from '../seo-content/seo-approval-governance';
 import { buildSeoExport, buildImportTemplate, SeoImportBundle } from './seo-excel';
 import { parseSeoImport } from './seo-excel-import';
 import { itemMatchesExport } from './seo-export-filter';
@@ -156,14 +157,28 @@ export class SeoAgentService {
       const item = await this.repo.getItem(id);
       if (!item) throw new NotFoundException({ error: 'item_not_found' });
       if (!assertClientAllowed(item.client_id, scope)) throw new ForbiddenException({ error: 'client_scope_denied' });
-      return item;
+      const escalation = detectSeoEscalation({
+        proposalType: item.proposal_type,
+        title: item.title,
+        severity: item.severity,
+        payload: item.payload_json,
+      });
+      return {
+        ...item,
+        escalation_required: Boolean(item.escalation_required) || escalation.required,
+        escalation_reason: item.escalation_reason || escalation.reasons.join('; '),
+      };
     } catch (err) { this.unavailable(err); }
   }
 
-  async decide(id: string, scope: ClientScope, positionCode: string | null, decision: 'approved' | 'rejected', note: string | null, actor: string, actorUserId: string | null = null, selection?: { selectedIds?: string[]; excludedIds?: string[] }) {
+  async decide(id: string, scope: ClientScope, positionCode: string | null, decision: 'approved' | 'rejected' | 'changes_requested', note: string | null, actor: string, actorUserId: string | null = null, selection?: { selectedIds?: string[]; excludedIds?: string[] }) {
     const item = await this.getItem(id, scope);
     if (!item) throw new NotFoundException({ error: 'item_not_found' });
     if (item.kind === 'alert') throw new BadRequestException({ error: 'alert_not_decided' });
+    const backup =
+      typeof this.repo.isBackupApprover === 'function'
+        ? await this.repo.isBackupApprover(item.customer_id, actor, actorUserId)
+        : false;
     const result = decideAgentItem({
       positionCode,
       status: item.status,
@@ -171,6 +186,8 @@ export class SeoAgentService {
       now: new Date(),
       decision,
       note,
+      isBackupApprover: backup,
+      escalationRequired: Boolean(item.escalation_required),
     });
     if (!result.ok) {
       if (result.nextStatus === 'expired' && result.error === 'item_expired') {
@@ -183,6 +200,16 @@ export class SeoAgentService {
     }
     if (!this.links) {
       await this.repo.decideItem(id, result.nextStatus === 'rejected' ? 'rejected' : 'approved', actor, note);
+      if (typeof this.repo.writeDecisionAudit === 'function') {
+        await this.repo.writeDecisionAudit({
+          itemId: id,
+          action: decision === 'changes_requested' ? 'changes_requested' : result.nextStatus === 'rejected' ? 'rejected' : 'approved',
+          actor,
+          role: positionCode ?? '',
+          backup: Boolean(result.backupApprover),
+          note,
+        });
+      }
       if (result.nextStatus === 'approved' && item.proposal_type === 'report') await this.notifyApprovedReport(item, actorUserId);
       return { id, status: result.nextStatus, site_mutated: result.siteMutated, item };
     }

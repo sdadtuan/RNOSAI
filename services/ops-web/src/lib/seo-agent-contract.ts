@@ -48,6 +48,8 @@ export interface SeoItem {
   approval_id: string | null;
   parent_item_id: string | null;
   payload: Record<string, unknown>;
+  escalation_required?: boolean;
+  escalation_reason?: string;
   payload_json: Record<string, unknown>;
   evidence_json: Record<string, unknown>;
   domain: string | null;

@@ -26,3 +26,20 @@ export class StaffSeoApproverGuard implements CanActivate {
     return true;
   }
 }
+
+/** Approve/reject may also be completed by a configured backup approver; the service enforces that check. */
+@Injectable()
+export class StaffSeoDecisionGuard implements CanActivate {
+  constructor(private readonly staffAuth: StaffAuthService) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const req = context.switchToHttp().getRequest<
+      Request & { staffUser?: StaffJwtPayload; staffAuthVia?: 'internal' | 'jwt' }
+    >();
+    if (req.staffAuthVia === 'internal' || !req.staffUser) {
+      throw new UnauthorizedException({ error: 'approver_required' });
+    }
+    await this.staffAuth.me(req.staffUser);
+    return true;
+  }
+}

@@ -86,6 +86,8 @@ export function adaptLegacyItem(row: Record<string, unknown>): SeoItem {
     payload_json: asRecord(row.payload_json ?? payload),
     evidence_json: asRecord(row.evidence_json),
     domain,
+    escalation_required: Boolean(row.escalation_required),
+    escalation_reason: row.escalation_reason == null ? '' : String(row.escalation_reason),
   };
 }
 

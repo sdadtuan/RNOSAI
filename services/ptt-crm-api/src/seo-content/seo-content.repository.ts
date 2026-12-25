@@ -12,7 +12,9 @@ import {
 } from './seo-content.constants';
 import {
   SeoAeoChecklistResponse,
+  SeoApprovalAuditRow,
   SeoApprovalTimelineRow,
+  SeoBackupApproverRow,
   SeoBriefPreviewResponse,
   SeoClusterRow,
   SeoContentRow,
@@ -24,6 +26,18 @@ import {
   SeoQuestionRow,
   SeoSerpSnapshotRow,
 } from './seo-content.types';
+import { parseBriefForm, serializeBriefForm } from './seo-content-brief';
+import {
+  detectSeoEscalation,
+  publishBlockedReason,
+  statusAfterApprovedEdit,
+} from './seo-approval-governance';
+import {
+  diffVersionText,
+  displayStaffName,
+  formatIctDateTime,
+  restoreSummary,
+} from './seo-content-version.util';
 
 const SCHEMA = SEO_CONTENT_SCHEMA;
 
@@ -88,6 +102,40 @@ export class SeoContentRepository implements OnModuleDestroy {
       aeo_score: row.aeo_score != null ? Number(row.aeo_score) : null,
       created_at: row.created_at != null ? String(row.created_at) : null,
       updated_at: row.updated_at != null ? String(row.updated_at) : null,
+      approved_version_id: row.approved_version_id != null ? Number(row.approved_version_id) : null,
+      approved_version_number: row.approved_version_number != null ? Number(row.approved_version_number) : null,
+      needs_reapproval: Boolean(row.needs_reapproval),
+      escalation_required: Boolean(row.escalation_required),
+      escalation_reason: String(row.escalation_reason ?? ''),
+    };
+  }
+
+  private async resolveStaffName(actor: string): Promise<string> {
+    const stored = String(actor ?? '').trim();
+    if (!stored) return displayStaffName({ stored });
+    try {
+      const result = await this.db.query<{ display_name: string }>(
+        `SELECT display_name FROM staff_users
+         WHERE id::text = $1 OR lower(email) = lower($1)
+         LIMIT 1`,
+        [stored],
+      );
+      return displayStaffName({ stored, resolvedName: result.rows[0]?.display_name });
+    } catch {
+      return displayStaffName({ stored });
+    }
+  }
+
+  private async latestVersionMeta(contentId: number): Promise<{ id: number | null; version_number: number | null }> {
+    const result = await this.db.query<{ id: string; version_number: string }>(
+      `SELECT id, version_number FROM ${SCHEMA}.seo_content_versions
+       WHERE content_id = $1 ORDER BY version_number DESC LIMIT 1`,
+      [contentId],
+    );
+    const row = result.rows[0];
+    return {
+      id: row ? Number(row.id) : null,
+      version_number: row ? Number(row.version_number) : null,
     };
   }
 
@@ -509,25 +557,54 @@ export class SeoContentRepository implements OnModuleDestroy {
   async approvalTimeline(contentId: number): Promise<SeoApprovalTimelineRow[]> {
     const timeline: SeoApprovalTimelineRow[] = [];
     for (const stage of APPROVAL_STAGES) {
-      const result = await this.db.query<{
-        status: string;
-        notes: string;
-        actor_id: string;
-        created_at: string | null;
-      }>(
-        `SELECT status, notes, actor_id, created_at
-         FROM ${SCHEMA}.seo_content_approvals
-         WHERE content_id = $1 AND stage = $2
-         ORDER BY id DESC LIMIT 1`,
-        [contentId, stage],
-      );
-      const row = result.rows[0];
+      let result;
+      try {
+        result = await this.db.query<{
+          status: string;
+          notes: string;
+          actor_id: string;
+          created_at: string | null;
+        }>(
+          `SELECT status, notes, actor_id, created_at, version_id, version_number
+           FROM ${SCHEMA}.seo_content_approvals
+           WHERE content_id = $1 AND stage = $2
+           ORDER BY id DESC LIMIT 1`,
+          [contentId, stage],
+        );
+      } catch {
+        result = await this.db.query<{
+          status: string;
+          notes: string;
+          actor_id: string;
+          created_at: string | null;
+        }>(
+          `SELECT status, notes, actor_id, created_at
+           FROM ${SCHEMA}.seo_content_approvals
+           WHERE content_id = $1 AND stage = $2
+           ORDER BY id DESC LIMIT 1`,
+          [contentId, stage],
+        );
+      }
+      const row = result.rows[0] as
+        | {
+            status: string;
+            notes: string;
+            actor_id: string;
+            created_at: string | null;
+            version_id?: number | null;
+            version_number?: number | null;
+          }
+        | undefined;
       timeline.push({
         stage,
         status: row?.status ?? 'pending',
         notes: row?.notes ?? '',
         actor_id: row?.actor_id ?? '',
+        actor_name: await this.resolveStaffName(row?.actor_id ?? ''),
         created_at: row?.created_at ?? null,
+        created_at_ict: formatIctDateTime(row?.created_at ?? null),
+        version_id: row?.version_id != null ? Number(row.version_id) : null,
+        version_number: row?.version_number != null ? Number(row.version_number) : null,
       });
     }
     return timeline;
@@ -539,6 +616,14 @@ export class SeoContentRepository implements OnModuleDestroy {
     if (!row) return null;
     const content = this.mapContent(row);
     content.approvals = await this.approvalTimeline(contentId);
+    const latest = await this.latestVersionMeta(contentId);
+    content.latest_version_id = latest.id;
+    content.latest_version_number = latest.version_number;
+    const escalation = detectSeoEscalation({ brief: content.brief, title: content.title });
+    content.escalation_required = Boolean(content.escalation_required) || escalation.required;
+    content.escalation_reason = content.escalation_reason || escalation.reasons.join('; ');
+    content.audit_log = await this.listApprovalAudit(contentId);
+    content.backup_approver = await this.getBackupApprover(content.customer_id);
     if (content.target_keyword_id) {
       content.target_keyword = await this.getKeyword(content.target_keyword_id);
     }
@@ -644,8 +729,13 @@ export class SeoContentRepository implements OnModuleDestroy {
   async updateContent(contentId: number, payload: Record<string, unknown>): Promise<SeoContentRow> {
     const existing = await this.getContentDetail(contentId);
     if (!existing) throw new NotFoundException({ error: 'content_not_found' });
-    const brief = payload.brief
-      ? { ...existing.brief, ...(payload.brief as Record<string, unknown>) }
+    const incomingBrief = payload.brief as Record<string, unknown> | undefined;
+    const brief = incomingBrief
+      ? serializeBriefForm(
+          parseBriefForm({ ...existing.brief, ...incomingBrief }).form,
+          parseBriefForm({ ...existing.brief, ...incomingBrief }).extras,
+          { ...existing.brief, ...incomingBrief },
+        )
       : existing.brief;
     const outline = payload.outline
       ? { ...existing.outline, ...(payload.outline as Record<string, unknown>) }
@@ -678,6 +768,9 @@ export class SeoContentRepository implements OnModuleDestroy {
         JSON.stringify(outline),
       ],
     );
+    if (payload.brief || payload.body_html) {
+      await this.markEditedAfterApproval(contentId);
+    }
     const detail = await this.getContentDetail(contentId);
     if (!detail) throw new NotFoundException({ error: 'content_not_found' });
     return detail;
@@ -700,6 +793,19 @@ export class SeoContentRepository implements OnModuleDestroy {
         from: existing.workflow_status,
         to: targetStatus,
       });
+    }
+    if (targetStatus === 'published') {
+      const blocked = publishBlockedReason({
+        workflowStatus: existing.workflow_status,
+        latestVersionId: existing.latest_version_id,
+        latestVersionNumber: existing.latest_version_number,
+        approvedVersionId: existing.approved_version_id,
+        approvedVersionNumber: existing.approved_version_number,
+        needsReapproval: existing.needs_reapproval,
+      });
+      if (blocked) {
+        throw new BadRequestException({ error: 'reapproval_required', message: blocked });
+      }
     }
     if (targetStatus === 'published' && governanceEnabled()) {
       await this.assertPublishAllowed(existing);
@@ -727,19 +833,54 @@ export class SeoContentRepository implements OnModuleDestroy {
     approved: boolean;
     actorId: string;
     notes: string;
+    actorName?: string;
+    actorRole?: string;
+    backupApprover?: boolean;
+    requestChanges?: boolean;
   }): Promise<SeoContentRow> {
     const existing = await this.getContentDetail(params.contentId);
     if (!existing) throw new NotFoundException({ error: 'content_not_found' });
+    const latest = await this.latestVersionMeta(params.contentId);
     const client = await this.db.connect();
     try {
       await client.query('BEGIN');
-      const status = params.approved ? 'approved' : 'rejected';
-      await client.query(
-        `INSERT INTO ${SCHEMA}.seo_content_approvals
-           (content_id, stage, status, actor_id, notes, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6)`,
-        [params.contentId, params.stage, status, params.actorId, params.notes, tsUtc()],
-      );
+      const status = params.approved ? 'approved' : params.requestChanges ? 'changes_requested' : 'rejected';
+      try {
+        await client.query(
+          `INSERT INTO ${SCHEMA}.seo_content_approvals
+             (content_id, stage, status, actor_id, notes, created_at, version_id, version_number)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [
+            params.contentId,
+            params.stage,
+            status,
+            params.actorName || params.actorId,
+            params.notes,
+            tsUtc(),
+            latest.id,
+            latest.version_number,
+          ],
+        );
+      } catch {
+        await client.query(
+          `INSERT INTO ${SCHEMA}.seo_content_approvals
+             (content_id, stage, status, actor_id, notes, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6)`,
+          [params.contentId, params.stage, status, params.actorName || params.actorId, params.notes, tsUtc()],
+        );
+      }
+      if (params.approved && latest.id != null) {
+        try {
+          await client.query(
+            `UPDATE ${SCHEMA}.seo_content
+             SET approved_version_id = $2, approved_version_number = $3, needs_reapproval = FALSE, updated_at = NOW()
+             WHERE id = $1`,
+            [params.contentId, latest.id, latest.version_number],
+          );
+        } catch {
+          /* columns appear after batch 4 migration */
+        }
+      }
       if (params.approved) {
         if (params.stage === 'client_review' && governanceEnabled()) {
           await this.assertPublishAllowed(existing, client);
@@ -763,7 +904,15 @@ export class SeoContentRepository implements OnModuleDestroy {
         entityId: params.contentId,
         action: `approval:${params.stage}:${status}`,
         actorId: params.actorId,
-        payload: { notes: params.notes },
+        payload: {
+          notes: params.notes,
+          actor_name: params.actorName || (await this.resolveStaffName(params.actorId)),
+          role: params.actorRole ?? '',
+          version_id: latest.id,
+          version_number: latest.version_number,
+          backup_approver: Boolean(params.backupApprover),
+          decided_at_ict: formatIctDateTime(new Date().toISOString()),
+        },
       });
       await client.query('COMMIT');
     } catch (err) {
@@ -786,15 +935,22 @@ export class SeoContentRepository implements OnModuleDestroy {
        ORDER BY version_number DESC`,
       [contentId],
     );
-    return result.rows.map((row) => ({
-      id: Number(row.id),
-      content_id: Number(row.content_id),
-      version_number: Number(row.version_number),
-      changes_summary: String(row.changes_summary ?? ''),
-      created_by: String(row.created_by ?? ''),
-      created_at: row.created_at != null ? String(row.created_at) : null,
-      body_length: row.body_length != null ? Number(row.body_length) : undefined,
-    }));
+    const rows: SeoContentVersionRow[] = [];
+    for (const row of result.rows) {
+      const createdBy = String(row.created_by ?? '');
+      rows.push({
+        id: Number(row.id),
+        content_id: Number(row.content_id),
+        version_number: Number(row.version_number),
+        changes_summary: String(row.changes_summary ?? ''),
+        created_by: createdBy,
+        created_by_name: await this.resolveStaffName(createdBy),
+        created_at: row.created_at != null ? String(row.created_at) : null,
+        created_at_ict: formatIctDateTime(row.created_at != null ? String(row.created_at) : null),
+        body_length: row.body_length != null ? Number(row.body_length) : undefined,
+      });
+    }
+    return rows;
   }
 
   async getVersion(contentId: number, versionId: number): Promise<SeoContentVersionRow | null> {
@@ -811,7 +967,9 @@ export class SeoContentRepository implements OnModuleDestroy {
       body_html: String(row.body_html ?? ''),
       changes_summary: String(row.changes_summary ?? ''),
       created_by: String(row.created_by ?? ''),
+      created_by_name: await this.resolveStaffName(String(row.created_by ?? '')),
       created_at: row.created_at != null ? String(row.created_at) : null,
+      created_at_ict: formatIctDateTime(row.created_at != null ? String(row.created_at) : null),
     };
   }
 
@@ -843,9 +1001,183 @@ export class SeoContentRepository implements OnModuleDestroy {
       `UPDATE ${SCHEMA}.seo_content SET body_html = $2, updated_at = NOW() WHERE id = $1`,
       [params.contentId, params.bodyHtml],
     );
+    await this.markEditedAfterApproval(params.contentId);
     const version = await this.getVersion(params.contentId, Number(result.rows[0].id));
     if (!version) throw new BadRequestException({ error: 'version_save_failed' });
     return version;
+  }
+
+  async restoreVersion(params: {
+    contentId: number;
+    versionId: number;
+    createdBy?: string;
+  }): Promise<SeoContentVersionRow> {
+    const source = await this.getVersion(params.contentId, params.versionId);
+    if (!source) throw new NotFoundException({ error: 'version_not_found' });
+    return this.saveVersion({
+      contentId: params.contentId,
+      bodyHtml: source.body_html ?? '',
+      changesSummary: restoreSummary(source.version_number),
+      createdBy: params.createdBy,
+    });
+  }
+
+  async diffVersions(contentId: number, leftId: number, rightId?: number): Promise<{
+    left: SeoContentVersionRow;
+    right: { id: number | null; version_number: number | null; body_html: string; label: string };
+    lines: ReturnType<typeof diffVersionText>;
+  }> {
+    const left = await this.getVersion(contentId, leftId);
+    if (!left) throw new NotFoundException({ error: 'version_not_found' });
+    if (rightId != null) {
+      const right = await this.getVersion(contentId, rightId);
+      if (!right) throw new NotFoundException({ error: 'version_not_found' });
+      return {
+        left,
+        right: {
+          id: right.id,
+          version_number: right.version_number,
+          body_html: right.body_html ?? '',
+          label: `v${right.version_number}`,
+        },
+        lines: diffVersionText(left.body_html ?? '', right.body_html ?? ''),
+      };
+    }
+    const current = await this.getContentDetail(contentId);
+    if (!current) throw new NotFoundException({ error: 'content_not_found' });
+    return {
+      left,
+      right: {
+        id: current.latest_version_id ?? null,
+        version_number: current.latest_version_number ?? null,
+        body_html: current.body_html ?? '',
+        label: 'Bản hiện tại',
+      },
+      lines: diffVersionText(left.body_html ?? '', current.body_html ?? ''),
+    };
+  }
+
+  private async markEditedAfterApproval(contentId: number): Promise<void> {
+    const existing = await this.getContentDetail(contentId);
+    if (!existing) return;
+    const next = statusAfterApprovedEdit(existing.workflow_status);
+    const approvedLike = ['approved', 'published', 'monitoring', 'seo_review', 'aeo_review', 'technical_review', 'client_review'];
+    if (!approvedLike.includes(existing.workflow_status) && !existing.approved_version_id) return;
+    try {
+      await this.db.query(
+        `UPDATE ${SCHEMA}.seo_content
+         SET needs_reapproval = TRUE,
+             workflow_status = COALESCE($2, workflow_status),
+             updated_at = NOW()
+         WHERE id = $1`,
+        [contentId, next],
+      );
+    } catch {
+      if (next) {
+        await this.db.query(
+          `UPDATE ${SCHEMA}.seo_content SET workflow_status = $2, updated_at = NOW() WHERE id = $1`,
+          [contentId, next],
+        );
+      }
+    }
+  }
+
+  async listApprovalAudit(contentId: number): Promise<SeoApprovalAuditRow[]> {
+    try {
+      const result = await this.db.query(
+        `SELECT id, action, actor_id, payload_json, created_at
+         FROM ${SCHEMA}.seo_audit_log
+         WHERE entity_type = 'content' AND entity_id = $1
+           AND action LIKE 'approval:%'
+         ORDER BY id DESC
+         LIMIT 50`,
+        [contentId],
+      );
+      const rows: SeoApprovalAuditRow[] = [];
+      for (const row of result.rows) {
+        const payload = parseJson(row.payload_json);
+        rows.push({
+          id: Number(row.id),
+          action: String(row.action ?? ''),
+          actor_id: String(row.actor_id ?? ''),
+          actor_name: String(payload.actor_name ?? (await this.resolveStaffName(String(row.actor_id ?? '')))),
+          role: String(payload.role ?? ''),
+          notes: String(payload.notes ?? ''),
+          version_id: payload.version_id != null ? Number(payload.version_id) : null,
+          version_number: payload.version_number != null ? Number(payload.version_number) : null,
+          backup_approver: Boolean(payload.backup_approver),
+          created_at: row.created_at != null ? String(row.created_at) : null,
+          created_at_ict: formatIctDateTime(row.created_at != null ? String(row.created_at) : null),
+        });
+      }
+      return rows;
+    } catch {
+      return [];
+    }
+  }
+
+  async getBackupApprover(customerId: number): Promise<SeoBackupApproverRow | null> {
+    try {
+      const result = await this.db.query(
+        `SELECT id, customer_id, backup_staff_id, backup_email, backup_name, active
+         FROM ${SCHEMA}.seo_approval_backups
+         WHERE active = TRUE AND (customer_id = $1 OR customer_id IS NULL)
+         ORDER BY customer_id NULLS LAST, id DESC
+         LIMIT 1`,
+        [customerId],
+      );
+      const row = result.rows[0];
+      if (!row) return null;
+      return {
+        id: Number(row.id),
+        customer_id: row.customer_id != null ? Number(row.customer_id) : null,
+        backup_staff_id: String(row.backup_staff_id ?? ''),
+        backup_email: String(row.backup_email ?? ''),
+        backup_name: String(row.backup_name ?? ''),
+        active: Boolean(row.active),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async isBackupApprover(customerId: number, actorId: string, email?: string | null): Promise<boolean> {
+    const backup = await this.getBackupApprover(customerId);
+    if (!backup) return false;
+    const ids = [actorId, email ?? ''].map((v) => String(v).trim().toLowerCase()).filter(Boolean);
+    return ids.includes(backup.backup_staff_id.toLowerCase()) || ids.includes(backup.backup_email.toLowerCase());
+  }
+
+  async setBackupApprover(params: {
+    customerId: number;
+    backupStaffId: string;
+    backupEmail: string;
+    backupName: string;
+    createdBy: string;
+  }): Promise<SeoBackupApproverRow> {
+    await this.db.query(
+      `UPDATE ${SCHEMA}.seo_approval_backups SET active = FALSE WHERE customer_id = $1 AND active = TRUE`,
+      [params.customerId],
+    );
+    const result = await this.db.query<{ id: string }>(
+      `INSERT INTO ${SCHEMA}.seo_approval_backups
+         (customer_id, backup_staff_id, backup_email, backup_name, active, created_by, created_at)
+       VALUES ($1,$2,$3,$4,TRUE,$5,NOW())
+       RETURNING id`,
+      [params.customerId, params.backupStaffId, params.backupEmail, params.backupName, params.createdBy],
+    );
+    const row = await this.getBackupApprover(params.customerId);
+    if (!row) {
+      return {
+        id: Number(result.rows[0].id),
+        customer_id: params.customerId,
+        backup_staff_id: params.backupStaffId,
+        backup_email: params.backupEmail,
+        backup_name: params.backupName,
+        active: true,
+      };
+    }
+    return row;
   }
 
   async aeoChecklist(contentId: number): Promise<SeoAeoChecklistResponse> {
