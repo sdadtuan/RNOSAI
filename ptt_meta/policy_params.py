@@ -326,6 +326,16 @@ CONTENT_POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
     _row("asset_generation.routing", None, "FR-17.10", STATUS_UNSET),
     _row("asset_generation.cap_timezone", "Asia/Ho_Chi_Minh", "FR-17.15", STATUS_DECIDED),
     _row("asset_generation.max_upscale", "1", "FR-17.9", STATUS_DECIDED),
+    _row("content_approval.ca3.internal_sla_business_hours", 4, "FR-17.49", STATUS_DECIDED),
+    _row("content_approval.ca3.client_sla_business_hours", 24, "FR-17.49", STATUS_DECIDED),
+    _row("content_approval.ca3.total_sla_business_hours", 48, "FR-17.49", STATUS_DECIDED),
+    _row("content_approval.ca3.reminder_pcts", [50, 80], "FR-17.50", STATUS_DECIDED),
+    _row("content_approval.backup_approver_ids", [], "FR-17.50", STATUS_DECIDED),
+    _row("content_approval.min_lead_business_hours", 48, "FR-17.45", STATUS_DECIDED),
+    _row("content_approval.min_lead_business_hours_delegated", 48, "FR-17.48", STATUS_DECIDED),
+    _row("content_approval.approval_ttl_hours", None, "FR-17.34", STATUS_UNSET),
+    _row("content_approval.sac_terms", None, "FR-17.44", STATUS_UNSET),
+    _row("content_approval.ca1_dedup.max_similarity", None, "FR-17.39", STATUS_UNSET),
 )
 
 

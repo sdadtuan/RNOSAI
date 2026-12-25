@@ -2,6 +2,7 @@ import type { StoredUser } from '@/lib/auth';
 import { isMarketResearchPortalFeEnabled } from '@/lib/market-research-portal-flags';
 import { isOpsPortalSummaryFeEnabled } from '@/lib/ops-portal-flags';
 import { isPortalCrmCareEnabled } from '@/lib/portal-crm-flags';
+import { portalContentEnabled } from '@/lib/portal/content-approvals';
 
 export type PortalNavLink = { href: string; label: string; badge?: number };
 
@@ -182,6 +183,15 @@ export function buildPortalNavSections(ctx: PortalNavContext): PortalNavSection[
       label: 'Nghiên cứu',
       shortLabel: 'NC',
       links: [{ href: '/research', label: 'Báo cáo nghiên cứu' }],
+    });
+  }
+
+  if (portalContentEnabled() && user?.role === 'approver') {
+    sections.push({
+      id: 'content-approvals',
+      label: 'Duyệt nội dung',
+      shortLabel: 'Nội dung',
+      links: [{ href: '/meta/content-approvals', label: 'Duyệt nội dung' }],
     });
   }
 
