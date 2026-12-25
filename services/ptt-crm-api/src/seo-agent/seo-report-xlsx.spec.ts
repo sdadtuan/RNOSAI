@@ -24,6 +24,12 @@ function cellXml(sheet: string, ref: string): string | null {
   return match ? match[0] : null;
 }
 
+function formulaOf(sheet: string, ref: string): string {
+  const xml = cellXml(sheet, ref) ?? '';
+  const match = /<f[^>]*>([^<]*)<\/f>/.exec(xml);
+  return match ? match[1] : '';
+}
+
 function formulaCells(sheet: string): Map<string, string> {
   const out = new Map<string, string>();
   for (const m of sheet.matchAll(/<c r="([A-Z]+\d+)"[^>]*?>(?:(?!<\/c>)[\s\S])*?<f[\s>/][\s\S]*?<\/c>/g)) out.set(m[1], m[0]);
@@ -44,8 +50,8 @@ async function formulaCount(buffer: Buffer): Promise<number> {
 
 describe('seo report template files', () => {
   it('are the exact files the user supplied', () => {
-    expect(createHash('sha256').update(template).digest('hex')).toBe('ddfd2640974635d64a0bae98207bb42e2d91c2d64c56303ba45d295601737a1a');
-    expect(createHash('sha256').update(readFileSync(join(DIR, 'field-map.json'))).digest('hex')).toBe('33625e7b0a41676c52fbf692503792505d39a3e380ee514d118fa4ca3ed4f627');
+    expect(createHash('sha256').update(template).digest('hex')).toBe('27690a15e97a7cbe199186f6a31b628a405cbe15344f0ffc97e333750103c8ee');
+    expect(createHash('sha256').update(readFileSync(join(DIR, 'field-map.json'))).digest('hex')).toBe('4eb863729c877ce671296eb75b04d88c676a7671ce3d380d9cb203fe40bd5060');
   });
 
   it('every field of the map is a defined name of the workbook, and buildFieldValues supplies every field', async () => {
@@ -222,7 +228,7 @@ describe('Core Web Vitals table with few URLs', () => {
 });
 
 describe('table limits', () => {
-  it('cuts tables at max_rows, adds a note and never spills past the named region', async () => {
+  it('still caps Core Web Vitals, and writes every technical issue past the old 60-row region', async () => {
     const urls = Array.from({ length: 35 }, (_, i) => ({ url: `https://x.vn/${i}`, device: 'Mobile', performance: 50 }));
     const issues = Array.from({ length: 70 }, (_, i) => ({ issue_code: `C${i}`, url: `https://x.vn/${i}`, severity: 'low', status: 'Phát hiện', category: 'Kỹ thuật', note: null }));
     const values: FieldValues = {
@@ -230,15 +236,16 @@ describe('table limits', () => {
       t_issues: { rows: issues, totalRows: 70 } as TableValue,
     };
     const out = await fillSeoReportTemplate(template, fieldMap, values);
-    expect(out.stats.truncated.sort()).toEqual(['t_cwv', 't_issues']);
+    expect(out.stats.truncated).toEqual(['t_cwv']);
     const { zip, sheets } = await open(out.buffer);
     const cwv = await zip.file(sheets.get('Core Web Vitals')!)!.async('string');
     expect(cellXml(cwv, 'B44')).toContain('https://x.vn/29');
     expect(cellXml(cwv, 'B45') ?? '').not.toContain('https://x.vn/30');
     const iss = await zip.file(sheets.get('Lỗi kỹ thuật')!)!.async('string');
     expect(cellXml(iss, 'B83')).toContain('C59');
-    expect(cellXml(iss, 'L83')).toContain('Đã cắt bớt: hiển thị 60/70 dòng');
-    expect(cellXml(iss, 'B84') ?? '').not.toContain('C60');
+    expect(cellXml(iss, 'B93')).toContain('C69');
+    expect(iss).not.toContain('cắt bớt');
+    expect(formulaOf(iss, 'C14')).toContain('$D$24:$D$93');
   });
 });
 

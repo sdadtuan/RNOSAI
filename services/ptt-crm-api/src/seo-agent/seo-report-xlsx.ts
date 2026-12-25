@@ -229,6 +229,56 @@ class SheetModel {
     this.dirty = true;
   }
 
+  cloneRow(from: number, to: number): void {
+    const source = this.rows.get(from);
+    if (!source) return;
+    const cells = source.cells.map((cell) => {
+      const ref = cell.ref.replace(/\d+$/, String(to));
+      const xml = cell.xml
+        .replace(new RegExp(`r="${cell.ref}"`, 'g'), `r="${ref}"`)
+        .replace(new RegExp(`([A-Z]+)${from}(?!\\d)`, 'g'), `$1${to}`);
+      return { ref, col: cell.col, attrs: { ...cell.attrs, r: ref }, xml, modified: true };
+    });
+    const attrs = source.attrs.replace(new RegExp(`r="${from}"`), `r="${to}"`);
+    this.rows.set(to, { num: to, attrs, cells, modified: true });
+    this.dirty = true;
+  }
+
+  expandTable(lastRow: number, extra: number): void {
+    for (let i = 1; i <= extra; i += 1) this.cloneRow(lastRow, lastRow + i);
+  }
+
+  rewriteFormula(ref: string, formula: string): void {
+    const cell = this.getCell(ref);
+    if (!cell) return;
+    cell.xml = cell.xml.replace(/<f[^>]*>[\s\S]*?<\/f>/, `<f>${formula}</f>`);
+    cell.modified = true;
+    const row = this.rows.get(Number(/\d+$/.exec(ref)![0]));
+    if (row) row.modified = true;
+    this.dirty = true;
+  }
+
+  replaceInFormulas(from: string, to: string): void {
+    for (const row of this.rows.values()) {
+      for (const cell of row.cells) {
+        if (!/<f[\s>/]/.test(cell.xml) || !cell.xml.includes(from)) continue;
+        cell.xml = cell.xml.split(from).join(to);
+        cell.modified = true;
+        row.modified = true;
+        this.dirty = true;
+      }
+    }
+  }
+
+  setDimension(ref: string): void {
+    this.head = this.head.replace(/<dimension\b[^>]*\/?>/, `<dimension ref="${ref}"/>`);
+    this.dirty = true;
+  }
+
+  setNumber(ref: string, value: number): void {
+    this.setValue(ref, value);
+  }
+
   serialize(): string {
     const rows = [...this.rows.values()].sort((a, b) => a.num - b.num);
     const body = rows
@@ -256,6 +306,9 @@ function toCellValue(value: string | number | Date): string | number {
 
 /** Tables whose unused rows are hidden after filling. */
 export const HIDE_EMPTY_ROWS = new Set(['t_cwv']);
+
+/** Issue and GEO tables grow past the template region so every CRM row is written. */
+export const EXPANDABLE_TABLES = new Set(['t_issues', 't_geo']);
 
 export function anchorColumn(field: FieldMapField): FieldMapColumn {
   return (
@@ -343,8 +396,26 @@ export async function fillSeoReportTemplate(
     }
 
     const table = value as TableValue;
-    const height = range.r2 - range.r1 + 1;
-    const cap = Math.min(field.max_rows ?? height, height);
+    let height = range.r2 - range.r1 + 1;
+    if (EXPANDABLE_TABLES.has(field.name) && table.rows.length > height) {
+      const extra = table.rows.length - height;
+      const oldEnd = range.r2;
+      sheet.expandTable(range.r2, extra);
+      range.r2 += extra;
+      height = table.rows.length;
+      sheet.replaceInFormulas(`$${oldEnd}`, `$${range.r2}`);
+      sheet.setDimension(`${numToCol(range.c1) === 'A' ? 'A' : 'A'}1:${numToCol(range.c2)}${range.r2}`);
+      workbookXml = workbookXml.replace(
+        new RegExp(`(!\\$[A-Z]+\\$${range.r1}:\\$[A-Z]+\\$)${oldEnd}`, 'g'),
+        `$1${range.r2}`,
+      );
+      if (field.name === 't_issues') {
+        for (let i = 0; i < table.rows.length; i += 1) sheet.setNumber(`A${range.r1 + i}`, i + 1);
+      }
+    }
+    const cap = EXPANDABLE_TABLES.has(field.name)
+      ? Math.max(height, table.rows.length)
+      : Math.min(field.max_rows ?? height, height);
     const colNum = (c: FieldMapColumn) => colToNum(c.col);
     const anchor = anchorColumn(field);
     const writeAnchor = (text: string): boolean => {
@@ -376,10 +447,10 @@ export async function fillSeoReportTemplate(
     });
     const total = table.totalRows ?? table.rows.length;
     const noteColumn = field.columns.find((c) => c.key === 'note');
-    if (total > cap && noteColumn) {
+    if (!EXPANDABLE_TABLES.has(field.name) && total > cap && noteColumn) {
       put(colNum(noteColumn), range.r1 + Math.min(cap, rows.length || cap) - 1, `Đã cắt bớt: hiển thị ${cap}/${total} dòng`);
       stats.truncated.push(field.name);
-    } else if (total > cap) {
+    } else if (!EXPANDABLE_TABLES.has(field.name) && total > cap) {
       stats.truncated.push(field.name);
     }
   }

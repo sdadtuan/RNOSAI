@@ -18,6 +18,7 @@ const KEY_B = '44444444-4444-4444-8444-444444444444';
         id UUID PRIMARY KEY,
         customer_id BIGINT NOT NULL,
         client_id UUID,
+        project_id UUID,
         project_name TEXT NOT NULL DEFAULT '',
         domain TEXT NOT NULL,
         seo_project_id BIGINT
@@ -43,7 +44,8 @@ const KEY_B = '44444444-4444-4444-8444-444444444444';
         decided_by TEXT,
         decided_at TIMESTAMPTZ,
         decision_note TEXT,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        kind TEXT NOT NULL DEFAULT 'proposal'
       );
       INSERT INTO seo_agent_items (customer_id, site_id, proposal_type, title, status, created_at, decided_at) VALUES
         (42, '${SITE_A}', 'schema_jsonld', 'keep', 'pending', '2026-12-08T02:00:00Z', NULL),

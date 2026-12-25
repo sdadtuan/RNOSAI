@@ -573,7 +573,7 @@ export class SeoAgentService {
       nguoi_quyet_dinh: row.decided_by ?? '',
       ghi_chu_mau: '',
     }));
-    const alerts = rows.filter((row) => types.includes('alerts') && row.proposal_type === 'alert').map((row) => ({
+    const alerts = rows.filter((row) => types.includes('alerts') && (row.proposal_type === 'alert' || row.kind === 'alert')).map((row) => ({
       client_id: row.client_id ?? '',
       khach_hang: customerName,
       du_an: row.project_name || blank,
