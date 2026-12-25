@@ -4,6 +4,7 @@ from __future__ import annotations
 import unittest
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from unittest import mock
 from urllib.parse import urlparse
 
 from ptt_meta.content_channel_audit import aud33_clean, evaluate_target
@@ -61,13 +62,21 @@ class FakeGraph:
         if clean == "/me/assigned_instagram_accounts":
             return 200, {"data": [{"id": "17890001"}]}
         if clean == "/me/accounts":
-            return 200, {"data": [{"id": "111222", "name": "Page", "tasks": ["CREATE_CONTENT"], "access_token": "page-token"}]}
+            return 200, {"data": [{
+                "id": "111222", "name": "Page",
+                "tasks": ["CREATE_CONTENT", "MANAGE", "MODERATE"],
+                "access_token": "page-token",
+            }]}
         if clean == "/me":
             return 200, {"id": "999000"}
         if clean == "/17890001":
             return 200, {"id": "17890001", "username": "shop", "account_type": "BUSINESS"}
         if clean == "/111222":
-            return 200, {"id": "111222", "name": "Page", "tasks": ["CREATE_CONTENT"], "page_ppa_status": "completed"}
+            return 200, {
+                "id": "111222", "name": "Page",
+                "tasks": ["CREATE_CONTENT", "MANAGE", "MODERATE"],
+                "page_ppa_status": "completed",
+            }
         return 404, {"error": {"code": 100}}
 
 
@@ -107,6 +116,30 @@ class TestFlagAndRoutes(unittest.TestCase):
         self.assertFalse(channels_enabled({}))
         self.assertTrue(channels_enabled({CHANNEL_FLAG: "1"}))
 
+    def test_invalid_token_expires_at_is_400_before_database(self) -> None:
+        def boom():
+            raise AssertionError("database opened")
+
+        env = {CHANNEL_FLAG: "1", "PTT_TOKEN_VAULT_KEY": "e7-unit-vault-key-not-production"}
+        with mock.patch.dict("os.environ", env):
+            status, body = dispatch_channels(
+                _Deps(env, connect=boom),
+                _Who(), "POST", "/content-channels/connections", {},
+                b'{"client_id":"e7000000-0000-4000-8000-0000000000ca","login_type":"unified",'
+                b'"access_token":"fake-e7-unit-token","token_expires_at":"not-a-datetime"}',
+            )
+        self.assertEqual(status, 400)
+        self.assertEqual(body["error"], "token_expires_at_invalid")
+        self.assertNotIn("fake-e7-unit-token", str(body))
+
+    def test_client_scope_none_is_fail_closed(self) -> None:
+        from ptt_meta.content_channels import ContentChannels
+
+        service = ContentChannels(lambda: None)
+        self.assertFalse(service._scope_allows(None, "e7000000-0000-4000-8000-0000000000ca"))
+        self.assertFalse(service._scope_allows([], "e7000000-0000-4000-8000-0000000000ca"))
+        self.assertTrue(service._scope_allows("*", "e7000000-0000-4000-8000-0000000000ca"))
+
 
 class TestGraphReader(unittest.TestCase):
     def test_records_paths_and_never_uses_instagram_host(self) -> None:
@@ -139,7 +172,7 @@ class TestAud33(unittest.TestCase):
                 "pages_manage_posts", "pages_read_engagement", "pages_manage_engagement",
                 "pages_read_user_engagement", "pages_show_list",
             ],
-            "page_tasks": ["CREATE_CONTENT"], "ppa_status": "completed",
+            "page_tasks": ["CREATE_CONTENT", "MANAGE", "MODERATE"], "ppa_status": "completed",
             "last_checked_at": CLOCK,
         }
         connection = {"status": "connected", "token_expires_at": CLOCK + timedelta(days=30)}
@@ -175,6 +208,25 @@ class TestAud33(unittest.TestCase):
         personal = dict(target, status="ineligible", account_type="PERSONAL")
         reasons = {item["reason"] for item in evaluate_target(personal, connection, clock=lambda: CLOCK)}
         self.assertIn("ig_not_professional", reasons)
+
+    def test_missing_manage_or_moderate_page_task(self) -> None:
+        target = {
+            "id": "t1", "client_id": "c1", "channel": "fb_page", "status": "connected",
+            "granted_permissions": [
+                "pages_manage_posts", "pages_read_engagement", "pages_manage_engagement",
+                "pages_read_user_engagement", "pages_show_list",
+            ],
+            "page_tasks": ["CREATE_CONTENT"], "ppa_status": "completed",
+            "last_checked_at": CLOCK,
+        }
+        connection = {"status": "connected", "token_expires_at": CLOCK + timedelta(days=30)}
+        findings = evaluate_target(target, connection, clock=lambda: CLOCK, environ={})
+        reasons = {item["reason"] for item in findings}
+        evidence = " ".join(str(item.get("evidence") or "") for item in findings)
+        self.assertIn("missing_page_task", reasons)
+        self.assertIn("MANAGE", evidence)
+        self.assertIn("MODERATE", evidence)
+        self.assertFalse(aud33_clean(target, findings))
 
     def test_unverified_and_expired(self) -> None:
         target = {

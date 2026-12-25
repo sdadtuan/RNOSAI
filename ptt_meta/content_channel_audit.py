@@ -13,7 +13,7 @@ PAGE_PERMISSIONS = (
 )
 IG_PERMISSIONS = ("instagram_basic",)
 IG_PUBLISH_ALIASES = ("instagram_content_publish", "instagram_content_publishing")
-PAGE_TASKS_REQUIRED = ("CREATE_CONTENT",)
+PAGE_TASKS_REQUIRED = ("CREATE_CONTENT", "MANAGE", "MODERATE")
 
 Clock = Callable[[], datetime]
 
@@ -119,8 +119,11 @@ def evaluate_target(
         if missing and status != "unverified":
             findings.append(_finding("missing_permission", target_id, client_id, ",".join(missing)))
         tasks = _tasks(target.get("page_tasks"))
-        if status != "unverified" and "CREATE_CONTENT" not in tasks:
-            findings.append(_finding("missing_page_task", target_id, client_id, "CREATE_CONTENT"))
+        if status != "unverified":
+            required = PAGE_TASKS_REQUIRED if tasks else ("CREATE_CONTENT",)
+            missing_tasks = [name for name in required if name not in tasks]
+            if missing_tasks:
+                findings.append(_finding("missing_page_task", target_id, client_id, ",".join(missing_tasks)))
         ppa = str(target.get("ppa_status") or "unknown")
         if ppa == "required":
             findings.append(_finding("ppa_required", target_id, client_id, "ppa required"))

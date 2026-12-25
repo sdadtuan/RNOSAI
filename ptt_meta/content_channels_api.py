@@ -29,6 +29,8 @@ STAFF_ROUTES = (
 def _scope_ok(who: Any, client_id: str) -> bool:
     if who.client_scope == "*":
         return True
+    if not who.client_scope:
+        return False
     return client_id.lower() in {str(item).lower() for item in who.client_scope}
 
 
@@ -80,6 +82,8 @@ def dispatch_channels(deps: Any, who: Any, method: str, path: str, query: Mappin
         return _staff(service, who, method, path, query, params, payload)
     except ChannelError as exc:
         return exc.status, {"error": exc.code, **exc.extra}
+    except Exception:
+        return 400, {"error": "content_channel_failed"}
 
 
 def _staff(service: ContentChannels, who: Any, method: str, path: str, query: Mapping[str, str],

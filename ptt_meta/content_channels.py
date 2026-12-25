@@ -92,6 +92,20 @@ def _json(value: Any, fallback: Any) -> Any:
     return fallback
 
 
+def _expires_at(value: Any) -> datetime | None:
+    if value in (None, ""):
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if not isinstance(value, str):
+        raise ChannelError("token_expires_at_invalid", 400)
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ChannelError("token_expires_at_invalid", 400) from exc
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
 def _iso(value: Any) -> str | None:
     if value is None:
         return None
@@ -211,11 +225,25 @@ class ContentChannels:
         return caps
 
     def _scope_allows(self, client_scope: Any, client_id: str) -> bool:
-        if client_scope is None or client_scope == "*":
+        if client_scope == "*":
             return True
         if not client_scope:
             return False
         return str(client_id).lower() in {str(item).lower() for item in client_scope}
+
+    def _require_client(self, cur: Any, tenant: str, client_id: str) -> None:
+        cur.execute(
+            "SELECT 1 FROM clients WHERE tenant_id = %s::uuid AND id = %s::uuid",
+            (tenant, client_id),
+        )
+        if cur.fetchone() is None:
+            raise ChannelError("not_found", 404)
+
+    def _db_error(self, exc: Exception) -> ChannelError:
+        code = getattr(exc, "pgcode", None)
+        if code in {"23503", "23514"}:
+            return ChannelError("not_found", 404)
+        return ChannelError("content_channel_failed", 400)
 
     def _audit(self, cur: Any, tenant: str, actor: str, action: str, object_ref: str,
                after: Mapping[str, Any] | None = None) -> None:
@@ -312,8 +340,8 @@ class ContentChannels:
                 if client_id:
                     client_sql = " AND client_id = %s::uuid"
                     params.append(client_id)
-                elif client_scope not in (None, "*"):
-                    ids = [str(item) for item in client_scope]
+                elif client_scope != "*":
+                    ids = [str(item) for item in (client_scope or [])]
                     if not ids:
                         conn.commit()
                         return {"connections": [], "targets": []}
@@ -406,13 +434,14 @@ class ContentChannels:
             blob = _encrypt(token, self._environ)
         except TokenVaultError as exc:
             raise ChannelError("vault_unconfigured", 409) from exc
-        expires = payload.get("token_expires_at")
+        expires = _expires_at(payload.get("token_expires_at"))
         reconnect_id = str(payload.get("connection_id") or "")
         conn = self._connect()
         try:
             with conn.cursor() as cur:
                 self._scope(cur, tenant, client_id)
                 self._require_manage(cur, tenant, actor)
+                self._require_client(cur, tenant, client_id)
                 if reconnect_id:
                     cur.execute(
                         "SELECT * FROM meta_connections WHERE tenant_id = %s::uuid AND id = %s::uuid",
@@ -424,10 +453,12 @@ class ContentChannels:
                     existing = dict(zip([d[0] for d in cur.description], raw))
                     if str(existing["client_id"]) != client_id:
                         raise ChannelError("not_found", 404)
+                    if str(existing["login_type"]) != login_type:
+                        raise ChannelError("login_type_mismatch", 409)
                     cur.execute(
                         """
                         UPDATE meta_connections
-                           SET token_encrypted = %s, token_expires_at = %s, login_type = %s,
+                           SET token_encrypted = %s, token_expires_at = %s,
                                config_id = %s, client_business_id = %s, status = 'unverified',
                                last_error_code = NULL, disconnected_at = NULL, connected_by = %s,
                                connected_at = %s, updated_at = %s
@@ -435,7 +466,7 @@ class ContentChannels:
                         RETURNING *
                         """,
                         (
-                            blob, expires, login_type, payload.get("config_id"), payload.get("client_business_id"),
+                            blob, expires, payload.get("config_id"), payload.get("client_business_id"),
                             actor, _now(self._clock), _now(self._clock), tenant, reconnect_id,
                         ),
                     )
@@ -465,6 +496,9 @@ class ContentChannels:
         except ChannelError:
             conn.rollback()
             raise
+        except Exception as exc:
+            conn.rollback()
+            raise self._db_error(exc) from None
         finally:
             conn.close()
         return _public_connection(row)
@@ -543,6 +577,8 @@ class ContentChannels:
                 connection = dict(zip([d[0] for d in cur.description], raw))
                 if str(connection["client_id"]) != client_id:
                     raise ChannelError("connection_client_mismatch", 409)
+                if str(connection.get("status") or "") == "disconnected" or not connection.get("token_encrypted"):
+                    raise ChannelError("connection_disconnected", 409)
                 login_type = str(connection["login_type"])
                 if channel == "fb_page" and login_type != "fb_login_business":
                     raise ChannelError("login_type_mismatch", 400)
@@ -603,6 +639,9 @@ class ContentChannels:
         except ChannelError:
             conn.rollback()
             raise
+        except Exception as exc:
+            conn.rollback()
+            raise self._db_error(exc) from None
         finally:
             conn.close()
         return _public_target(row, findings)
@@ -624,11 +663,15 @@ class ContentChannels:
                 row = dict(zip([d[0] for d in cur.description], raw))
                 if not self._scope_allows(client_scope, str(row["client_id"])):
                     raise ChannelError("not_found", 404)
+                if str(row.get("status") or "") == "disconnected":
+                    raise ChannelError("target_disconnected", 409)
                 cur.execute(
                     "SELECT * FROM meta_connections WHERE tenant_id = %s::uuid AND id = %s::uuid",
                     (tenant, row["connection_id"]),
                 )
                 connection = dict(zip([d[0] for d in cur.description], cur.fetchone()))
+                if str(connection.get("status") or "") == "disconnected" or not connection.get("token_encrypted"):
+                    raise ChannelError("connection_disconnected", 409)
                 token = self._token_of(connection)
                 verified = self._verify_existing(row, token, connection)
                 cur.execute(
@@ -660,6 +703,14 @@ class ContentChannels:
             findings = evaluate_target(row, connection, clock=self._clock, environ=self._environ)
             self._save_findings(conn, tenant, findings)
             conn.commit()
+        except ChannelError:
+            conn.rollback()
+            raise
+        except Exception as exc:
+            conn.rollback()
+            if getattr(exc, "pgcode", None) == "23505":
+                raise ChannelError("channel_already_connected", 409) from None
+            raise self._db_error(exc) from None
         finally:
             conn.close()
         return _public_target(row, findings)
@@ -769,15 +820,17 @@ class ContentChannels:
                      granted: list[str], now: datetime) -> dict[str, Any]:
         pages = reader.pages(token)
         match = next((item for item in pages if str(item.get("id")) == page_id), None)
-        page = reader.page(token, page_id)
-        tasks = page.get("tasks") or (match or {}).get("tasks") or []
         page_token = (match or {}).get("access_token")
-        encrypted = _encrypt(str(page_token), self._environ) if page_token and vault_configured() else None
+        if match is None or not page_token:
+            raise ChannelError("page_not_accessible", 409)
+        page = reader.page(token, page_id)
+        tasks = page.get("tasks") or match.get("tasks") or []
+        encrypted = _encrypt(str(page_token), self._environ) if vault_configured() else None
         ppa_raw = page.get("page_ppa_status") or page.get("ppa_status")
         ppa = str(ppa_raw) if ppa_raw in {"unknown", "not_required", "required", "completed", "unverified"} else "unknown"
         return {
             "page_id": page_id,
-            "display_name": page.get("name") or (match or {}).get("name"),
+            "display_name": page.get("name") or match.get("name"),
             "account_type": "PAGE",
             "granted_permissions": granted,
             "page_tasks": tasks,

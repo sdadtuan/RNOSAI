@@ -436,6 +436,144 @@ class TestChannelFlow(_Base):
         finally:
             conn.close()
 
+    def test_refresh_disconnected_target_is_refused(self) -> None:
+        fake = FakeGraph()
+        connection = self.service(transport=fake).register_connection(
+            TENANT_A, "admin-a",
+            {"client_id": CLIENT_A, "login_type": "unified", "access_token": PLAINTEXT},
+        )
+        first = self.service(transport=fake).connect_target(
+            TENANT_A, "admin-a",
+            {"client_id": CLIENT_A, "connection_id": connection["id"], "channel": "ig", "ig_user_id": "17890001"},
+        )
+        self.service().disconnect_target(TENANT_A, "admin-a", first["id"])
+        second = self.service(transport=fake).connect_target(
+            TENANT_A, "admin-a",
+            {"client_id": CLIENT_A, "connection_id": connection["id"], "channel": "ig", "ig_user_id": "17890001"},
+        )
+        with self.assertRaises(ChannelError) as caught:
+            self.service(transport=fake).refresh_target(TENANT_A, "admin-a", first["id"])
+        self.assertEqual((caught.exception.status, caught.exception.code), (409, "target_disconnected"))
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT status FROM publish_targets WHERE id = %s", (first["id"],))
+            self.assertEqual(cur.fetchone()[0], "disconnected")
+            cur.execute("SELECT status FROM publish_targets WHERE id = %s", (second["id"],))
+            self.assertEqual(cur.fetchone()[0], "connected")
+
+    def test_reconnect_cannot_change_login_type(self) -> None:
+        row = self.service().register_connection(
+            TENANT_A, "admin-a",
+            {"client_id": CLIENT_A, "login_type": "unified", "access_token": PLAINTEXT},
+        )
+        with self.assertRaises(ChannelError) as caught:
+            self.service().register_connection(
+                TENANT_A, "admin-a",
+                {
+                    "client_id": CLIENT_A, "connection_id": row["id"],
+                    "login_type": "fb_login_business", "access_token": PLAINTEXT,
+                },
+            )
+        self.assertEqual((caught.exception.status, caught.exception.code), (409, "login_type_mismatch"))
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT login_type FROM meta_connections WHERE id = %s", (row["id"],))
+            self.assertEqual(cur.fetchone()[0], "unified")
+
+    def test_connect_target_refuses_disconnected_connection(self) -> None:
+        connection = self.service().register_connection(
+            TENANT_A, "admin-a",
+            {"client_id": CLIENT_A, "login_type": "unified", "access_token": PLAINTEXT},
+        )
+        self.service().disconnect_connection(TENANT_A, "admin-a", connection["id"])
+        with self.assertRaises(ChannelError) as caught:
+            self.service().connect_target(
+                TENANT_A, "admin-a",
+                {"client_id": CLIENT_A, "connection_id": connection["id"], "channel": "ig", "ig_user_id": "17890001"},
+            )
+        self.assertEqual((caught.exception.status, caught.exception.code), (409, "connection_disconnected"))
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT count(*) FROM publish_targets WHERE connection_id = %s", (connection["id"],))
+            self.assertEqual(cur.fetchone()[0], 0)
+
+    def test_page_missing_from_accounts_never_connected(self) -> None:
+        fake = FakeGraph()
+
+        def readable_but_unlisted(url, headers):
+            status, body = fake(url, headers)
+            if urlparse(url).path.endswith("/333444"):
+                return 200, {"id": "333444", "name": "Other", "tasks": ["CREATE_CONTENT", "MANAGE", "MODERATE"]}
+            return status, body
+
+        connection = self.service(transport=readable_but_unlisted).register_connection(
+            TENANT_A, "admin-a",
+            {"client_id": CLIENT_A, "login_type": "fb_login_business", "access_token": PLAINTEXT},
+        )
+        try:
+            target = self.service(transport=readable_but_unlisted).connect_target(
+                TENANT_A, "admin-a",
+                {"client_id": CLIENT_A, "connection_id": connection["id"], "channel": "fb_page", "page_id": "333444"},
+            )
+        except ChannelError as caught:
+            self.assertIn(caught.status, {400, 409})
+            target = None
+        if target is not None:
+            self.assertNotEqual(target["status"], "connected")
+            self.assertFalse(target["has_page_token"])
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT status FROM publish_targets WHERE page_id = %s", ("333444",))
+            row = cur.fetchone()
+        if row is not None:
+            self.assertNotEqual(row[0], "connected")
+
+    def test_bad_expiry_and_missing_client_do_not_500_or_leak(self) -> None:
+        status, body = dispatch_channels(
+            _Deps(self.app_connect), _Who(), "POST", "/content-channels/connections", {},
+            json.dumps({
+                "client_id": CLIENT_A, "login_type": "unified", "access_token": PLAINTEXT,
+                "token_expires_at": "yesterday",
+            }).encode(),
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(body["error"], "token_expires_at_invalid")
+        self.assertNotIn(PLAINTEXT, json.dumps(body))
+        logger = logging.getLogger("ptt_meta.content_channels")
+        with self.assertLogs(logger, level="WARNING") as captured:
+            logger.warning("channel check")
+            missing_status, missing_body = dispatch_channels(
+                _Deps(self.app_connect), _Who(), "POST", "/content-channels/connections", {},
+                json.dumps({
+                    "client_id": "e7000000-0000-4000-8000-00000000dead",
+                    "login_type": "unified",
+                    "access_token": PLAINTEXT,
+                }).encode(),
+            )
+        self.assertIn(missing_status, {400, 404})
+        self.assertNotEqual(missing_status, 500)
+        dumped = json.dumps(missing_body) + "\n".join(captured.output)
+        self.assertNotIn(PLAINTEXT, dumped)
+        self.assertNotIn("token_encrypted", dumped)
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT token_encrypted FROM meta_connections")
+            blobs = [bytes(row[0]) for row in cur.fetchall() if row[0] is not None]
+        for blob in blobs:
+            self.assertNotIn(blob.hex(), dumped)
+            self.assertNotIn(repr(blob), dumped)
+
+    def test_client_scope_none_lists_nothing(self) -> None:
+        self.service().register_connection(
+            TENANT_A, "admin-a",
+            {"client_id": CLIENT_A, "login_type": "unified", "access_token": PLAINTEXT},
+        )
+        listed = self.service().list_channels(TENANT_A, "admin-a", client_scope=None)
+        self.assertEqual(listed["connections"], [])
+        self.assertEqual(listed["targets"], [])
+        with self.assertRaises(ChannelError) as hidden:
+            self.service().register_connection(
+                TENANT_A, "admin-a",
+                {"client_id": CLIENT_A, "login_type": "unified", "access_token": PLAINTEXT},
+                client_scope=None,
+            )
+        self.assertEqual(hidden.exception.status, 404)
+
     def test_logs_and_audit_do_not_contain_token(self) -> None:
         logger = logging.getLogger("ptt_meta.content_channels")
         with self.assertLogs(logger, level="WARNING") as captured:
