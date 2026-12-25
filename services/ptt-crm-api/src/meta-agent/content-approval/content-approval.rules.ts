@@ -30,3 +30,7 @@ export function canReadApprovals(caps: ReadonlySet<string>): boolean {
     caps.has(cap),
   );
 }
+
+export function canRaiseLevel(caps: ReadonlySet<string>): boolean {
+  return [CALENDAR_MANAGE_CAP, CA2_EDITOR_CAP, CA2_AM_CAP, CA3_CAP, CRISIS_CAP].some((cap) => caps.has(cap));
+}

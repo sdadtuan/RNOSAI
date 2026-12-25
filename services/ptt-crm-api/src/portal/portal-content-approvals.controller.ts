@@ -1,9 +1,10 @@
-import { Body, Controller, ForbiddenException, Get, HttpException, NotFoundException, Param, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, HttpException, NotFoundException, Param, Post, Res, UseGuards } from '@nestjs/common';
+import type { Response } from 'express';
 import { randomUUID } from 'crypto';
 import { Pool } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { forwardGd3 } from '../meta-agent/meta-gd3-forward';
-import { contentApprovalEnabled } from '../meta-agent/content-approval/content-approval.rules';
+import { UUID_RE, contentApprovalEnabled } from '../meta-agent/content-approval/content-approval.rules';
 import { PortalJwtGuard, PortalUser } from './portal-jwt.guard';
 import type { PortalJwtPayload } from './portal-jwt.util';
 
@@ -60,18 +61,53 @@ export class PortalContentApprovalsController {
     return this.forward(approver, 'GET', '/content-approvals/portal', null);
   }
 
+  private uuidOf(value: string): string {
+    const id = value.trim().toLowerCase();
+    if (!UUID_RE.test(id)) throw new NotFoundException({ error: 'not_found' });
+    return id;
+  }
+
+  @Get(':id/assets/:assetId')
+  async asset(
+    @PortalUser() user: PortalJwtPayload | undefined,
+    @Param('id') id: string,
+    @Param('assetId') assetId: string,
+    @Res() res: Response,
+  ) {
+    this.assertOn();
+    const approver = this.assertApprover(user);
+    try {
+      const reply = (await this.forward(
+        approver,
+        'GET',
+        `/content-approvals/portal/${this.uuidOf(id)}/assets/${this.uuidOf(assetId)}`,
+        null,
+      )) as { asset?: { mime?: string; file_b64?: string } };
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Content-Type', reply.asset?.mime || 'application/octet-stream');
+      res.status(200).send(Buffer.from(String(reply.asset?.file_b64 ?? ''), 'base64'));
+    } catch (error) {
+      if (error instanceof HttpException) {
+        res.status(error.getStatus()).json({ ok: false, error: 'not_found' });
+        return;
+      }
+      throw error;
+    }
+  }
+
   @Get(':id')
   async detail(@PortalUser() user: PortalJwtPayload | undefined, @Param('id') id: string) {
     this.assertOn();
     const approver = this.assertApprover(user);
-    return this.forward(approver, 'GET', `/content-approvals/portal/${id}`, null);
+    return this.forward(approver, 'GET', `/content-approvals/portal/${this.uuidOf(id)}`, null);
   }
 
   @Post(':id/decide')
   async decide(@PortalUser() user: PortalJwtPayload | undefined, @Param('id') id: string, @Body() body: Body_) {
     this.assertOn();
     const approver = this.assertApprover(user);
-    return this.forward(approver, 'POST', `/content-approvals/portal/${id}/decide`, {
+    return this.forward(approver, 'POST', `/content-approvals/portal/${this.uuidOf(id)}/decide`, {
       decision: body?.decision,
       cycle_id: body?.cycle_id,
       fingerprint: body?.fingerprint,

@@ -76,4 +76,31 @@ describe('portal content approval HTTP', () => {
     delete process.env[FLAG];
     expect(portalContentApprovalImports()).toEqual([]);
   });
+
+  it('asset route returns 404 when the Python gate refuses the file', async () => {
+    process.env[FLAG] = '1';
+    await boot('approver');
+    fetchMock.mockResolvedValue({ status: 404, text: async () => JSON.stringify({ ok: false, error: 'not_found' }) });
+    const res = await request(app.getHttpServer())
+      .get(`${BASE}/${CLIENT}/assets/${USER}`)
+      .set('Authorization', 'Bearer portal-good');
+    expect(res.status).toBe(404);
+  });
+
+  it('asset route refuses a viewer and a bad id before any forward', async () => {
+    process.env[FLAG] = '1';
+    await boot('viewer');
+    const viewer = await request(app.getHttpServer())
+      .get(`${BASE}/${CLIENT}/assets/${USER}`)
+      .set('Authorization', 'Bearer portal-good');
+    expect(viewer.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+    await app.close();
+    await boot('approver');
+    const bad = await request(app.getHttpServer())
+      .get(`${BASE}/not-a-uuid/assets/${USER}`)
+      .set('Authorization', 'Bearer portal-good');
+    expect(bad.status).toBe(404);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

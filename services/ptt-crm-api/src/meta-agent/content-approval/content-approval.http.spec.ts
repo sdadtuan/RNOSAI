@@ -108,4 +108,40 @@ describe('content approval HTTP', () => {
     delete process.env[FLAG];
     expect(contentApprovalImports()).toEqual([]);
   });
+
+  it('queue without client_id still forwards the signed client scope', async () => {
+    process.env[FLAG] = '1';
+    await boot(['content_calendar:manage']);
+    const res = await request(app.getHttpServer()).get(BASE).set('Authorization', 'Bearer good-a');
+    expect(res.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalled();
+    const headers = (fetchMock.mock.calls[0][1] as { headers: Record<string, string> }).headers;
+    expect(JSON.stringify(headers)).toContain(CLIENT_A1);
+  });
+
+  it('export download points at the authenticated E6 asset route', async () => {
+    process.env[FLAG] = '1';
+    process.env[COMPLIANCE] = '1';
+    await boot(['content_calendar:manage']);
+    fetchMock.mockResolvedValue({
+      status: 200,
+      text: async () => JSON.stringify({ ok: true, package: { assets: [{ id: CYCLE }] } }),
+    });
+    const res = await request(app.getHttpServer())
+      .post(`${BASE}/${CYCLE}/export`)
+      .set('Authorization', 'Bearer good-a')
+      .send({ client_id: CLIENT_A1 });
+    expect(res.status).toBe(201);
+    expect(res.body.package.assets[0].download).toBe(`${BASE}/${CYCLE}/assets/${CYCLE}?client_id=${CLIENT_A1}`);
+  });
+
+  it('bad approval id is refused before the forward', async () => {
+    process.env[FLAG] = '1';
+    await boot(['content_calendar:manage']);
+    const res = await request(app.getHttpServer())
+      .get(`${BASE}/not-a-uuid?client_id=${CLIENT_A1}`)
+      .set('Authorization', 'Bearer good-a');
+    expect(res.status).toBe(404);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

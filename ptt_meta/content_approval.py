@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import re
+import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping
@@ -39,6 +40,7 @@ from ptt_meta.content_compliance import (
     compliance_enabled,
     content_compliance_gate,
     content_fingerprint,
+    illustration_visual,
 )
 from ptt_meta.outbox_store import insert_outbox
 from ptt_meta.policy_params import CONTENT_POLICY_DEFAULTS, load_content_policy
@@ -326,13 +328,23 @@ def text_shingle_jaccard(left: str, right: str, size: int = 3) -> float:
     return len(a & b) / len(a | b)
 
 
+def _nfc_trim(value: Any) -> str:
+    return unicodedata.normalize("NFC", str(value or "")).strip()
+
+
 def template_hash(item: Mapping[str, Any]) -> str:
+    hashtags = item.get("hashtags") or []
+    if isinstance(hashtags, str):
+        hashtags = json.loads(hashtags or "[]")
+    claims = item.get("claims_used") or []
+    if isinstance(claims, str):
+        claims = json.loads(claims or "[]")
     payload = {
-        "caption": item.get("caption") or "",
-        "script": item.get("script") or "",
-        "hashtags": item.get("hashtags") or [],
-        "cta": item.get("cta") or "",
-        "claims_used": item.get("claims_used") or [],
+        "caption": _nfc_trim(item.get("caption")),
+        "script": _nfc_trim(item.get("script")),
+        "hashtags": [_nfc_trim(tag) for tag in hashtags],
+        "cta": _nfc_trim(item.get("cta")),
+        "claims_used": [str(claim) for claim in claims],
         "format": item.get("format"),
         "channel": item.get("channel"),
     }
@@ -393,6 +405,53 @@ class ContentApproval:
         if cap not in caps:
             raise ApprovalError("forbidden", 403)
         return caps
+
+    def _require_any_cap(self, cur: Any, tenant: str, user_ref: str, caps_wanted: tuple[str, ...]) -> set[str]:
+        caps = self._caps(cur, tenant, user_ref)
+        if caps.isdisjoint(caps_wanted):
+            raise ApprovalError("forbidden", 403)
+        return caps
+
+    def _scope_allows(self, client_scope: Any, client_id: str) -> bool:
+        if client_scope is None or client_scope == "*":
+            return True
+        if not client_scope:
+            return False
+        return str(client_id).lower() in {str(item).lower() for item in client_scope}
+
+    def _require_scope(self, client_scope: Any, client_id: str) -> None:
+        if not self._scope_allows(client_scope, client_id):
+            raise ApprovalError("not_found", 404)
+
+    def _publish_gates(self, cur: Any, tenant: str, client: str, subject: Mapping[str, Any],
+                       assets: list[Mapping[str, Any]]) -> None:
+        needs_disclosure = any(asset.get("origin") in {"ai_generated", "ai_edited"} for asset in assets)
+        if needs_disclosure and not subject.get("ai_disclosure_required"):
+            raise ApprovalError("ai_disclosure_missing", 409)
+        sac = self._client_context(cur, tenant, client)
+        claims = self._claims(cur, tenant, client, list(subject.get("claims_used") or []))
+        project = any(row.get("re_project_id") for row in claims) or "HOUSING" in {str(item).upper() for item in sac}
+        visual = any(illustration_visual(str(asset.get("origin") or ""), asset.get("params") or {}) for asset in assets)
+        if project and visual:
+            label = unicodedata.normalize("NFC", "ảnh minh họa").casefold()
+            caption = unicodedata.normalize("NFC", str(subject.get("caption") or "")).casefold()
+            if label not in caption:
+                raise ApprovalError("illustration_label_missing", 409)
+
+    def _asset_bytes(self, asset: Mapping[str, Any]) -> tuple[bytes, str]:
+        import hashlib as _hash
+        from ptt_meta.asset_generation.errors import AssetError
+        from ptt_meta.asset_generation.store import FilesystemAssetStore
+
+        ref = str(asset.get("storage_ref") or "")
+        try:
+            data = FilesystemAssetStore(environ=self._environ).read(ref)
+        except AssetError as exc:
+            raise ApprovalError("asset_download_unavailable", 409) from exc
+        digest = _hash.sha256(data).hexdigest()
+        if asset.get("content_sha256") and digest != asset.get("content_sha256"):
+            raise ApprovalError("asset_download_unavailable", 409)
+        return data, str(asset.get("mime") or "application/octet-stream")
 
     def _portal_approver(self, cur: Any, user_id: str, client_id: str) -> None:
         cur.execute(
@@ -456,9 +515,12 @@ class ContentApproval:
         )
 
     def _notify(self, conn: Any, tenant: str, approval_id: str, step: str, mark: str,
-                recipient: str, text: str) -> None:
+                recipient: str, text: str, *, round_key: str = "") -> None:
         if not approval_enabled(self._environ):
             return
+        if not recipient or recipient in {"approver", "admin_tenant", "account_manager", "editor"}:
+            return
+        key = f"content-approval:{approval_id}:{step}:{mark}:{recipient}:{round_key}"
         insert_outbox(
             conn,
             tenant_id=tenant,
@@ -466,9 +528,59 @@ class ContentApproval:
             channel="in_app",
             recipient=recipient,
             text=text,
-            dedupe_key=f"content-approval:{approval_id}:{step}:{mark}",
-            group_key=f"content-approval:{approval_id}:{step}:{mark}",
+            dedupe_key=key,
+            group_key=key,
         )
+
+    def _users_with_cap(self, cur: Any, tenant: str, client: str, cap: str) -> list[str]:
+        cur.execute("SELECT to_regclass('public.staff_user_clients')")
+        has_scope = cur.fetchone()[0] is not None
+        cur.execute(
+            """
+            SELECT a.user_ref, a.role_code, t.caps
+            FROM tenant_role_assignments a
+            JOIN tenant_role_templates t ON t.role_code = a.role_code
+            WHERE a.tenant_id = %s::uuid
+            """,
+            (tenant,),
+        )
+        found: list[str] = []
+        for user_ref, role_code, raw in cur.fetchall():
+            caps = raw if isinstance(raw, list) else json.loads(raw or "[]")
+            if cap not in {str(item) for item in caps}:
+                continue
+            ref = str(user_ref)
+            if has_scope and role_code != "admin_tenant":
+                try:
+                    uuid.UUID(ref)
+                except ValueError:
+                    found.append(ref)
+                    continue
+                cur.execute(
+                    "SELECT 1 FROM staff_user_clients WHERE user_id = %s::uuid AND client_id = %s::uuid",
+                    (ref, client),
+                )
+                if cur.fetchone() is None:
+                    continue
+            found.append(ref)
+        return found
+
+    def _portal_approvers(self, cur: Any, client: str) -> list[str]:
+        cur.execute(
+            """
+            SELECT id::text FROM portal_client_users
+            WHERE client_id = %s::uuid AND role = 'approver' AND active IS TRUE
+            """,
+            (client,),
+        )
+        return [row[0] for row in cur.fetchall()]
+
+    def _announce(self, conn: Any, cur: Any, tenant: str, client: str, cycle: Mapping[str, Any],
+                  step: str, mark: str, text: str, recipients: list[str]) -> None:
+        submitted = cycle.get("submitted_at")
+        round_key = submitted.isoformat() if hasattr(submitted, "isoformat") else str(submitted or cycle.get("id"))
+        for recipient in dict.fromkeys(recipients):
+            self._notify(conn, tenant, str(cycle["id"]), step, mark, recipient, text, round_key=round_key)
 
     def _crisis_active(self, cur: Any, tenant: str, client: str) -> bool:
         cur.execute(
@@ -617,7 +729,7 @@ class ContentApproval:
         claims = self._claims(cur, tenant, client, list(subject.get("claims_used") or []))
         industry, restricted = self._industry(cur, tenant, client)
         sac = self._client_context(cur, tenant, client)
-        project = any(row.get("re_project_id") for row in claims)
+        project = any(row.get("re_project_id") for row in claims) or "HOUSING" in {str(item).upper() for item in sac}
         return compute_level(
             stored_level=subject.get("approval_level"),
             claims=claims,
@@ -639,7 +751,7 @@ class ContentApproval:
         claims = self._claims(cur, tenant, client, list(subject.get("claims_used") or []))
         industry, restricted = self._industry(cur, tenant, client)
         sac = self._client_context(cur, tenant, client)
-        project = any(row.get("re_project_id") for row in claims)
+        project = any(row.get("re_project_id") for row in claims) or "HOUSING" in {str(item).upper() for item in sac}
         return compute_level(
             stored_level=subject.get("approval_level"),
             claims=claims,
@@ -718,9 +830,10 @@ class ContentApproval:
             SELECT id::text, client_id::text, content_item_id::text, variant_id::text, level, state, stage,
                    fingerprint, submitted_by, editor_approver_id, am_approver_id, internal_approver_id,
                    client_approver_id, submitted_at, stage_due_at, total_due_at, reminders_sent,
-                   calendar_snapshot, policy_snapshot, expedite_requested, expedite_confirmed_by,
+                   calendar_snapshot, policy_snapshot,                    expedite_requested, expedite_confirmed_by,
                    expedite_fingerprint, approval_expires_at, approved_at, content_snapshot, level_reasons,
-                   escalated_to, delegation_id::text, client_visible_at, reason, rejection_side
+                   escalated_to, delegation_id::text, client_visible_at, reason, rejection_side,
+                   expedite_requested_by, expedite_request_fingerprint
             FROM content_approvals
             WHERE tenant_id = %s::uuid AND id = %s::uuid
             FOR UPDATE
@@ -737,6 +850,7 @@ class ContentApproval:
             "policy_snapshot", "expedite_requested", "expedite_confirmed_by", "expedite_fingerprint",
             "approval_expires_at", "approved_at", "content_snapshot", "level_reasons", "escalated_to",
             "delegation_id", "client_visible_at", "reason", "rejection_side",
+            "expedite_requested_by", "expedite_request_fingerprint",
         )
         packed = dict(zip(keys, row))
         for key in ("reminders_sent", "calendar_snapshot", "policy_snapshot", "content_snapshot", "level_reasons"):
@@ -753,7 +867,10 @@ class ContentApproval:
                SET state = 'DRAFT', stage = NULL, editor_approver_id = NULL, am_approver_id = NULL,
                    internal_approver_id = NULL, client_approver_id = NULL, client_visible_at = NULL,
                    approved_at = NULL, approval_expires_at = NULL, decision = NULL, invalidated_reason = %s,
-                   expedite_confirmed_by = NULL, expedite_confirmed_at = NULL, expedite_fingerprint = NULL,
+                   expedite_requested = false, expedite_reason = NULL, expedite_requested_by = NULL,
+                   expedite_requested_at = NULL, expedite_request_fingerprint = NULL,
+                   expedite_confirmed_by = NULL, expedite_confirmed_at = NULL, expedite_confirm_reason = NULL,
+                   expedite_fingerprint = NULL, delegation_id = NULL, escalated_to = NULL,
                    updated_at = NOW()
              WHERE tenant_id = %s::uuid AND id = %s::uuid
             """,
@@ -793,7 +910,12 @@ class ContentApproval:
         if cycle["state"] in {"PENDING_INTERNAL", "ESCALATED", "PENDING_CLIENT"} and due and now >= due:
             cur.execute(
                 """
-                UPDATE content_approvals SET state = 'EXPIRED', updated_at = NOW()
+                UPDATE content_approvals
+                   SET state = 'EXPIRED', expedite_requested = false, expedite_reason = NULL,
+                       expedite_requested_by = NULL, expedite_requested_at = NULL,
+                       expedite_request_fingerprint = NULL, expedite_confirmed_by = NULL,
+                       expedite_confirmed_at = NULL, expedite_confirm_reason = NULL,
+                       expedite_fingerprint = NULL, updated_at = NOW()
                 WHERE tenant_id = %s::uuid AND id = %s::uuid
                 """,
                 (tenant, cycle["id"]),
@@ -818,14 +940,24 @@ class ContentApproval:
             "expedited": bool(cycle.get("expedite_confirmed_by")),
             "level_reasons": cycle.get("level_reasons") or [],
         }
+        assets = [
+            {"id": asset.get("id"), "mime": asset.get("mime"), "sha256": asset.get("content_sha256")}
+            for asset in snapshot.get("assets") or []
+        ]
+        public = {
+            "caption": snapshot.get("caption"),
+            "script": snapshot.get("script"),
+            "hashtags": snapshot.get("hashtags") or [],
+            "cta": snapshot.get("cta"),
+            "channel": snapshot.get("channel"),
+            "format": snapshot.get("format"),
+            "planned_at": snapshot.get("planned_at"),
+            "assets": assets,
+            "ai_disclosure_required": bool(snapshot.get("ai_disclosure_required")),
+            "illustration_note": "ảnh minh họa" if "real_estate_ai" in (cycle.get("level_reasons") or []) else None,
+        }
         if portal:
-            body["caption"] = snapshot.get("caption")
-            body["hashtags"] = snapshot.get("hashtags") or []
-            body["cta"] = snapshot.get("cta")
-            body["assets"] = [
-                {"id": asset.get("id"), "mime": asset.get("mime"), "sha256": asset.get("content_sha256")}
-                for asset in snapshot.get("assets") or []
-            ]
+            body.update(public)
             body["responsibilities"] = ["giá", "pháp lý dự án", "tiến độ", "ưu đãi"]
             return body
         body.update({
@@ -835,7 +967,8 @@ class ContentApproval:
             "internal_approver_id": cycle.get("internal_approver_id"),
             "reason": cycle.get("reason"),
             "rejection_side": cycle.get("rejection_side"),
-            "snapshot": snapshot,
+            "snapshot": public,
+            "variant_id": cycle.get("variant_id"),
         })
         return body
 
@@ -877,7 +1010,26 @@ class ContentApproval:
                 (tenant, template_id),
             )
             return None
+        subject_hash = template_hash(subject)
+        if subject_hash != current_hash or subject_hash != approved[0]:
+            return None
+        cur.execute(
+            """
+            SELECT content_sha256 FROM content_assets
+            WHERE tenant_id = %s::uuid AND content_item_id = %s::uuid AND selected IS TRUE
+            """,
+            (tenant, template_id),
+        )
+        template_assets = {str(row[0]) for row in cur.fetchall() if row[0]}
+        post_assets = {str(asset.get("content_sha256")) for asset in (subject.get("assets") or []) if asset.get("content_sha256")}
+        if not post_assets <= template_assets:
+            return None
         claim_ids = {str(row["id"]) for row in claims}
+        now_date = now.date()
+        for claim in claims:
+            valid_to = claim.get("valid_to")
+            if valid_to is not None and valid_to < now_date:
+                return None
         text = _text_of(subject)
         facts = extract_facts(text)
         cur.execute(
@@ -896,7 +1048,7 @@ class ContentApproval:
             hashes = row[5] if isinstance(row[5], dict) else json.loads(row[5] or "{}")
             if not str(row[4] or "").strip():
                 continue
-            if approver not in {str(item) for item in delegates}:
+            if approver and approver not in {str(item) for item in delegates}:
                 continue
             if not (row[6] <= now <= row[7]):
                 continue
@@ -910,6 +1062,10 @@ class ContentApproval:
                 continue
             return row[0]
         return None
+
+    def _delegation_covers_post(self, cur: Any, tenant: str, client: str, subject: Mapping[str, Any],
+                                claims: list[Mapping[str, Any]], now: datetime) -> bool:
+        return self._delegation_ok(cur, tenant, client, "", subject, claims, now) is not None
 
     def _has_client_approver(self, cur: Any, client: str) -> bool:
         cur.execute(
@@ -992,8 +1148,10 @@ class ContentApproval:
         return {"would_auto": would, "checks": checks, "mode": "shadow"}
 
     def submit(self, tenant: str, client: str, actor: str, item_id: str, *, variant_id: str | None = None,
-               manual_sac: bool = False, expedite: bool = False, expedite_reason: str | None = None) -> dict[str, Any]:
+               manual_sac: bool = False, expedite: bool = False, expedite_reason: str | None = None,
+               client_scope: Any = "*") -> dict[str, Any]:
         require_approval(self._environ)
+        self._require_scope(client_scope, client)
         if not compliance_enabled(self._environ):
             raise ApprovalError("content_compliance_disabled", 409)
         conn = self._connect()
@@ -1006,6 +1164,7 @@ class ContentApproval:
                 self._gate_version(conn, tenant, client, item_id, variant_id)
                 if not self._checklist_ok(assets):
                     raise ApprovalError("checklist_incomplete", 409)
+                self._publish_gates(cur, tenant, client, subject, assets)
                 planned = subject.get("planned_at")
                 now = _now(self._clock)
                 if planned is None or planned <= now:
@@ -1022,9 +1181,11 @@ class ContentApproval:
                 if LEVEL_RANK[stored_info["level"]] > LEVEL_RANK.get(subject.get("approval_level") or "", 0):
                     self._raise_stored(cur, tenant, item_id, stored_info["level"])
                 cycle = self._open_cycle(cur, tenant, item_id, variant_id)
+                if cycle:
+                    cycle = self._refresh(cur, conn, tenant, cycle)
+                    cycle = self._expire_if_due(cur, tenant, cycle)
                 if cycle and cycle["state"] not in {"DRAFT", "REJECTED", "EXPIRED"}:
-                    if cycle["state"] != "DRAFT":
-                        raise ApprovalError("cycle_open", 409)
+                    raise ApprovalError("cycle_open", 409)
                 calendar_snap = None
                 policy_snap = {
                     "internal": policy["internal"], "client": policy["client"], "total": policy["total"],
@@ -1036,11 +1197,18 @@ class ContentApproval:
                 if level == "CA3":
                     calendar = self._require_calendar(cur, tenant)
                     calendar_snap = calendar
-                    if not self._has_client_approver(cur, client) and not self._active_delegation(cur, tenant, client, now):
+                    claims_now = self._claims(cur, tenant, client, list(subject.get("claims_used") or []))
+                    covered = self._delegation_covers_post(cur, tenant, client, subject, claims_now, now)
+                    if not self._has_client_approver(cur, client) and not covered:
                         raise ApprovalError("client_approver_missing", 409)
-                    expedited = bool(cycle and cycle.get("expedite_confirmed_by") and cycle.get("expedite_fingerprint") == subject["fingerprint"])
+                    expedited = bool(
+                        cycle and cycle.get("state") == "DRAFT" and cycle.get("expedite_confirmed_by")
+                        and cycle.get("expedite_fingerprint") == subject["fingerprint"]
+                    )
                     if expedite and not expedited:
                         raise ApprovalError("expedite_unconfirmed", 409)
+                    if expedited and actor == cycle.get("expedite_confirmed_by"):
+                        raise ApprovalError("expedite_actor_forbidden", 403)
                     if expedited:
                         if planned <= now:
                             raise ApprovalError("planned_at_passed", 409)
@@ -1053,7 +1221,8 @@ class ContentApproval:
                         if stage_due > planned:
                             stage_due = planned
                     else:
-                        earliest = earliest_publish_at(now, float(policy["lead"]), **self._biz(calendar))
+                        lead_hours = float(policy["lead_delegated"] if covered else policy["lead"])
+                        earliest = earliest_publish_at(now, lead_hours, **self._biz(calendar))
                         if planned < earliest:
                             raise ApprovalError("lead_time_short", 409, earliest_valid_at=earliest.isoformat())
                         stage_due = self._add_hours(now, float(policy["internal"]), calendar)
@@ -1080,7 +1249,13 @@ class ContentApproval:
                                policy_snapshot = %s::jsonb, level_reasons = %s::jsonb, reminders_sent = '[]'::jsonb,
                                editor_approver_id = NULL, am_approver_id = NULL, internal_approver_id = NULL,
                                client_approver_id = NULL, client_visible_at = NULL, decision = NULL,
-                               invalidated_reason = NULL, updated_at = NOW()
+                               invalidated_reason = NULL, delegation_id = NULL, escalated_to = NULL,
+                               approved_at = NULL, approval_expires_at = NULL,
+                               expedite_requested = false, expedite_reason = NULL, expedite_requested_by = NULL,
+                               expedite_requested_at = NULL, expedite_request_fingerprint = NULL,
+                               expedite_confirmed_by = NULL, expedite_confirmed_at = NULL,
+                               expedite_confirm_reason = NULL, expedite_fingerprint = NULL,
+                               updated_at = NOW()
                          WHERE tenant_id = %s::uuid AND id = %s::uuid
                         """,
                         (level, subject["fingerprint"], json.dumps(snapshot, default=str), actor, now,
@@ -1111,6 +1286,15 @@ class ContentApproval:
                 locked = self._lock(cur, tenant, approval_id)
                 if level == "CA1":
                     shadow = self._shadow(cur, tenant, client, locked, subject, level_info, policy_raw)
+                    recipients = self._users_with_cap(cur, tenant, client, "content:approve_ca1")
+                elif level == "CA2":
+                    recipients = (
+                        self._users_with_cap(cur, tenant, client, "content:approve_ca2_editor")
+                        + self._users_with_cap(cur, tenant, client, "content:approve_ca2_am")
+                    )
+                else:
+                    recipients = self._users_with_cap(cur, tenant, client, "content:approve_ca3")
+                self._announce(conn, cur, tenant, client, locked, "submit", "submitted", "Có bài chờ duyệt nội dung.", recipients)
                 self._audit(cur, tenant, actor, "content_approval.submit", approval_id, {"level": level})
             conn.commit()
         except Exception:
@@ -1123,9 +1307,13 @@ class ContentApproval:
             view["shadow"] = shadow
         return view
 
-    def detail(self, tenant: str, client: str, actor: str, approval_id: str) -> dict[str, Any]:
+    def detail(self, tenant: str, client: str, actor: str, approval_id: str, *,
+               client_scope: Any = "*") -> dict[str, Any]:
         require_approval(self._environ)
+        self._require_scope(client_scope, client)
         conn = self._connect()
+        compliance = None
+        crisis = False
         try:
             with conn.cursor() as cur:
                 self._scope(cur, tenant, client)
@@ -1137,6 +1325,19 @@ class ContentApproval:
                     raise ApprovalError("not_found", 404)
                 cycle = self._refresh(cur, conn, tenant, cycle)
                 cycle = self._expire_if_due(cur, tenant, cycle)
+                crisis = self._crisis_active(cur, tenant, client)
+                cur.execute(
+                    """
+                    SELECT verdict, results FROM content_compliance_checks
+                    WHERE tenant_id = %s::uuid AND content_item_id = %s::uuid
+                      AND variant_id IS NOT DISTINCT FROM %s::uuid
+                    ORDER BY checked_at DESC LIMIT 1
+                    """,
+                    (tenant, cycle["content_item_id"], cycle.get("variant_id")),
+                )
+                found = cur.fetchone()
+                if found:
+                    compliance = {"verdict": found[0], "results": found[1]}
                 cur.execute(
                     """
                     SELECT event_type, actor_id, payload, created_at
@@ -1172,11 +1373,17 @@ class ContentApproval:
         view = self._view(cycle)
         view["history"] = history
         view["shadow"] = shadow
-        view["crisis_active"] = False
+        view["crisis_active"] = crisis
+        view["compliance"] = compliance
         return view
 
-    def queue(self, tenant: str, actor: str, *, client_id: str | None = None, level: str | None = None) -> list[dict[str, Any]]:
+    def queue(self, tenant: str, actor: str, *, client_id: str | None = None, level: str | None = None,
+              client_scope: Any = "*") -> list[dict[str, Any]]:
         require_approval(self._environ)
+        if client_id and not self._scope_allows(client_scope, client_id):
+            raise ApprovalError("client_scope_denied", 403)
+        if client_scope != "*" and client_scope is not None and not client_scope and not client_id:
+            return []
         conn = self._connect()
         rows_out: list[dict[str, Any]] = []
         try:
@@ -1184,6 +1391,7 @@ class ContentApproval:
                 self._scope(cur, tenant, client_id)
                 if not self._caps(cur, tenant, actor):
                     raise ApprovalError("forbidden", 403)
+                scoped = None if client_scope in (None, "*") else [str(item) for item in client_scope]
                 cur.execute(
                     """
                     SELECT id::text, client_id::text FROM content_approvals
@@ -1191,9 +1399,10 @@ class ContentApproval:
                       AND (%s::text IS NULL OR client_id = %s::uuid)
                       AND (%s::text IS NULL OR level = %s)
                       AND state = ANY(%s)
+                      AND (%s::uuid[] IS NULL OR client_id = ANY(%s::uuid[]))
                     ORDER BY total_due_at NULLS LAST, submitted_at
                     """,
-                    (tenant, client_id, client_id, level, level, list(OPEN_STATES)),
+                    (tenant, client_id, client_id, level, level, list(OPEN_STATES), scoped, scoped),
                 )
                 found = cur.fetchall()
                 for approval_id, row_client in found:
@@ -1218,8 +1427,11 @@ class ContentApproval:
         return rows_out
 
     def decide(self, tenant: str, client: str, actor: str, approval_id: str, *, decision: str,
-               cycle_id: str, fingerprint: str, reason: str | None = None, kind: str = "staff") -> dict[str, Any]:
+               cycle_id: str, fingerprint: str, reason: str | None = None, kind: str = "staff",
+               client_scope: Any = "*") -> dict[str, Any]:
         require_approval(self._environ)
+        if kind == "staff":
+            self._require_scope(client_scope, client)
         if not compliance_enabled(self._environ):
             raise ApprovalError("content_compliance_disabled", 409)
         if cycle_id != approval_id:
@@ -1229,6 +1441,7 @@ class ContentApproval:
         if decision == "rejected" and not str(reason or "").strip():
             raise ApprovalError("reason_required")
         conn = self._connect()
+        stop: ApprovalError | None = None
         try:
             with conn.cursor() as cur:
                 self._scope(cur, tenant, client)
@@ -1239,33 +1452,57 @@ class ContentApproval:
                     raise ApprovalError("not_found", 404)
                 if kind == "client" and (cycle["state"] != "PENDING_CLIENT" or cycle.get("client_visible_at") is None):
                     raise ApprovalError("not_found", 404)
+                before = cycle["state"]
                 cycle = self._refresh(cur, conn, tenant, cycle)
                 cycle = self._expire_if_due(cur, tenant, cycle)
                 if cycle["state"] == "EXPIRED":
-                    raise ApprovalError("expired", 409)
-                if cycle.get("fingerprint") != fingerprint or cycle.get("fingerprint_now") != fingerprint:
-                    raise ApprovalError("fingerprint_mismatch", 409)
-                if cycle["state"] == "DRAFT":
-                    raise ApprovalError("approval_invalidated", 409)
-                self._gate_version(conn, tenant, client, cycle["content_item_id"], cycle.get("variant_id"))
-                if self._crisis_active(cur, tenant, client) and cycle["level"] != "CA3":
-                    # Effective level is CA3 during crisis; an open lower cycle was invalidated on enable.
-                    pass
-                subject = cycle["subject"]
-                creator = str(subject.get("created_by") or "")
-                now = _now(self._clock)
-                if kind == "staff":
-                    caps = self._caps(cur, tenant, actor)
-                    self._apply_staff_decision(cur, tenant, client, actor, caps, cycle, subject, creator, decision, reason, now)
+                    stop = ApprovalError("expired", 409)
+                elif cycle["state"] == "DRAFT" and before != "DRAFT":
+                    stop = ApprovalError("approval_invalidated", 409)
+                elif cycle.get("fingerprint") != fingerprint or cycle.get("fingerprint_now") != fingerprint:
+                    stop = ApprovalError("fingerprint_mismatch", 409)
+                elif cycle["state"] == "DRAFT":
+                    stop = ApprovalError("approval_invalidated", 409)
                 else:
-                    self._apply_client_decision(cur, tenant, client, actor, cycle, decision, reason, now)
-                updated = self._lock(cur, tenant, approval_id)
+                    self._gate_version(conn, tenant, client, cycle["content_item_id"], cycle.get("variant_id"))
+                    subject = cycle["subject"]
+                    self._publish_gates(cur, tenant, client, subject, cycle["assets"])
+                    effective = self._effective_level(
+                        cur, tenant, client, subject, cycle["assets"], load_approval_policy(cur, tenant, client),
+                    )
+                    if LEVEL_RANK[effective["level"]] > LEVEL_RANK.get(cycle["level"], 0):
+                        self._invalidate(cur, tenant, cycle, "level_raised", actor)
+                        stop = ApprovalError("level_raised", 409)
+                    else:
+                        creator = str(subject.get("created_by") or "")
+                        now = _now(self._clock)
+                        if kind == "staff":
+                            caps = self._caps(cur, tenant, actor)
+                            self._apply_staff_decision(
+                                cur, tenant, client, actor, caps, cycle, subject, creator, decision, reason, now,
+                            )
+                        else:
+                            self._apply_client_decision(cur, tenant, client, actor, cycle, decision, reason, now)
+                        updated = self._lock(cur, tenant, approval_id)
+                        if updated["state"] == "PENDING_CLIENT":
+                            self._announce(
+                                conn, cur, tenant, client, updated, "client", "pending",
+                                "Có bài chờ khách duyệt.", self._portal_approvers(cur, client),
+                            )
             conn.commit()
+        except ApprovalError as exc:
+            if exc.code == "lead_time_short":
+                conn.commit()
+            else:
+                conn.rollback()
+            raise
         except Exception:
             conn.rollback()
             raise
         finally:
             conn.close()
+        if stop is not None:
+            raise stop
         if kind == "client":
             return self.portal_detail(tenant, client, actor, approval_id)
         return self.detail(tenant, client, actor, approval_id)
@@ -1349,6 +1586,15 @@ class ContentApproval:
             return
         claims = self._claims(cur, tenant, client, list(subject.get("claims_used") or []))
         delegation_id = self._delegation_ok(cur, tenant, client, actor, subject, claims, now)
+        if not delegation_id and not cycle.get("expedite_confirmed_by"):
+            calendar = cycle.get("calendar_snapshot") or self._require_calendar(cur, tenant)
+            policy = cycle.get("policy_snapshot") or {}
+            planned = subject.get("planned_at")
+            submitted = cycle.get("submitted_at") or now
+            earliest = earliest_publish_at(submitted, float(policy.get("lead") or 48), **self._biz(calendar))
+            if planned is not None and planned < earliest:
+                self._invalidate(cur, tenant, cycle, "lead_time_short", actor)
+                raise ApprovalError("lead_time_short", 409, earliest_valid_at=earliest.isoformat())
         if delegation_id:
             cur.execute(
                 """
@@ -1413,7 +1659,11 @@ class ContentApproval:
         cur.execute(
             """
             UPDATE content_approvals
-               SET state = 'REJECTED', decision = 'rejected', reason = %s, rejection_side = %s, updated_at = NOW()
+               SET state = 'REJECTED', decision = 'rejected', reason = %s, rejection_side = %s,
+                   expedite_requested = false, expedite_reason = NULL, expedite_requested_by = NULL,
+                   expedite_requested_at = NULL, expedite_request_fingerprint = NULL,
+                   expedite_confirmed_by = NULL, expedite_confirmed_at = NULL, expedite_confirm_reason = NULL,
+                   expedite_fingerprint = NULL, updated_at = NOW()
              WHERE tenant_id = %s::uuid AND id = %s::uuid
             """,
             (reason, side, tenant, cycle["id"]),
@@ -1437,15 +1687,20 @@ class ContentApproval:
             (outcome, tenant, cycle["id"]),
         )
 
-    def raise_level(self, tenant: str, client: str, actor: str, item_id: str, level: str, reason: str) -> dict[str, Any]:
+    def raise_level(self, tenant: str, client: str, actor: str, item_id: str, level: str, reason: str, *,
+                    client_scope: Any = "*") -> dict[str, Any]:
         require_approval(self._environ)
+        self._require_scope(client_scope, client)
         if level not in LEVEL_RANK or not str(reason or "").strip():
             raise ApprovalError("reason_required")
         conn = self._connect()
         try:
             with conn.cursor() as cur:
                 self._scope(cur, tenant, client)
-                self._require_cap(cur, tenant, actor, "content_calendar:manage")
+                self._require_any_cap(cur, tenant, actor, (
+                    "content_calendar:manage", "content:approve_ca2_editor", "content:approve_ca2_am",
+                    "content:approve_ca3", "content:crisis_mode",
+                ))
                 cur.execute(
                     "SELECT approval_level FROM content_items WHERE tenant_id = %s::uuid AND client_id = %s::uuid AND id = %s::uuid",
                     (tenant, client, item_id),
@@ -1460,6 +1715,17 @@ class ContentApproval:
                 if LEVEL_RANK[level] <= LEVEL_RANK.get(row[0] or "", 0):
                     raise ApprovalError("level_cannot_lower", 409)
                 self._raise_stored(cur, tenant, item_id, level)
+                cur.execute(
+                    """
+                    SELECT id::text FROM content_approvals
+                    WHERE tenant_id = %s::uuid AND content_item_id = %s::uuid AND state = ANY(%s)
+                    """,
+                    (tenant, item_id, list(OPEN_STATES)),
+                )
+                for (approval_id,) in cur.fetchall():
+                    cycle = self._lock(cur, tenant, approval_id)
+                    if cycle["state"] != "DRAFT" and LEVEL_RANK.get(cycle["level"], 0) < LEVEL_RANK[level]:
+                        self._invalidate(cur, tenant, cycle, "level_raised", actor)
                 self._audit(cur, tenant, actor, "content_approval.raise_level", item_id, {"level": level, "reason": reason})
             conn.commit()
         except Exception:
@@ -1470,155 +1736,225 @@ class ContentApproval:
         return {"id": item_id, "approval_level": level}
 
     def request_expedite(self, tenant: str, client: str, actor: str, item_id: str, reason: str,
-                         variant_id: str | None = None) -> dict[str, Any]:
+                         variant_id: str | None = None, *, client_scope: Any = "*") -> dict[str, Any]:
         require_approval(self._environ)
+        self._require_scope(client_scope, client)
         if not str(reason or "").strip():
             raise ApprovalError("reason_required")
         conn = self._connect()
+        stop: ApprovalError | None = None
+        approval_id = ""
         try:
             with conn.cursor() as cur:
                 self._scope(cur, tenant, client)
                 self._require_cap(cur, tenant, actor, "content_calendar:manage")
                 subject, _assets, _ctx = self._load_subject(cur, tenant, client, item_id, variant_id)
                 cycle = self._open_cycle(cur, tenant, item_id, variant_id)
-                if cycle is None:
+                if cycle is not None:
+                    cycle = self._refresh(cur, conn, tenant, cycle)
+                    if cycle["state"] in {"APPROVED", "PENDING_INTERNAL", "PENDING_CLIENT", "ESCALATED"}:
+                        stop = ApprovalError("expedite_state_invalid", 409)
+                    else:
+                        cycle = self._lock(cur, tenant, cycle["id"])
+                if stop is None and cycle is None:
                     approval_id = str(uuid.uuid4())
                     cur.execute(
                         """
                         INSERT INTO content_approvals (
                             id, tenant_id, client_id, content_item_id, variant_id, level, state,
-                            fingerprint, expedite_requested, expedite_reason, submitted_by
+                            fingerprint, expedite_requested, expedite_reason, expedite_requested_by,
+                            expedite_requested_at, expedite_request_fingerprint
                         ) VALUES (
                             %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, 'CA3', 'DRAFT',
-                            %s, true, %s, %s
+                            %s, true, %s, %s, %s, %s
                         )
                         """,
-                        (approval_id, tenant, client, item_id, variant_id, subject["fingerprint"], reason, actor),
+                        (approval_id, tenant, client, item_id, variant_id, subject["fingerprint"], reason,
+                         actor, _now(self._clock), subject["fingerprint"]),
                     )
-                else:
+                elif stop is None:
                     approval_id = cycle["id"]
                     cur.execute(
                         """
                         UPDATE content_approvals
-                           SET expedite_requested = true, expedite_reason = %s, submitted_by = COALESCE(submitted_by, %s),
-                               fingerprint = %s, updated_at = NOW()
+                           SET expedite_requested = true, expedite_reason = %s, expedite_requested_by = %s,
+                               expedite_requested_at = %s, expedite_request_fingerprint = %s,
+                               expedite_confirmed_by = NULL, expedite_confirmed_at = NULL,
+                               expedite_confirm_reason = NULL, expedite_fingerprint = NULL, updated_at = NOW()
                          WHERE tenant_id = %s::uuid AND id = %s::uuid
                         """,
-                        (reason, actor, subject["fingerprint"], tenant, approval_id),
+                        (reason, actor, _now(self._clock), subject["fingerprint"], tenant, approval_id),
                     )
-                self._event(cur, tenant, client, approval_id, "expedite_requested", actor, "staff", {})
+                if stop is None:
+                    self._event(cur, tenant, client, approval_id, "expedite_requested", actor, "staff", {})
+                    locked = self._lock(cur, tenant, approval_id)
+                    self._announce(
+                        conn, cur, tenant, client, locked, "expedite", "requested",
+                        "Có yêu cầu duyệt khẩn.", self._users_with_cap(cur, tenant, client, "content:expedite_ca3"),
+                    )
             conn.commit()
         except Exception:
             conn.rollback()
             raise
         finally:
             conn.close()
+        if stop is not None:
+            raise stop
         return {"id": approval_id, "expedite_requested": True}
 
-    def confirm_expedite(self, tenant: str, client: str, actor: str, approval_id: str, reason: str) -> dict[str, Any]:
+    def confirm_expedite(self, tenant: str, client: str, actor: str, approval_id: str, reason: str, *,
+                         client_scope: Any = "*") -> dict[str, Any]:
         require_approval(self._environ)
+        self._require_scope(client_scope, client)
         if not compliance_enabled(self._environ):
             raise ApprovalError("content_compliance_disabled", 409)
         text = str(reason or "").strip()
         if len(text) < 10:
             raise ApprovalError("reason_required")
         conn = self._connect()
+        stop: ApprovalError | None = None
         try:
             with conn.cursor() as cur:
                 self._scope(cur, tenant, client)
                 self._require_cap(cur, tenant, actor, "content:expedite_ca3")
                 cycle = self._lock(cur, tenant, approval_id)
+                if cycle["client_id"] != client:
+                    raise ApprovalError("not_found", 404)
                 cycle = self._refresh(cur, conn, tenant, cycle)
                 subject = cycle["subject"]
-                creator = str(subject.get("created_by") or "")
-                submitter = str(cycle.get("submitted_by") or "")
-                if actor in {creator, submitter}:
-                    raise ApprovalError("expedite_actor_forbidden", 403)
-                self._gate_version(conn, tenant, cycle["client_id"], cycle["content_item_id"], cycle.get("variant_id"))
-                if not self._checklist_ok(cycle["assets"]):
-                    raise ApprovalError("checklist_incomplete", 409)
-                if subject.get("ai_disclosure_required") and not subject.get("ai_disclosure_required"):
-                    raise ApprovalError("ai_disclosure_missing", 409)
-                planned = subject.get("planned_at")
-                now = _now(self._clock)
-                if planned is None or planned <= now:
-                    raise ApprovalError("planned_at_passed", 409)
-                calendar = self._require_calendar(cur, tenant)
-                if self._hours_between(now, planned, calendar) <= 0:
-                    raise ApprovalError("no_business_hours_before_publish", 409)
-                self._audit(cur, tenant, actor, "content_approval.expedite", approval_id, {"reason": text}, required=True)
-                cur.execute(
-                    """
-                    UPDATE content_approvals
-                       SET expedite_confirmed_by = %s, expedite_confirmed_at = %s, expedite_confirm_reason = %s,
-                           expedite_fingerprint = %s, updated_at = NOW()
-                     WHERE tenant_id = %s::uuid AND id = %s::uuid
-                    """,
-                    (actor, now, text, subject["fingerprint"], tenant, approval_id),
-                )
-                self._event(cur, tenant, client, approval_id, "expedite_confirmed", actor, "staff", {})
+                if cycle["state"] != "DRAFT" or not cycle.get("expedite_requested"):
+                    stop = ApprovalError("expedite_state_invalid", 409)
+                elif cycle.get("expedite_request_fingerprint") != subject.get("fingerprint"):
+                    if cycle["state"] != "DRAFT":
+                        self._invalidate(cur, tenant, cycle, "fingerprint_changed", actor)
+                    stop = ApprovalError("fingerprint_mismatch", 409)
+                else:
+                    creator = str(subject.get("created_by") or "")
+                    submitter = str(cycle.get("submitted_by") or "")
+                    requester = str(cycle.get("expedite_requested_by") or "")
+                    if actor in {creator, submitter, requester}:
+                        raise ApprovalError("expedite_actor_forbidden", 403)
+                    self._gate_version(conn, tenant, cycle["client_id"], cycle["content_item_id"], cycle.get("variant_id"))
+                    if not self._checklist_ok(cycle["assets"]):
+                        raise ApprovalError("checklist_incomplete", 409)
+                    self._publish_gates(cur, tenant, client, subject, cycle["assets"])
+                    planned = subject.get("planned_at")
+                    now = _now(self._clock)
+                    if planned is None or planned <= now:
+                        raise ApprovalError("planned_at_passed", 409)
+                    calendar = self._require_calendar(cur, tenant)
+                    if self._hours_between(now, planned, calendar) <= 0:
+                        raise ApprovalError("no_business_hours_before_publish", 409)
+                    self._audit(cur, tenant, actor, "content_approval.expedite", approval_id, {"reason": text}, required=True)
+                    cur.execute(
+                        """
+                        UPDATE content_approvals
+                           SET expedite_confirmed_by = %s, expedite_confirmed_at = %s, expedite_confirm_reason = %s,
+                               expedite_fingerprint = %s, updated_at = NOW()
+                         WHERE tenant_id = %s::uuid AND id = %s::uuid
+                        """,
+                        (actor, now, text, subject["fingerprint"], tenant, approval_id),
+                    )
+                    self._event(cur, tenant, client, approval_id, "expedite_confirmed", actor, "staff", {})
+                    confirmed = self._lock(cur, tenant, approval_id)
+                    self._announce(
+                        conn, cur, tenant, client, confirmed, "expedite", "confirmed",
+                        "Yêu cầu duyệt khẩn đã được xác nhận.",
+                        self._portal_approvers(cur, client) + self._users_with_cap(cur, tenant, client, "content:crisis_mode"),
+                    )
             conn.commit()
         except Exception:
             conn.rollback()
             raise
         finally:
             conn.close()
+        if stop is not None:
+            raise stop
         return {"id": approval_id, "expedited": True}
 
-    def export_package(self, tenant: str, client: str, actor: str, approval_id: str) -> dict[str, Any]:
+    def export_package(self, tenant: str, client: str, actor: str, approval_id: str, *,
+                       client_scope: Any = "*") -> dict[str, Any]:
         require_approval(self._environ)
+        self._require_scope(client_scope, client)
         if not compliance_enabled(self._environ):
             raise ApprovalError("content_compliance_disabled", 409)
         conn = self._connect()
+        stop: ApprovalError | None = None
+        package: dict[str, Any] = {}
         try:
             with conn.cursor() as cur:
                 self._scope(cur, tenant, client)
                 self._require_cap(cur, tenant, actor, "content_calendar:manage")
                 cycle = self._lock(cur, tenant, approval_id)
+                if cycle["client_id"] != client:
+                    raise ApprovalError("not_found", 404)
+                before = cycle["state"]
                 cycle = self._refresh(cur, conn, tenant, cycle)
-                if self._crisis_active(cur, tenant, client):
-                    raise ApprovalError("crisis_mode_active", 409)
-                if cycle["state"] != "APPROVED":
-                    raise ApprovalError("not_approved", 409)
-                self._gate_version(conn, tenant, client, cycle["content_item_id"], cycle.get("variant_id"))
-                subject = cycle["subject"]
-                assets = []
-                for asset in cycle["assets"]:
-                    link = None
-                    if self._signer is not None:
-                        link = dict(self._signer(tenant, client, asset["id"]))
-                    assets.append({
-                        "id": asset.get("id"),
-                        "mime": asset.get("mime"),
-                        "sha256": asset.get("content_sha256"),
-                        "download": link,
-                    })
-                package = {
-                    "caption": subject.get("caption"),
-                    "hashtags": subject.get("hashtags") or [],
-                    "cta": subject.get("cta"),
-                    "script": subject.get("script"),
-                    "channel": subject.get("channel"),
-                    "format": subject.get("format"),
-                    "planned_at": None if subject.get("planned_at") is None else subject["planned_at"].isoformat(),
-                    "level": cycle["level"],
-                    "approval_id": cycle["id"],
-                    "assets": assets,
-                    "ai_disclosure": "Bật nhãn AI content khi đăng" if subject.get("ai_disclosure_required") else None,
-                    "illustration_note": "ảnh minh họa" if "real_estate_ai" in (cycle.get("level_reasons") or []) else None,
-                }
-                cur.execute(
-                    "UPDATE content_approvals SET exported_at = %s WHERE tenant_id = %s::uuid AND id = %s::uuid",
-                    (_now(self._clock), tenant, approval_id),
-                )
-                self._event(cur, tenant, client, approval_id, "exported", actor, "staff", {})
-                self._audit(cur, tenant, actor, "content_approval.export", approval_id, {"approval_id": approval_id})
+                cycle = self._expire_if_due(cur, tenant, cycle)
+                if cycle["state"] == "DRAFT" and before != "DRAFT":
+                    stop = ApprovalError("approval_invalidated", 409)
+                elif self._crisis_active(cur, tenant, client):
+                    stop = ApprovalError("crisis_mode_active", 409)
+                elif cycle["state"] != "APPROVED":
+                    stop = ApprovalError("not_approved", 409)
+                else:
+                    subject = cycle["subject"]
+                    if cycle.get("fingerprint") != subject.get("fingerprint"):
+                        self._invalidate(cur, tenant, cycle, "fingerprint_changed", actor)
+                        stop = ApprovalError("fingerprint_mismatch", 409)
+                    else:
+                        effective = self._effective_level(
+                            cur, tenant, client, subject, cycle["assets"], load_approval_policy(cur, tenant, client),
+                        )
+                        if LEVEL_RANK[effective["level"]] > LEVEL_RANK.get(cycle["level"], 0):
+                            self._invalidate(cur, tenant, cycle, "level_raised", actor)
+                            stop = ApprovalError("level_raised", 409)
+                        else:
+                            self._gate_version(conn, tenant, client, cycle["content_item_id"], cycle.get("variant_id"))
+                            self._publish_gates(cur, tenant, client, subject, cycle["assets"])
+                            snapshot = cycle.get("content_snapshot") or {}
+                            assets = []
+                            for asset in snapshot.get("assets") or []:
+                                self._asset_bytes(asset)
+                                assets.append({
+                                    "id": asset.get("id"),
+                                    "mime": asset.get("mime"),
+                                    "sha256": asset.get("content_sha256"),
+                                    "download": {
+                                        "kind": "e6",
+                                        "approval_id": cycle["id"],
+                                        "asset_id": asset.get("id"),
+                                    },
+                                })
+                            planned = snapshot.get("planned_at")
+                            package = {
+                                "caption": snapshot.get("caption"),
+                                "hashtags": snapshot.get("hashtags") or [],
+                                "cta": snapshot.get("cta"),
+                                "script": snapshot.get("script"),
+                                "channel": snapshot.get("channel"),
+                                "format": snapshot.get("format"),
+                                "planned_at": planned,
+                                "level": cycle["level"],
+                                "approval_id": cycle["id"],
+                                "assets": assets,
+                                "ai_disclosure": "Bật nhãn AI content khi đăng" if snapshot.get("ai_disclosure_required") else None,
+                                "illustration_note": "ảnh minh họa" if "real_estate_ai" in (cycle.get("level_reasons") or []) else None,
+                            }
+                            cur.execute(
+                                "UPDATE content_approvals SET exported_at = %s WHERE tenant_id = %s::uuid AND id = %s::uuid",
+                                (_now(self._clock), tenant, approval_id),
+                            )
+                            self._event(cur, tenant, client, approval_id, "exported", actor, "staff", {})
+                            self._audit(cur, tenant, actor, "content_approval.export", approval_id, {"approval_id": approval_id})
             conn.commit()
         except Exception:
             conn.rollback()
             raise
         finally:
             conn.close()
+        if stop is not None:
+            raise stop
         return package
 
     def save_calendar(self, tenant: str, actor: str, *, timezone_name: str, weekly_hours: Any,
@@ -1731,8 +2067,10 @@ class ContentApproval:
             conn.close()
         return {"deleted": holiday_date}
 
-    def save_delegation(self, tenant: str, actor: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+    def save_delegation(self, tenant: str, actor: str, payload: Mapping[str, Any], *,
+                        client_scope: Any = "*") -> dict[str, Any]:
         require_approval(self._environ)
+        self._require_scope(client_scope, str(payload.get("client_id") or ""))
         required = ("client_id", "delegate_user_ids", "template_ids", "kb_claim_ids", "evidence_ref",
                     "evidence_sha256", "signed_by_name", "signed_at", "valid_from", "valid_to", "template_hashes")
         for key in required:
@@ -1740,6 +2078,14 @@ class ContentApproval:
                 raise ApprovalError("delegation_incomplete")
         if not re.fullmatch(r"[0-9a-fA-F]{64}", str(payload.get("evidence_sha256"))):
             raise ApprovalError("evidence_sha256_invalid")
+        try:
+            valid_from = datetime.fromisoformat(str(payload["valid_from"]).replace("Z", "+00:00"))
+            valid_to = datetime.fromisoformat(str(payload["valid_to"]).replace("Z", "+00:00"))
+            signed_at = datetime.fromisoformat(str(payload["signed_at"]).replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ApprovalError("delegation_window_invalid", 400) from exc
+        if valid_from.tzinfo is None or valid_to.tzinfo is None or signed_at.tzinfo is None or not (valid_from < valid_to):
+            raise ApprovalError("delegation_window_invalid", 400)
         conn = self._connect()
         row_id = str(uuid.uuid4())
         try:
@@ -1761,7 +2107,7 @@ class ContentApproval:
                     (row_id, tenant, client, json.dumps(payload["delegate_user_ids"]),
                      json.dumps(payload["template_ids"]), json.dumps(payload["kb_claim_ids"]),
                      payload["evidence_ref"], payload["evidence_sha256"], json.dumps(payload["template_hashes"]),
-                     payload["signed_by_name"], payload["signed_at"], payload["valid_from"], payload["valid_to"]),
+                     payload["signed_by_name"], signed_at, valid_from, valid_to),
                 )
                 self._audit(cur, tenant, actor, "content_approval.delegation", row_id, {"client_id": client})
             conn.commit()
@@ -1772,7 +2118,8 @@ class ContentApproval:
             conn.close()
         return {"id": row_id, "status": "active"}
 
-    def revoke_delegation(self, tenant: str, actor: str, delegation_id: str, reason: str) -> dict[str, Any]:
+    def revoke_delegation(self, tenant: str, actor: str, delegation_id: str, reason: str, *,
+                          client_scope: Any = "*") -> dict[str, Any]:
         require_approval(self._environ)
         if not str(reason or "").strip():
             raise ApprovalError("reason_required")
@@ -1781,6 +2128,13 @@ class ContentApproval:
             with conn.cursor() as cur:
                 self._scope(cur, tenant, None)
                 self._require_cap(cur, tenant, actor, "content_delegation:manage")
+                cur.execute(
+                    "SELECT client_id::text FROM client_delegations WHERE tenant_id = %s::uuid AND id = %s::uuid",
+                    (tenant, delegation_id),
+                )
+                found = cur.fetchone()
+                if found is None or not self._scope_allows(client_scope, found[0]):
+                    raise ApprovalError("not_found", 404)
                 cur.execute(
                     """
                     UPDATE client_delegations
@@ -1791,6 +2145,27 @@ class ContentApproval:
                 )
                 if cur.rowcount != 1:
                     raise ApprovalError("not_found", 404)
+                cur.execute(
+                    "SELECT client_id::text, template_ids FROM client_delegations WHERE tenant_id = %s::uuid AND id = %s::uuid",
+                    (tenant, delegation_id),
+                )
+                revoked = cur.fetchone()
+                templates = revoked[1] if revoked and isinstance(revoked[1], list) else json.loads((revoked[1] if revoked else None) or "[]")
+                template_ids = [str(item) for item in templates]
+                cur.execute(
+                    """
+                    SELECT a.id::text
+                    FROM content_approvals a
+                    JOIN content_items i ON i.tenant_id = a.tenant_id AND i.id = a.content_item_id
+                    WHERE a.tenant_id = %s::uuid AND a.client_id = %s::uuid AND a.state = ANY(%s)
+                      AND (a.delegation_id = %s::uuid OR i.template_id::text = ANY(%s))
+                    """,
+                    (tenant, revoked[0], list(OPEN_STATES), delegation_id, template_ids),
+                )
+                for (approval_id,) in cur.fetchall():
+                    cycle = self._lock(cur, tenant, approval_id)
+                    if cycle["state"] != "DRAFT":
+                        self._invalidate(cur, tenant, cycle, "delegation_revoked", actor)
                 self._audit(cur, tenant, actor, "content_approval.delegation_revoke", delegation_id, {"reason": reason})
             conn.commit()
         except Exception:
@@ -1800,8 +2175,10 @@ class ContentApproval:
             conn.close()
         return {"id": delegation_id, "status": "revoked"}
 
-    def enable_crisis(self, tenant: str, client: str, actor: str, reason: str) -> dict[str, Any]:
+    def enable_crisis(self, tenant: str, client: str, actor: str, reason: str, *,
+                      client_scope: Any = "*") -> dict[str, Any]:
         require_approval(self._environ)
+        self._require_scope(client_scope, client)
         if not str(reason or "").strip():
             raise ApprovalError("reason_required")
         conn = self._connect()
@@ -1849,8 +2226,10 @@ class ContentApproval:
             conn.close()
         return {"client_id": client, "crisis_active": True, "exported_before": exported}
 
-    def reopen_crisis(self, tenant: str, client: str, actor: str, reason: str) -> dict[str, Any]:
+    def reopen_crisis(self, tenant: str, client: str, actor: str, reason: str, *,
+                      client_scope: Any = "*") -> dict[str, Any]:
         require_approval(self._environ)
+        self._require_scope(client_scope, client)
         if not str(reason or "").strip():
             raise ApprovalError("reason_required")
         conn = self._connect()
@@ -1876,8 +2255,10 @@ class ContentApproval:
             conn.close()
         return {"client_id": client, "crisis_active": False}
 
-    def approve_template(self, tenant: str, client: str, actor: str, template_id: str) -> dict[str, Any]:
+    def approve_template(self, tenant: str, client: str, actor: str, template_id: str, *,
+                         client_scope: Any = "*") -> dict[str, Any]:
         require_approval(self._environ)
+        self._require_scope(client_scope, client)
         conn = self._connect()
         try:
             with conn.cursor() as cur:
@@ -2021,10 +2402,22 @@ class ContentApproval:
                     total = cycle.get("total_due_at")
                     if total and now >= total:
                         cur.execute(
-                            "UPDATE content_approvals SET state = 'EXPIRED', updated_at = NOW() WHERE tenant_id = %s::uuid AND id = %s::uuid",
+                            """
+                            UPDATE content_approvals
+                               SET state = 'EXPIRED', expedite_requested = false, expedite_confirmed_by = NULL,
+                                   expedite_fingerprint = NULL, expedite_request_fingerprint = NULL, updated_at = NOW()
+                             WHERE tenant_id = %s::uuid AND id = %s::uuid
+                            """,
                             (tenant, approval_id),
                         )
                         self._event(cur, tenant, client, approval_id, "expired", None, "worker", {})
+                        expired = self._lock(cur, tenant, approval_id)
+                        self._announce(
+                            conn, cur, tenant, client, expired, "total", "expired",
+                            "Chu kỳ duyệt nội dung đã hết hạn.",
+                            self._users_with_cap(cur, tenant, client, "content_calendar:manage")
+                            + self._users_with_cap(cur, tenant, client, "content:approve_ca2_am"),
+                        )
                         actions.append(("expired", approval_id))
                         continue
                     if not start or not due:
@@ -2040,6 +2433,21 @@ class ContentApproval:
                             if used + 1e-9 >= span * (float(pct) / 100.0) and mark not in sent:
                                 sent.append(mark)
                                 actions.append(("remind", approval_id, mark))
+                                if step == "client":
+                                    recipients = self._portal_approvers(cur, client)
+                                elif cycle["level"] == "CA1":
+                                    recipients = self._users_with_cap(cur, tenant, client, "content:approve_ca1")
+                                elif cycle["level"] == "CA2":
+                                    recipients = (
+                                        self._users_with_cap(cur, tenant, client, "content:approve_ca2_editor")
+                                        + self._users_with_cap(cur, tenant, client, "content:approve_ca2_am")
+                                    )
+                                else:
+                                    recipients = self._users_with_cap(cur, tenant, client, "content:approve_ca3")
+                                self._announce(
+                                    conn, cur, tenant, client, cycle, step, mark,
+                                    "Nhắc duyệt nội dung.", recipients,
+                                )
                     if cycle["state"] in {"PENDING_INTERNAL", "ESCALATED"} and now >= due and cycle["state"] != "ESCALATED":
                         backup = self._pick_backup(cur, tenant, cycle)
                         cur.execute(
@@ -2051,29 +2459,34 @@ class ContentApproval:
                             (backup, tenant, approval_id),
                         )
                         self._event(cur, tenant, client, approval_id, "escalated", None, "worker", {"backup": backup})
+                        escalated = self._lock(cur, tenant, approval_id)
+                        admins = self._users_with_cap(cur, tenant, client, "content:crisis_mode")
+                        if backup:
+                            self._announce(
+                                conn, cur, tenant, client, escalated, "internal", "escalated",
+                                "Chu kỳ duyệt nội dung đã chuyển cấp.", [backup, *admins],
+                            )
+                        else:
+                            self._event(cur, tenant, client, approval_id, "no_backup_approver", None, "worker", {})
+                            self._announce(
+                                conn, cur, tenant, client, escalated, "internal", "no_backup",
+                                "Không có người duyệt dự phòng.", admins,
+                            )
                         actions.append(("escalated", approval_id))
                     if cycle["state"] == "PENDING_CLIENT" and due and now >= due:
                         mark = "client:overdue"
                         if mark not in sent:
                             sent.append(mark)
                             actions.append(("client_overdue", approval_id))
+                            self._announce(
+                                conn, cur, tenant, client, cycle, "client", "overdue",
+                                "Khách chưa duyệt nội dung đúng hạn.",
+                                self._users_with_cap(cur, tenant, client, "content:approve_ca2_am"),
+                            )
                     cur.execute(
                         "UPDATE content_approvals SET reminders_sent = %s::jsonb WHERE tenant_id = %s::uuid AND id = %s::uuid",
                         (json.dumps(sent), tenant, approval_id),
                     )
-            conn.commit()
-            # Notifications after commit, still no external send.
-            with conn.cursor() as cur:
-                self._scope(cur, tenant, None)
-                for action in actions:
-                    if action[0] == "remind":
-                        self._notify(conn, tenant, action[1], action[2].split(":")[0], action[2], "approver", "Nhắc duyệt nội dung.")
-                    elif action[0] == "escalated":
-                        self._notify(conn, tenant, action[1], "internal", "escalated", "admin_tenant", "Chu kỳ duyệt nội dung đã chuyển cấp.")
-                    elif action[0] == "client_overdue":
-                        self._notify(conn, tenant, action[1], "client", "overdue", "account_manager", "Khách chưa duyệt nội dung đúng hạn.")
-                    elif action[0] == "expired":
-                        self._notify(conn, tenant, action[1], "total", "expired", "editor", "Chu kỳ duyệt nội dung đã hết hạn.")
             conn.commit()
         except Exception:
             conn.rollback()
@@ -2095,9 +2508,164 @@ class ContentApproval:
         )
         row = cur.fetchone()
         creator = str(row[0] or "") if row else ""
+        submitter = str(cycle.get("submitted_by") or "")
         for user_ref in backups:
-            if str(user_ref) == creator:
+            if str(user_ref) in {creator, submitter}:
                 continue
             if "content:approve_ca3" in self._caps(cur, tenant, str(user_ref)):
                 return str(user_ref)
+        for user_ref in self._users_with_cap(cur, tenant, cycle["client_id"], "content:approve_ca3"):
+            if user_ref in {creator, submitter}:
+                continue
+            return user_ref
         return None
+
+    def staff_caps(self, tenant: str, actor: str, *, client_scope: Any = "*") -> dict[str, Any]:
+        require_approval(self._environ)
+        conn = self._connect()
+        try:
+            with conn.cursor() as cur:
+                self._scope(cur, tenant, None)
+                caps = sorted(self._caps(cur, tenant, actor))
+            conn.commit()
+        finally:
+            conn.close()
+        scope: Any = "*" if client_scope == "*" else [str(item) for item in (client_scope or [])]
+        return {"caps": caps, "client_scope": scope}
+
+    def list_delegations(self, tenant: str, actor: str, *, client_id: str | None = None,
+                         client_scope: Any = "*") -> list[dict[str, Any]]:
+        require_approval(self._environ)
+        if client_id:
+            self._require_scope(client_scope, client_id)
+        conn = self._connect()
+        try:
+            with conn.cursor() as cur:
+                self._scope(cur, tenant, client_id)
+                self._require_cap(cur, tenant, actor, "content_delegation:manage")
+                scoped = None if client_scope in (None, "*") else [str(item) for item in client_scope]
+                cur.execute(
+                    """
+                    SELECT id::text, client_id::text, status, valid_from, valid_to, template_ids
+                    FROM client_delegations
+                    WHERE tenant_id = %s::uuid
+                      AND (%s::text IS NULL OR client_id = %s::uuid)
+                      AND (%s::uuid[] IS NULL OR client_id = ANY(%s::uuid[]))
+                    ORDER BY valid_from DESC
+                    """,
+                    (tenant, client_id, client_id, scoped, scoped),
+                )
+                rows = [
+                    {
+                        "id": row[0], "client_id": row[1], "status": row[2],
+                        "valid_from": row[3].isoformat(), "valid_to": row[4].isoformat(),
+                        "template_ids": row[5],
+                    }
+                    for row in cur.fetchall()
+                ]
+            conn.commit()
+        finally:
+            conn.close()
+        return rows
+
+    def list_templates(self, tenant: str, actor: str, *, client_id: str | None = None,
+                       client_scope: Any = "*") -> list[dict[str, Any]]:
+        require_approval(self._environ)
+        if client_id:
+            self._require_scope(client_scope, client_id)
+        conn = self._connect()
+        try:
+            with conn.cursor() as cur:
+                self._scope(cur, tenant, client_id)
+                self._require_cap(cur, tenant, actor, "content:approve_ca3")
+                scoped = None if client_scope in (None, "*") else [str(item) for item in client_scope]
+                cur.execute(
+                    """
+                    SELECT i.id::text, i.client_id::text, i.caption
+                    FROM content_items i
+                    WHERE i.tenant_id = %s::uuid AND i.is_template
+                      AND (%s::text IS NULL OR i.client_id = %s::uuid)
+                      AND (%s::uuid[] IS NULL OR i.client_id = ANY(%s::uuid[]))
+                      AND NOT EXISTS (
+                        SELECT 1 FROM content_template_approvals a
+                        WHERE a.tenant_id = i.tenant_id AND a.template_id = i.id AND a.invalidated_at IS NULL
+                      )
+                    ORDER BY i.created_at
+                    """,
+                    (tenant, client_id, client_id, scoped, scoped),
+                )
+                rows = [{"id": row[0], "client_id": row[1], "caption": row[2]} for row in cur.fetchall()]
+            conn.commit()
+        finally:
+            conn.close()
+        return rows
+
+    def crisis_status(self, tenant: str, client: str, actor: str, *, client_scope: Any = "*") -> dict[str, Any]:
+        require_approval(self._environ)
+        self._require_scope(client_scope, client)
+        conn = self._connect()
+        try:
+            with conn.cursor() as cur:
+                self._scope(cur, tenant, client)
+                if not self._caps(cur, tenant, actor):
+                    raise ApprovalError("forbidden", 403)
+                active = self._crisis_active(cur, tenant, client)
+                cur.execute(
+                    """
+                    SELECT id::text, content_item_id::text, exported_at
+                    FROM content_approvals
+                    WHERE tenant_id = %s::uuid AND client_id = %s::uuid AND exported_at IS NOT NULL
+                    """,
+                    (tenant, client),
+                )
+                exported = [
+                    {"approval_id": row[0], "content_item_id": row[1], "exported_at": row[2].isoformat()}
+                    for row in cur.fetchall()
+                ]
+            conn.commit()
+        finally:
+            conn.close()
+        return {"client_id": client, "crisis_active": active, "exported": exported}
+
+    def read_asset(self, tenant: str, client: str, actor: str, approval_id: str, asset_id: str, *,
+                   kind: str = "staff", client_scope: Any = "*") -> dict[str, Any]:
+        require_approval(self._environ)
+        import base64
+        conn = self._connect()
+        try:
+            with conn.cursor() as cur:
+                self._scope(cur, tenant, client)
+                if kind == "client":
+                    self._portal_approver(cur, actor, client)
+                else:
+                    self._require_scope(client_scope, client)
+                    if not self._caps(cur, tenant, actor):
+                        raise ApprovalError("forbidden", 403)
+                cycle = self._lock(cur, tenant, approval_id)
+                if cycle["client_id"] != client:
+                    raise ApprovalError("not_found", 404)
+                if kind == "client":
+                    if cycle.get("client_visible_at") is None or cycle["state"] not in {"PENDING_CLIENT", "APPROVED"}:
+                        raise ApprovalError("not_found", 404)
+                    if cycle["state"] == "APPROVED" and cycle.get("stage") == "delegated" and not cycle.get("client_approver_id"):
+                        raise ApprovalError("not_found", 404)
+                cycle = self._refresh(cur, conn, tenant, cycle)
+                if kind == "client" and (cycle["state"] not in {"PENDING_CLIENT", "APPROVED"} or cycle.get("client_visible_at") is None):
+                    raise ApprovalError("not_found", 404)
+                snapshot = cycle.get("content_snapshot") or {}
+                match = next((asset for asset in snapshot.get("assets") or [] if str(asset.get("id")) == asset_id), None)
+                if match is None:
+                    raise ApprovalError("not_found", 404)
+                data, mime = self._asset_bytes(match)
+            conn.commit()
+        except ApprovalError as exc:
+            conn.rollback()
+            if exc.code == "asset_download_unavailable":
+                raise ApprovalError("not_found", 404) from exc
+            raise
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return {"mime": mime, "file_b64": base64.b64encode(data).decode("ascii"), "sha256": match.get("content_sha256")}

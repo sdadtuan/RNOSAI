@@ -1,9 +1,11 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { PortalContentApprovalDetail } from '@/components/PortalContentApprovalDetail';
 import {
   decidePortalApproval,
   listPortalApprovals,
+  portalApprovalAsset,
   portalApprovalDetail,
   rejectReasonReady,
   type PortalApproval,
@@ -14,6 +16,12 @@ export function PortalContentApprovals({ token }: { token: string }) {
   const [detail, setDetail] = useState<PortalApproval | null>(null);
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
+  const [previews, setPreviews] = useState<Record<string, string>>({});
+
+  async function reload() {
+    const reply = await listPortalApprovals(token);
+    setRows(reply.rows ?? []);
+  }
 
   useEffect(() => {
     let alive = true;
@@ -26,8 +34,18 @@ export function PortalContentApprovals({ token }: { token: string }) {
   }, [token]);
 
   async function open(id: string) {
-    const reply = await portalApprovalDetail(token, id);
-    setDetail(reply.cycle);
+    try {
+      const reply = await portalApprovalDetail(token, id);
+      setDetail(reply.cycle);
+      const next: Record<string, string> = {};
+      for (const asset of reply.cycle.assets ?? []) {
+        next[asset.id] = await portalApprovalAsset(token, id, asset.id);
+      }
+      setPreviews(next);
+      setError('');
+    } catch {
+      setError('Không tải được chi tiết.');
+    }
   }
 
   async function decide(decision: 'approved' | 'rejected') {
@@ -44,6 +62,8 @@ export function PortalContentApprovals({ token }: { token: string }) {
         reason: decision === 'rejected' ? reason : undefined,
       });
       setError('');
+      await reload();
+      await open(detail.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'decide_failed');
     }
@@ -64,7 +84,7 @@ export function PortalContentApprovals({ token }: { token: string }) {
       </ul>
       {detail ? (
         <section>
-          <p>{detail.caption}</p>
+          <PortalContentApprovalDetail detail={detail} previews={previews} />
           <p>{(detail.responsibilities ?? []).join(', ')}</p>
           <label>
             Lý do từ chối

@@ -133,6 +133,15 @@ class _Base(unittest.TestCase):
     def setUp(self) -> None:
         _run(self.admin, UP)
         with self.admin.cursor() as cur:
+            cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (APP,))
+            if cur.fetchone():
+                for table in TABLES:
+                    cur.execute(
+                        "SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = %s",
+                        (table,),
+                    )
+                    if cur.fetchone():
+                        cur.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO {APP}")
             for tenant, name in ((TENANT_A, "A"), (TENANT_B, "B")):
                 cur.execute(
                     "INSERT INTO tenants (id, name, status) VALUES (%s, %s, 'active') ON CONFLICT DO NOTHING",
@@ -257,18 +266,20 @@ class _Base(unittest.TestCase):
 
 
 class TestMigration(_Base):
-    def _psql(self, user: str, path: Path) -> subprocess.CompletedProcess[str]:
+    def _psql(self, user: str, path: Path, single: bool = False) -> subprocess.CompletedProcess[str]:
         parsed = urlparse(self.url)
         env = os.environ.copy()
         env["PGPASSWORD"] = ""
-        return subprocess.run(
-            [PSQL, "-h", parsed.hostname or "127.0.0.1", "-p", str(parsed.port), "-U", user,
-             "-d", parsed.path.rsplit("/", 1)[-1], "-v", "ON_ERROR_STOP=1", "-f", str(path)],
-            capture_output=True, text=True, env=env,
-        )
+        cmd = [PSQL, "-h", parsed.hostname or "127.0.0.1", "-p", str(parsed.port), "-U", user,
+               "-d", parsed.path.rsplit("/", 1)[-1], "-v", "ON_ERROR_STOP=1"]
+        if single:
+            cmd.append("-1")
+        cmd.extend(["-f", str(path)])
+        return subprocess.run(cmd, capture_output=True, text=True, env=env)
 
     def test_up_twice_and_down_refuses_while_data_remains(self) -> None:
         self.assertEqual(self._psql("postgres", UP).returncode, 0)
+        self.assertEqual(self._psql("postgres", UP, single=True).returncode, 0)
         item = self.item()
         cycle = self.service().submit(TENANT_A, CLIENT_A, "editor-a", item)
         refused = self._psql("postgres", DOWN)
@@ -280,6 +291,45 @@ class TestMigration(_Base):
             self.admin.rollback()
         # Down already refused while E6 rows remain. Re-apply up so later classes see the schema.
         self.assertEqual(self._psql("postgres", UP).returncode, 0)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_name = 'content_approvals' AND column_name = 'expedite_request_fingerprint'"
+            )
+            self.assertIsNotNone(cur.fetchone())
+            cur.execute("SET session_replication_role = replica")
+            cur.execute("DELETE FROM content_approval_events")
+            cur.execute("DELETE FROM content_crisis_events")
+            cur.execute("DELETE FROM content_template_approvals")
+            cur.execute("DELETE FROM content_approvals")
+            cur.execute("DELETE FROM business_holidays")
+            cur.execute("UPDATE business_calendars SET configured_at = NULL, configured_by = NULL, confirmed_years = '[]'::jsonb")
+            cur.execute("UPDATE client_delegations SET evidence_sha256 = NULL, template_hashes = '{}'::jsonb")
+            cur.execute("UPDATE content_auto_approvals SET mode = NULL, would_auto = NULL, human_outcome = NULL, approval_id = NULL, variant_id = NULL")
+            cur.execute("SET session_replication_role = origin")
+        self.assertEqual(self._psql("postgres", DOWN).returncode, 0)
+        self.assertEqual(self._psql("postgres", DOWN, single=True).returncode, 0)
+        self.assertEqual(self._psql("postgres", UP, single=True).returncode, 0)
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT relforcerowsecurity FROM pg_class WHERE relname = 'content_approvals'")
+            self.assertTrue(cur.fetchone()[0])
+            cur.execute(
+                """
+                ALTER TABLE content_approvals
+                  DROP COLUMN IF EXISTS expedite_requested_by,
+                  DROP COLUMN IF EXISTS expedite_requested_at,
+                  DROP COLUMN IF EXISTS expedite_request_fingerprint
+                """
+            )
+        self.assertEqual(self._psql("postgres", UP).returncode, 0)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                SELECT count(*) FROM information_schema.columns
+                WHERE table_name = 'content_approvals'
+                  AND column_name IN ('expedite_requested_by', 'expedite_requested_at', 'expedite_request_fingerprint')
+                """
+            )
+            self.assertEqual(cur.fetchone()[0], 3)
 
     def test_rerun_e1_does_not_fail(self) -> None:
         e1 = ROOT / "docs" / "specs" / "2026-12-22-meta-agent-content-gd1-schema.sql"

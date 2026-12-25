@@ -1,7 +1,10 @@
 -- Content Agent E6 (TC.6 + TC.14 CA3): approval columns, events, crisis history, template approval.
--- Run the whole file in ONE transaction (psql -1 / the test runner). Safe to run again.
+-- The file opens its own transaction, so `psql -f` without `-1` is still atomic.
 -- Alters E1 tables. Does not recreate them. Does not seed a business calendar. Does not assign anyone.
 -- Requires: content-e5-assets (E5).
+-- FORCE ROW LEVEL SECURITY hides rows from a non-superuser owner. Backfill lifts FORCE, then restores it.
+
+BEGIN;
 
 DO $$
 BEGIN
@@ -42,6 +45,9 @@ ALTER TABLE content_approvals ADD COLUMN IF NOT EXISTS rejection_side TEXT;
 ALTER TABLE content_approvals ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ;
 ALTER TABLE content_approvals ADD COLUMN IF NOT EXISTS approval_expires_at TIMESTAMPTZ;
 ALTER TABLE content_approvals ADD COLUMN IF NOT EXISTS exported_at TIMESTAMPTZ;
+ALTER TABLE content_approvals ADD COLUMN IF NOT EXISTS expedite_requested_by TEXT;
+ALTER TABLE content_approvals ADD COLUMN IF NOT EXISTS expedite_requested_at TIMESTAMPTZ;
+ALTER TABLE content_approvals ADD COLUMN IF NOT EXISTS expedite_request_fingerprint TEXT;
 
 DO $$
 BEGIN
@@ -68,8 +74,14 @@ BEGIN
 END $$;
 
 DO $$
+DECLARE
+  forced_approvals boolean;
+  forced_items boolean;
 BEGIN
-  SET LOCAL row_security = off;
+  SELECT relforcerowsecurity INTO forced_approvals FROM pg_class WHERE oid = 'public.content_approvals'::regclass;
+  SELECT relforcerowsecurity INTO forced_items FROM pg_class WHERE oid = 'public.content_items'::regclass;
+  ALTER TABLE content_approvals NO FORCE ROW LEVEL SECURITY;
+  ALTER TABLE content_items NO FORCE ROW LEVEL SECURITY;
   UPDATE content_approvals a
      SET client_id = i.client_id
     FROM content_items i
@@ -78,6 +90,12 @@ BEGIN
      AND i.id = a.content_item_id;
   IF EXISTS (SELECT 1 FROM content_approvals WHERE client_id IS NULL) THEN
     RAISE EXCEPTION 'content-e6-approval: content_approvals row without a matching content item client';
+  END IF;
+  IF forced_approvals THEN
+    ALTER TABLE content_approvals FORCE ROW LEVEL SECURITY;
+  END IF;
+  IF forced_items THEN
+    ALTER TABLE content_items FORCE ROW LEVEL SECURITY;
   END IF;
 END $$;
 
@@ -218,14 +236,26 @@ ALTER TABLE content_auto_approvals ADD COLUMN IF NOT EXISTS would_auto BOOLEAN;
 ALTER TABLE content_auto_approvals ADD COLUMN IF NOT EXISTS human_outcome TEXT;
 
 DO $$
+DECLARE
+  forced_auto boolean;
+  forced_items boolean;
 BEGIN
-  SET LOCAL row_security = off;
+  SELECT relforcerowsecurity INTO forced_auto FROM pg_class WHERE oid = 'public.content_auto_approvals'::regclass;
+  SELECT relforcerowsecurity INTO forced_items FROM pg_class WHERE oid = 'public.content_items'::regclass;
+  ALTER TABLE content_auto_approvals NO FORCE ROW LEVEL SECURITY;
+  ALTER TABLE content_items NO FORCE ROW LEVEL SECURITY;
   UPDATE content_auto_approvals a
      SET client_id = i.client_id
     FROM content_items i
    WHERE a.client_id IS NULL
      AND i.tenant_id = a.tenant_id
      AND i.id = a.content_item_id;
+  IF forced_auto THEN
+    ALTER TABLE content_auto_approvals FORCE ROW LEVEL SECURITY;
+  END IF;
+  IF forced_items THEN
+    ALTER TABLE content_items FORCE ROW LEVEL SECURITY;
+  END IF;
 END $$;
 
 DO $$
@@ -352,3 +382,5 @@ UPDATE tenant_role_templates
 INSERT INTO schema_migrations (version, description)
 VALUES ('content-e6-approval', 'Content Agent E6: CA1-CA3 approval, delegation evidence, business calendar confirmation')
 ON CONFLICT (version) DO NOTHING;
+
+COMMIT;

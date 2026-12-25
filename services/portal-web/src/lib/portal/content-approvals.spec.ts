@@ -1,6 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PortalContentApprovalDetail } from '@/components/PortalContentApprovalDetail';
 import PortalContentApprovalsPage from '@/app/meta/content-approvals/page';
 import { decidePortalApproval, portalContentEnabled, rejectReasonReady } from './content-approvals';
 import { buildPortalNavSections } from './nav';
@@ -42,5 +43,36 @@ describe('portal content approvals', () => {
     expect(body.fingerprint).toBe('fp-1');
     expect(body.cycle_id).toBe('cycle-1');
     expect(String(call[0])).not.toContain('client_id');
+  });
+
+  it('khách thấy nội dung snapshot và nhãn khẩn', () => {
+    const html = renderToStaticMarkup(createElement(PortalContentApprovalDetail, {
+      detail: {
+        id: 'c1',
+        state: 'PENDING_CLIENT',
+        fingerprint: 'fp',
+        variant_id: null,
+        caption: 'Caption khách',
+        script: 'Lời thoại',
+        hashtags: ['#mo'],
+        cta: 'Đăng ký',
+        channel: 'fb_page',
+        planned_at: '2026-12-30',
+        expedited: true,
+        total_due_at: '2026-12-26',
+        ai_disclosure_required: true,
+        illustration_note: 'ảnh minh họa',
+        assets: [{ id: 'a1', mime: 'image/jpeg' }],
+      },
+      previews: { a1: 'blob:portal' },
+    }));
+    expect(html).toContain('Caption khách');
+    expect(html).toContain('Lời thoại');
+    expect(html).toContain('#mo');
+    expect(html).toContain('Đăng ký');
+    expect(html).toContain('Duyệt khẩn');
+    expect(html).toContain('ảnh minh họa');
+    expect(html).toContain('blob:portal');
+    expect(html).not.toContain('submitted_by');
   });
 });

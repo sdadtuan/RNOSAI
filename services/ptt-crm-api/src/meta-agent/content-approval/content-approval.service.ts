@@ -13,6 +13,7 @@ import {
   EXPEDITE_CAP,
   HOURS_CAP,
   UUID_RE,
+  canRaiseLevel,
   canReadApprovals,
   contentApprovalEnabled,
   contentComplianceEnabled,
@@ -25,12 +26,18 @@ type Body = Record<string, unknown>;
 export class ContentApprovalService {
   constructor(private readonly principals: MetaPrincipalService) {}
 
-  private async gate(staff: StaffJwtPayload | undefined, cap: string | 'read'): Promise<MetaPrincipal> {
+  private async gate(staff: StaffJwtPayload | undefined, cap: string | 'read' | 'raise'): Promise<MetaPrincipal> {
     if (!contentApprovalEnabled()) throw new NotFoundException({ error: CONTENT_APPROVAL_DISABLED });
     const principal = await this.principals.resolve(staff);
-    const allowed = cap === 'read' ? canReadApprovals(principal.caps) : principal.caps.has(cap);
+    const allowed = cap === 'read' ? canReadApprovals(principal.caps) : cap === 'raise' ? canRaiseLevel(principal.caps) : principal.caps.has(cap);
     if (!allowed) throw new ForbiddenException({ error: 'missing_cap' });
     return principal;
+  }
+
+  private uuidOf(value: string): string {
+    const id = value.trim().toLowerCase();
+    if (!UUID_RE.test(id)) throw new NotFoundException({ error: 'invalid_id' });
+    return id;
   }
 
   private clientOf(principal: MetaPrincipal, value: unknown): string {
@@ -79,7 +86,44 @@ export class ContentApprovalService {
   async detail(staff: StaffJwtPayload | undefined, id: string, query: Body) {
     const principal = await this.gate(staff, 'read');
     const clientId = this.clientOf(principal, query.client_id);
-    return this.forward(principal, 'GET', `/content-approvals/${id}`, { client_id: clientId }, null);
+    return this.forward(principal, 'GET', `/content-approvals/${this.uuidOf(id)}`, { client_id: clientId }, null);
+  }
+
+  async me(staff: StaffJwtPayload | undefined) {
+    const principal = await this.gate(staff, 'read');
+    return this.forward(principal, 'GET', '/content-approvals/me', {}, null);
+  }
+
+  async delegations(staff: StaffJwtPayload | undefined, query: Body) {
+    const principal = await this.gate(staff, DELEGATION_CAP);
+    const forwarded: Record<string, unknown> = {};
+    if (typeof query.client_id === 'string' && query.client_id) forwarded.client_id = this.clientOf(principal, query.client_id);
+    return this.forward(principal, 'GET', '/content-approvals/delegations', forwarded, null);
+  }
+
+  async templates(staff: StaffJwtPayload | undefined, query: Body) {
+    const principal = await this.gate(staff, CA3_CAP);
+    const forwarded: Record<string, unknown> = {};
+    if (typeof query.client_id === 'string' && query.client_id) forwarded.client_id = this.clientOf(principal, query.client_id);
+    return this.forward(principal, 'GET', '/content-approvals/templates', forwarded, null);
+  }
+
+  async crisis(staff: StaffJwtPayload | undefined, query: Body) {
+    const principal = await this.gate(staff, 'read');
+    const clientId = this.clientOf(principal, query.client_id);
+    return this.forward(principal, 'GET', '/content-approvals/crisis', { client_id: clientId }, null);
+  }
+
+  async asset(staff: StaffJwtPayload | undefined, id: string, assetId: string, query: Body) {
+    const principal = await this.gate(staff, 'read');
+    const clientId = this.clientOf(principal, query.client_id);
+    return this.forward(
+      principal,
+      'GET',
+      `/content-approvals/${this.uuidOf(id)}/assets/${this.uuidOf(assetId)}`,
+      { client_id: clientId },
+      null,
+    );
   }
 
   async submit(staff: StaffJwtPayload | undefined, body: Body) {
@@ -93,7 +137,7 @@ export class ContentApprovalService {
     const principal = await this.gate(staff, 'read');
     this.requireCompliance();
     const clientId = this.clientOf(principal, body.client_id);
-    return this.forward(principal, 'POST', `/content-approvals/${id}/decide`, {}, {
+    return this.forward(principal, 'POST', `/content-approvals/${this.uuidOf(id)}/decide`, {}, {
       client_id: clientId,
       decision: body.decision,
       cycle_id: body.cycle_id,
@@ -104,7 +148,7 @@ export class ContentApprovalService {
   }
 
   async raiseLevel(staff: StaffJwtPayload | undefined, body: Body) {
-    const principal = await this.gate(staff, CALENDAR_MANAGE_CAP);
+    const principal = await this.gate(staff, 'raise');
     const clientId = this.clientOf(principal, body.client_id);
     return this.forward(principal, 'POST', '/content-approvals/raise-level', {}, { ...body, client_id: clientId });
   }
@@ -119,7 +163,7 @@ export class ContentApprovalService {
     const principal = await this.gate(staff, EXPEDITE_CAP);
     this.requireCompliance();
     const clientId = this.clientOf(principal, body.client_id);
-    return this.forward(principal, 'POST', `/content-approvals/${id}/expedite-confirm`, {}, {
+    return this.forward(principal, 'POST', `/content-approvals/${this.uuidOf(id)}/expedite-confirm`, {}, {
       client_id: clientId,
       reason: body.reason,
     });
@@ -129,7 +173,13 @@ export class ContentApprovalService {
     const principal = await this.gate(staff, CALENDAR_MANAGE_CAP);
     this.requireCompliance();
     const clientId = this.clientOf(principal, body.client_id);
-    return this.forward(principal, 'POST', `/content-approvals/${id}/export`, {}, { client_id: clientId });
+    const reply = await this.forward(principal, 'POST', `/content-approvals/${this.uuidOf(id)}/export`, {}, { client_id: clientId });
+    const packed = reply && typeof reply === 'object' ? (reply as { package?: { assets?: Array<Record<string, unknown>> } }) : null;
+    for (const asset of packed?.package?.assets ?? []) {
+      const assetId = typeof asset.id === 'string' ? asset.id : '';
+      asset.download = `/api/v1/meta-agent/content-approvals/${id}/assets/${assetId}?client_id=${clientId}`;
+    }
+    return reply;
   }
 
   async calendar(staff: StaffJwtPayload | undefined) {
@@ -160,7 +210,7 @@ export class ContentApprovalService {
 
   async revoke(staff: StaffJwtPayload | undefined, id: string, body: Body) {
     const principal = await this.gate(staff, DELEGATION_CAP);
-    return this.forward(principal, 'POST', `/content-approvals/delegations/${id}/revoke`, {}, { reason: body.reason });
+    return this.forward(principal, 'POST', `/content-approvals/delegations/${this.uuidOf(id)}/revoke`, {}, { reason: body.reason });
   }
 
   async crisisEnable(staff: StaffJwtPayload | undefined, body: Body) {

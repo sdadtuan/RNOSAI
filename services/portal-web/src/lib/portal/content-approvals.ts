@@ -7,9 +7,16 @@ export type PortalApproval = {
   fingerprint: string | null;
   variant_id: string | null;
   caption?: string | null;
+  script?: string | null;
+  hashtags?: string[];
+  cta?: string | null;
+  channel?: string | null;
+  planned_at?: string | null;
   expedited?: boolean;
   total_due_at?: string | null;
   responsibilities?: string[];
+  ai_disclosure_required?: boolean;
+  illustration_note?: string | null;
   assets?: Array<{ id: string; mime?: string }>;
 };
 
@@ -42,4 +49,14 @@ export function portalApprovalDetail(token: string, id: string) {
 
 export function decidePortalApproval(token: string, id: string, body: { decision: string; cycle_id: string; fingerprint: string | null; reason?: string }) {
   return call(token, `/api/v1/portal/meta/content-approvals/${id}/decide`, { method: 'POST', body: JSON.stringify(body) });
+}
+
+export async function portalApprovalAsset(token: string, id: string, assetId: string): Promise<string> {
+  const res = await fetch(`${API_BASE}/api/v1/portal/meta/content-approvals/${id}/assets/${assetId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error('asset_unavailable');
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
 }

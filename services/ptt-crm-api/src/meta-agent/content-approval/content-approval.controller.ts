@@ -1,4 +1,5 @@
-import { Body, Controller, Get, HttpException, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpException, Param, Post, Query, Res, UseGuards } from '@nestjs/common';
+import type { Response } from 'express';
 import { StaffUser } from '../../staff-auth/staff-jwt.guard';
 import type { StaffJwtPayload } from '../../staff-auth/staff-jwt.util';
 import { StaffOnlyGuard } from '../staff-only.guard';
@@ -28,6 +29,26 @@ export class ContentApprovalController {
   @Get()
   queue(@StaffUser() staff: StaffJwtPayload | undefined, @Query() query: Body_) {
     return this.answer(this.approvals.queue(staff, query ?? {}));
+  }
+
+  @Get('me')
+  me(@StaffUser() staff: StaffJwtPayload | undefined) {
+    return this.answer(this.approvals.me(staff));
+  }
+
+  @Get('delegations')
+  delegations(@StaffUser() staff: StaffJwtPayload | undefined, @Query() query: Body_) {
+    return this.answer(this.approvals.delegations(staff, query ?? {}));
+  }
+
+  @Get('templates')
+  templates(@StaffUser() staff: StaffJwtPayload | undefined, @Query() query: Body_) {
+    return this.answer(this.approvals.templates(staff, query ?? {}));
+  }
+
+  @Get('crisis')
+  crisis(@StaffUser() staff: StaffJwtPayload | undefined, @Query() query: Body_) {
+    return this.answer(this.approvals.crisis(staff, query ?? {}));
   }
 
   @Get('calendar')
@@ -88,6 +109,34 @@ export class ContentApprovalController {
   @Post('templates/approve')
   approveTemplate(@StaffUser() staff: StaffJwtPayload | undefined, @Body() body: Body_) {
     return this.answer(this.approvals.approveTemplate(staff, body ?? {}));
+  }
+
+  @Get(':id/assets/:assetId')
+  async asset(
+    @StaffUser() staff: StaffJwtPayload | undefined,
+    @Param('id') id: string,
+    @Param('assetId') assetId: string,
+    @Query() query: Body_,
+    @Res() res: Response,
+  ) {
+    try {
+      const reply = (await this.approvals.asset(staff, id, assetId, query ?? {})) as {
+        asset?: { mime?: string; file_b64?: string };
+      };
+      const bytes = Buffer.from(String(reply.asset?.file_b64 ?? ''), 'base64');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Content-Type', reply.asset?.mime || 'application/octet-stream');
+      res.status(200).send(bytes);
+    } catch (error) {
+      if (error instanceof HttpException) {
+        const body = error.getResponse();
+        const code = typeof body === 'object' && body && 'error' in body ? (body as { error: string }).error : 'error';
+        res.status(error.getStatus()).json({ ok: false, error: code });
+        return;
+      }
+      throw error;
+    }
   }
 
   @Get(':id')

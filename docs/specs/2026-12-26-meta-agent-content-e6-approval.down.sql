@@ -1,12 +1,28 @@
 -- Content Agent E6 down. One DO block, so `psql -f` without `-1` cannot drop objects after the check raises.
 -- SET LOCAL row_security = off sits inside that block. Refuses while any E6 row or E6 column value remains.
 
+BEGIN;
+
 DO $$
 DECLARE
   used bigint;
   restored jsonb;
+  forced boolean;
+  tbl text;
 BEGIN
-  SET LOCAL row_security = off;
+  FOREACH tbl IN ARRAY ARRAY[
+    'content_approvals', 'content_approval_events', 'content_crisis_events',
+    'content_template_approvals', 'content_auto_approvals', 'client_delegations',
+    'business_calendars', 'business_holidays'
+  ]
+  LOOP
+    IF to_regclass('public.' || tbl) IS NULL THEN
+      CONTINUE;
+    END IF;
+    SELECT relforcerowsecurity INTO forced FROM pg_class WHERE oid = ('public.' || tbl)::regclass;
+    EXECUTE format('ALTER TABLE %I NO FORCE ROW LEVEL SECURITY', tbl);
+    PERFORM set_config('ptt.e6.force.' || tbl, CASE WHEN forced THEN '1' ELSE '0' END, true);
+  END LOOP;
 
   IF to_regclass('public.content_approval_events') IS NOT NULL THEN
     EXECUTE 'SELECT count(*) FROM content_approval_events' INTO used;
@@ -126,6 +142,9 @@ BEGIN
   ALTER TABLE content_approvals DROP COLUMN IF EXISTS approved_at;
   ALTER TABLE content_approvals DROP COLUMN IF EXISTS rejection_side;
   ALTER TABLE content_approvals DROP COLUMN IF EXISTS invalidated_reason;
+  ALTER TABLE content_approvals DROP COLUMN IF EXISTS expedite_request_fingerprint;
+  ALTER TABLE content_approvals DROP COLUMN IF EXISTS expedite_requested_at;
+  ALTER TABLE content_approvals DROP COLUMN IF EXISTS expedite_requested_by;
   ALTER TABLE content_approvals DROP COLUMN IF EXISTS expedite_fingerprint;
   ALTER TABLE content_approvals DROP COLUMN IF EXISTS expedite_confirm_reason;
   ALTER TABLE content_approvals DROP COLUMN IF EXISTS expedite_confirmed_at;
@@ -179,4 +198,19 @@ BEGIN
   END IF;
 
   DELETE FROM schema_migrations WHERE version = 'content-e6-approval';
+
+  FOREACH tbl IN ARRAY ARRAY[
+    'content_approvals', 'content_auto_approvals', 'client_delegations',
+    'business_calendars', 'business_holidays'
+  ]
+  LOOP
+    IF to_regclass('public.' || tbl) IS NULL THEN
+      CONTINUE;
+    END IF;
+    IF current_setting('ptt.e6.force.' || tbl, true) = '1' THEN
+      EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', tbl);
+    END IF;
+  END LOOP;
 END $$;
+
+COMMIT;

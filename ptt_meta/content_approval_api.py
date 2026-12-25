@@ -12,10 +12,16 @@ from typing import Any, Mapping
 from ptt_meta.content_approval import ApprovalError, ContentApproval, approval_enabled
 from ptt_meta.content_compliance import compliance_enabled
 
-_ID = r"[0-9a-fA-F-]{36}"
+_ID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+_UUID = re.compile(rf"^{_ID}$")
 
 STAFF_ROUTES = (
     ("GET", re.compile(r"^/content-approvals$")),
+    ("GET", re.compile(r"^/content-approvals/me$")),
+    ("GET", re.compile(r"^/content-approvals/delegations$")),
+    ("GET", re.compile(r"^/content-approvals/templates$")),
+    ("GET", re.compile(r"^/content-approvals/crisis$")),
+    ("GET", re.compile(rf"^/content-approvals/(?P<approval_id>{_ID})/assets/(?P<asset_id>{_ID})$")),
     ("GET", re.compile(rf"^/content-approvals/(?P<approval_id>{_ID})$")),
     ("POST", re.compile(r"^/content-approvals/submit$")),
     ("POST", re.compile(rf"^/content-approvals/(?P<approval_id>{_ID})/decide$")),
@@ -36,6 +42,7 @@ STAFF_ROUTES = (
 
 PORTAL_ROUTES = (
     ("GET", re.compile(r"^/content-approvals/portal$")),
+    ("GET", re.compile(rf"^/content-approvals/portal/(?P<approval_id>{_ID})/assets/(?P<asset_id>{_ID})$")),
     ("GET", re.compile(rf"^/content-approvals/portal/(?P<approval_id>{_ID})$")),
     ("POST", re.compile(rf"^/content-approvals/portal/(?P<approval_id>{_ID})/decide$")),
 )
@@ -107,7 +114,30 @@ def _staff(service: ContentApproval, who: Any, method: str, path: str, query: Ma
         if client_id and not _scope_ok(who, client_id):
             return 403, {"error": "client_scope_denied"}
         level = str(query.get("level") or "") or None
-        return 200, {"ok": True, "rows": service.queue(tenant, actor, client_id=client_id, level=level)}
+        return 200, {"ok": True, "rows": service.queue(
+            tenant, actor, client_id=client_id, level=level, client_scope=who.client_scope,
+        )}
+    if path == "/content-approvals/me":
+        return 200, {"ok": True, **service.staff_caps(tenant, actor, client_scope=who.client_scope)}
+    if path == "/content-approvals/delegations" and method.upper() == "GET":
+        client_id = str(query.get("client_id") or "") or None
+        if client_id and not _UUID.fullmatch(client_id):
+            return 400, {"error": "invalid_id"}
+        return 200, {"ok": True, "rows": service.list_delegations(
+            tenant, actor, client_id=client_id, client_scope=who.client_scope,
+        )}
+    if path == "/content-approvals/templates" and method.upper() == "GET":
+        client_id = str(query.get("client_id") or "") or None
+        return 200, {"ok": True, "rows": service.list_templates(
+            tenant, actor, client_id=client_id, client_scope=who.client_scope,
+        )}
+    if path == "/content-approvals/crisis" and method.upper() == "GET":
+        client_id = str(query.get("client_id") or "")
+        if not client_id or not _UUID.fullmatch(client_id):
+            return 400, {"error": "client_id_required"}
+        if not _scope_ok(who, client_id):
+            return 403, {"error": "client_scope_denied"}
+        return 200, {"ok": True, **service.crisis_status(tenant, client_id, actor, client_scope=who.client_scope)}
     if path == "/content-approvals/calendar" and method.upper() == "GET":
         return 200, {"ok": True, "calendar": service.get_calendar(tenant, actor)}
     if path == "/content-approvals/calendar":
@@ -124,10 +154,13 @@ def _staff(service: ContentApproval, who: Any, method: str, path: str, query: Ma
     if path == "/content-approvals/holidays/delete":
         return 200, {"ok": True, **service.delete_holiday(tenant, actor, str(payload.get("date") or ""))}
     if path == "/content-approvals/delegations":
-        return 200, {"ok": True, "delegation": service.save_delegation(tenant, actor, payload)}
+        return 200, {"ok": True, "delegation": service.save_delegation(
+            tenant, actor, payload, client_scope=who.client_scope,
+        )}
     if path.endswith("/revoke"):
         return 200, {"ok": True, **service.revoke_delegation(
             tenant, actor, params["delegation_id"], str(payload.get("reason") or ""),
+            client_scope=who.client_scope,
         )}
     client_id = str(payload.get("client_id") or query.get("client_id") or "")
     if path.startswith("/content-approvals/") and params.get("approval_id") and not client_id:
@@ -139,6 +172,8 @@ def _staff(service: ContentApproval, who: Any, method: str, path: str, query: Ma
     } or params.get("approval_id"):
         if not client_id:
             return 400, {"error": "client_id_required"}
+        if not _UUID.fullmatch(client_id):
+            return 400, {"error": "invalid_id"}
         if not _scope_ok(who, client_id):
             return 403, {"error": "client_scope_denied"}
     if path == "/content-approvals/submit":
@@ -150,29 +185,42 @@ def _staff(service: ContentApproval, who: Any, method: str, path: str, query: Ma
             variant_id=str(variant) if variant else None,
             manual_sac=bool(payload.get("manual_sac")),
             expedite=bool(payload.get("expedite")),
+            client_scope=who.client_scope,
         )}
     if path == "/content-approvals/raise-level":
         return 200, {"ok": True, "item": service.raise_level(
             tenant, client_id, actor, str(payload.get("content_item_id") or ""),
             str(payload.get("level") or ""), str(payload.get("reason") or ""),
+            client_scope=who.client_scope,
         )}
     if path == "/content-approvals/expedite":
         variant = payload.get("variant_id")
         return 200, {"ok": True, **service.request_expedite(
             tenant, client_id, actor, str(payload.get("content_item_id") or ""),
             str(payload.get("reason") or ""), variant_id=str(variant) if variant else None,
+            client_scope=who.client_scope,
         )}
     if path == "/content-approvals/crisis/enable":
-        return 200, {"ok": True, **service.enable_crisis(tenant, client_id, actor, str(payload.get("reason") or ""))}
+        return 200, {"ok": True, **service.enable_crisis(
+            tenant, client_id, actor, str(payload.get("reason") or ""), client_scope=who.client_scope,
+        )}
     if path == "/content-approvals/crisis/reopen":
-        return 200, {"ok": True, **service.reopen_crisis(tenant, client_id, actor, str(payload.get("reason") or ""))}
+        return 200, {"ok": True, **service.reopen_crisis(
+            tenant, client_id, actor, str(payload.get("reason") or ""), client_scope=who.client_scope,
+        )}
     if path == "/content-approvals/templates/approve":
         return 200, {"ok": True, **service.approve_template(
-            tenant, client_id, actor, str(payload.get("template_id") or ""),
+            tenant, client_id, actor, str(payload.get("template_id") or ""), client_scope=who.client_scope,
         )}
     approval_id = params.get("approval_id") or ""
+    if method.upper() == "GET" and params.get("asset_id"):
+        return 200, {"ok": True, "asset": service.read_asset(
+            tenant, client_id, actor, approval_id, params["asset_id"], client_scope=who.client_scope,
+        )}
     if method.upper() == "GET":
-        return 200, {"ok": True, "cycle": service.detail(tenant, client_id, actor, approval_id)}
+        return 200, {"ok": True, "cycle": service.detail(
+            tenant, client_id, actor, approval_id, client_scope=who.client_scope,
+        )}
     if path.endswith("/decide"):
         return 200, {"ok": True, "cycle": service.decide(
             tenant, client_id, actor, approval_id,
@@ -181,13 +229,17 @@ def _staff(service: ContentApproval, who: Any, method: str, path: str, query: Ma
             fingerprint=str(payload.get("fingerprint") or ""),
             reason=payload.get("reason") if isinstance(payload.get("reason"), str) else None,
             kind="staff",
+            client_scope=who.client_scope,
         )}
     if path.endswith("/expedite-confirm"):
         return 200, {"ok": True, **service.confirm_expedite(
             tenant, client_id, actor, approval_id, str(payload.get("reason") or ""),
+            client_scope=who.client_scope,
         )}
     if path.endswith("/export"):
-        return 200, {"ok": True, "package": service.export_package(tenant, client_id, actor, approval_id)}
+        return 200, {"ok": True, "package": service.export_package(
+            tenant, client_id, actor, approval_id, client_scope=who.client_scope,
+        )}
     return 404, {"error": "not_found"}
 
 
@@ -200,6 +252,10 @@ def _portal(service: ContentApproval, who: Any, method: str, path: str, params: 
     if path == "/content-approvals/portal" and method.upper() == "GET":
         return 200, {"ok": True, "rows": service.portal_list(who.tenant, client_id, who.actor)}
     approval_id = params.get("approval_id") or ""
+    if method.upper() == "GET" and params.get("asset_id"):
+        return 200, {"ok": True, "asset": service.read_asset(
+            who.tenant, client_id, who.actor, approval_id, params["asset_id"], kind="client",
+        )}
     if method.upper() == "GET":
         return 200, {"ok": True, "cycle": service.portal_detail(who.tenant, client_id, who.actor, approval_id)}
     return 200, {"ok": True, "cycle": service.decide(

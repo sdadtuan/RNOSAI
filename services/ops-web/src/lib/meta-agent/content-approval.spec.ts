@@ -1,9 +1,10 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ContentApprovalDetail } from '@/components/meta-agent/ContentApprovalDetail';
 import { ContentApprovalScreen } from '@/components/meta-agent/ContentApprovalScreen';
 import { buildMetaAgentNav } from '@/components/ops-nav-meta-agent';
-import { decideApproval, rejectReasonReady } from './content-approval';
+import { complianceRuleCodes, decideApproval, packageText, rejectReasonReady } from './content-approval';
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: () => undefined }),
@@ -79,5 +80,72 @@ describe('Content Agent E6 ops-web', () => {
     expect(body.variant_id).toBe('variant-1');
     expect(body.fingerprint).toBe('abc');
     expect(body.cycle_id).toBe('cycle-1');
+  });
+
+  it('chi tiết hiện snapshot và ẩn nút khi thiếu cap', () => {
+    const detail = {
+      id: 'c1',
+      client_id: 'k1',
+      content_item_id: 'i1',
+      variant_id: 'var-1',
+      level: 'CA3',
+      state: 'PENDING_INTERNAL',
+      fingerprint: 'fp',
+      stage_due_at: null,
+      total_due_at: null,
+      level_reasons: ['housing'],
+      expedited: true,
+      snapshot: {
+        caption: 'Caption đã duyệt',
+        script: 'Kịch bản',
+        hashtags: ['#nha'],
+        cta: 'Gọi ngay',
+        channel: 'fb_page',
+        format: 'post',
+        planned_at: '2026-12-30T02:00:00Z',
+        assets: [{ id: 'asset-1', mime: 'image/jpeg' }],
+        ai_disclosure_required: true,
+        illustration_note: 'ảnh minh họa',
+      },
+      compliance: { verdict: 'PASS', results: [{ code: 'FR-10.10', verdict: 'PASS' }] },
+      history: [{ event_type: 'submitted', created_at: '2026-12-24T02:00:00Z' }],
+    };
+    const html = renderToStaticMarkup(createElement(ContentApprovalDetail, {
+      detail,
+      caps: ['content:approve_ca3'],
+      pack: { caption: 'Caption đã duyệt', hashtags: ['#nha'], cta: 'Gọi ngay', script: 'Kịch bản', ai_disclosure: 'Bật nhãn AI content khi đăng' },
+      previews: { 'asset-1': 'blob:preview' },
+    }));
+    expect(html).toContain('Caption đã duyệt');
+    expect(html).toContain('Kịch bản');
+    expect(html).toContain('#nha');
+    expect(html).toContain('Gọi ngay');
+    expect(html).toContain('PASS');
+    expect(html).toContain('FR-10.10:PASS');
+    expect(html).toContain('Biến thể var-1');
+    expect(html).toContain('submitted');
+    expect(complianceRuleCodes([{ code: 'FR-10.10', verdict: 'PASS' }])).toEqual(['FR-10.10:PASS']);
+    expect(html).toContain('blob:preview');
+    expect(html).toContain('Duyệt CA3');
+    expect(html).not.toContain('Giờ làm việc');
+    expect(html).not.toContain('storage_ref');
+    const ops = renderToStaticMarkup(createElement(ContentApprovalDetail, {
+      detail,
+      caps: ['content_calendar_hours:manage', 'content_delegation:manage', 'content:crisis_mode', 'content:expedite_ca3'],
+    }));
+    expect(ops).toContain('Giờ làm việc');
+    expect(ops).toContain('Uỷ quyền');
+    expect(ops).toContain('Khủng hoảng');
+    expect(ops).toContain('Xác nhận khẩn');
+    expect(packageText({
+      caption: 'A',
+      hashtags: ['#x'],
+      cta: 'C',
+      script: 'S',
+      planned_at: '2026-12-30',
+      assets: [{ id: 'asset-1', download: '/api/v1/meta-agent/content-approvals/c1/assets/asset-1' }],
+      ai_disclosure: 'AI',
+      illustration_note: 'ảnh minh họa',
+    })).toContain('ảnh minh họa');
   });
 });
