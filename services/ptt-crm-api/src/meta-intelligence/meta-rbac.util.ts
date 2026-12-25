@@ -61,6 +61,8 @@ export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
     'content_delegation:manage',
     'content:expedite_ca3',
     'content:crisis_mode',
+    'content_channel:view',
+    'content_channel:manage',
   ],
   approver: [
     'meta_campaign_write:approve_high',
