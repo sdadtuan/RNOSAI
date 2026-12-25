@@ -12,11 +12,12 @@ import type { ReportSummary } from '@/lib/seo-agent-contract';
 import { formatDetailTime, statusLabel } from '@/lib/seo/vi-format';
 import { SeoScopeBar } from '@/components/seo-agent/SeoScopeBar';
 import { useSeoScope } from '@/components/seo-agent/useSeoScope';
+import { seoScopedHref } from '@/lib/seo-uat-batch3';
 import { EmptyState, ErrorCard, SkeletonRows, StatusChip } from '@/components/seo-agent/bits';
 
 function ReportsInner() {
   const { user, token, loading, error, logout } = useAdminCrmAuth((staff) => canViewSeoHub(staff));
-  const { scope, setScope } = useSeoScope();
+  const { scope, setScope, search } = useSeoScope();
   const [rows, setRows] = useState<ReportSummary[]>([]);
   const [total, setTotal] = useState(0);
   const [missing, setMissing] = useState('');
@@ -75,7 +76,7 @@ function ReportsInner() {
                     <td>{row.scope_label || '—'}</td>
                     <td><StatusChip status={row.status} /></td>
                     <td>{formatDetailTime(row.created_at)}</td>
-                    <td><Link className="btn btn-secondary sm" href={`/seo/agent/reports/${row.id}`}>Xem</Link></td>
+                    <td><Link className="btn btn-secondary sm" href={seoScopedHref(`/seo/agent/reports/${row.id}`, search)}>Xem</Link></td>
                   </tr>
                 ))}
               </tbody>

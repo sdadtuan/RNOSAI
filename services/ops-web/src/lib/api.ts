@@ -9164,7 +9164,7 @@ export async function fetchSeoCwv(
 export async function captureSeoCwv(
   token: string,
   customerId: number,
-): Promise<{ ok: boolean; captured: number; errors: string[] }> {
+): Promise<{ ok: boolean; captured: number; errors: string[]; skipped?: boolean; reason?: string }> {
   return agencyMutate(token, `/api/v1/seo/clients/${customerId}/cwv/capture`, {
     method: 'POST',
     body: JSON.stringify({}),
@@ -9318,7 +9318,7 @@ export async function importSeoRankCsv(
   token: string,
   customerId: number,
   csvText: string,
-): Promise<{ ok: boolean; tracked_added: number; snapshots: number }> {
+): Promise<{ ok: boolean; tracked_added: number; snapshots: number; errors?: Array<{ line: number; error: string }> }> {
   return agencyMutate(token, `/api/v1/seo/clients/${customerId}/ranks/import`, {
     method: 'POST',
     body: JSON.stringify({ csv_text: csvText }),
@@ -9573,6 +9573,8 @@ export async function createSeoStrategyKpi(
     target_value?: number | string | null;
     current_value?: number | string | null;
     unit?: string;
+    period?: string;
+    deadline?: string | null;
     initiative_id?: number | null;
   },
 ): Promise<{ ok: boolean; kpi: { id: number; metric_label: string } }> {
@@ -9593,6 +9595,8 @@ export async function updateSeoStrategyKpi(
     target_value?: number | string | null;
     current_value?: number | string | null;
     unit?: string;
+    period?: string;
+    deadline?: string | null;
     initiative_id?: number | null;
   },
 ): Promise<{ ok: boolean; kpi: Record<string, unknown> }> {

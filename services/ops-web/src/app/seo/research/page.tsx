@@ -36,6 +36,7 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canViewSeoResearch, canWriteSeo } from '@/lib/seo/caps';
+import { nextSeoCustomerSearch, pickSeoCustomerId, withSeoCustomerHref } from '@/lib/seo-uat-batch3';
 import type { SeoResearchTab } from '@/lib/seo/types';
 
 const TABS: Array<{ key: SeoResearchTab; label: string }> = [
@@ -137,10 +138,14 @@ function SeoResearchContent() {
   const loadClients = useCallback(async (access: string) => {
     const out = await fetchSeoClients(access);
     setClients(out.clients);
-    if (!customerId && out.clients[0]) {
-      setCustomerId(String(out.clients[0].customer_id));
-    }
-  }, [customerId]);
+    setCustomerId((prev) =>
+      pickSeoCustomerId({
+        urlCustomerId: searchParams.get('customer_id'),
+        currentCustomerId: prev,
+        firstClientId: out.clients[0]?.customer_id,
+      }),
+    );
+  }, [customerId, searchParams]);
 
   const loadResearch = useCallback(
     async (access: string, cid: number, activeTab: SeoResearchTab) => {
@@ -365,7 +370,7 @@ function SeoResearchContent() {
       subtitle="Research Console — keywords, questions, clusters, brief → content"
       actions={
         <>
-          <Link href="/seo/content" className="btn btn-sm btn-secondary">
+          <Link href={withSeoCustomerHref('/seo/content', { customerId })} className="btn btn-sm btn-secondary">
             Pipeline
           </Link>
         </>
@@ -375,7 +380,15 @@ function SeoResearchContent() {
         <div className="form-row" style={{ alignItems: 'end', gap: '1rem', flexWrap: 'wrap' }}>
             <label>
               Client
-              <select value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+              <select
+                value={customerId}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setCustomerId(next);
+                  const qs = nextSeoCustomerSearch(searchParams.toString(), next);
+                  router.replace(qs ? `?${qs}` : '?', { scroll: false });
+                }}
+              >
                 <option value="">— Chọn client —</option>
                 {clients.map((c) => (
                   <option key={c.customer_id} value={c.customer_id}>

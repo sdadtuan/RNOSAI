@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, OnModuleDestroy } from '@nestjs/common';
 import { Pool } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
+import { parseRankCsv } from './seo-rank-csv';
 import { SEO_RANKS_SCHEMA } from './seo-ranks.constants';
 import { SeoRankCaptureResult, SeoRankKeywordRow, SeoRankSovSummary } from './seo-ranks.types';
 import { fetchSerpResults, positionForDomain } from './seo-serp.util';
@@ -125,46 +126,37 @@ export class SeoRanksRepository implements OnModuleDestroy {
     );
   }
 
-  async importCsv(customerId: number, csvText: string): Promise<{ tracked_added: number; snapshots: number }> {
-    const lines = csvText.trim().split(/\r?\n/);
-    if (lines.length < 2) return { tracked_added: 0, snapshots: 0 };
-    const headers = lines[0].split(',').map((h) => h.trim().replace(/^"|"$/g, '').toLowerCase());
+  async importCsv(
+    customerId: number,
+    csvText: string,
+  ): Promise<{ tracked_added: number; snapshots: number; errors: Array<{ line: number; error: string }> }> {
+    const parsed = parseRankCsv(csvText);
     let trackedAdded = 0;
     let snapshots = 0;
-    for (let i = 1; i < lines.length; i += 1) {
-      const cols = lines[i].split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
-      const row: Record<string, string> = {};
-      headers.forEach((h, idx) => {
-        row[h] = cols[idx] ?? '';
-      });
-      const phrase = (row.phrase || row.keyword || '').trim();
-      if (!phrase) continue;
+    for (const row of parsed.rows) {
       const existing = await this.db.query(
         `SELECT id FROM ${SCHEMA}.seo_rank_tracked_keywords
          WHERE customer_id = $1 AND phrase = $2 AND locale = 'vi-VN'`,
-        [customerId, phrase],
+        [customerId, row.phrase],
       );
       let tid: number;
       if (existing.rows[0]) {
         tid = Number(existing.rows[0].id);
       } else {
-        const kw = await this.addKeyword(customerId, { phrase });
+        const kw = await this.addKeyword(customerId, { phrase: row.phrase });
         tid = kw.id;
         trackedAdded += 1;
       }
-      const snapDate = (row.date || row.snapshot_date || new Date().toISOString().slice(0, 10)).trim();
-      const posRaw = row.position || row.rank;
-      const position = posRaw ? Number.parseFloat(posRaw) : null;
       await this.recordSnapshot({
         trackedKeywordId: tid,
-        snapshotDate: snapDate,
-        position: position != null && Number.isFinite(position) ? position : null,
-        urlFound: row.url || row.url_found || '',
-        source: row.source || 'import',
+        snapshotDate: row.date,
+        position: row.position,
+        urlFound: row.url,
+        source: row.source,
       });
       snapshots += 1;
     }
-    return { tracked_added: trackedAdded, snapshots };
+    return { tracked_added: trackedAdded, snapshots, errors: parsed.errors };
   }
 
   async captureRanks(customerId: number): Promise<SeoRankCaptureResult> {

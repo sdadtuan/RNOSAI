@@ -17,6 +17,7 @@ import {
 } from '@/lib/auth';
 import { canViewSeoHub } from '@/lib/seo/caps';
 import { SeoGscTrendChart } from '@/lib/seo/charts';
+import { seoTechnicalHref, withSeoCustomerHref } from '@/lib/seo-uat-batch3';
 
 function tierClass(tier: string): string {
   if (tier === 'good') return 'badge';
@@ -175,16 +176,16 @@ export default function SeoHubPage() {
           <div className="page-card stack-gap">
             <h2 style={{ marginTop: 0, fontSize: '1.1rem' }}>Content delivery</h2>
             <div style={{ display: 'flex', gap: '1.5rem', flexWrap: 'wrap' }}>
-              <Link href="/seo/content" className="nav-link">
+              <Link href={withSeoCustomerHref('/seo/content', { customerId })} className="nav-link">
                 In writing: {hub.executive.content_delivery.in_writing ?? 0}
               </Link>
-              <Link href="/seo/content?view=review" className="nav-link">
+              <Link href={withSeoCustomerHref('/seo/content?view=review', { customerId })} className="nav-link">
                 In review: {hub.executive.content_delivery.in_review ?? 0}
               </Link>
-              <Link href="/seo/content?view=refresh" className="nav-link">
+              <Link href={withSeoCustomerHref('/seo/content?view=refresh', { customerId })} className="nav-link">
                 Overdue: {hub.executive.content_delivery.overdue ?? 0}
               </Link>
-              <Link href="/seo/content" className="nav-link">
+              <Link href={withSeoCustomerHref('/seo/content', { customerId })} className="nav-link">
                 Published: {hub.executive.content_delivery.published ?? 0}
               </Link>
             </div>
@@ -209,7 +210,7 @@ export default function SeoHubPage() {
               <p className="muted" style={{ margin: 0 }}>
                 Critical issues
               </p>
-              <Link href="/seo/technical" className="nav-link">
+              <Link href={seoTechnicalHref(customerId)} className="nav-link">
                 <strong>{summary.critical_issues}</strong>
               </Link>
             </div>
@@ -246,7 +247,7 @@ export default function SeoHubPage() {
               {hub!.executive!.critical_issues!.map((issue) => (
                 <li key={issue.id} style={{ marginBottom: '0.35rem' }}>
                   <Link
-                    href={`/seo/clients/${issue.customer_id}?tab=tasks`}
+                    href={seoTechnicalHref(issue.customer_id)}
                     className="nav-link"
                   >
                     {issue.issue_type || 'issue'}
@@ -268,7 +269,7 @@ export default function SeoHubPage() {
               {hub.alerts.map((alert) => (
                 <li key={alert.message} style={{ marginBottom: '0.5rem' }}>
                   <span className={alert.severity === 'danger' ? 'error' : 'muted'}>{alert.message}</span>{' '}
-                  <Link href={alert.link.replace('/crm/seo', '/seo')} className="nav-link">
+                  <Link href={withSeoCustomerHref(alert.link.replace('/crm/seo', '/seo'), { customerId })} className="nav-link">
                     {alert.link_label}
                   </Link>
                 </li>

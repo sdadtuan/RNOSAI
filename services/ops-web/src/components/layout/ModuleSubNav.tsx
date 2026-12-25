@@ -10,9 +10,10 @@ type ModuleSubNavProps = {
 };
 
 function isActive(pathname: string, href: string): boolean {
-  if (pathname === href) return true;
-  if (href === '/email/hub' || href === '/seo/hub') return false;
-  return pathname.startsWith(`${href}/`);
+  const path = href.split('?')[0];
+  if (pathname === path) return true;
+  if (path === '/email/hub' || path === '/seo/hub') return false;
+  return pathname.startsWith(`${path}/`);
 }
 
 export function ModuleSubNav({ links, ariaLabel }: ModuleSubNavProps) {

@@ -111,7 +111,7 @@ export class SeoAgentService {
         severityGroup: query.severity_group || null,
         from: query.from || null,
         to: query.to || null,
-        q: query.q || null,
+        q: query.q ? query.q.trim().replace(/\s+/g, ' ') : null,
         sort: query.sort || null,
         limit,
         offset,

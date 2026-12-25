@@ -17,7 +17,7 @@ export class SeoRanksService {
   importCsv(
     customerId: number,
     csvText: string,
-  ): Promise<{ ok: boolean; tracked_added: number; snapshots: number }> {
+  ): Promise<{ ok: boolean; tracked_added: number; snapshots: number; errors: Array<{ line: number; error: string }> }> {
     return this.repo.importCsv(customerId, csvText).then((out) => ({ ok: true, ...out }));
   }
 

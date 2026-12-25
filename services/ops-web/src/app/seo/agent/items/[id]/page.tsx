@@ -2,7 +2,7 @@
 
 import type { ReactNode } from 'react';
 import Link from 'next/link';
-import { useParams, useRouter } from 'next/navigation';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { SeoPageShell } from '@/components/seo';
 import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
@@ -14,6 +14,7 @@ import { MarkdownLite } from '@/lib/seo/markdown-lite';
 import { formatDetailTime, formatListTime, typeLabel, workflowName } from '@/lib/seo/vi-format';
 import { SeoScopeBar } from '@/components/seo-agent/SeoScopeBar';
 import { useSeoScope } from '@/components/seo-agent/useSeoScope';
+import { seoScopedHref } from '@/lib/seo-uat-batch3';
 import { DecisionPanel } from '@/components/seo-agent/DecisionPanel';
 import { JsonLdBlock } from '@/components/seo-agent/JsonLdBlock';
 import { EmptyState, ErrorCard, SeverityBadge, SkeletonRows, WorkflowBadge } from '@/components/seo-agent/bits';
@@ -121,7 +122,7 @@ function BriefCard({ payload, draftLink }: { payload: Record<string, unknown>; d
   );
 }
 
-function DraftBody({ item, side }: { item: SeoItem; side: ReactNode }) {
+function DraftBody({ item, side, search }: { item: SeoItem; side: ReactNode; search: string }) {
   const payload = item.payload;
   const [raw, setRaw] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -129,7 +130,7 @@ function DraftBody({ item, side }: { item: SeoItem; side: ReactNode }) {
   const briefId = item.parent_item_id || (payload.brief_item_id as string | undefined);
   return (
     <div className="grid-draft" data-sa="screen-03">
-      <BriefCard payload={payload} draftLink={typeof payload.draft_item_id === 'string' ? `/seo/agent/items/${payload.draft_item_id}` : null} />
+      <BriefCard payload={payload} draftLink={typeof payload.draft_item_id === 'string' ? seoScopedHref(`/seo/agent/items/${payload.draft_item_id}`, search) : null} />
       <div className="card2">
         <div className="ch">
           <h3>Bản nháp nội dung</h3>
@@ -421,6 +422,7 @@ function ItemInner() {
   const router = useRouter();
   const { user, token, loading, error, logout } = useAdminCrmAuth((staff) => canViewSeoHub(staff));
   const { scope, setScope } = useSeoScope();
+  const searchParams = useSearchParams();
   const [item, setItem] = useState<SeoItem | null>(null);
   const [missing, setMissing] = useState('');
   const [events, setEvents] = useState<ItemEvent[] | null>(null);
@@ -475,13 +477,13 @@ function ItemInner() {
                 <h1 data-sa="title">{item.title}</h1>
                 <p className="sub" data-sa="subtitle">{item.kind === 'alert' || item.proposal_type === 'alert' ? 'Cảnh báo' : 'Đề xuất'} · {typeLabel(item.proposal_type)} · {item.site?.domain || item.domain || '—'} · <WorkflowBadge code={item.workflow_code} /> · <SeverityBadge severity={item.severity} group={item.severity_group} /></p>
               </div>
-              <div className="sa-actions"><Link className="btn btn-secondary sm" href="/seo/agent">← Danh sách</Link></div>
+              <div className="sa-actions"><Link className="btn btn-secondary sm" href={seoScopedHref('/seo/agent', searchParams.toString())}>← Danh sách</Link></div>
             </div>
             {item.proposal_type === 'content_draft' && token ? (
-              <DraftBody item={item} side={<div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}><DecisionPanel token={token} item={item} approver={approver} approveLabel="✓ Duyệt bản nháp" onDecided={setItem} /><InfoCard item={item} /><Timeline events={events} missing={eventsMissing} /></div>} />
+              <DraftBody item={item} search={searchParams.toString()} side={<div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}><DecisionPanel token={token} item={item} approver={approver} approveLabel="✓ Duyệt bản nháp" onDecided={setItem} /><InfoCard item={item} /><Timeline events={events} missing={eventsMissing} /></div>} />
             ) : item.proposal_type === 'content_brief' ? (
               <div className="grid-detail">
-                <BriefCard payload={item.payload} draftLink={typeof item.payload.draft_item_id === 'string' ? `/seo/agent/items/${item.payload.draft_item_id}` : null} />
+                <BriefCard payload={item.payload} draftLink={typeof item.payload.draft_item_id === 'string' ? seoScopedHref(`/seo/agent/items/${item.payload.draft_item_id}`, searchParams.toString()) : null} />
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
                   {token ? <DecisionPanel token={token} item={item} approver={approver} onDecided={setItem} /> : null}
                   <InfoCard item={item} />

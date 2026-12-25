@@ -28,6 +28,7 @@ import {
 } from '@/lib/auth';
 import { canViewSeoReports } from '@/lib/seo/caps';
 import { SeoGscTrendChart } from '@/lib/seo/charts';
+import { formatAvgCtr, formatIctDateTime, nextSeoCustomerSearch, pickSeoCustomerId, withSeoCustomerHref } from '@/lib/seo-uat-batch3';
 
 const DASHBOARD_TYPES = [
   { key: 'executive', label: 'Executive' },
@@ -183,11 +184,15 @@ function SeoReportsContent() {
       if (!access) return;
       const out = await fetchSeoClients(access);
       setClients(out.clients);
-      if (!customerId && out.clients[0]) {
-        setCustomerId(String(out.clients[0].customer_id));
-      }
+      setCustomerId((prev) =>
+        pickSeoCustomerId({
+          urlCustomerId: searchParams.get('customer_id'),
+          currentCustomerId: prev,
+          firstClientId: out.clients[0]?.customer_id,
+        }),
+      );
     })();
-  }, [ensureAuth, customerId]);
+  }, [ensureAuth, customerId, searchParams]);
 
   useEffect(() => {
     const cid = Number.parseInt(customerId, 10);
@@ -210,7 +215,7 @@ function SeoReportsContent() {
     const gsc = dashboard.gsc ?? {};
     if (gsc.clicks != null) cards.push({ label: 'GSC Clicks (28d)', value: String(gsc.clicks) });
     if (gsc.impressions != null) cards.push({ label: 'Impressions', value: String(gsc.impressions) });
-    if (gsc.avg_ctr != null) cards.push({ label: 'Avg CTR', value: String(gsc.avg_ctr) });
+    if (gsc.avg_ctr != null) cards.push({ label: 'Avg CTR', value: formatAvgCtr(gsc.avg_ctr) });
     if (dashboard.critical_issues != null) {
       cards.push({ label: 'Critical issues', value: String(dashboard.critical_issues) });
     }
@@ -268,7 +273,7 @@ function SeoReportsContent() {
       title="Reporting Center"
       subtitle="S-12 · Dashboard, export, lịch báo cáo, alerts"
       actions={
-        <Link href="/seo/technical" className="btn btn-sm btn-secondary">
+        <Link href={withSeoCustomerHref('/seo/technical', { customerId })} className="btn btn-sm btn-secondary">
           Technical
         </Link>
       }
@@ -277,7 +282,15 @@ function SeoReportsContent() {
         <div className="form-row" style={{ alignItems: 'end', gap: '1rem', flexWrap: 'wrap' }}>
             <label>
               Client
-              <select value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+              <select
+                value={customerId}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setCustomerId(next);
+                  const qs = nextSeoCustomerSearch(searchParams.toString(), next);
+                  router.replace(qs ? `?${qs}` : '?', { scroll: false });
+                }}
+              >
                 <option value="">— Chọn client —</option>
                 {clients.map((c) => (
                   <option key={c.customer_id} value={c.customer_id}>
@@ -425,8 +438,8 @@ function SeoReportsContent() {
                           <td>{s.cadence}</td>
                           <td>{s.recipient_emails.join(', ') || '—'}</td>
                           <td>{s.active ? '✓' : '—'}</td>
-                          <td>{s.next_run_at ?? '—'}</td>
-                          <td>{s.last_run_at ?? '—'}</td>
+                          <td>{formatIctDateTime(s.next_run_at)}</td>
+                          <td>{formatIctDateTime(s.last_run_at)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -449,7 +462,7 @@ function SeoReportsContent() {
                       {alert.link ? (
                         <>
                           {' '}
-                          <Link href={String(alert.link).replace('/crm/seo', '/seo')} className="nav-link">
+                          <Link href={withSeoCustomerHref(String(alert.link).replace('/crm/seo', '/seo'), { customerId })} className="nav-link">
                             Xem
                           </Link>
                         </>

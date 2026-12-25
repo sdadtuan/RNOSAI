@@ -2,6 +2,7 @@ import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { evaluateBudget, BudgetCap, BudgetProvider } from '../automation-engine/budget-guard.util';
+import { alertTitleSearchSql, foldVietnamese, normalizeAlertTitleQuery } from './seo-alert-search';
 import { severityGroup } from './seo-emit';
 
 type Sql = Pool | PoolClient;
@@ -408,11 +409,13 @@ export class SeoLinkRepository implements OnModuleDestroy {
     else if (input.severityGroup === 'info') where.push(`i.severity IN ('low', 'info')`);
     if (input.from) add(`i.created_at >= (($?::date)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')`, input.from);
     if (input.to) add(`i.created_at < (($?::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')`, input.to);
-    if (input.q) add(`(i.title ILIKE $? OR COALESCE(i.external_ref, '') ILIKE $? OR COALESCE(s.domain, '') ILIKE $?)`, `%${input.q.replace(/[%_]/g, '')}%`);
-    const qIndex = params.length;
     if (input.q) {
-      where.pop();
-      where.push(`(i.title ILIKE $${qIndex} OR COALESCE(i.external_ref, '') ILIKE $${qIndex} OR COALESCE(s.domain, '') ILIKE $${qIndex})`);
+      const normalized = normalizeAlertTitleQuery(input.q).replace(/[%_]/g, '');
+      params.push(`%${normalized}%`);
+      const likeIndex = params.length;
+      params.push(`%${foldVietnamese(normalized)}%`);
+      const foldedIndex = params.length;
+      where.push(alertTitleSearchSql(likeIndex, foldedIndex));
     }
     const order = input.sort === 'expires_asc' ? 'i.expires_at ASC NULLS LAST' : 'i.created_at DESC';
     const listed = where.join(' AND ');

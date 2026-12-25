@@ -28,6 +28,7 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canViewSeoTechnical, canWriteSeoTechnical } from '@/lib/seo/caps';
+import { cwvCaptureMessage, nextSeoCustomerSearch, pickSeoCustomerId } from '@/lib/seo-uat-batch3';
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const;
 
@@ -143,11 +144,15 @@ function SeoTechnicalContent() {
       if (!access) return;
       const out = await fetchSeoClients(access);
       setClients(out.clients);
-      if (!customerId && out.clients[0]) {
-        setCustomerId(String(out.clients[0].customer_id));
-      }
+      setCustomerId((prev) =>
+        pickSeoCustomerId({
+          urlCustomerId: searchParams.get('customer_id'),
+          currentCustomerId: prev,
+          firstClientId: out.clients[0]?.customer_id,
+        }),
+      );
     })();
-  }, [ensureAuth, customerId]);
+  }, [ensureAuth, customerId, searchParams]);
 
   useEffect(() => {
     const cid = Number.parseInt(customerId, 10);
@@ -206,10 +211,12 @@ function SeoTechnicalContent() {
     setCwvBusy(true);
     try {
       const out = await captureSeoCwv(access, Number.parseInt(customerId, 10));
-      setToast(`Đã capture ${out.captured} URL${out.errors.length ? ` · ${out.errors.length} lỗi` : ''}`);
+      const message = cwvCaptureMessage(out);
+      if (message.tone === 'error') setError(message.text);
+      else setToast(message.text);
       await loadData(access, Number.parseInt(customerId, 10));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Capture CWV thất bại');
+      setError(err instanceof Error ? err.message : 'Capture CWV thất bại. Kiểm tra PageSpeed API key hoặc domain của client.');
     } finally {
       setCwvBusy(false);
     }
@@ -223,7 +230,7 @@ function SeoTechnicalContent() {
       title="Technical Console"
       subtitle="S-09 · Issues, severity matrix, Core Web Vitals"
       actions={
-        <Link href="/seo/reports" className="btn btn-sm btn-secondary">
+        <Link href={customerId ? `/seo/reports?customer_id=${customerId}` : '/seo/reports'} className="btn btn-sm btn-secondary">
           Báo cáo
         </Link>
       }
@@ -232,7 +239,15 @@ function SeoTechnicalContent() {
         <div className="form-row" style={{ alignItems: 'end', gap: '1rem', flexWrap: 'wrap' }}>
             <label>
               Client
-              <select value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+              <select
+                value={customerId}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setCustomerId(next);
+                  const qs = nextSeoCustomerSearch(searchParams.toString(), next);
+                  router.replace(qs ? `?${qs}` : '?', { scroll: false });
+                }}
+              >
                 <option value="">— Chọn client —</option>
                 {clients.map((c) => (
                   <option key={c.customer_id} value={c.customer_id}>

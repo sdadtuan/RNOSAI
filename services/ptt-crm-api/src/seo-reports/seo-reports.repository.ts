@@ -4,6 +4,7 @@ import { AppConfigService } from '../config/app-config.service';
 import { notifySeoAlert } from './seo-alert-notify.util';
 import { DASHBOARD_TYPES, SEO_REPORTS_SCHEMA } from './seo-reports.constants';
 import { SeoAlertRow, SeoDashboardResponse, SeoReportScheduleRow } from './seo-reports.types';
+import { OPEN_CRITICAL_SQL } from '../seo-common/seo-open-critical';
 import { settleSeoSections } from '../seo-common/seo-settle.util';
 
 const SCHEMA = SEO_REPORTS_SCHEMA;
@@ -96,7 +97,7 @@ export class SeoReportsRepository implements OnModuleDestroy {
   private async countOpenCritical(customerId: number | null): Promise<number> {
     const values: unknown[] = [];
     let sql = `SELECT COUNT(*) AS c FROM ${SCHEMA}.seo_technical_issues
-               WHERE severity = 'critical' AND status NOT IN ('closed','verified')`;
+               WHERE ${OPEN_CRITICAL_SQL}`;
     if (customerId != null) {
       values.push(customerId);
       sql += ` AND customer_id = $${values.length}`;
