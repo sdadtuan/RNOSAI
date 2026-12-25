@@ -24,6 +24,7 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canViewSeoRanks, canWriteSeo } from '@/lib/seo/caps';
+import { downloadSeoRankCsvSample, nextSeoCustomerSearch, pickSeoCustomerId } from '@/lib/seo-uat-batch3';
 import { useUploadProgress } from '@/components/ui/FileUploadProgress';
 import { pushToast } from '@/lib/toast';
 
@@ -56,6 +57,7 @@ function SeoRanksContent() {
   const seoUpload = useUploadProgress();
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
+  const [importErrors, setImportErrors] = useState<Array<{ line: number; error: string }>>([]);
 
   const ensureAuth = useCallback(async (): Promise<string | null> => {
     let access = getAccessToken();
@@ -98,9 +100,15 @@ function SeoRanksContent() {
       if (!access) return;
       const out = await fetchSeoClients(access);
       setClients(out.clients);
-      if (!customerId && out.clients[0]) setCustomerId(String(out.clients[0].customer_id));
+      setCustomerId((prev) =>
+        pickSeoCustomerId({
+          urlCustomerId: searchParams.get('customer_id'),
+          currentCustomerId: prev,
+          firstClientId: out.clients[0]?.customer_id,
+        }),
+      );
     })();
-  }, [ensureAuth, customerId]);
+  }, [ensureAuth, customerId, searchParams]);
 
   useEffect(() => {
     const cid = Number.parseInt(customerId, 10);
@@ -129,7 +137,16 @@ function SeoRanksContent() {
         <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'end' }}>
           <label>
             Client
-            <select value={customerId} onChange={(e) => setCustomerId(e.target.value)} style={{ display: 'block', marginTop: 4 }}>
+            <select
+              value={customerId}
+              onChange={(e) => {
+                const next = e.target.value;
+                setCustomerId(next);
+                const qs = nextSeoCustomerSearch(searchParams.toString(), next);
+                router.replace(qs ? `?${qs}` : '?', { scroll: false });
+              }}
+              style={{ display: 'block', marginTop: 4 }}
+            >
               <option value="">— chọn —</option>
               {clients.map((c) => (
                 <option key={c.customer_id} value={c.customer_id}>{c.customer_name}</option>
@@ -161,13 +178,29 @@ function SeoRanksContent() {
                 if (!file) return;
                 const access = await ensureAuth();
                 if (!access) return;
-                const text = await file.text();
-                await importSeoRankCsv(access, Number(customerId), text);
-                setToast('CSV imported');
-                await loadData(access, Number(customerId));
+                setError('');
+                setImportErrors([]);
+                try {
+                  const text = await file.text();
+                  const out = await importSeoRankCsv(access, Number(customerId), text);
+                  setImportErrors(out.errors ?? []);
+                  if ((out.errors ?? []).length && out.snapshots === 0) {
+                    setError('File CSV không hợp lệ. Xem lỗi từng dòng bên dưới.');
+                  } else {
+                    setToast(`Đã import ${out.snapshots} dòng · thêm ${out.tracked_added} keyword`);
+                  }
+                  await loadData(access, Number(customerId));
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : 'Import CSV thất bại');
+                } finally {
+                  if (fileRef.current) fileRef.current.value = '';
+                }
               })()} />
             {seoUpload.view}
               <button type="button" onClick={() => fileRef.current?.click()}>Import CSV</button>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => downloadSeoRankCsvSample()}>
+                Tải file CSV mẫu
+              </button>
             </>
           )}
         </div>
@@ -184,6 +217,22 @@ function SeoRanksContent() {
             })()}>Track keyword</button>
           </div>
         )}
+
+        {canWriteSeo(user) && customerId ? (
+          <div className="page-card stack-gap">
+            <p className="muted" style={{ margin: 0 }}>
+              Cột bắt buộc: <code>phrase</code> (hoặc <code>keyword</code>). Cột tuỳ chọn: <code>position</code> (số ≥ 1),
+              <code> date</code> (YYYY-MM-DD), <code>url</code>, <code>source</code>.
+            </p>
+            {importErrors.length ? (
+              <ul className="error" style={{ margin: 0, paddingLeft: '1.2rem' }}>
+                {importErrors.map((row) => (
+                  <li key={`${row.line}-${row.error}`}>Dòng {row.line}: {row.error}</li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
 
         {error && <p className="error">{error}</p>}
         {toast && <p className="muted">{toast}</p>}

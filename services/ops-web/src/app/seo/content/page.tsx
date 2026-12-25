@@ -23,6 +23,7 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canViewSeoContent } from '@/lib/seo/caps';
+import { withSeoCustomerHref } from '@/lib/seo-uat-batch3';
 
 export default function SeoContentPipelinePage() {
   return (
@@ -177,7 +178,7 @@ function SeoContentPipelineContent() {
       title="Nội dung — Pipeline"
       subtitle="Kanban 10 cột — research → brief → review → publish"
       actions={
-        <Link href="/seo/research" className="btn btn-sm btn-secondary">
+        <Link href={withSeoCustomerHref('/seo/research', { customerId })} className="btn btn-sm btn-secondary">
           Research
         </Link>
       }

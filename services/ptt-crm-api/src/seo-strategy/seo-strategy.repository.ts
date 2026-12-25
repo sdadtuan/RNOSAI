@@ -89,23 +89,50 @@ export class SeoStrategyRepository implements OnModuleDestroy {
     if (!goal.rows[0]) throw new BadRequestException({ error: 'goal_not_found' });
     const label = String(payload.metric_label ?? payload.metric_key ?? '').trim();
     if (!label) throw new BadRequestException({ error: 'missing_metric_label' });
-    const result = await this.db.query<{ id: string }>(
-      `INSERT INTO ${SCHEMA}.seo_strategy_kpis (
-         customer_id, goal_id, initiative_id, metric_key, metric_label, target_value, current_value, unit, updated_at
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-      [
-        customerId,
-        goalId,
-        payload.initiative_id ?? null,
-        String(payload.metric_key ?? label.toLowerCase().replace(/\s+/g, '_')),
-        label,
-        payload.target_value ?? null,
-        payload.current_value ?? null,
-        String(payload.unit ?? ''),
-        tsUtc(),
-      ],
-    );
-    return { id: Number(result.rows[0].id), metric_label: label };
+    const metricKey = String(payload.metric_key ?? label.toLowerCase().replace(/\s+/g, '_'));
+    const period = String(payload.period ?? '');
+    const deadline = payload.deadline ? String(payload.deadline) : null;
+    try {
+      const result = await this.db.query<{ id: string }>(
+        `INSERT INTO ${SCHEMA}.seo_strategy_kpis (
+           customer_id, goal_id, initiative_id, metric_key, metric_label, target_value, current_value, unit, period, deadline, updated_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+        [
+          customerId,
+          goalId,
+          payload.initiative_id ?? null,
+          metricKey,
+          label,
+          payload.target_value ?? null,
+          payload.current_value ?? null,
+          String(payload.unit ?? ''),
+          period,
+          deadline,
+          tsUtc(),
+        ],
+      );
+      return { id: Number(result.rows[0].id), metric_label: label };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (!/period|deadline/i.test(message)) throw err;
+      const result = await this.db.query<{ id: string }>(
+        `INSERT INTO ${SCHEMA}.seo_strategy_kpis (
+           customer_id, goal_id, initiative_id, metric_key, metric_label, target_value, current_value, unit, updated_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+        [
+          customerId,
+          goalId,
+          payload.initiative_id ?? null,
+          metricKey,
+          label,
+          payload.target_value ?? null,
+          payload.current_value ?? null,
+          String(payload.unit ?? ''),
+          tsUtc(),
+        ],
+      );
+      return { id: Number(result.rows[0].id), metric_label: label };
+    }
   }
 
   async updateKpi(customerId: number, kpiId: number, payload: Record<string, unknown>) {
@@ -140,6 +167,8 @@ export class SeoStrategyRepository implements OnModuleDestroy {
     if (payload.target_value !== undefined) setField('target_value', payload.target_value);
     if (payload.current_value !== undefined) setField('current_value', payload.current_value);
     if (payload.unit != null) setField('unit', String(payload.unit));
+    if (payload.period != null) setField('period', String(payload.period));
+    if (payload.deadline !== undefined) setField('deadline', payload.deadline ? String(payload.deadline) : null);
     if (payload.initiative_id !== undefined) setField('initiative_id', payload.initiative_id ?? null);
 
     if (updates.length === 0) throw new BadRequestException({ error: 'no_fields' });
@@ -147,10 +176,29 @@ export class SeoStrategyRepository implements OnModuleDestroy {
     updates.push(`updated_at = $${p}`);
     params.push(tsUtc());
 
-    await this.db.query(
-      `UPDATE ${SCHEMA}.seo_strategy_kpis SET ${updates.join(', ')} WHERE id = $1 AND customer_id = $2`,
-      params,
-    );
+    try {
+      await this.db.query(
+        `UPDATE ${SCHEMA}.seo_strategy_kpis SET ${updates.join(', ')} WHERE id = $1 AND customer_id = $2`,
+        params,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (!/period|deadline/i.test(message)) throw err;
+      const kept: string[] = [];
+      const keptParams: unknown[] = [kpiId, customerId];
+      let idx = 3;
+      for (let i = 0; i < updates.length; i += 1) {
+        if (updates[i].startsWith('period ') || updates[i].startsWith('deadline ')) continue;
+        kept.push(updates[i].replace(/\$\d+/, `$${idx}`));
+        keptParams.push(params[i + 2]);
+        idx += 1;
+      }
+      if (!kept.length) throw new BadRequestException({ error: 'kpi_period_columns_missing' });
+      await this.db.query(
+        `UPDATE ${SCHEMA}.seo_strategy_kpis SET ${kept.join(', ')} WHERE id = $1 AND customer_id = $2`,
+        keptParams,
+      );
+    }
 
     const row = await this.db.query(`SELECT * FROM ${SCHEMA}.seo_strategy_kpis WHERE id = $1`, [kpiId]);
     return row.rows[0];

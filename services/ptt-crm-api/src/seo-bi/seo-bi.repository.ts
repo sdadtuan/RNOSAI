@@ -1,6 +1,7 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { Pool } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
+import { OPEN_CRITICAL_SQL } from '../seo-common/seo-open-critical';
 import { clickhouseConfigured, SEO_BI_SCHEMA } from './seo-bi.constants';
 import {
   SeoAttributionLandingPage,
@@ -127,8 +128,7 @@ export class SeoBiRepository implements OnModuleDestroy {
 
       const crit = await this.db.query<{ c: string }>(
         `SELECT COUNT(*) AS c FROM ${SCHEMA}.seo_technical_issues
-         WHERE customer_id = $1 AND severity = 'critical'
-           AND status NOT IN ('closed', 'verified')`,
+         WHERE customer_id = $1 AND ${OPEN_CRITICAL_SQL}`,
         [cid],
       );
       facts.push({

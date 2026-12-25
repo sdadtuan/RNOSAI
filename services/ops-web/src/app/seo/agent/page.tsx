@@ -15,6 +15,7 @@ import { useSeoScope } from '@/components/seo-agent/useSeoScope';
 import { EmptyState, ErrorCard, SeverityBadge, SkeletonRows, StatusChip, WorkflowBadge } from '@/components/seo-agent/bits';
 import { ExportDialog } from '@/components/seo-agent/ExportDialog';
 import { seoAgentListFilters } from '@/lib/seo-uat-batch1';
+import { normalizeAlertTitleQuery, seoScopedHref } from '@/lib/seo-uat-batch3';
 
 const TABS: Array<{ id: ItemTab; label: string; hot?: boolean }> = [
   { id: 'pending', label: 'Chờ duyệt', hot: true },
@@ -131,10 +132,10 @@ function ListInner() {
             <p className="sub" data-sa="subtitle">Kênh tiếp nhận đề xuất, cảnh báo và báo cáo từ AI Agent SEO/GEO. Chỉ CEO / MKL / Account Manager được duyệt.</p>
           </div>
           <div className="sa-actions">
-            <Link className="btn sm" href="/seo/agent/onboarding">＋ Khởi tạo triển khai</Link>
+            <Link className="btn sm" href={seoScopedHref('/seo/agent/onboarding', params.toString())}>＋ Khởi tạo triển khai</Link>
             <button type="button" className="btn btn-secondary sm" data-sa="export" onClick={() => setExportOpen(true)}>⇩ Xuất Excel</button>
-            <Link className="btn btn-secondary sm" href="/seo/agent/reports">Báo cáo tuần</Link>
-            <Link className="btn btn-secondary sm" href="/seo/agent/reports/monthly">Báo cáo tháng</Link>
+            <Link className="btn btn-secondary sm" href={seoScopedHref('/seo/agent/reports', params.toString())}>Báo cáo tuần</Link>
+            <Link className="btn btn-secondary sm" href={seoScopedHref('/seo/agent/reports/monthly', params.toString())}>Báo cáo tháng</Link>
           </div>
         </div>
         {loading || pending ? <SkeletonRows /> : null}
@@ -178,11 +179,11 @@ function ListInner() {
             </select>
             <input aria-label="Từ ngày" type="date" value={filters.from} onChange={(event) => replace({ from: event.target.value })} />
             <input aria-label="Đến ngày" type="date" value={filters.to} onChange={(event) => replace({ to: event.target.value })} />
-            <input aria-label="Tìm đề xuất" placeholder="Tìm tiêu đề" value={qInput} onChange={(event) => {
+            <input aria-label="Tìm cảnh báo theo tiêu đề" placeholder="Tìm tiêu đề cảnh báo" value={qInput} onChange={(event) => {
               const value = event.target.value;
               setQInput(value);
               window.clearTimeout((window as unknown as { seoQ?: number }).seoQ);
-              (window as unknown as { seoQ?: number }).seoQ = window.setTimeout(() => replace({ q: value }), 300);
+              (window as unknown as { seoQ?: number }).seoQ = window.setTimeout(() => replace({ q: normalizeAlertTitleQuery(value) }), 300);
             }} />
           </div>
         </div>
@@ -190,9 +191,12 @@ function ListInner() {
         {rows.length ? (
           <div className="list-cards">
             {rows.map((row) => {
-              const href = row.proposal_type === 'report' && row.payload.report_id
-                ? `/seo/agent/reports/${String(row.payload.report_id)}`
-                : `/seo/agent/items/${row.id}`;
+              const href = seoScopedHref(
+                row.proposal_type === 'report' && row.payload.report_id
+                  ? `/seo/agent/reports/${String(row.payload.report_id)}`
+                  : `/seo/agent/items/${row.id}`,
+                params.toString(),
+              );
               return (
                 <article key={row.id} className="list-card">
                   <SeverityBadge severity={row.severity} group={row.severity_group} />
@@ -214,9 +218,12 @@ function ListInner() {
               </thead>
               <tbody>
                 {rows.map((row) => {
-                  const href = row.proposal_type === 'report' && row.payload.report_id
-                    ? `/seo/agent/reports/${String(row.payload.report_id)}`
-                    : `/seo/agent/items/${row.id}`;
+                  const href = seoScopedHref(
+                    row.proposal_type === 'report' && row.payload.report_id
+                      ? `/seo/agent/reports/${String(row.payload.report_id)}`
+                      : `/seo/agent/items/${row.id}`,
+                    params.toString(),
+                  );
                   return (
                     <tr key={row.id} className="row-link" onClick={() => router.push(href)}>
                       <td data-sa="td"><SeverityBadge severity={row.severity} group={row.severity_group} /></td>

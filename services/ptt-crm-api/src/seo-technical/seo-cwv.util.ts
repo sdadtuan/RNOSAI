@@ -1,3 +1,5 @@
+import { pagespeedApiKey } from './seo-cwv-errors';
+
 export function cwvRating(lcpMs: number | null, cls: number | null, inpMs: number | null): string {
   if (lcpMs == null && cls == null && inpMs == null) return 'unknown';
   let fails = 0;
@@ -53,12 +55,7 @@ export function parsePageSpeedResponse(data: Record<string, unknown>): {
 }
 
 export async function fetchPageSpeed(url: string, strategy = 'mobile'): Promise<Record<string, unknown>> {
-  const apiKey = (
-    process.env.PAGESPEED_API_KEY ??
-    process.env.GOOGLE_PAGESPEED_API_KEY ??
-    process.env.GOOGLE_API_KEY ??
-    ''
-  ).trim();
+  const apiKey = pagespeedApiKey();
   if (!apiKey) throw new Error('pagespeed_api_key_missing');
   const qs = new URLSearchParams({
     url,

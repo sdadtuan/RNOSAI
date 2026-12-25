@@ -15,6 +15,7 @@ import {
   type WeeklyReport,
 } from '@/lib/seo-agent-contract';
 import { severityGroupOf } from '@/lib/seo/vi-format';
+import { alertTitleMatches, normalizeAlertTitleQuery } from '@/lib/seo-uat-batch3';
 import {
   fetchSeoAgentItem,
   fetchSeoAgentItems,
@@ -100,7 +101,7 @@ function matchesQuery(row: SeoItem, query: ItemQuery): boolean {
   if (query.status && row.status !== query.status) return false;
   if (query.proposal_type && row.proposal_type !== query.proposal_type) return false;
   if (query.severity_group && row.severity_group !== query.severity_group) return false;
-  if (query.q && !`${row.title} ${row.external_ref ?? ''}`.toLowerCase().includes(query.q.toLowerCase())) return false;
+  if (query.q && !alertTitleMatches(`${row.title} ${row.external_ref ?? ''}`, normalizeAlertTitleQuery(query.q))) return false;
   return true;
 }
 

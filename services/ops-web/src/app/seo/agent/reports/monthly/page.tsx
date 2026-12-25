@@ -16,6 +16,7 @@ import {
 } from '@/lib/seo-agent-api';
 import { SeoScopeBar } from '@/components/seo-agent/SeoScopeBar';
 import { useSeoScope } from '@/components/seo-agent/useSeoScope';
+import { seoScopedHref } from '@/lib/seo-uat-batch3';
 import { EmptyState, ErrorCard, SkeletonRows } from '@/components/seo-agent/bits';
 
 function previousMonthValue(): string {
@@ -120,7 +121,7 @@ function MonthlyInner() {
             <h1 data-sa="title">Báo cáo SEO tháng</h1>
             <p className="sub" data-sa="subtitle">Excel nội bộ luôn xuất được. PDF cho khách chỉ xuất khi nhận xét đã được CEO / MKL / Account Manager duyệt và khớp số liệu hiện tại.</p>
           </div>
-          <div className="sa-actions"><Link className="btn btn-secondary sm" href="/seo/agent/reports">Báo cáo tuần</Link></div>
+          <div className="sa-actions"><Link className="btn btn-secondary sm" href={seoScopedHref('/seo/agent/reports', params.toString())}>Báo cáo tuần</Link></div>
         </div>
         {loading ? <SkeletonRows count={3} /> : null}
         {error ? <ErrorCard message={error} /> : null}

@@ -28,6 +28,7 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canApproveSeo, canViewSeoContent, canWriteSeo } from '@/lib/seo/caps';
+import { withSeoCustomerHref } from '@/lib/seo-uat-batch3';
 
 const REVIEW_STAGES = ['seo_review', 'aeo_review', 'technical_review', 'client_review'] as const;
 
@@ -218,12 +219,12 @@ export default function SeoContentDetailPage() {
       title="Content"
       breadcrumb={[
         { label: 'SEO / AEO', href: '/seo/hub' },
-        { label: 'Content', href: '/seo/content' },
+        { label: 'Content', href: withSeoCustomerHref('/seo/content', { customerId: content?.customer_id != null ? String(content.customer_id) : '' }) },
         { label: content?.title ?? `#${contentId}` },
       ]}
     >
       <DetailPageLayout
-        backHref="/seo/content"
+        backHref={withSeoCustomerHref('/seo/content', { customerId: content?.customer_id != null ? String(content.customer_id) : '' })}
         backLabel="← Pipeline"
         title={content?.title ?? 'Content detail'}
         subtitle={

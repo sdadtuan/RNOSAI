@@ -25,6 +25,13 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canConfigureSeoSettings, canViewSeoStrategy, canWriteSeo } from '@/lib/seo/caps';
+import {
+  kpiMetricLabel,
+  nextSeoCustomerSearch,
+  pickSeoCustomerId,
+  SEO_KPI_METRIC_OPTIONS,
+  withSeoCustomerHref,
+} from '@/lib/seo-uat-batch3';
 
 type OkrGoal = Record<string, unknown> & {
   id: number;
@@ -70,6 +77,8 @@ function SeoStrategyContent() {
   const [kpiTarget, setKpiTarget] = useState('');
   const [kpiCurrent, setKpiCurrent] = useState('');
   const [kpiUnit, setKpiUnit] = useState('');
+  const [kpiPeriod, setKpiPeriod] = useState('');
+  const [kpiDeadline, setKpiDeadline] = useState('');
   const [kpiBusy, setKpiBusy] = useState(false);
 
   const ensureAuth = useCallback(async (): Promise<string | null> => {
@@ -131,11 +140,15 @@ function SeoStrategyContent() {
       if (!access) return;
       const out = await fetchSeoClients(access);
       setClients(out.clients);
-      if (!customerId && out.clients[0]) {
-        setCustomerId(String(out.clients[0].customer_id));
-      }
+      setCustomerId((prev) =>
+        pickSeoCustomerId({
+          urlCustomerId: searchParams.get('customer_id'),
+          currentCustomerId: prev,
+          firstClientId: out.clients[0]?.customer_id,
+        }),
+      );
     })();
-  }, [ensureAuth, customerId]);
+  }, [ensureAuth, customerId, searchParams]);
 
   useEffect(() => {
     const cid = Number.parseInt(customerId, 10);
@@ -195,6 +208,8 @@ function SeoStrategyContent() {
     setKpiTarget('');
     setKpiCurrent('');
     setKpiUnit('');
+    setKpiPeriod('');
+    setKpiDeadline('');
   }
 
   function startCreateKpi(goalId?: number) {
@@ -211,6 +226,8 @@ function SeoStrategyContent() {
     setKpiTarget(kpi.target_value != null ? String(kpi.target_value) : '');
     setKpiCurrent(kpi.current_value != null ? String(kpi.current_value) : '');
     setKpiUnit(String(kpi.unit ?? ''));
+    setKpiPeriod(String(kpi.period ?? ''));
+    setKpiDeadline(kpi.deadline != null ? String(kpi.deadline).slice(0, 10) : '');
     setShowKpiForm(true);
   }
 
@@ -229,6 +246,8 @@ function SeoStrategyContent() {
         target_value: kpiTarget.trim() ? Number(kpiTarget) : null,
         current_value: kpiCurrent.trim() ? Number(kpiCurrent) : null,
         unit: kpiUnit.trim(),
+        period: kpiPeriod.trim(),
+        deadline: kpiDeadline.trim() || null,
       };
       if (editingKpiId) {
         await updateSeoStrategyKpi(access, cid, editingKpiId, body);
@@ -254,7 +273,7 @@ function SeoStrategyContent() {
       title="Strategy OKR"
       subtitle="S-05 · Goals → KPIs → Initiatives"
       actions={
-        <Link href="/seo/reports" className="btn btn-sm btn-secondary">
+        <Link href={withSeoCustomerHref('/seo/reports', { customerId })} className="btn btn-sm btn-secondary">
           Báo cáo
         </Link>
       }
@@ -263,7 +282,15 @@ function SeoStrategyContent() {
         <div className="form-row" style={{ alignItems: 'end', gap: '1rem', flexWrap: 'wrap' }}>
             <label>
               Client
-              <select value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+              <select
+                value={customerId}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setCustomerId(next);
+                  const qs = nextSeoCustomerSearch(searchParams.toString(), next);
+                  router.replace(qs ? `?${qs}` : '?', { scroll: false });
+                }}
+              >
                 <option value="">— Chọn client —</option>
                 {clients.map((c) => (
                   <option key={c.customer_id} value={c.customer_id}>
@@ -302,7 +329,15 @@ function SeoStrategyContent() {
             <h2 style={{ marginTop: 0, fontSize: '1.1rem' }}>
               {editingKpiId ? 'Chỉnh sửa KPI' : 'Thêm KPI'}
             </h2>
-            <div className="form-row" style={{ alignItems: 'end', gap: '1rem', flexWrap: 'wrap' }}>
+            <div
+              className="form-row"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))',
+                alignItems: 'end',
+                gap: '1rem',
+              }}
+            >
               <label>
                 Goal
                 <select value={kpiGoalId} onChange={(e) => setKpiGoalId(e.target.value)}>
@@ -315,28 +350,55 @@ function SeoStrategyContent() {
                 </select>
               </label>
               <label>
-                Metric label
+                Chỉ số
+                <select
+                  value={SEO_KPI_METRIC_OPTIONS.some((item) => item.key === kpiKey) ? kpiKey : ''}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    const known = SEO_KPI_METRIC_OPTIONS.find((item) => item.key === next);
+                    setKpiKey(next);
+                    if (known) {
+                      setKpiLabel(known.label);
+                      if (!kpiUnit) setKpiUnit(known.unit);
+                    }
+                  }}
+                >
+                  <option value="">— Chọn chỉ số —</option>
+                  {SEO_KPI_METRIC_OPTIONS.map((item) => (
+                    <option key={item.key} value={item.key}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Tên KPI
                 <input value={kpiLabel} onChange={(e) => setKpiLabel(e.target.value)} />
               </label>
               <label>
-                Metric key
-                <input
-                  value={kpiKey}
-                  onChange={(e) => setKpiKey(e.target.value)}
-                  placeholder="gsc_clicks"
-                />
-              </label>
-              <label>
-                Current
+                Hiện tại
                 <input value={kpiCurrent} onChange={(e) => setKpiCurrent(e.target.value)} type="number" />
               </label>
               <label>
-                Target
+                Mục tiêu
                 <input value={kpiTarget} onChange={(e) => setKpiTarget(e.target.value)} type="number" />
               </label>
               <label>
-                Unit
-                <input value={kpiUnit} onChange={(e) => setKpiUnit(e.target.value)} placeholder="%" />
+                Đơn vị
+                <input
+                  value={kpiUnit}
+                  onChange={(e) => setKpiUnit(e.target.value)}
+                  placeholder="%"
+                  style={{ width: '100%', minWidth: 0 }}
+                />
+              </label>
+              <label>
+                Kỳ đo
+                <input value={kpiPeriod} onChange={(e) => setKpiPeriod(e.target.value)} placeholder="2026-Q4" />
+              </label>
+              <label>
+                Hạn mục tiêu
+                <input value={kpiDeadline} onChange={(e) => setKpiDeadline(e.target.value)} type="date" />
               </label>
               <button
                 type="button"
@@ -382,19 +444,23 @@ function SeoStrategyContent() {
                       <thead>
                         <tr>
                           <th>KPI</th>
-                          <th>Current</th>
-                          <th>Target</th>
-                          <th>Unit</th>
+                          <th>Hiện tại</th>
+                          <th>Mục tiêu</th>
+                          <th style={{ minWidth: 72, whiteSpace: 'nowrap' }}>Đơn vị</th>
+                          <th>Kỳ đo</th>
+                          <th>Hạn</th>
                           {canWrite ? <th /> : null}
                         </tr>
                       </thead>
                       <tbody>
                         {(goal.kpis ?? []).map((kpi, idx) => (
                           <tr key={String(kpi.id ?? idx)}>
-                            <td>{String(kpi.metric_label ?? kpi.metric_key ?? '—')}</td>
+                            <td>{kpiMetricLabel(String(kpi.metric_key ?? ''), String(kpi.metric_label ?? ''))}</td>
                             <td>{String(kpi.current_value ?? '—')}</td>
                             <td>{String(kpi.target_value ?? '—')}</td>
-                            <td>{String(kpi.unit ?? '—')}</td>
+                            <td style={{ minWidth: 72, whiteSpace: 'nowrap' }}>{String(kpi.unit ?? '—')}</td>
+                            <td>{String(kpi.period || '—')}</td>
+                            <td>{kpi.deadline != null ? String(kpi.deadline).slice(0, 10) : '—'}</td>
                             {canWrite ? (
                               <td>
                                 <button

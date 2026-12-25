@@ -17,6 +17,7 @@ const MODULE_LINKS = [
   { href: '/seo/aeo', label: 'AEO' },
   { href: '/seo/authority', label: 'Authority' },
   { href: '/seo/reports', label: 'Reports' },
+  { href: '/seo/agent', label: 'SEO Agent' },
 ] as const;
 
 export function SeoClientWorkspaceNav({

@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException, OnModuleDestroy } from '@nestjs/common';
 import { Pool } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
+import { OPEN_CRITICAL_SQL } from '../seo-common/seo-open-critical';
 import {
   SeoClientSettings,
   SeoClientTaskServiceRow,
@@ -195,7 +196,7 @@ export class SeoAdminRepository implements OnModuleDestroy {
       await Promise.all([
       this.openAlertsCount(),
       this.failedSyncRuns(),
-      this.criticalCount(null),
+      this.criticalCount(params.customerId ?? null),
       this.contentDelivery(params.customerId),
       this.gscTotals(params.customerId, Math.min(params.days, 28)),
       this.gscDailyTrend(cidFilter, trendDays),
@@ -241,7 +242,11 @@ export class SeoAdminRepository implements OnModuleDestroy {
       alerts.push({
         severity: 'danger',
         message: `${globalCritical} issue kỹ thuật critical đang mở.`,
-        link: '/seo/technical',
+        link: params.customerId
+          ? `/seo/technical?customer_id=${params.customerId}`
+          : criticalIssues.length === 1
+            ? `/seo/technical?customer_id=${criticalIssues[0].customer_id}`
+            : '/seo/technical',
         link_label: 'Technical Console',
       });
     }
@@ -304,7 +309,7 @@ export class SeoAdminRepository implements OnModuleDestroy {
   private async criticalCount(customerId: number | null): Promise<number> {
     const params: unknown[] = [];
     let sql = `SELECT COUNT(*) AS c FROM ${SCHEMA}.seo_technical_issues
-               WHERE severity = 'critical' AND status NOT IN ('closed', 'verified')`;
+               WHERE ${OPEN_CRITICAL_SQL}`;
     if (customerId != null) {
       sql += ' AND customer_id = $1';
       params.push(customerId);

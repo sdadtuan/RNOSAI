@@ -22,6 +22,7 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canViewSeoAuthority, canWriteSeo } from '@/lib/seo/caps';
+import { nextSeoCustomerSearch, pickSeoCustomerId } from '@/lib/seo-uat-batch3';
 import { useUploadProgress } from '@/components/ui/FileUploadProgress';
 import { pushToast } from '@/lib/toast';
 
@@ -96,9 +97,15 @@ function SeoAuthorityContent() {
       if (!access) return;
       const out = await fetchSeoClients(access);
       setClients(out.clients);
-      if (!customerId && out.clients[0]) setCustomerId(String(out.clients[0].customer_id));
+      setCustomerId((prev) =>
+        pickSeoCustomerId({
+          urlCustomerId: searchParams.get('customer_id'),
+          currentCustomerId: prev,
+          firstClientId: out.clients[0]?.customer_id,
+        }),
+      );
     })();
-  }, [ensureAuth, customerId]);
+  }, [ensureAuth, customerId, searchParams]);
 
   useEffect(() => {
     const cid = Number.parseInt(customerId, 10);
@@ -127,7 +134,16 @@ function SeoAuthorityContent() {
         <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'end' }}>
           <label>
             Client
-            <select value={customerId} onChange={(e) => setCustomerId(e.target.value)} style={{ display: 'block', marginTop: 4 }}>
+            <select
+              value={customerId}
+              onChange={(e) => {
+                const next = e.target.value;
+                setCustomerId(next);
+                const qs = nextSeoCustomerSearch(searchParams.toString(), next);
+                router.replace(qs ? `?${qs}` : '?', { scroll: false });
+              }}
+              style={{ display: 'block', marginTop: 4 }}
+            >
               <option value="">— chọn —</option>
               {clients.map((c) => (
                 <option key={c.customer_id} value={c.customer_id}>{c.customer_name}</option>

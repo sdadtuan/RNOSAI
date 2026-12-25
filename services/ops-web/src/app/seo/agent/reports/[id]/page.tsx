@@ -12,6 +12,7 @@ import { decideSeoAgentItem, downloadSeoFile } from '@/lib/seo-agent-api';
 import { formatDay, formatPercent, formatViNumber, statusLabel } from '@/lib/seo/vi-format';
 import { SeoScopeBar } from '@/components/seo-agent/SeoScopeBar';
 import { useSeoScope } from '@/components/seo-agent/useSeoScope';
+import { seoScopedHref } from '@/lib/seo-uat-batch3';
 import { ClicksChart, RankChart } from '@/components/seo-agent/Charts';
 import { EmptyState, ErrorCard, NoteSafe, SeverityBadge, SkeletonRows, StatusChip } from '@/components/seo-agent/bits';
 import { ApiError } from '@/lib/api';
@@ -31,7 +32,7 @@ function pctDelta(kpi: { delta_pct?: number | null } | undefined, suffix = 'so v
 function ReportInner() {
   const params = useParams<{ id: string }>();
   const { user, token, loading, error, logout } = useAdminCrmAuth((staff) => canViewSeoHub(staff));
-  const { scope, setScope } = useSeoScope();
+  const { scope, setScope, search } = useSeoScope();
   const [report, setReport] = useState<WeeklyReport | null>(null);
   const [missing, setMissing] = useState('');
   const [note, setNote] = useState('');
@@ -117,7 +118,7 @@ function ReportInner() {
                 <button type="button" className="btn btn-secondary sm" aria-label="Tuần trước" onClick={() => shiftWeek(-1)}>←</button>
                 <span className="fi ro" style={{ width: 'auto' }}>{report.week.iso || 'Tuần'}</span>
                 <button type="button" className="btn btn-secondary sm" aria-label="Tuần sau" onClick={() => shiftWeek(1)}>→</button>
-                <Link className="btn btn-secondary sm" href="/seo/agent/reports">← Danh sách</Link>
+                <Link className="btn btn-secondary sm" href={seoScopedHref('/seo/agent/reports', search)}>← Danh sách</Link>
               </div>
             </div>
             {report.legacy_note ? <p className="hint">{report.legacy_note}</p> : null}

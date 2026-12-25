@@ -21,6 +21,7 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canConfigureSeoSettings, canViewSeoAutomations } from '@/lib/seo/caps';
+import { formatIctDateTime, nextSeoCustomerSearch, pickSeoCustomerId, withSeoCustomerHref } from '@/lib/seo-uat-batch3';
 
 export default function SeoAutomationsPage() {
   return (
@@ -93,9 +94,15 @@ function SeoAutomationsContent() {
       if (!access) return;
       const out = await fetchSeoClients(access);
       setClients(out.clients);
-      if (!customerId && out.clients[0]) setCustomerId(String(out.clients[0].customer_id));
+      setCustomerId((prev) =>
+        pickSeoCustomerId({
+          urlCustomerId: searchParams.get('customer_id'),
+          currentCustomerId: prev,
+          firstClientId: out.clients[0]?.customer_id,
+        }),
+      );
     })();
-  }, [ensureAuth, customerId]);
+  }, [ensureAuth, customerId, searchParams]);
 
   useEffect(() => {
     void (async () => {
@@ -119,7 +126,7 @@ function SeoAutomationsContent() {
       title="Automations & Alerts"
       subtitle="Sync runs, job queue, alert checks — S-13"
       actions={
-        <Link href="/seo/reports" className="btn btn-sm btn-secondary">
+        <Link href={withSeoCustomerHref('/seo/reports', { customerId })} className="btn btn-sm btn-secondary">
           Reports
         </Link>
       }
@@ -128,7 +135,16 @@ function SeoAutomationsContent() {
         <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'end' }}>
           <label>
             Client filter
-            <select value={customerId} onChange={(e) => setCustomerId(e.target.value)} style={{ display: 'block', marginTop: 4 }}>
+            <select
+              value={customerId}
+              onChange={(e) => {
+                const next = e.target.value;
+                setCustomerId(next);
+                const qs = nextSeoCustomerSearch(searchParams.toString(), next);
+                router.replace(qs ? `?${qs}` : '?', { scroll: false });
+              }}
+              style={{ display: 'block', marginTop: 4 }}
+            >
               <option value="">Tất cả</option>
               {clients.map((c) => (
                 <option key={c.customer_id} value={c.customer_id}>{c.customer_name}</option>
@@ -190,7 +206,7 @@ function SeoAutomationsContent() {
                       <tr key={String(r.id)}>
                         <td>{String(r.source)}</td>
                         <td>{String(r.status)}</td>
-                        <td className="muted">{String(r.started_at ?? '—')}</td>
+                        <td className="muted">{formatIctDateTime(r.started_at != null ? String(r.started_at) : null)}</td>
                         <td>{String(r.rows_imported ?? 0)}</td>
                       </tr>
                     ))}
@@ -222,7 +238,7 @@ function SeoAutomationsContent() {
                       <tr key={String(j.id)}>
                         <td>{String(j.job_type)}</td>
                         <td>{String(j.status)}</td>
-                        <td className="muted">{String(j.created_at ?? '—')}</td>
+                        <td className="muted">{formatIctDateTime(j.created_at != null ? String(j.created_at) : null)}</td>
                       </tr>
                     ))}
                     {!recentJobs.length && (

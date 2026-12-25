@@ -2,6 +2,8 @@ import { BadRequestException, Injectable, NotFoundException, OnModuleDestroy } f
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
+import { OPEN_CRITICAL_SQL } from '../seo-common/seo-open-critical';
+import { translateCwvError } from './seo-cwv-errors';
 import { effectivePageSpeed } from './seo-cwv.util';
 import { ISSUE_SEVERITIES, SEO_TECH_SCHEMA } from './seo-technical.constants';
 import {
@@ -64,7 +66,9 @@ export class SeoTechnicalRepository implements OnModuleDestroy {
       values.push(params.severity);
       sql += ` AND severity = $${values.length}`;
     }
-    if (params?.status) {
+    if (params?.status === 'open') {
+      sql += ` AND status NOT IN ('closed', 'verified')`;
+    } else if (params?.status) {
       values.push(params.status);
       sql += ` AND status = $${values.length}`;
     } else {
@@ -94,7 +98,7 @@ export class SeoTechnicalRepository implements OnModuleDestroy {
   async countOpenCritical(customerId?: number): Promise<number> {
     const values: unknown[] = [];
     let sql = `SELECT COUNT(*) AS c FROM ${SCHEMA}.seo_technical_issues
-               WHERE severity = 'critical' AND status NOT IN ('closed', 'verified')`;
+               WHERE ${OPEN_CRITICAL_SQL}`;
     if (customerId != null) {
       values.push(customerId);
       sql += ` AND customer_id = $${values.length}`;
@@ -201,11 +205,11 @@ export class SeoTechnicalRepository implements OnModuleDestroy {
     );
     const urls = pages.rows.map((r) => r.url).filter(Boolean);
     if (urls.length) return urls;
-    const settings = await this.db.query<{ domains: unknown }>(
-      `SELECT domains FROM ${SCHEMA}.seo_client_settings WHERE customer_id = $1`,
+    const settings = await this.db.query<{ domains_json: unknown }>(
+      `SELECT domains_json FROM ${SCHEMA}.seo_client_settings WHERE customer_id = $1`,
       [customerId],
     );
-    const domainsRaw = settings.rows[0]?.domains;
+    const domainsRaw = settings.rows[0]?.domains_json;
     let domains: string[] = [];
     if (Array.isArray(domainsRaw)) domains = domainsRaw.map(String);
     else if (domainsRaw) {
@@ -297,7 +301,8 @@ export class SeoTechnicalRepository implements OnModuleDestroy {
           cwv_rating: String(metrics.cwv_rating ?? 'unknown'),
         });
       } catch (err) {
-        errors.push(`${url}: ${err instanceof Error ? err.message : String(err)}`);
+        const raw = err instanceof Error ? err.message : String(err);
+        errors.push(`${url}: ${translateCwvError(raw)}`);
       }
     }
     return { customer_id: customerId, captured: snapshots.length, snapshots, errors };

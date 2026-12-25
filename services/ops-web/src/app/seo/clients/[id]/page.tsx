@@ -28,6 +28,7 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canConfigureSeoSettings, canViewSeoClientWorkspace } from '@/lib/seo/caps';
+import { formatIctDateTime } from '@/lib/seo-uat-batch3';
 import type { SeoClientTab } from '@/lib/seo/types';
 
 function parseTab(raw: string | null): SeoClientTab {
@@ -339,7 +340,7 @@ export default function SeoClientWorkspacePage() {
                       <td>{run.source}</td>
                       <td>{run.status}</td>
                       <td>{run.rows_imported}</td>
-                      <td>{run.started_at ? new Date(run.started_at).toLocaleString() : '—'}</td>
+                      <td>{run.started_at ? formatIctDateTime(run.started_at) : '—'}</td>
                     </tr>
                   ))}
                 </tbody>

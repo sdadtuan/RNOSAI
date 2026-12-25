@@ -23,6 +23,7 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canViewSeoGovernance } from '@/lib/seo/caps';
+import { nextSeoCustomerSearch, pickSeoCustomerId, withSeoCustomerHref } from '@/lib/seo-uat-batch3';
 
 export default function SeoGovernancePage() {
   return (
@@ -114,11 +115,15 @@ function SeoGovernanceContent() {
       if (!access) return;
       const out = await fetchSeoClients(access);
       setClients(out.clients);
-      if (!customerId && out.clients[0]) {
-        setCustomerId(String(out.clients[0].customer_id));
-      }
+      setCustomerId((prev) =>
+        pickSeoCustomerId({
+          urlCustomerId: searchParams.get('customer_id'),
+          currentCustomerId: prev,
+          firstClientId: out.clients[0]?.customer_id,
+        }),
+      );
     })();
-  }, [ensureAuth, customerId]);
+  }, [ensureAuth, customerId, searchParams]);
 
   useEffect(() => {
     void (async () => {
@@ -142,7 +147,7 @@ function SeoGovernanceContent() {
       title="Governance Hub"
       subtitle="S-14 · Policies, compliance, content pipeline"
       actions={
-        <Link href="/seo/content" className="btn btn-sm btn-secondary">
+        <Link href={withSeoCustomerHref('/seo/content', { customerId })} className="btn btn-sm btn-secondary">
           Content Pipeline
         </Link>
       }
@@ -151,7 +156,15 @@ function SeoGovernanceContent() {
         <div className="form-row" style={{ alignItems: 'end', gap: '1rem', flexWrap: 'wrap' }}>
             <label>
               Client
-              <select value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+              <select
+                value={customerId}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setCustomerId(next);
+                  const qs = nextSeoCustomerSearch(searchParams.toString(), next);
+                  router.replace(qs ? `?${qs}` : '?', { scroll: false });
+                }}
+              >
                 <option value="">— Chọn client —</option>
                 {clients.map((c) => (
                   <option key={c.customer_id} value={c.customer_id}>
@@ -242,7 +255,7 @@ function SeoGovernanceContent() {
             <div className="page-card stack-gap">
               <p style={{ margin: 0 }}>
                 Governance được đánh giá khi content chuyển trạng thái trong{' '}
-                <Link href="/seo/content" className="nav-link">
+                <Link href={withSeoCustomerHref('/seo/content', { customerId })} className="nav-link">
                   Content Pipeline
                 </Link>
                 . Violations sẽ chặn approve cho đến khi override.

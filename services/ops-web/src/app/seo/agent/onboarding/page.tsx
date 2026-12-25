@@ -13,6 +13,7 @@ import { avatarCode } from '@/lib/seo/vi-format';
 import { seoTemplateDisplayName } from '@/lib/seo-template-label';
 import { onboardingProjectMessage } from './project-required';
 import { countValidTrackedKeywords, mergeGeoPrompts, unknownIndustryPromptNotice } from '@/lib/seo-uat-batch1';
+import { seoScopedHref } from '@/lib/seo-uat-batch3';
 import {
   createSeoProject,
   deleteSeoPrompt,
@@ -477,7 +478,7 @@ function SeoOnboardingPage() {
             <p className={styles.sub}>Chọn khách hàng và dự án từ CRM, nhập dữ liệu đầu vào, chọn workflow. Workflow tạo ra ở trạng thái nháp và vẫn tắt.</p>
           </div>
           <div className={styles.actions}>
-            <Link className="btn" href="/seo/agent">← SEO Agent</Link>
+            <Link className="btn" href={seoScopedHref('/seo/agent', searchParams.toString())}>← SEO Agent</Link>
             <button type="button" className="btn" disabled={submitting} onClick={() => void submit(false)}>{submitting ? 'Đang lưu…' : 'Lưu nháp'}</button>
             <button type="button" className="btn btn-primary" disabled={submitting} onClick={() => void submit(true)}>{submitting ? 'Đang gửi…' : 'Gửi khởi tạo →'}</button>
           </div>
