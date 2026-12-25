@@ -7,6 +7,7 @@ import { severityGroup } from './seo-emit';
 import { normalizeSiteDomain, requireOnboardingProject } from './seo-onboarding.util';
 import { SeoImportBundle } from './seo-excel';
 import { InstantiatedSeoWorkflow } from './seo-templates';
+import { trackedKeywordsToSync } from './seo-tracked-sync';
 
 function nextSaigonDay(iso: string): string {
   const [year, month, day] = iso.split('-').map(Number);
@@ -576,12 +577,21 @@ export class SeoAgentRepository implements OnModuleDestroy {
            SET legal_name = EXCLUDED.legal_name, same_as = EXCLUDED.same_as, faq = EXCLUDED.faq, updated_at = NOW()`,
         [siteId, bundle.entity.orgType, bundle.entity.legalName, bundle.entity.alternateNames, bundle.entity.logoUrl, bundle.entity.sameAs, JSON.stringify(bundle.entity.faq), bundle.entity.faqPageUrl, bundle.entity.addressCountry],
       );
-      for (const row of bundle.tracked) {
+      const tracked = trackedKeywordsToSync(bundle.tracked ?? []);
+      await client.query(
+        `UPDATE seo_agent_rank_keywords SET active = FALSE WHERE site_id = $1::uuid AND active IS TRUE`,
+        [siteId],
+      );
+      for (const row of tracked) {
         await client.query(
           `INSERT INTO seo_agent_rank_keywords (site_id, keyword, target_url, location_code, language_code, device, depth, priority, active)
-           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9)
-           ON CONFLICT (site_id, keyword, location_code, language_code, device) DO NOTHING`,
-          [siteId, row.keyword, row.targetUrl, row.locationCode, row.languageCode, row.device, row.depth, row.priority, row.active],
+           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, TRUE)
+           ON CONFLICT (site_id, keyword, location_code, language_code, device) DO UPDATE
+             SET target_url = EXCLUDED.target_url,
+                 depth = EXCLUDED.depth,
+                 priority = EXCLUDED.priority,
+                 active = TRUE`,
+          [siteId, row.keyword, row.targetUrl, row.locationCode, row.languageCode, row.device, row.depth, row.priority],
         );
       }
       for (const prompt of bundle.prompts) {
@@ -613,6 +623,10 @@ export class SeoAgentRepository implements OnModuleDestroy {
     } finally {
       client.release();
     }
+  }
+
+  async findLiveSeoWorkflow(input: { siteId: string; templateCode: string; clientId: string | null }): Promise<string | null> {
+    return findLiveSeoWorkflow(this.db, input);
   }
 
   async insertDraftWorkflow(workflow: InstantiatedSeoWorkflow, customerId: string, projectId: string | null, clientId: string | null, actor: string | null): Promise<string> {
@@ -1194,6 +1208,25 @@ export class SeoAgentRepository implements OnModuleDestroy {
   }
 }
 
+async function findLiveSeoWorkflow(
+  client: { query: PoolClient['query'] },
+  input: { siteId: string; templateCode: string; clientId: string | null },
+): Promise<string | null> {
+  const found = await client.query(
+    `SELECT id::text
+       FROM automation_workflows
+      WHERE status <> 'archived'
+        AND COALESCE(definition_json->>'seo_agent', '') IN ('true', 't')
+        AND definition_json->>'site_id' = $1
+        AND definition_json->>'template_code' = $2
+        AND client_id IS NOT DISTINCT FROM $3::uuid
+      ORDER BY created_at ASC, id ASC
+      LIMIT 1`,
+    [input.siteId, input.templateCode, input.clientId],
+  );
+  return found.rows[0] ? String(found.rows[0].id) : null;
+}
+
 async function insertDraftWorkflow(
   client: PoolClient,
   workflow: InstantiatedSeoWorkflow,
@@ -1204,6 +1237,12 @@ async function insertDraftWorkflow(
 ): Promise<string> {
   if (workflow.status !== 'draft' || workflow.activates) {
     throw new Error('template_must_stay_draft');
+  }
+  const siteId = typeof workflow.definition.site_id === 'string' ? workflow.definition.site_id : null;
+  const templateCode = typeof workflow.definition.template_code === 'string' ? workflow.definition.template_code : null;
+  if (siteId && templateCode) {
+    const existing = await findLiveSeoWorkflow(client, { siteId, templateCode, clientId });
+    if (existing) return existing;
   }
   const inserted = await client.query(
     `INSERT INTO automation_workflows (name, trigger_type, status, definition_json, created_by, customer_id, project_id, client_id)

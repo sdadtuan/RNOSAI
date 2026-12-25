@@ -111,6 +111,7 @@ export interface ItemQuery {
   site_id?: string;
   customer_id?: string;
   project_id?: string;
+  seo_project_id?: string;
   proposal_type?: string;
   severity_group?: string;
   from?: string;

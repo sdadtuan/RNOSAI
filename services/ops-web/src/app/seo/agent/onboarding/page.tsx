@@ -12,6 +12,7 @@ import { canViewSeoHub, isSeoApprover } from '@/lib/seo/caps';
 import { avatarCode } from '@/lib/seo/vi-format';
 import { seoTemplateDisplayName } from '@/lib/seo-template-label';
 import { onboardingProjectMessage } from './project-required';
+import { countValidTrackedKeywords, mergeGeoPrompts, unknownIndustryPromptNotice } from '@/lib/seo-uat-batch1';
 import {
   createSeoProject,
   deleteSeoPrompt,
@@ -249,9 +250,15 @@ function SeoOnboardingPage() {
     if (!token || !industry.trim()) { setPromptError('Nhập ngành trước khi nạp prompt GEO.'); return; }
     try {
       const out = await fetchSeoPromptCatalog(token, industry.trim());
-      setPrompts(out.data.map((row) => ({ rowKey: newRowKey(), industry: row.industry, intent: row.intent, promptText: row.promptText, priority: row.priority })));
+      const loaded = out.data.map((row) => ({ rowKey: newRowKey(), industry: row.industry, intent: row.intent, promptText: row.promptText, priority: row.priority }));
+      if (!loaded.length) {
+        setPromptError(unknownIndustryPromptNotice(industry, 0));
+        setMessage('');
+        return;
+      }
+      setPrompts((current) => mergeGeoPrompts(current, loaded));
       setPromptError('');
-      setMessage(`Đã nạp ${out.data.length} prompt mẫu. Chúng được lưu khi bấm Lưu nháp hoặc Gửi khởi tạo.`);
+      setMessage(`Đã nạp ${loaded.length} prompt mẫu. Prompt trùng nội dung được giữ nguyên. Chúng được lưu khi bấm Lưu nháp hoặc Gửi khởi tạo.`);
     } catch (err) { setPromptError(clientErrorText(err)); }
   };
 
@@ -452,10 +459,11 @@ function SeoOnboardingPage() {
     router.replace(search ? `?${search}` : '?', { scroll: false });
   };
   const trackedSlice = tracked.slice(trackedPage * PAGE_SIZE, trackedPage * PAGE_SIZE + PAGE_SIZE);
+  const validTrackedCount = countValidTrackedKeywords(tracked);
   const checks = [
     { ok: step1, text: step1 ? 'Khách hàng, client và domain đã có.' : 'Chưa đủ khách hàng, client hoặc domain.' },
     { ok: Boolean(gscProperty.trim()), text: gscProperty.trim() ? 'Đã có GSC property.' : 'Thiếu GSC property.' },
-    { ok: tracked.length > 0, text: tracked.length ? `${tracked.length} từ khoá theo dõi.` : 'Chưa có từ khoá theo dõi.' },
+    { ok: validTrackedCount > 0, text: validTrackedCount ? `${validTrackedCount} từ khoá theo dõi.` : 'Chưa có từ khoá theo dõi.' },
     { ok: aiCap.trim() !== '' || dfsCap.trim() !== '', text: aiCap.trim() || dfsCap.trim() ? 'Đã nhập trần cho provider trả phí.' : 'Chưa có trần. Provider trả phí sẽ bị chặn.' },
     { ok: workerOn, text: workerOn ? 'Worker trên tiến trình API đang bật.' : 'Worker đang tắt. Kiểm tra điều kiện không xếp hàng.' },
   ];
