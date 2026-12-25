@@ -96,20 +96,42 @@ export class SeoAgentRepository implements OnModuleDestroy {
       `SELECT i.id::text, i.customer_id::text, i.client_id::text, i.project_id::text, i.site_id::text,
               s.domain, s.project_name, s.seo_project_id::text, i.proposal_type, i.workflow_code, i.severity, i.title, i.status,
               i.payload_json, i.evidence_json, i.approval_id::text, i.expires_at, i.decided_by,
-              i.decided_at, i.decision_note, i.created_at
+              i.decided_at, i.decision_note, i.created_at, i.kind
          FROM seo_agent_items i
          LEFT JOIN seo_agent_sites s ON s.id = i.site_id
         WHERE ($1::uuid[] IS NULL OR i.client_id = ANY($1::uuid[]))
           AND ($2::bigint IS NULL OR i.customer_id = $2::bigint)
           AND ($3::uuid IS NULL OR i.site_id = $3::uuid)
-          AND ($4::bigint[] IS NULL OR s.seo_project_id = ANY($4::bigint[]))
+          AND (
+            $4::bigint[] IS NULL
+            OR s.seo_project_id = ANY($4::bigint[])
+            OR (
+              i.site_id IS NULL
+              AND $3::uuid IS NULL
+              AND (
+                EXISTS (
+                  SELECT 1 FROM seo_agent_sites sx
+                   WHERE sx.customer_id = i.customer_id
+                     AND i.project_id IS NOT NULL
+                     AND sx.project_id = i.project_id
+                     AND sx.seo_project_id = ANY($4::bigint[])
+                )
+                OR NOT EXISTS (
+                  SELECT 1 FROM seo_agent_sites sx
+                   WHERE sx.customer_id = i.customer_id
+                     AND sx.seo_project_id IS NOT NULL
+                     AND NOT (sx.seo_project_id = ANY($4::bigint[]))
+                )
+              )
+            )
+          )
           AND ($5::text[] IS NULL OR i.status = ANY($5::text[]))
           AND ($6::timestamptz IS NULL OR i.created_at >= $6::timestamptz)
           AND ($7::timestamptz IS NULL OR i.created_at < $7::timestamptz)
           AND (
             $8::text[] IS NULL
-            OR ('proposals' = ANY($8::text[]) AND i.proposal_type NOT IN ('alert', 'report', 'report_narrative'))
-            OR ('alerts' = ANY($8::text[]) AND i.proposal_type = 'alert')
+            OR ('proposals' = ANY($8::text[]) AND i.proposal_type NOT IN ('alert', 'report', 'report_narrative') AND COALESCE(i.kind, 'proposal') <> 'alert')
+            OR ('alerts' = ANY($8::text[]) AND (i.proposal_type = 'alert' OR i.kind = 'alert'))
             OR ('links' = ANY($8::text[]) AND i.proposal_type = 'internal_links')
             OR ('weekly' = ANY($8::text[]) AND i.proposal_type = 'report')
           )

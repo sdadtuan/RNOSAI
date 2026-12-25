@@ -202,7 +202,7 @@ export function buildSnapshot(input: SnapshotInput): MonthlySnapshot {
     issues: issuesSorted,
     technicalAudit: current.technicalAudit,
     geoAudit: current.geoAudit,
-    geo: geoSorted.slice(0, LIMITS.geo),
+    geo: geoSorted,
     geoTotal: geoSorted.length,
     proposals: [...current.proposals].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(0, LIMITS.proposals),
     approvals: [...current.approvals].sort((a, b) => a.at.localeCompare(b.at)).slice(0, LIMITS.approvals),
