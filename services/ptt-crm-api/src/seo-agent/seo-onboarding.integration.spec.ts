@@ -138,7 +138,8 @@ function bundle(domain: string, pattern: string | null, prompts: SeoImportBundle
         created_by TEXT,
         customer_id BIGINT,
         project_id UUID,
-        client_id UUID
+        client_id UUID,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
       CREATE TABLE automation_workflow_nodes (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -206,6 +207,9 @@ function bundle(domain: string, pattern: string | null, prompts: SeoImportBundle
     expect(row.rows[0]).toMatchObject({ id: saved.siteId, project_id: saved.siteId, domain: 'pttstore.com', url_pattern: '/san-pham/{slug}' });
     const definition = await query(`SELECT definition_json->>'site_id' AS site_id FROM automation_workflows`);
     expect(definition.rows.every((item) => item.site_id === saved.siteId)).toBe(true);
+    const workflowCount = await query(`SELECT COUNT(*)::int AS n FROM automation_workflows WHERE status <> 'archived'`);
+    expect(Number(workflowCount.rows[0].n)).toBe(1);
+    expect(second.workflowIds).toEqual(saved.workflowIds);
     const node = await query(`SELECT config_json->>'site_id' AS site_id FROM automation_workflow_nodes WHERE node_key = 'work_1'`);
     expect(node.rows[0].site_id).toBe(saved.siteId);
     const clients = await query(`SELECT COUNT(*)::int AS n FROM clients`);

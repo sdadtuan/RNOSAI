@@ -28,6 +28,8 @@ import { StaffNotificationsRepository } from '../staff-notifications/staff-notif
 import { findSeoTemplate, instantiateSeoTemplate, SEO_TEMPLATES } from './seo-templates';
 import { BudgetCap, BudgetProvider, BudgetScope } from '../automation-engine/budget-guard.util';
 import { decideTestRun, requireOnboardingProject, workerEnabledFromEnv } from './seo-onboarding.util';
+import { mapSeoItemQuery } from './seo-item-query';
+import { normalizeGeoIndustry } from './geo-industry';
 
 function missingTable(err: unknown): boolean {
   const code = (err as { code?: string }).code;
@@ -74,8 +76,9 @@ export class SeoAgentService {
   }
 
   promptCatalog(industry?: string) {
-    const rows = industry
-      ? GEO_PROMPT_CATALOG.filter((row) => row.industry === industry)
+    const slug = industry?.trim() ? normalizeGeoIndustry(industry) : '';
+    const rows = slug
+      ? GEO_PROMPT_CATALOG.filter((row) => row.industry === slug)
       : GEO_PROMPT_CATALOG;
     return rows;
   }
@@ -84,8 +87,7 @@ export class SeoAgentService {
     try {
       const ids = scope.restricted ? scope.allowedClientIds : null;
       // project_id is the UUID spend scope. seo_project_id is the seo_aeo.seo_projects SERIAL the UI picker sends.
-      if (query.project_id && !isRecordUuid(query.project_id)) throw new BadRequestException({ error: 'invalid_uuid', field: 'project_id' });
-      if (query.seo_project_id && !/^[1-9]\d*$/.test(query.seo_project_id)) throw new BadRequestException({ error: 'invalid_seo_project_id' });
+      const mapped = mapSeoItemQuery(query);
       if (query.customer_id && !/^\d+$/.test(query.customer_id)) throw new BadRequestException({ error: 'invalid_customer_id' });
       if (!this.links) {
         await this.repo.expireDue(ids);
@@ -103,8 +105,8 @@ export class SeoAgentService {
         status: query.status || null,
         siteId: query.site_id || null,
         customerId: query.customer_id || null,
-        projectId: query.project_id || null,
-        seoProjectId: query.seo_project_id || null,
+        projectId: mapped.project_id || null,
+        seoProjectId: mapped.seo_project_id || null,
         proposalType: query.proposal_type || null,
         severityGroup: query.severity_group || null,
         from: query.from || null,
@@ -120,17 +122,16 @@ export class SeoAgentService {
   }
 
   async itemCounts(scope: ClientScope, query: Record<string, string | undefined> = {}) {
-    if (query.project_id && !isRecordUuid(query.project_id)) throw new BadRequestException({ error: 'invalid_uuid', field: 'project_id' });
+    const mapped = mapSeoItemQuery(query);
     if (query.site_id && !isRecordUuid(query.site_id)) throw new BadRequestException({ error: 'invalid_uuid', field: 'site_id' });
-    if (query.seo_project_id && !/^[1-9]\d*$/.test(query.seo_project_id)) throw new BadRequestException({ error: 'invalid_seo_project_id' });
     if (query.customer_id && !/^\d+$/.test(query.customer_id)) throw new BadRequestException({ error: 'invalid_customer_id' });
     if (!this.links) return { pending: { total: 0, by_type: {} }, expiring_soon: { count: 0 }, critical_7d: { count: 0, warning_count: 0 }, decided_month: { approved: 0, rejected: 0, expired: 0 }, tabs: { pending: 0, alerts: 0, reports: 0, done: 0 } };
     await this.links.expireTogether({ notify: false });
     return this.links.itemCounts(scope.restricted ? scope.allowedClientIds : null, {
       siteId: query.site_id || null,
       customerId: query.customer_id || null,
-      projectId: query.project_id || null,
-      seoProjectId: query.seo_project_id || null,
+      projectId: mapped.project_id || null,
+      seoProjectId: mapped.seo_project_id || null,
     });
   }
 
@@ -503,6 +504,14 @@ export class SeoAgentService {
     const workflow = instantiateSeoTemplate(template, { ...input, clientId, requestedStatus: 'active', maxUrls });
     if (workflow.status !== 'draft') throw new ConflictException({ error: 'template_must_stay_draft' });
     try {
+      if (input.siteId && isRecordUuid(input.siteId)) {
+        const existing = await this.repo.findLiveSeoWorkflow({
+          siteId: input.siteId,
+          templateCode: template.code,
+          clientId,
+        });
+        if (existing) return { id: existing, status: 'draft' as const, activates: false as const };
+      }
       const id = await this.repo.insertDraftWorkflow(workflow, input.customerId, input.projectId, clientId, actor);
       return { id, status: 'draft' as const, activates: false as const };
     } catch (err) { this.unavailable(err); }

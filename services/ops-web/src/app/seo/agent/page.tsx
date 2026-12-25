@@ -14,6 +14,7 @@ import { SeoScopeBar } from '@/components/seo-agent/SeoScopeBar';
 import { useSeoScope } from '@/components/seo-agent/useSeoScope';
 import { EmptyState, ErrorCard, SeverityBadge, SkeletonRows, StatusChip, WorkflowBadge } from '@/components/seo-agent/bits';
 import { ExportDialog } from '@/components/seo-agent/ExportDialog';
+import { seoAgentListFilters } from '@/lib/seo-uat-batch1';
 
 const TABS: Array<{ id: ItemTab; label: string; hot?: boolean }> = [
   { id: 'pending', label: 'Chờ duyệt', hot: true },
@@ -70,8 +71,7 @@ function ListInner() {
     from: params.get('from') ?? '',
     to: params.get('to') ?? '',
     q: params.get('q') ?? '',
-    customer_id: scope.customerId,
-    project_id: scope.projectId,
+    ...seoAgentListFilters({ customerId: scope.customerId, projectId: scope.projectId }),
     sort: 'created_desc',
     limit: PAGE,
     offset,

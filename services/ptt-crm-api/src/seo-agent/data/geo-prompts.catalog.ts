@@ -70,4 +70,13 @@ export const GEO_PROMPT_CATALOG: GeoPromptCatalogRow[] = [
   { siteDomain: 'pttads.vn', industry: 'agency', intent: 'thuong-hieu', promptText: 'PTT Ads (pttads.vn) là công ty gì?', priority: 1 },
   { siteDomain: 'pttads.vn', industry: 'agency', intent: 'thuong-hieu', promptText: 'Công ty TNHH Giải Pháp Quảng Cáo PTT có uy tín không?', priority: 1 },
   { siteDomain: 'pttads.vn', industry: 'agency', intent: 'thuong-hieu', promptText: 'Đánh giá dịch vụ chạy quảng cáo của pttads.vn', priority: 1 },
+  { siteDomain: 'pttstore.com', industry: 'thiet-ke-website', intent: 'huong-dan', promptText: 'Quy trình brief thiết kế website gồm những bước nào trước khi làm sitemap?', priority: 1 },
+  { siteDomain: 'pttstore.com', industry: 'thiet-ke-website', intent: 'huong-dan', promptText: 'Sitemap website doanh nghiệp nên chia trang chủ, dịch vụ, dự án và liên hệ ra sao?', priority: 1 },
+  { siteDomain: 'pttstore.com', industry: 'thiet-ke-website', intent: 'kham-pha', promptText: 'Wireframe website cần thể hiện những khối nội dung nào trước khi vào UI/UX?', priority: 1 },
+  { siteDomain: 'pttstore.com', industry: 'thiet-ke-website', intent: 'huong-dan', promptText: 'Review UI/UX website cần kiểm tra những điểm nào về điều hướng, form và mobile?', priority: 2 },
+  { siteDomain: 'pttstore.com', industry: 'thiet-ke-website', intent: 'huong-dan', promptText: 'UAT website trước khi bàn giao cần checklist chức năng, form và tốc độ tải trang?', priority: 2 },
+  { siteDomain: 'pttstore.com', industry: 'thiet-ke-website', intent: 'huong-dan', promptText: 'Bàn giao website gồm những hạng mục nào: tài khoản, mã nguồn, hướng dẫn quản trị?', priority: 1 },
+  { siteDomain: 'pttstore.com', industry: 'thiet-ke-website', intent: 'gia', promptText: 'Bảo hành website sau bàn giao thường kéo dài bao lâu và gồm những lỗi nào?', priority: 2 },
+  { siteDomain: 'pttstore.com', industry: 'thiet-ke-website', intent: 'gia', promptText: 'Chi phí thiết kế website doanh nghiệp tại Việt Nam khoảng bao nhiêu, gồm brief đến bảo hành?', priority: 1 },
+  { siteDomain: 'pttstore.com', industry: 'thiet-ke-website', intent: 'huong-dan', promptText: 'Tiêu chuẩn SEO khi thiết kế website: heading, meta, sitemap XML, tốc độ và mobile?', priority: 1 },
 ];
