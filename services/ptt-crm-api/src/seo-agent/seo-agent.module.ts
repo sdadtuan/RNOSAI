@@ -4,7 +4,7 @@ import { StaffNotificationsModule } from '../staff-notifications/staff-notificat
 import { StaffClientScopeModule } from '../staff-client-scope/staff-client-scope.module';
 import { AutomationEngineRepository } from '../automation-engine/automation-engine.repository';
 import { StaffSeoSettingsGuard, StaffSeoViewGuard } from '../seo-admin/guards/staff-seo-view.guard';
-import { StaffSeoApproverGuard } from './guards/staff-seo-approver.guard';
+import { StaffSeoApproverGuard, StaffSeoDecisionGuard } from './guards/staff-seo-approver.guard';
 import { SeoAgentController } from './seo-agent.controller';
 import { SeoAgentRepository } from './seo-agent.repository';
 import { SeoLinkRepository } from './seo-link.repository';
@@ -29,6 +29,7 @@ import { SeoReportNarrativeService } from './seo-report-narrative.service';
     StaffSeoViewGuard,
     StaffSeoSettingsGuard,
     StaffSeoApproverGuard,
+    StaffSeoDecisionGuard,
   ],
   exports: [SeoAgentRepository, SeoAgentService, SeoLinkRepository],
 })

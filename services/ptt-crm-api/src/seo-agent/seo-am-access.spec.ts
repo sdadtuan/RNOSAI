@@ -1,7 +1,7 @@
 import { ForbiddenException } from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { StaffAutomationApproverGuard } from '../automation-engine/guards/staff-automation-approver.guard';
-import { StaffSeoApproverGuard } from './guards/staff-seo-approver.guard';
+import { StaffSeoApproverGuard, StaffSeoDecisionGuard } from './guards/staff-seo-approver.guard';
 import { SeoAgentController } from './seo-agent.controller';
 import { SeoAgentService } from './seo-agent.service';
 import { decideAgentItem } from './seo-approval.util';
@@ -30,9 +30,15 @@ function importResult() {
 }
 
 describe('SEO Agent routes that Account Manager now reaches', () => {
-  it.each(['approve', 'reject', 'siteConfig', 'setPageKey', 'testRun'] as const)('%s uses the SEO approver guard, not the automation one', (route) => {
+  it.each(['siteConfig', 'setPageKey', 'testRun'] as const)('%s uses the SEO approver guard, not the automation one', (route) => {
     const guards = Reflect.getMetadata(GUARDS_METADATA, SeoAgentController.prototype[route]) as unknown[];
     expect(guards).toContain(StaffSeoApproverGuard);
+    expect(guards).not.toContain(StaffAutomationApproverGuard);
+  });
+
+  it.each(['approve', 'reject'] as const)('%s uses the decision guard so a backup approver can be checked', (route) => {
+    const guards = Reflect.getMetadata(GUARDS_METADATA, SeoAgentController.prototype[route]) as unknown[];
+    expect(guards).toContain(StaffSeoDecisionGuard);
     expect(guards).not.toContain(StaffAutomationApproverGuard);
   });
 });

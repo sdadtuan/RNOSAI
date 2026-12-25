@@ -42,6 +42,8 @@ export interface SeoItemRow {
   decided_at: string | null;
   decision_note: string | null;
   created_at: string;
+  escalation_required?: boolean;
+  escalation_reason?: string;
 }
 
 @Injectable()
@@ -211,6 +213,47 @@ export class SeoAgentRepository implements OnModuleDestroy {
       [clientIds],
     );
     return result.rowCount ?? 0;
+  }
+
+  async isBackupApprover(customerId: string, actor: string | null, actorUserId?: string | null): Promise<boolean> {
+    try {
+      const result = await this.db.query<{ backup_staff_id: string; backup_email: string }>(
+        `SELECT backup_staff_id, backup_email
+           FROM seo_aeo.seo_approval_backups
+          WHERE active = TRUE AND (customer_id = $1::bigint OR customer_id IS NULL)
+          ORDER BY customer_id NULLS LAST, id DESC
+          LIMIT 1`,
+        [customerId],
+      );
+      const row = result.rows[0];
+      if (!row) return false;
+      const ids = [actor, actorUserId].map((value) => String(value ?? '').trim().toLowerCase()).filter(Boolean);
+      return ids.includes(String(row.backup_staff_id ?? '').toLowerCase()) || ids.includes(String(row.backup_email ?? '').toLowerCase());
+    } catch {
+      return false;
+    }
+  }
+
+  async writeDecisionAudit(input: {
+    itemId: string;
+    action: string;
+    actor: string | null;
+    role: string;
+    backup: boolean;
+    note: string | null;
+  }): Promise<void> {
+    try {
+      await this.db.query(
+        `INSERT INTO seo_agent_item_events (item_id, action, actor, note, actor_role, backup_approver)
+         VALUES ($1::uuid, $2, $3, $4, $5, $6)`,
+        [input.itemId, input.action, input.actor, input.note, input.role, input.backup],
+      );
+    } catch {
+      await this.db.query(
+        `INSERT INTO seo_agent_item_events (item_id, action, actor, note) VALUES ($1::uuid, $2, $3, $4)`,
+        [input.itemId, input.action, input.actor, input.note],
+      );
+    }
   }
 
   async decideItem(id: string, status: 'approved' | 'rejected' | 'expired', actor: string | null, note: string | null): Promise<void> {
@@ -1331,5 +1374,7 @@ function mapItem(row: Record<string, unknown>): SeoItemRow {
     decided_at: row.decided_at ? String(row.decided_at) : null,
     decision_note: row.decision_note ? String(row.decision_note) : null,
     created_at: String(row.created_at),
+    escalation_required: Boolean(row.escalation_required),
+    escalation_reason: row.escalation_reason ? String(row.escalation_reason) : '',
   };
 }

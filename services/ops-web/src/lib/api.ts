@@ -8819,8 +8819,34 @@ export interface SeoContentRow {
     status: string;
     notes: string;
     actor_id: string;
+    actor_name?: string;
     created_at: string | null;
+    created_at_ict?: string;
+    version_id?: number | null;
+    version_number?: number | null;
   }>;
+  approved_version_id?: number | null;
+  approved_version_number?: number | null;
+  needs_reapproval?: boolean;
+  escalation_required?: boolean;
+  escalation_reason?: string;
+  latest_version_id?: number | null;
+  latest_version_number?: number | null;
+  audit_log?: Array<{
+    id: number;
+    action: string;
+    actor_name: string;
+    role: string;
+    notes: string;
+    version_number: number | null;
+    backup_approver: boolean;
+    created_at_ict: string;
+  }>;
+  backup_approver?: {
+    backup_staff_id: string;
+    backup_email: string;
+    backup_name: string;
+  } | null;
 }
 
 export interface SeoPipelineBoard {
@@ -9042,7 +9068,7 @@ export async function updateSeoContentStatus(
 export async function approveSeoContent(
   token: string,
   contentId: number,
-  body: { stage: string; approved: boolean; notes?: string },
+  body: { stage: string; approved: boolean; notes?: string; request_changes?: boolean },
 ): Promise<{ ok: boolean; content: SeoContentRow }> {
   return agencyMutate(token, `/api/v1/seo/content/${contentId}/approve`, {
     method: 'POST',
@@ -9053,8 +9079,65 @@ export async function approveSeoContent(
 export async function fetchSeoContentVersions(
   token: string,
   contentId: number,
-): Promise<{ ok: boolean; versions: Array<{ id: number; version_number: number; changes_summary: string; created_by: string; created_at: string | null; body_length?: number }> }> {
+): Promise<{
+  ok: boolean;
+  versions: Array<{
+    id: number;
+    version_number: number;
+    changes_summary: string;
+    created_by: string;
+    created_by_name?: string;
+    created_at: string | null;
+    created_at_ict?: string;
+    body_length?: number;
+  }>;
+}> {
   return agencyFetch(token, `/api/v1/seo/content/${contentId}/versions`);
+}
+
+export async function fetchSeoContentVersion(
+  token: string,
+  contentId: number,
+  versionId: number,
+): Promise<{ ok: boolean; version: { id: number; version_number: number; body_html?: string; changes_summary: string; created_by_name?: string; created_at_ict?: string } }> {
+  return agencyFetch(token, `/api/v1/seo/content/${contentId}/versions/${versionId}`);
+}
+
+export async function fetchSeoContentVersionDiff(
+  token: string,
+  contentId: number,
+  versionId: number,
+  against?: number,
+): Promise<{
+  ok: boolean;
+  left: { version_number: number; body_html?: string };
+  right: { label: string; body_html: string };
+  lines: Array<{ kind: 'same' | 'add' | 'del'; text: string }>;
+}> {
+  const qs = against != null ? `?against=${against}` : '';
+  return agencyFetch(token, `/api/v1/seo/content/${contentId}/versions/${versionId}/diff${qs}`);
+}
+
+export async function restoreSeoContentVersion(
+  token: string,
+  contentId: number,
+  versionId: number,
+): Promise<{ ok: boolean; version: { id: number; version_number: number } }> {
+  return agencyMutate(token, `/api/v1/seo/content/${contentId}/versions/${versionId}/restore`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function setSeoApprovalBackup(
+  token: string,
+  customerId: number,
+  body: { backup_staff_id?: string; backup_email?: string; backup_name?: string },
+): Promise<{ ok: boolean }> {
+  return agencyMutate(token, `/api/v1/seo/clients/${customerId}/approval-backup`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
 }
 
 export async function saveSeoContentVersion(

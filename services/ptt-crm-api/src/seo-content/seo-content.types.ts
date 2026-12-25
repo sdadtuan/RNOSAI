@@ -71,9 +71,18 @@ export interface SeoContentRow {
   aeo_score: number | null;
   created_at: string | null;
   updated_at: string | null;
+  approved_version_id?: number | null;
+  approved_version_number?: number | null;
+  needs_reapproval?: boolean;
+  escalation_required?: boolean;
+  escalation_reason?: string;
+  latest_version_id?: number | null;
+  latest_version_number?: number | null;
   target_keyword?: SeoKeywordRow | null;
   target_question?: SeoQuestionRow | null;
   approvals?: SeoApprovalTimelineRow[];
+  audit_log?: SeoApprovalAuditRow[];
+  backup_approver?: SeoBackupApproverRow | null;
 }
 
 export interface SeoApprovalTimelineRow {
@@ -81,7 +90,34 @@ export interface SeoApprovalTimelineRow {
   status: string;
   notes: string;
   actor_id: string;
+  actor_name?: string;
   created_at: string | null;
+  created_at_ict?: string;
+  version_id?: number | null;
+  version_number?: number | null;
+}
+
+export interface SeoApprovalAuditRow {
+  id: number;
+  action: string;
+  actor_id: string;
+  actor_name: string;
+  role: string;
+  notes: string;
+  version_id: number | null;
+  version_number: number | null;
+  backup_approver: boolean;
+  created_at: string | null;
+  created_at_ict: string;
+}
+
+export interface SeoBackupApproverRow {
+  id: number;
+  customer_id: number | null;
+  backup_staff_id: string;
+  backup_email: string;
+  backup_name: string;
+  active: boolean;
 }
 
 export interface SeoContentVersionRow {
@@ -91,7 +127,9 @@ export interface SeoContentVersionRow {
   body_html?: string;
   changes_summary: string;
   created_by: string;
+  created_by_name?: string;
   created_at: string | null;
+  created_at_ict?: string;
   body_length?: number;
 }
 

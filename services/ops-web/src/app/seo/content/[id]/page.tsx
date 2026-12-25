@@ -1,6 +1,5 @@
 'use client';
 
-import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { DetailPageLayout } from '@/components/layout';
@@ -9,9 +8,13 @@ import {
   approveSeoContent,
   fetchSeoAeoChecklist,
   fetchSeoContentDetail,
+  fetchSeoContentVersion,
+  fetchSeoContentVersionDiff,
   fetchSeoContentVersions,
   patchSeoContent,
+  restoreSeoContentVersion,
   saveSeoContentVersion,
+  setSeoApprovalBackup,
   staffMe,
   staffRefresh,
   updateSeoContentStatus,
@@ -27,8 +30,18 @@ import {
   updateStoredUser,
   type StoredStaffUser,
 } from '@/lib/auth';
-import { canApproveSeo, canViewSeoContent, canWriteSeo } from '@/lib/seo/caps';
+import { canApproveSeo, canViewSeoContent, canWriteSeo, isSeoAccountManager } from '@/lib/seo/caps';
 import { withSeoCustomerHref } from '@/lib/seo-uat-batch3';
+import {
+  REAPPROVAL_WARNING,
+  detectSeoEscalation,
+  displayStaffName,
+  emptyBriefForm,
+  formatIctDateTime,
+  parseBriefForm,
+  serializeBriefForm,
+  type SeoBriefForm,
+} from '@/lib/seo-uat-batch4';
 
 const REVIEW_STAGES = ['seo_review', 'aeo_review', 'technical_review', 'client_review'] as const;
 
@@ -48,6 +61,16 @@ const STATUS_OPTIONS = [
   'archived',
 ];
 
+type VersionRow = {
+  id: number;
+  version_number: number;
+  changes_summary: string;
+  created_by: string;
+  created_by_name?: string;
+  created_at: string | null;
+  created_at_ict?: string;
+};
+
 export default function SeoContentDetailPage() {
   const router = useRouter();
   const params = useParams<{ id: string }>();
@@ -55,11 +78,18 @@ export default function SeoContentDetailPage() {
   const [user, setUser] = useState<StoredStaffUser | null>(null);
   const [content, setContent] = useState<SeoContentRow | null>(null);
   const [checklist, setChecklist] = useState<SeoAeoChecklistResponse | null>(null);
-  const [versions, setVersions] = useState<
-    Array<{ id: number; version_number: number; changes_summary: string; created_by: string; created_at: string | null }>
-  >([]);
+  const [versions, setVersions] = useState<VersionRow[]>([]);
   const [panel, setPanel] = useState<'brief' | 'body' | 'versions'>('brief');
   const [bodyDraft, setBodyDraft] = useState('');
+  const [briefForm, setBriefForm] = useState<SeoBriefForm>(emptyBriefForm());
+  const [briefExtras, setBriefExtras] = useState<Record<string, unknown>>({});
+  const [showBriefJson, setShowBriefJson] = useState(false);
+  const [selectedVersion, setSelectedVersion] = useState<VersionRow | null>(null);
+  const [versionBody, setVersionBody] = useState('');
+  const [diffLines, setDiffLines] = useState<Array<{ kind: 'same' | 'add' | 'del'; text: string }>>([]);
+  const [diffAgainst, setDiffAgainst] = useState('');
+  const [backupName, setBackupName] = useState('');
+  const [backupEmail, setBackupEmail] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -111,8 +141,13 @@ export default function SeoContentDetailPage() {
         ]);
         setContent(detail.content);
         setBodyDraft(detail.content.body_html ?? '');
+        const parsed = parseBriefForm(detail.content.brief ?? {});
+        setBriefForm(parsed.form);
+        setBriefExtras(parsed.extras);
         setChecklist(cl.checklist);
         setVersions(vers.versions);
+        setBackupName(detail.content.backup_approver?.backup_name ?? '');
+        setBackupEmail(detail.content.backup_approver?.backup_email ?? '');
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Không tải được content');
       } finally {
@@ -136,8 +171,20 @@ export default function SeoContentDetailPage() {
   };
 
   const canWrite = canWriteSeo(user);
-  const canApprove = canApproveSeo(user);
+  const backupMatch =
+    Boolean(content?.backup_approver) &&
+    [user?.email, user?.id].some((value) => {
+      const current = String(value ?? '').toLowerCase();
+      return (
+        current &&
+        (current === String(content?.backup_approver?.backup_email ?? '').toLowerCase() ||
+          current === String(content?.backup_approver?.backup_staff_id ?? '').toLowerCase())
+      );
+    });
+  const canApprove = canApproveSeo(user) || backupMatch;
   const currentStage = content?.workflow_status ?? '';
+  const escalation = detectSeoEscalation({ title: content?.title, brief: content?.brief });
+  const needsReapproval = Boolean(content?.needs_reapproval);
 
   const pendingApprovalStage = useMemo(() => {
     if (!content?.approvals) return null;
@@ -161,9 +208,16 @@ export default function SeoContentDetailPage() {
     }
   }
 
-  async function handleApprove(approved: boolean) {
+  async function handleApprove(approved: boolean, requestChanges = false) {
     if (!canApprove || !content || !pendingApprovalStage) return;
-    const notes = window.prompt(approved ? 'Ghi chú duyệt (tuỳ chọn)' : 'Lý do từ chối') ?? '';
+    const notes =
+      window.prompt(
+        requestChanges ? 'Nội dung yêu cầu sửa' : approved ? 'Ghi chú duyệt (tuỳ chọn)' : 'Lý do từ chối',
+      ) ?? '';
+    if ((requestChanges || !approved) && !notes.trim()) {
+      setError('Cần ghi chú khi từ chối hoặc yêu cầu sửa');
+      return;
+    }
     const access = await ensureAuth();
     if (!access) return;
     setBusy(true);
@@ -172,6 +226,7 @@ export default function SeoContentDetailPage() {
         stage: pendingApprovalStage,
         approved,
         notes,
+        request_changes: requestChanges,
       });
       await reload(access);
     } catch (err) {
@@ -189,11 +244,28 @@ export default function SeoContentDetailPage() {
     try {
       await saveSeoContentVersion(access, content.id, {
         body_html: bodyDraft,
-        changes_summary: 'Manual edit from ops-web',
+        changes_summary: 'Chỉnh sửa từ ops-web',
       });
       await reload(access);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lưu body thất bại');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveBrief() {
+    if (!canWrite || !content) return;
+    const access = await ensureAuth();
+    if (!access) return;
+    setBusy(true);
+    try {
+      await patchSeoContent(access, content.id, {
+        brief: serializeBriefForm(briefForm, briefExtras, content.brief ?? {}),
+      });
+      await reload(access);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Lưu brief thất bại');
     } finally {
       setBusy(false);
     }
@@ -208,6 +280,61 @@ export default function SeoContentDetailPage() {
     await patchSeoContent(access, content.id, { title: title.trim() });
     await reload(access);
   }
+
+  async function handleViewVersion(version: VersionRow) {
+    const access = await ensureAuth();
+    if (!access) return;
+    const out = await fetchSeoContentVersion(access, contentId, version.id);
+    setSelectedVersion(version);
+    setVersionBody(out.version.body_html ?? '');
+    setDiffLines([]);
+  }
+
+  async function handleDiffVersion(version: VersionRow) {
+    const access = await ensureAuth();
+    if (!access) return;
+    const against = diffAgainst ? Number.parseInt(diffAgainst, 10) : undefined;
+    const out = await fetchSeoContentVersionDiff(access, contentId, version.id, against);
+    setSelectedVersion(version);
+    setVersionBody('');
+    setDiffLines(out.lines);
+  }
+
+  async function handleRestoreVersion(version: VersionRow) {
+    if (!canWrite) return;
+    const access = await ensureAuth();
+    if (!access) return;
+    setBusy(true);
+    try {
+      await restoreSeoContentVersion(access, contentId, version.id);
+      await reload(access);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Khôi phục thất bại');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveBackup() {
+    if (!content || !(canApproveSeo(user) || isSeoAccountManager(user))) return;
+    const access = await ensureAuth();
+    if (!access) return;
+    setBusy(true);
+    try {
+      await setSeoApprovalBackup(access, content.customer_id, {
+        backup_name: backupName.trim(),
+        backup_email: backupEmail.trim(),
+        backup_staff_id: backupEmail.trim(),
+      });
+      await reload(access);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không lưu được người duyệt dự phòng');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const briefJson = serializeBriefForm(briefForm, briefExtras, content?.brief ?? {});
 
   return (
     <SeoPageShell
@@ -258,6 +385,12 @@ export default function SeoContentDetailPage() {
         }
       >
         {error && <p className="error">{error}</p>}
+        {needsReapproval && <p className="error">{REAPPROVAL_WARNING}</p>}
+        {(content?.escalation_required || escalation.required) && (
+          <p className="error">
+            Cần duyệt cấp cao hơn: {content?.escalation_reason || escalation.reasons.join('; ')}
+          </p>
+        )}
         {loading ? (
           <p className="muted">Đang tải…</p>
         ) : !content ? (
@@ -279,9 +412,95 @@ export default function SeoContentDetailPage() {
               </div>
 
               {panel === 'brief' && (
-                <pre style={{ whiteSpace: 'pre-wrap', fontSize: '0.85rem' }}>
-                  {JSON.stringify(content.brief ?? {}, null, 2)}
-                </pre>
+                <div className="stack-gap">
+                  <label>
+                    Từ khoá chính
+                    <input
+                      value={briefForm.primary_keyword}
+                      disabled={!canWrite}
+                      onChange={(e) => setBriefForm({ ...briefForm, primary_keyword: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Từ khoá phụ
+                    <textarea
+                      rows={3}
+                      value={briefForm.secondary_keywords}
+                      disabled={!canWrite}
+                      onChange={(e) => setBriefForm({ ...briefForm, secondary_keywords: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Search Intent
+                    <input
+                      value={briefForm.search_intent}
+                      disabled={!canWrite}
+                      onChange={(e) => setBriefForm({ ...briefForm, search_intent: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Đối tượng mục tiêu
+                    <input
+                      value={briefForm.target_audience}
+                      disabled={!canWrite}
+                      onChange={(e) => setBriefForm({ ...briefForm, target_audience: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Dàn ý H2/H3
+                    <textarea
+                      rows={6}
+                      value={briefForm.outline}
+                      disabled={!canWrite}
+                      onChange={(e) => setBriefForm({ ...briefForm, outline: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Ghi chú
+                    <textarea
+                      rows={3}
+                      value={briefForm.notes}
+                      disabled={!canWrite}
+                      onChange={(e) => setBriefForm({ ...briefForm, notes: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    CTA
+                    <input
+                      value={briefForm.cta}
+                      disabled={!canWrite}
+                      onChange={(e) => setBriefForm({ ...briefForm, cta: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Internal links
+                    <textarea
+                      rows={3}
+                      value={briefForm.internal_links}
+                      disabled={!canWrite}
+                      onChange={(e) => setBriefForm({ ...briefForm, internal_links: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Độ dài mục tiêu
+                    <input
+                      value={briefForm.target_length}
+                      disabled={!canWrite}
+                      onChange={(e) => setBriefForm({ ...briefForm, target_length: e.target.value })}
+                    />
+                  </label>
+                  {canWrite && (
+                    <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void handleSaveBrief()}>
+                      Lưu brief
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowBriefJson((v) => !v)}>
+                    {showBriefJson ? 'Ẩn JSON nâng cao' : 'Xem JSON nâng cao'}
+                  </button>
+                  {showBriefJson && (
+                    <pre style={{ whiteSpace: 'pre-wrap', fontSize: '0.85rem' }}>{JSON.stringify(briefJson, null, 2)}</pre>
+                  )}
+                </div>
               )}
 
               {panel === 'body' && (
@@ -302,14 +521,44 @@ export default function SeoContentDetailPage() {
               )}
 
               {panel === 'versions' && (
-                <ul>
-                  {versions.map((v) => (
-                    <li key={v.id}>
-                      v{v.version_number} — {v.changes_summary || '—'} ({v.created_by}){' '}
-                      {v.created_at ?? ''}
-                    </li>
-                  ))}
-                </ul>
+                <div className="stack-gap">
+                  <label>
+                    So với version id (để trống = bản hiện tại)
+                    <input value={diffAgainst} onChange={(e) => setDiffAgainst(e.target.value)} />
+                  </label>
+                  <ul>
+                    {versions.map((v) => (
+                      <li key={v.id} style={{ marginBottom: '0.6rem' }}>
+                        v{v.version_number} — {v.changes_summary || '—'} ·{' '}
+                        {displayStaffName(v.created_by, v.created_by_name)} ·{' '}
+                        {v.created_at_ict || formatIctDateTime(v.created_at)}
+                        <div className="page-actions" style={{ marginTop: '0.35rem' }}>
+                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => void handleViewVersion(v)}>
+                            Xem
+                          </button>
+                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => void handleDiffVersion(v)}>
+                            Diff
+                          </button>
+                          {canWrite && (
+                            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void handleRestoreVersion(v)}>
+                              Khôi phục
+                            </button>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                  {selectedVersion && versionBody && (
+                    <pre style={{ whiteSpace: 'pre-wrap', fontSize: '0.85rem' }}>{versionBody}</pre>
+                  )}
+                  {diffLines.length > 0 && (
+                    <pre style={{ whiteSpace: 'pre-wrap', fontSize: '0.85rem' }}>
+                      {diffLines
+                        .map((line) => `${line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '} ${line.text}`)
+                        .join('\n')}
+                    </pre>
+                  )}
+                </div>
               )}
             </div>
 
@@ -320,7 +569,9 @@ export default function SeoContentDetailPage() {
                   {(content.approvals ?? []).map((a) => (
                     <li key={a.stage} style={{ marginBottom: '0.5rem' }}>
                       <strong>{a.stage}</strong>: {a.status}
-                      {a.actor_id ? ` · ${a.actor_id}` : ''}
+                      {a.version_number != null ? ` · v${a.version_number}` : ''}
+                      {` · ${displayStaffName(a.actor_id, a.actor_name)}`}
+                      {a.created_at_ict || a.created_at ? ` · ${a.created_at_ict || formatIctDateTime(a.created_at)}` : ''}
                     </li>
                   ))}
                 </ul>
@@ -334,8 +585,42 @@ export default function SeoContentDetailPage() {
                     >
                       Reject
                     </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={busy}
+                      onClick={() => void handleApprove(false, true)}
+                    >
+                      Yêu cầu sửa
+                    </button>
                     <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void handleApprove(true)}>
                       Approve {pendingApprovalStage}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="page-card stack-gap" style={{ marginBottom: '1rem' }}>
+                <h3>Audit log duyệt</h3>
+                <ul>
+                  {(content.audit_log ?? []).map((row) => (
+                    <li key={row.id}>
+                      {row.created_at_ict} · {row.actor_name} ({row.role || '—'}) · {row.action}
+                      {row.version_number != null ? ` · v${row.version_number}` : ''}
+                      {row.backup_approver ? ' · duyệt thay' : ''}
+                      {row.notes ? ` · ${row.notes}` : ''}
+                    </li>
+                  ))}
+                </ul>
+                {(canApproveSeo(user) || isSeoAccountManager(user)) && (
+                  <div className="stack-gap">
+                    <label>
+                      Người duyệt dự phòng
+                      <input value={backupName} onChange={(e) => setBackupName(e.target.value)} placeholder="Họ tên" />
+                    </label>
+                    <input value={backupEmail} onChange={(e) => setBackupEmail(e.target.value)} placeholder="Email hoặc staff id" />
+                    <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => void handleSaveBackup()}>
+                      Lưu người dự phòng
                     </button>
                   </div>
                 )}

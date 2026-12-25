@@ -173,11 +173,28 @@ export class SeoContentService {
     approved: boolean;
     actorId: string;
     notes: string;
+    actorName?: string;
+    actorRole?: string;
+    actorEmail?: string;
+    requestChanges?: boolean;
   }) {
+    const detail = await this.repo.getContentDetail(params.contentId);
+    if (!detail) return this.repo.approveStage(params);
+    const backup = await this.repo.isBackupApprover(detail.customer_id, params.actorId, params.actorEmail);
+    const { assertApprovalAuthority } = await import('./seo-approval-governance');
+    const authority = assertApprovalAuthority({
+      positionCode: params.actorRole,
+      isBackupApprover: backup,
+      escalationRequired: Boolean(detail.escalation_required),
+    });
+    if (!authority.ok) {
+      const { ForbiddenException } = await import('@nestjs/common');
+      throw new ForbiddenException({ error: authority.error });
+    }
     if (params.approved && params.stage === 'client_review') {
       await this.governance.assertPublishAllowed(params.contentId, 'publish');
     }
-    return this.repo.approveStage(params);
+    return this.repo.approveStage({ ...params, backupApprover: authority.backup });
   }
 
   listVersions(contentId: number) {
@@ -186,6 +203,32 @@ export class SeoContentService {
 
   getVersion(contentId: number, versionId: number) {
     return this.repo.getVersion(contentId, versionId);
+  }
+
+  restoreVersion(contentId: number, versionId: number, createdBy?: string) {
+    return this.repo.restoreVersion({ contentId, versionId, createdBy });
+  }
+
+  diffVersions(contentId: number, leftId: number, rightId?: number) {
+    return this.repo.diffVersions(contentId, leftId, rightId);
+  }
+
+  listApprovalAudit(contentId: number) {
+    return this.repo.listApprovalAudit(contentId);
+  }
+
+  getBackupApprover(customerId: number) {
+    return this.repo.getBackupApprover(customerId);
+  }
+
+  setBackupApprover(params: {
+    customerId: number;
+    backupStaffId: string;
+    backupEmail: string;
+    backupName: string;
+    createdBy: string;
+  }) {
+    return this.repo.setBackupApprover(params);
   }
 
   saveVersion(params: {

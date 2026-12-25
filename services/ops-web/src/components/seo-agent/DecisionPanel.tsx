@@ -36,7 +36,7 @@ export function DecisionPanel({ token, item, approver, approveLabel = '✓ Duy�
   const decided = item.status === 'approved' || item.status === 'rejected' || item.status === 'expired';
   const tone = expiryTone(item.expires_at, now);
 
-  const send = async (action: 'approve' | 'reject') => {
+  const send = async (action: 'approve' | 'reject', requestChanges = false) => {
     if (action === 'reject' && !note.trim()) {
       setError(REJECT_HINT);
       return;
@@ -46,6 +46,7 @@ export function DecisionPanel({ token, item, approver, approveLabel = '✓ Duy�
     try {
       const out = await decideSeoAgentItem(token, item.id, action, {
         note: note.trim() || undefined,
+        request_changes: requestChanges || undefined,
         ...(action === 'approve' ? extra : {}),
       });
       const next = out.data.item ? { ...item, ...out.data.item, decision_note: note.trim() || item.decision_note } : { ...item, status: action === 'approve' ? 'approved' as const : 'rejected' as const, decision_note: note.trim() || null };
@@ -76,12 +77,16 @@ export function DecisionPanel({ token, item, approver, approveLabel = '✓ Duy�
           </dl>
         ) : approver ? (
           <>
+            {item.escalation_required ? (
+              <p className="error-card" role="alert">Cần duyệt cấp cao hơn: {item.escalation_reason || 'thay đổi lớn / chi phí / redirect hàng loạt'}. Account Manager không duyệt thường được mục này.</p>
+            ) : null}
             <label className="lbl-ta" htmlFor={`note-${item.id}`}>Ghi chú <span>* bắt buộc khi từ chối</span></label>
             <textarea id={`note-${item.id}`} className={`ta${error ? ' bad' : ''}`} placeholder="Nhập ghi chú cho quyết định…" value={note} onChange={(event) => { setNote(event.target.value); if (event.target.value.trim()) setError(''); }} />
             <div className="hint">{REJECT_HINT}</div>
             {error ? <p className="error-card" role="alert" aria-live="polite">{error}</p> : null}
             <div className="decide">
               <button type="button" className="btn sm" disabled={busy || approveDisabled} onClick={() => void send('approve')}>{approveLabel}</button>
+              <button type="button" className="btn btn-secondary sm" disabled={busy} onClick={() => void send('reject', true)}>Yêu cầu sửa</button>
               <button type="button" className="btn btn-danger sm" disabled={busy} onClick={() => void send('reject')}>✕ Từ chối</button>
             </div>
           </>

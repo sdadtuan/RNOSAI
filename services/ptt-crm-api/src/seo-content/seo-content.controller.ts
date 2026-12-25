@@ -14,12 +14,15 @@ import {
 } from '@nestjs/common';
 import { Request } from 'express';
 import { StaffOrInternalKeyGuard } from '../staff-auth/staff-or-internal-key.guard';
+import { StaffAuthService } from '../staff-auth/staff-auth.service';
 import { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import {
   StaffSeoApproveGuard,
   StaffSeoSettingsGuard,
   StaffSeoViewGuard,
   StaffSeoWriteGuard,
+  staffHasSeoApprove,
+  staffHasSeoFullAccess,
 } from '../seo-admin/guards/staff-seo-view.guard';
 import { SeoContentService } from './seo-content.service';
 import { SeoSchemaErrorFilter } from '../seo-common/seo-schema-error.filter';
@@ -35,7 +38,28 @@ function actorId(req: StaffReq): string {
 @UseGuards(StaffOrInternalKeyGuard, StaffSeoViewGuard)
 @UseFilters(SeoSchemaErrorFilter)
 export class SeoContentController {
-  constructor(private readonly content: SeoContentService) {}
+  constructor(
+    private readonly content: SeoContentService,
+    private readonly staffAuth: StaffAuthService,
+  ) {}
+
+  private async staffActor(req: StaffReq): Promise<{
+    id: string;
+    name: string;
+    role: string;
+    email: string;
+  }> {
+    if (req.staffAuthVia === 'internal' || !req.staffUser) {
+      return { id: actorId(req), name: actorId(req), role: 'internal', email: '' };
+    }
+    const me = await this.staffAuth.me(req.staffUser);
+    return {
+      id: String(me.id ?? req.staffUser.sub ?? ''),
+      name: String(me.display_name || req.staffUser.display_name || me.email || ''),
+      role: String(me.position_code ?? ''),
+      email: String(me.email ?? req.staffUser.email ?? ''),
+    };
+  }
 
   @Get('clients/:id/research')
   async researchConsole(@Param('id', ParseIntPipe) id: number, @Query('tab') tab?: string) {
@@ -240,18 +264,40 @@ export class SeoContentController {
   }
 
   @Post('content/:id/approve')
-  @UseGuards(StaffSeoApproveGuard)
   async approveContent(
     @Req() req: StaffReq,
     @Param('id', ParseIntPipe) id: number,
-    @Body() body: { stage: string; approved: boolean; notes?: string },
+    @Body() body: { stage: string; approved: boolean; notes?: string; request_changes?: boolean },
   ) {
+    const actor = await this.staffActor(req);
+    const detail = await this.content.getContent(id);
+    if (!detail) throw new NotFoundException({ error: 'content_not_found' });
+    if (req.staffAuthVia !== 'internal' && req.staffUser) {
+      const me = await this.staffAuth.me(req.staffUser);
+      const backup = await this.content.getBackupApprover(detail.customer_id);
+      const isBackup =
+        backup &&
+        [actor.id, actor.email].some(
+          (value) =>
+            value &&
+            (value.toLowerCase() === backup.backup_staff_id.toLowerCase() ||
+              value.toLowerCase() === backup.backup_email.toLowerCase()),
+        );
+      if (!staffHasSeoFullAccess(me.position_code) && !staffHasSeoApprove(me.caps) && !isBackup) {
+        const { ForbiddenException } = await import('@nestjs/common');
+        throw new ForbiddenException({ error: 'missing_cap', section: 'crm_seo_aeo_approve' });
+      }
+    }
     const content = await this.content.approveStage({
       contentId: id,
       stage: body.stage,
-      approved: body.approved,
-      actorId: actorId(req),
+      approved: body.request_changes ? false : body.approved,
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.role,
+      actorEmail: actor.email,
       notes: body.notes ?? '',
+      requestChanges: Boolean(body.request_changes),
     });
     return { ok: true, content };
   }
@@ -269,6 +315,52 @@ export class SeoContentController {
     return { ok: true, version };
   }
 
+  @Get('content/:id/versions/:vid/diff')
+  async diffVersion(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('vid', ParseIntPipe) vid: number,
+    @Query('against') against?: string,
+  ) {
+    const diff = await this.content.diffVersions(id, vid, against ? Number.parseInt(against, 10) : undefined);
+    return { ok: true, ...diff };
+  }
+
+  @Post('content/:id/versions/:vid/restore')
+  @UseGuards(StaffSeoWriteGuard)
+  async restoreVersion(
+    @Req() req: StaffReq,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('vid', ParseIntPipe) vid: number,
+  ) {
+    const actor = await this.staffActor(req);
+    const version = await this.content.restoreVersion(id, vid, actor.name || actor.id);
+    return { ok: true, version };
+  }
+
+  @Get('content/:id/approval-audit')
+  async approvalAudit(@Param('id', ParseIntPipe) id: number) {
+    const audit = await this.content.listApprovalAudit(id);
+    return { ok: true, audit };
+  }
+
+  @Post('clients/:id/approval-backup')
+  @UseGuards(StaffSeoApproveGuard)
+  async setApprovalBackup(
+    @Req() req: StaffReq,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: { backup_staff_id?: string; backup_email?: string; backup_name?: string },
+  ) {
+    const actor = await this.staffActor(req);
+    const backup = await this.content.setBackupApprover({
+      customerId: id,
+      backupStaffId: String(body.backup_staff_id ?? ''),
+      backupEmail: String(body.backup_email ?? ''),
+      backupName: String(body.backup_name ?? ''),
+      createdBy: actor.name || actor.id,
+    });
+    return { ok: true, backup };
+  }
+
   @Post('content/:id/versions')
   @UseGuards(StaffSeoWriteGuard)
   async saveVersion(
@@ -276,11 +368,12 @@ export class SeoContentController {
     @Param('id', ParseIntPipe) id: number,
     @Body() body: { body_html: string; changes_summary?: string },
   ) {
+    const actor = await this.staffActor(req);
     const version = await this.content.saveVersion({
       contentId: id,
       bodyHtml: body.body_html,
       changesSummary: body.changes_summary,
-      createdBy: actorId(req),
+      createdBy: actor.name || actor.id,
     });
     return { ok: true, version };
   }
