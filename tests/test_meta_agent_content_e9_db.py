@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import threading
 import unittest
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -106,6 +107,7 @@ class FakeE9Graph(FakePublishGraph):
         self.delete_calls = 0
         self.get_fail_after_delete: tuple[int, dict[str, Any]] | None = None
         self.on_get: Any = None
+        self.on_delete: Any = None
 
     def __call__(self, method: str, url: str, headers: dict[str, str], body: dict[str, Any] | None = None):
         parsed = urlparse(url)
@@ -117,6 +119,8 @@ class FakeE9Graph(FakePublishGraph):
             self.urls.append(url)
             self.headers.append(dict(headers))
             self.delete_calls += 1
+            if self.on_delete is not None:
+                self.on_delete(object_id)
             if self.raise_on_delete is not None:
                 exc = self.raise_on_delete
                 self.raise_on_delete = None
@@ -1120,6 +1124,196 @@ class TestBreakerAndR3(_Base):
             cur.execute("UPDATE meta_kill_switches SET active = false WHERE level = 'K0'")
         done = posts.execute(TENANT_A, "approver-a", created["id"])
         self.assertEqual(done["status"], "DONE")
+
+    def _hold_delete(self, fake: FakeE9Graph) -> tuple[threading.Event, threading.Event]:
+        entered = threading.Event()
+        release = threading.Event()
+
+        def on_delete(_object_id: str) -> None:
+            entered.set()
+            if not release.wait(8):
+                raise TimeoutError("delete hold timed out")
+
+        fake.on_delete = on_delete
+        return entered, release
+
+    def _lease_row(self, job_id: str) -> tuple[Any, Any, str]:
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "SELECT lease_owner, lease_expires_at, state FROM publish_jobs WHERE id = %s",
+                (job_id,),
+            )
+            owner, expires, state = cur.fetchone()
+        return owner, expires, state
+
+    def test_user_cancel_lease_blocks_concurrent_k6(self) -> None:
+        stored, fake, _ = self.schedule()
+        object_id = stored["meta_object_id"]
+        ContentKill(self.service()).activate(TENANT_A, "admin-a", {"scope": "tenant", "reason": "stop"})
+        entered, release = self._hold_delete(fake)
+        outcome: dict[str, Any] = {}
+
+        def run_cancel() -> None:
+            try:
+                outcome["job"] = self.service(transport=fake).cancel(
+                    TENANT_A, "admin-a", stored["id"], reason="user",
+                )
+            except Exception as exc:  # noqa: BLE001
+                outcome["error"] = exc
+
+        worker = threading.Thread(target=run_cancel)
+        worker.start()
+        self.assertTrue(entered.wait(8))
+        owner, expires, state = self._lease_row(stored["id"])
+        self.assertTrue(owner)
+        self.assertGreater(expires, CLOCK)
+        self.assertEqual(expires, CLOCK + timedelta(seconds=300))
+        self.assertEqual(state, "META_SCHEDULED")
+        with block_outbound_network():
+            PublishQueue(self.service(transport=fake), transport=fake).process_tenant(TENANT_A)
+        self.assertEqual(fake.delete_calls, 1)
+        release.set()
+        worker.join(8)
+        self.assertFalse(worker.is_alive())
+        self.assertNotIn("error", outcome)
+        self.assertEqual(outcome["job"]["state"], "CANCELLED")
+        kept = self.service().get_job(TENANT_A, "admin-a", stored["id"], client_id=CLIENT_A)
+        self.assertEqual(kept["state"], "CANCELLED")
+        self.assertIsNone(kept.get("meta_object_id"))
+
+        ContentKill(self.service()).deactivate(TENANT_A, "approver-a", {"scope": "tenant", "reason": "xong"})
+        other, fake2, _ = self.schedule()
+        ContentKill(self.service()).activate(TENANT_A, "admin-a", {"scope": "tenant", "reason": "stop2"})
+        fake2.raise_on_delete = ConnectionResetError("reset")
+        entered2, release2 = self._hold_delete(fake2)
+        unknown: dict[str, Any] = {}
+
+        def run_unknown() -> None:
+            try:
+                self.service(transport=fake2).cancel(TENANT_A, "admin-a", other["id"], reason="user")
+            except Exception as exc:  # noqa: BLE001
+                unknown["error"] = exc
+
+        worker2 = threading.Thread(target=run_unknown)
+        worker2.start()
+        self.assertTrue(entered2.wait(8))
+        owner2, expires2, state2 = self._lease_row(other["id"])
+        self.assertTrue(owner2)
+        self.assertEqual(expires2, CLOCK + timedelta(seconds=300))
+        self.assertEqual(state2, "META_SCHEDULED")
+        with block_outbound_network():
+            PublishQueue(self.service(transport=fake2), transport=fake2).process_tenant(TENANT_A)
+        self.assertEqual(fake2.delete_calls, 1)
+        release2.set()
+        worker2.join(8)
+        self.assertFalse(worker2.is_alive())
+        self.assertIsInstance(unknown.get("error"), PublishError)
+        self.assertEqual(unknown["error"].status, 409)
+        self.assertEqual(unknown["error"].code, "cancel_unknown")
+        held = self.service().get_job(TENANT_A, "admin-a", other["id"], client_id=CLIENT_A)
+        self.assertEqual(held["state"], "META_SCHEDULED")
+        self.assertEqual(held["meta_object_id"], other["meta_object_id"])
+        owner_after, expires_after, _ = self._lease_row(other["id"])
+        self.assertIsNone(owner_after)
+        self.assertIsNone(expires_after)
+
+    def test_reschedule_lease_blocks_concurrent_k6(self) -> None:
+        stored, fake, _ = self.schedule()
+        ContentKill(self.service()).activate(TENANT_A, "admin-a", {"scope": "tenant", "reason": "stop"})
+        entered, release = self._hold_delete(fake)
+        outcome: dict[str, Any] = {}
+
+        def run_reschedule() -> None:
+            try:
+                outcome["job"] = self.service(transport=fake).reschedule(
+                    TENANT_A, "admin-a", stored["id"], (CLOCK + timedelta(hours=5)).isoformat(),
+                )
+            except Exception as exc:  # noqa: BLE001
+                outcome["error"] = exc
+
+        worker = threading.Thread(target=run_reschedule)
+        worker.start()
+        self.assertTrue(entered.wait(8))
+        owner, expires, state = self._lease_row(stored["id"])
+        self.assertTrue(owner)
+        self.assertEqual(expires, CLOCK + timedelta(seconds=300))
+        self.assertEqual(state, "META_SCHEDULED")
+        with block_outbound_network():
+            PublishQueue(self.service(transport=fake), transport=fake).process_tenant(TENANT_A)
+        self.assertEqual(fake.delete_calls, 1)
+        release.set()
+        worker.join(8)
+        self.assertFalse(worker.is_alive())
+        self.assertNotIn("error", outcome)
+        self.assertEqual(outcome["job"]["state"], "QUEUED")
+        kept = self.service().get_job(TENANT_A, "admin-a", stored["id"], client_id=CLIENT_A)
+        self.assertEqual(kept["state"], "QUEUED")
+        self.assertIsNone(kept.get("meta_object_id"))
+
+    def test_permission_readback_is_not_gone(self) -> None:
+        stored, fake, _ = self.schedule()
+        object_id = stored["meta_object_id"]
+        fake.raise_on_delete = ConnectionResetError("reset")
+        fake.get_fail_after_delete = (
+            403, {"error": {"code": 200, "message": "Permissions error: does not exist or missing"}},
+        )
+        with self.assertRaises(PublishError) as caught:
+            self.service(transport=fake).cancel(TENANT_A, "admin-a", stored["id"], reason="user")
+        self.assertEqual(caught.exception.status, 409)
+        self.assertEqual(caught.exception.code, "cancel_unknown")
+        still = self.service().get_job(TENANT_A, "admin-a", stored["id"], client_id=CLIENT_A)
+        self.assertEqual(still["state"], "META_SCHEDULED")
+        self.assertEqual(still["meta_object_id"], object_id)
+
+        published, fake_r3, _ = self.schedule()
+        fake_r3.created[published["meta_object_id"]]["is_published"] = True
+        later = CLOCK + timedelta(hours=2, seconds=12)
+        service = self.service(transport=fake_r3, clock=lambda: later)
+        with block_outbound_network():
+            PublishQueue(service, transport=fake_r3).process_tenant(TENANT_A)
+        posts = ContentPostRequests(service, transport=fake_r3)
+        created = posts.create(TENANT_A, "editor-a", {
+            "job_id": published["id"], "action": "post_delete", "reason": "go bai",
+        })
+        posts.decide(TENANT_A, "approver-a", created["id"], approve=True)
+        fake_r3.raise_on_delete = ConnectionResetError("reset")
+        fake_r3.get_fail_after_delete = (
+            403, {"error": {"code": 200, "message": "Permissions error: does not exist or missing"}},
+        )
+        done = posts.execute(TENANT_A, "approver-a", created["id"])
+        self.assertEqual(done["status"], "FAILED")
+        self.assertEqual(done["result_code"], "delete_unknown")
+
+    def test_empty_readback_is_not_gone(self) -> None:
+        stored, fake, _ = self.schedule()
+        object_id = stored["meta_object_id"]
+        fake.raise_on_delete = ConnectionResetError("reset")
+        fake.get_fail_after_delete = (200, {})
+        with self.assertRaises(PublishError) as caught:
+            self.service(transport=fake).cancel(TENANT_A, "admin-a", stored["id"], reason="user")
+        self.assertEqual(caught.exception.status, 409)
+        self.assertEqual(caught.exception.code, "cancel_unknown")
+        still = self.service().get_job(TENANT_A, "admin-a", stored["id"], client_id=CLIENT_A)
+        self.assertEqual(still["state"], "META_SCHEDULED")
+        self.assertEqual(still["meta_object_id"], object_id)
+
+        published, fake_r3, _ = self.schedule()
+        fake_r3.created[published["meta_object_id"]]["is_published"] = True
+        later = CLOCK + timedelta(hours=2, seconds=12)
+        service = self.service(transport=fake_r3, clock=lambda: later)
+        with block_outbound_network():
+            PublishQueue(service, transport=fake_r3).process_tenant(TENANT_A)
+        posts = ContentPostRequests(service, transport=fake_r3)
+        created = posts.create(TENANT_A, "editor-a", {
+            "job_id": published["id"], "action": "post_delete", "reason": "go bai",
+        })
+        posts.decide(TENANT_A, "approver-a", created["id"], approve=True)
+        fake_r3.raise_on_delete = ConnectionResetError("reset")
+        fake_r3.get_fail_after_delete = (200, {})
+        done = posts.execute(TENANT_A, "approver-a", created["id"])
+        self.assertNotEqual(done["status"], "DONE")
+        self.assertEqual(done["status"], "FAILED")
+        self.assertEqual(done["result_code"], "delete_unknown")
 
     def test_r3_caption_disclosure_and_kill_does_not_delete_published(self) -> None:
         stored, fake, _ = self.schedule()

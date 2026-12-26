@@ -37,12 +37,10 @@ _GRAPH_MISSING_SUBCODE = 33
 def graph_object_missing(exc: Any) -> bool:
     if getattr(exc, "http_status", None) == 404:
         return True
-    message = str(getattr(exc, "message", "") or "").lower()
-    if getattr(exc, "meta_code", None) == _GRAPH_MISSING_CODE and (
-        getattr(exc, "meta_subcode", None) == _GRAPH_MISSING_SUBCODE or "does not exist" in message
-    ):
-        return True
-    return "does not exist" in message
+    return (
+        getattr(exc, "meta_code", None) == _GRAPH_MISSING_CODE
+        and getattr(exc, "meta_subcode", None) == _GRAPH_MISSING_SUBCODE
+    )
 
 
 FR_18_14_LIMITS = (

@@ -8,7 +8,8 @@ from pathlib import Path
 
 from ptt_meta.agent_flags import content_flag_enabled
 from ptt_meta.content_breaker import evaluate_cb12
-from ptt_meta.content_kill import K6_FLAG, evaluate_publish_kill, safety_enabled
+from ptt_meta.content_kill import K6_FLAG, evaluate_publish_kill, graph_object_missing, safety_enabled
+from ptt_meta.content_publish_graph import PublishGraphError
 from ptt_meta.content_publish import publish_gate_check, publishing_policy
 from ptt_meta.content_safety_api import dispatch_safety
 from ptt_meta.policy_params import CONTENT_POLICY_DEFAULTS, policy_param
@@ -113,6 +114,27 @@ class TestFlagAndRoutes(unittest.TestCase):
         cleaned = publishing_policy({})
         self.assertEqual(cleaned["publishing.kill_sla_seconds"], 60)
         self.assertEqual(cleaned["publishing.breaker_consecutive_failures"], 3)
+
+
+class TestGraphMissing(unittest.TestCase):
+    def test_missing_object_requires_404_or_code_100_subcode_33(self) -> None:
+        self.assertTrue(graph_object_missing(PublishGraphError("graph_error", http_status=404)))
+        self.assertTrue(graph_object_missing(PublishGraphError(
+            "graph_error", http_status=400, meta_code=100, meta_subcode=33,
+            message="Unsupported get request.",
+        )))
+        self.assertFalse(graph_object_missing(PublishGraphError(
+            "graph_error", http_status=403, meta_code=200,
+            message="Permissions error: does not exist or missing",
+        )))
+        self.assertFalse(graph_object_missing(PublishGraphError(
+            "graph_error", http_status=400, meta_code=100,
+            message="Object does not exist",
+        )))
+        self.assertFalse(graph_object_missing(PublishGraphError(
+            "graph_error", http_status=400, meta_code=4,
+            message="Application request limit reached",
+        )))
 
 
 class TestStaticGuards(unittest.TestCase):

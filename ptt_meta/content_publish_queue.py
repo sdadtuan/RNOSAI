@@ -1179,9 +1179,13 @@ class PublishQueue:
                     UPDATE publish_jobs
                        SET lease_owner = %s, lease_expires_at = %s, updated_at = %s
                      WHERE tenant_id = %s::uuid AND id = %s::uuid AND state = 'META_SCHEDULED'
+                       AND (lease_expires_at IS NULL OR lease_expires_at <= %s)
                     """,
-                    (owner, expires, now, tenant, str(job["id"])),
+                    (owner, expires, now, tenant, str(job["id"]), now),
                 )
+                if cur.rowcount != 1:
+                    conn.commit()
+                    continue
                 job["lease_owner"] = owner
                 job["lease_expires_at"] = expires
             conn.commit()
@@ -1283,6 +1287,26 @@ class PublishQueue:
             return "published_during_kill"
         if not self._still_owned(cur, job) or str(job.get("state") or "") != "META_SCHEDULED":
             return "job_in_flight" if job.get("lease_owner") else "cancel_failed"
+        held_user_lease = False
+        if kill is None:
+            policy = publishing_policy(load_content_policy(cur, str(job["tenant_id"]), str(job["client_id"])))
+            lease_seconds = int(policy.get("publishing.lease_seconds") or 300)
+            owner = f"cancel:{actor}:{uuid.uuid4()}"
+            expires = now + timedelta(seconds=lease_seconds)
+            cur.execute(
+                """
+                UPDATE publish_jobs
+                   SET lease_owner = %s, lease_expires_at = %s, updated_at = %s
+                 WHERE tenant_id = %s::uuid AND id = %s::uuid AND state = 'META_SCHEDULED'
+                   AND (lease_owner IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= %s)
+                """,
+                (owner, expires, now, str(job["tenant_id"]), str(job["id"]), now),
+            )
+            if cur.rowcount != 1:
+                return "job_in_flight"
+            job["lease_owner"] = owner
+            job["lease_expires_at"] = expires
+            held_user_lease = True
         self._begin_attempt(cur, job)
         self._attempt(cur, job, "kill_cancel" if kill is not None else "user_cancel", "unknown",
                       method="DELETE", path=f"/{object_id}")
@@ -1313,6 +1337,7 @@ class PublishQueue:
                         activated_at=kill.activated_at or now, switch_id=kill.switch_id,
                         error_code=exc.code, now=now,
                     )
+                self._drop_user_cancel_lease(conn, cur, job, held_user_lease)
                 return "cancel_failed"
         gone = self._object_gone(graph, object_id, token)
         if gone is not True:
@@ -1323,6 +1348,7 @@ class PublishQueue:
                     error_code="cancel_unknown" if unknown or gone is None else "still_present",
                     now=now,
                 )
+            self._drop_user_cancel_lease(conn, cur, job, held_user_lease)
             return "cancel_unknown" if unknown or gone is None else "cancel_failed"
         owner = job.get("lease_owner")
         if user_cancel:
@@ -1333,11 +1359,12 @@ class PublishQueue:
                        meta_object_id = NULL, meta_scheduled_publish_time = NULL,
                        lease_owner = NULL, lease_expires_at = NULL, updated_at = %s
                  WHERE tenant_id = %s::uuid AND id = %s::uuid AND state = 'META_SCHEDULED'
-                   AND (lease_owner IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= %s)
+                   AND lease_owner = %s
                 """,
-                (reason, actor, now, now, str(job["tenant_id"]), str(job["id"]), now),
+                (reason, actor, now, now, str(job["tenant_id"]), str(job["id"]), owner),
             )
             if cur.rowcount != 1:
+                self._drop_user_cancel_lease(conn, cur, job, held_user_lease)
                 return "cancel_failed"
             job["state"] = "CANCELLED"
         else:
@@ -1348,11 +1375,12 @@ class PublishQueue:
                        hold_reason = NULL, resume_state = NULL, lease_owner = NULL, lease_expires_at = NULL,
                        next_attempt_at = %s, updated_at = %s
                  WHERE tenant_id = %s::uuid AND id = %s::uuid AND state = 'META_SCHEDULED'
-                   AND (%s IS NULL OR lease_owner = %s)
+                   AND lease_owner = %s
                 """,
-                (now, now, str(job["tenant_id"]), str(job["id"]), owner, owner),
+                (now, now, str(job["tenant_id"]), str(job["id"]), owner),
             )
             if cur.rowcount != 1:
+                self._drop_user_cancel_lease(conn, cur, job, held_user_lease)
                 return "cancel_failed"
             job["state"] = "QUEUED"
             job["meta_object_id"] = None
@@ -1366,6 +1394,15 @@ class PublishQueue:
                       method="DELETE", path=f"/{object_id}")
         return "cancelled_on_meta"
 
+    def _drop_user_cancel_lease(self, conn: Any, cur: Any, job: Mapping[str, Any], held: bool) -> None:
+        if not held or not job.get("lease_owner"):
+            return
+        self._release_own_lease(cur, job)
+        conn.commit()
+        self.service._scope(cur, str(job["tenant_id"]), str(job["client_id"]))
+        job["lease_owner"] = None
+        job["lease_expires_at"] = None
+
     def _object_gone(self, graph: PublishGraphClient, object_id: str, token: str) -> bool | None:
         try:
             payload = graph.request("GET", f"/{object_id}", token, query={"fields": "id"})
@@ -1373,4 +1410,6 @@ class PublishQueue:
             if graph_object_missing(exc):
                 return True
             return None
-        return not bool(payload.get("id"))
+        if payload.get("id"):
+            return False
+        return None

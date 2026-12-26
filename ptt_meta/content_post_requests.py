@@ -394,7 +394,9 @@ class ContentPostRequests:
             if graph_object_missing(exc):
                 return True
             return None
-        return not bool(payload.get("id"))
+        if payload.get("id"):
+            return False
+        return None
 
     def _finish(self, cur: Any, tenant: str, request_id: str, status: str, code: str, now: Any) -> dict[str, Any]:
         cur.execute(
