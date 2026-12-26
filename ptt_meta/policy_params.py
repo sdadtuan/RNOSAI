@@ -336,6 +336,24 @@ CONTENT_POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
     _row("content_approval.approval_ttl_hours", None, "FR-17.34", STATUS_UNSET),
     _row("content_approval.sac_terms", None, "FR-17.44", STATUS_UNSET),
     _row("content_approval.ca1_dedup.max_similarity", None, "FR-17.39", STATUS_UNSET),
+    _row("ai_disclosure.require_verified_before_publish", True, "Spec v2.6, FR-17.28", STATUS_DECIDED),
+    _row("ai_disclosure.fb_feed_method", "edit_after_create_then_verify_or_manual", "QC-10", STATUS_MD),
+    _row("publishing.fb_mode", "meta_scheduled", "QC-09, FR-18.3", STATUS_MD),
+    _row("publishing.fb_push_ahead_hours", 24, "QC-09, FR-18.3", STATUS_MD),
+    _row("publishing.fb_meta_min_lead_minutes", 10, "FR-18.3", STATUS_DECIDED),
+    _row("publishing.fb_meta_max_days", 30, "FR-18.3", STATUS_DECIDED),
+    _row("publishing.fb_reels_max_days", 29, "FR-18.5", STATUS_DECIDED),
+    _row("publishing.fb_reels_daily_limit", 30, "FR-18.5", STATUS_DECIDED),
+    _row("publishing.ig_container_lead_minutes", 30, "FR-18.6", STATUS_MD),
+    _row("publishing.ig_quota_source", "content_publishing_limit", "FR-18.7", STATUS_DECIDED),
+    _row("publishing.ig_quota_reserve", None, "FR-18.7", STATUS_UNSET),
+    _row("publishing.scheduler_tick_seconds", 30, "FR-18.9", STATUS_DECIDED),
+    _row("publishing.max_late_minutes", None, "FR-18.10", STATUS_UNSET),
+    # Proposed E8 worker knobs. Owner still has to approve them.
+    _row("publishing.max_attempts", 5, "E8 đề xuất", STATUS_MD),
+    _row("publishing.retry_backoff_seconds", 60, "E8 đề xuất", STATUS_MD),
+    _row("publishing.lease_seconds", 300, "E8 đề xuất", STATUS_MD),
+    _row("publishing.ig_status_poll_seconds", 60, "E8 đề xuất", STATUS_MD),
 )
 
 
