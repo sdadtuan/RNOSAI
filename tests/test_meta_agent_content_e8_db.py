@@ -1238,3 +1238,314 @@ class TestRequiredCoverage(_Base):
                     cur.execute(f"DROP OWNED BY {owner}")
                     cur.execute(f"DROP ROLE {owner}")
             _run(self.admin, UP)
+
+
+class TestReviewFixes(_Base):
+    def asset(self, item_id: str, *, mime: str = "image/jpeg", ratio: str = "1:1") -> str:
+        asset_id = str(uuid.uuid4())
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO content_assets (
+                    id, tenant_id, content_item_id, aspect_ratio, mime, bytes, storage_ref, origin,
+                    client_id, selected, content_sha256
+                ) VALUES (%s, %s, %s, %s, %s, 1200, %s, 'real', %s, true, %s)
+                """,
+                (asset_id, TENANT_A, item_id, ratio, mime, f"local/{asset_id}", CLIENT_A, f"e8-{asset_id}"),
+            )
+            cur.execute(
+                "INSERT INTO asset_provenance (tenant_id, asset_id, params) VALUES (%s, %s, '{}'::jsonb)",
+                (TENANT_A, asset_id),
+            )
+        return asset_id
+
+    def reel_ready(self, planned: datetime) -> tuple[str, str]:
+        item_id = self.item(fmt="reel", check=False, planned=planned)
+        self.asset(item_id, mime="video/mp4", ratio="9:16")
+        ContentCompliance(
+            self.app_connect, ocr=FakeOcr("Bài giới thiệu."), distortion=FakeDistortion(), landing=FakeLanding(),
+        ).check_item(TENANT_A, CLIENT_A, item_id)
+        target_id = self.target()
+        self.approve(item_id)
+        return item_id, target_id
+
+    def test_reel_meta_scheduled_readback_does_not_finish_twice(self) -> None:
+        item_id, target_id = self.reel_ready(CLOCK + timedelta(hours=2))
+        job = self.enqueue(item_id, target_id)
+        fake = FakePublishGraph()
+        with block_outbound_network():
+            PublishQueue(self.service(), transport=fake).process_tenant(TENANT_A)
+        stored = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        self.assertEqual(stored["state"], "META_SCHEDULED")
+        finishes = [call for call in fake.calls if call["body"].get("upload_phase") == "finish"]
+        self.assertEqual(len(finishes), 1)
+        created = len(fake.created)
+        later = ContentPublish(
+            self.app_connect, clock=lambda: CLOCK + timedelta(hours=2, seconds=5),
+            environ=FLAGS, decrypt=_decrypt, media_url=_media,
+        )
+        fake.created[stored["meta_object_id"]]["is_published"] = True
+        with block_outbound_network():
+            PublishQueue(later, transport=fake).process_tenant(TENANT_A)
+        done = later.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        self.assertEqual(done["state"], "PUBLISHED")
+        finishes = [call for call in fake.calls if call["body"].get("upload_phase") == "finish"]
+        self.assertEqual(len(finishes), 1)
+        self.assertEqual(len(fake.created), created)
+        self.assertFalse(any(call["body"].get("upload_phase") == "start" for call in fake.calls[len(finishes):]))
+
+    def test_transport_reset_keeps_unknown_attempt_and_does_not_repost(self) -> None:
+        item_id, target_id, _ = self.ready()
+        job = self.enqueue(item_id, target_id)
+        fake = FakePublishGraph()
+        fake.raise_after_create = ConnectionResetError("reset")
+        with block_outbound_network():
+            PublishQueue(self.service(), transport=fake).process_tenant(TENANT_A)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "SELECT outcome FROM publish_attempts WHERE job_id = %s AND step = 'fb_create_scheduled' ORDER BY attempt_no",
+                (job["id"],),
+            )
+            outcomes = [row[0] for row in cur.fetchall()]
+        self.assertIn("unknown", outcomes)
+        self.assertEqual(len(fake.created), 1)
+        with block_outbound_network():
+            PublishQueue(self.service(), transport=fake).process_tenant(TENANT_A)
+        posts = [call for call in fake.calls if call["method"] == "POST" and call["path"].endswith("/feed")]
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(len(fake.created), 1)
+
+    def test_cancel_during_lease_never_calls_graph(self) -> None:
+        item_id, target_id, _ = self.ready()
+        job = self.enqueue(item_id, target_id)
+        fake = FakePublishGraph()
+        queue = PublishQueue(self.service(), transport=fake)
+        conn = self.app_connect()
+        try:
+            with conn.cursor() as cur:
+                queue.service._scope(cur, TENANT_A, None)
+                claimed = queue.claim(cur, TENANT_A, "e8-worker", 300)
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(len(claimed), 1)
+        cancelled = self.service().cancel(TENANT_A, "admin-a", job["id"])
+        self.assertEqual(cancelled["state"], "CANCELLED")
+        conn = self.app_connect()
+        try:
+            with conn.cursor() as cur:
+                queue.service._scope(cur, TENANT_A, CLIENT_A)
+                with block_outbound_network():
+                    queue.process_job(conn, cur, claimed[0])
+            conn.commit()
+        finally:
+            conn.close()
+        stored = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        self.assertEqual(stored["state"], "CANCELLED")
+        self.assertEqual(fake.calls, [])
+
+    def test_reschedule_during_lease_does_not_send_old_time(self) -> None:
+        planned = CLOCK + timedelta(hours=2)
+        item_id, target_id, _ = self.ready(planned=planned)
+        job = self.enqueue(item_id, target_id)
+        fake = FakePublishGraph()
+        queue = PublishQueue(self.service(), transport=fake)
+        conn = self.app_connect()
+        try:
+            with conn.cursor() as cur:
+                queue.service._scope(cur, TENANT_A, None)
+                claimed = queue.claim(cur, TENANT_A, "e8-worker", 300)
+            conn.commit()
+        finally:
+            conn.close()
+        new_planned = CLOCK + timedelta(minutes=90)
+        moved = self.service().reschedule(TENANT_A, "admin-a", job["id"], new_planned.isoformat())
+        self.assertEqual(moved["state"], "QUEUED")
+        conn = self.app_connect()
+        try:
+            with conn.cursor() as cur:
+                queue.service._scope(cur, TENANT_A, CLIENT_A)
+                with block_outbound_network():
+                    queue.process_job(conn, cur, claimed[0])
+            conn.commit()
+        finally:
+            conn.close()
+        old_stamp = int(planned.timestamp())
+        self.assertFalse(any(call["body"].get("scheduled_publish_time") == old_stamp for call in fake.calls))
+        with block_outbound_network():
+            PublishQueue(self.service(), transport=fake).process_tenant(TENANT_A)
+        new_stamp = int(new_planned.timestamp())
+        self.assertTrue(any(call["body"].get("scheduled_publish_time") == new_stamp for call in fake.calls))
+        self.assertFalse(any(call["body"].get("scheduled_publish_time") == old_stamp for call in fake.calls))
+
+    def test_tick_grace_and_late_retry_publish(self) -> None:
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE meta_policies
+                   SET document = document || '{"publishing":{"fb_mode":"internal_publish"}}'::jsonb
+                 WHERE tenant_id = %s AND scope = 'client' AND scope_id = %s
+                """,
+                (TENANT_A, CLIENT_A),
+            )
+        planned = CLOCK + timedelta(hours=2)
+        item_id, target_id, _ = self.ready(planned=planned)
+        job = self.enqueue(item_id, target_id)
+        fake = FakePublishGraph()
+        on_time = ContentPublish(
+            self.app_connect, clock=lambda: planned + timedelta(seconds=30),
+            environ=FLAGS, decrypt=_decrypt, media_url=_media,
+        )
+        with block_outbound_network():
+            PublishQueue(on_time, transport=fake).process_tenant(TENANT_A)
+        done = on_time.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        self.assertEqual(done["state"], "PUBLISHED")
+
+        item2, target2, _ = self.ready(planned=planned)
+        job2 = self.enqueue(item2, target2)
+        late = ContentPublish(
+            self.app_connect, clock=lambda: planned + timedelta(minutes=2),
+            environ=FLAGS, decrypt=_decrypt, media_url=_media,
+        )
+        fake2 = FakePublishGraph()
+        with block_outbound_network():
+            PublishQueue(late, transport=fake2).process_tenant(TENANT_A)
+        held = late.get_job(TENANT_A, "admin-a", job2["id"], client_id=CLIENT_A)
+        self.assertEqual(held["state"], "ON_HOLD")
+        self.assertEqual(held["hold_reason"], "late_needs_decision")
+        retried = late.retry(TENANT_A, "admin-a", job2["id"])
+        self.assertTrue(retried["late_override"])
+        with block_outbound_network():
+            PublishQueue(late, transport=fake2).process_tenant(TENANT_A)
+        published = late.get_job(TENANT_A, "admin-a", job2["id"], client_id=CLIENT_A)
+        self.assertEqual(published["state"], "PUBLISHED")
+
+        item3 = self.item(channel="ig", fmt="photo", check=False, planned=planned)
+        self.asset(item3)
+        ContentCompliance(
+            self.app_connect, ocr=FakeOcr("Bài giới thiệu."), distortion=FakeDistortion(), landing=FakeLanding(),
+        ).check_item(TENANT_A, CLIENT_A, item3)
+        target3 = self.target(channel="ig")
+        self.approve(item3)
+        job3 = self.enqueue(item3, target3)
+        fake3 = FakePublishGraph()
+        with block_outbound_network():
+            PublishQueue(on_time, transport=fake3).process_tenant(TENANT_A)
+        ig_done = on_time.get_job(TENANT_A, "admin-a", job3["id"], client_id=CLIENT_A)
+        self.assertEqual(ig_done["state"], "PUBLISHED")
+
+    def test_confirm_disclosure_rejects_terminal_and_changed_content(self) -> None:
+        item_id = self.item(disclosure=True, check=False)
+        self.asset(item_id)
+        ContentCompliance(
+            self.app_connect, ocr=FakeOcr("Bài giới thiệu."), distortion=FakeDistortion(), landing=FakeLanding(),
+        ).check_item(TENANT_A, CLIENT_A, item_id)
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE content_items SET ai_disclosure_required = true WHERE id = %s", (item_id,))
+        target_id = self.target()
+        self.approve(item_id)
+        job = self.enqueue(item_id, target_id)
+        self.service().cancel(TENANT_A, "admin-a", job["id"])
+        with self.assertRaises(PublishError) as cancelled:
+            self.service().confirm_disclosure(TENANT_A, "admin-a", job["id"])
+        self.assertEqual(cancelled.exception.status, 409)
+
+        for state in ("FAILED", "PUBLISHED"):
+            item_s = self.item(disclosure=True, check=False)
+            self.asset(item_s)
+            ContentCompliance(
+                self.app_connect, ocr=FakeOcr("Bài giới thiệu."), distortion=FakeDistortion(), landing=FakeLanding(),
+            ).check_item(TENANT_A, CLIENT_A, item_s)
+            with self.admin.cursor() as cur:
+                cur.execute("UPDATE content_items SET ai_disclosure_required = true WHERE id = %s", (item_s,))
+            self.approve(item_s)
+            job_s = self.enqueue(item_s, self.target())
+            with self.admin.cursor() as cur:
+                cur.execute(
+                    "UPDATE publish_jobs SET state = %s, ai_disclosure_required = true WHERE id = %s",
+                    (state, job_s["id"]),
+                )
+            with self.assertRaises(PublishError) as caught:
+                self.service().confirm_disclosure(TENANT_A, "admin-a", job_s["id"])
+            self.assertEqual(caught.exception.status, 409)
+
+        item2 = self.item(disclosure=True, check=False)
+        self.asset(item2)
+        ContentCompliance(
+            self.app_connect, ocr=FakeOcr("Bài giới thiệu."), distortion=FakeDistortion(), landing=FakeLanding(),
+        ).check_item(TENANT_A, CLIENT_A, item2)
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE content_items SET ai_disclosure_required = true WHERE id = %s", (item2,))
+        self.approve(item2)
+        job2 = self.enqueue(item2, self.target())
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE publish_jobs
+                   SET state = 'ON_HOLD', hold_reason = 'ai_disclosure_unverified', resume_state = 'QUEUED',
+                       ai_disclosure_required = true
+                 WHERE id = %s
+                """,
+                (job2["id"],),
+            )
+            cur.execute("UPDATE content_items SET caption = 'đổi sau duyệt' WHERE id = %s", (item2,))
+        with self.assertRaises(PublishError) as changed:
+            self.service().confirm_disclosure(TENANT_A, "admin-a", job2["id"])
+        self.assertEqual(changed.exception.status, 409)
+
+    def test_fb_carousel_attaches_every_image(self) -> None:
+        item_id = self.item(fmt="carousel", check=False)
+        self.asset(item_id)
+        self.asset(item_id)
+        self.asset(item_id)
+        ContentCompliance(
+            self.app_connect, ocr=FakeOcr("Bài giới thiệu."), distortion=FakeDistortion(), landing=FakeLanding(),
+        ).check_item(TENANT_A, CLIENT_A, item_id)
+        target_id = self.target()
+        self.approve(item_id)
+        job = self.enqueue(item_id, target_id)
+        fake = FakePublishGraph()
+        with block_outbound_network():
+            PublishQueue(self.service(), transport=fake).process_tenant(TENANT_A)
+        photos = [call for call in fake.calls if call["method"] == "POST" and call["path"].endswith("/photos")]
+        self.assertEqual(len(photos), 3)
+        self.assertTrue(all(call["body"].get("published") is False for call in photos))
+        feeds = [call for call in fake.calls if call["method"] == "POST" and call["path"].endswith("/feed")]
+        self.assertEqual(len(feeds), 1)
+        self.assertEqual(len(feeds[0]["body"].get("attached_media") or []), 3)
+        stored = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        self.assertEqual(stored["state"], "META_SCHEDULED")
+
+    def test_bad_dates_and_far_reel_and_planned_order(self) -> None:
+        status, body = dispatch_publish(
+            _Deps(self.app_connect), _Who(), "GET", "/content-publish/jobs", {"from": "not-a-date"}, b"",
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(body["error"], "planned_at_invalid")
+
+        item_id, target_id, _ = self.ready()
+        job = self.enqueue(item_id, target_id)
+        with self.assertRaises(PublishError) as bad:
+            self.service().reschedule(TENANT_A, "admin-a", job["id"], "2026-12-29")
+        self.assertEqual(bad.exception.status, 400)
+
+        self.service().cancel(TENANT_A, "admin-a", job["id"])
+        reel_item, reel_target = self.reel_ready(CLOCK + timedelta(days=40))
+        reel_job = self.enqueue(reel_item, reel_target)
+        fake = FakePublishGraph()
+        with block_outbound_network():
+            PublishQueue(self.service(), transport=fake).process_tenant(TENANT_A)
+        stored = self.service().get_job(TENANT_A, "admin-a", reel_job["id"], client_id=CLIENT_A)
+        self.assertEqual(stored["state"], "QUEUED")
+        self.assertEqual(fake.calls, [])
+
+        later_item, later_target, _ = self.ready(planned=CLOCK + timedelta(hours=3), caption="Bài sau.")
+        earlier_item, earlier_target, _ = self.ready(planned=CLOCK + timedelta(hours=2), caption="Bài trước.")
+        self.enqueue(later_item, later_target)
+        self.enqueue(earlier_item, earlier_target)
+        ordered = FakePublishGraph()
+        with block_outbound_network():
+            PublishQueue(self.service(), transport=ordered).process_tenant(TENANT_A)
+        messages = [call["body"].get("message") for call in ordered.calls if call["method"] == "POST"]
+        self.assertEqual(messages[0], "Bài trước.")
+        self.assertIn("Bài sau.", messages)

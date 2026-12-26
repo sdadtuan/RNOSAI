@@ -14,7 +14,10 @@ from ptt_meta.content_publish import (
     PUBLISH_FLAG,
     REAL_FLAG,
     ContentPublish,
+    PublishError,
     classify_graph_error,
+    parse_filter_instant,
+    parse_reschedule_instant,
     publish_enabled,
     publish_gate_check,
     publishing_policy,
@@ -58,6 +61,7 @@ class FakePublishGraph:
         self.created: dict[str, dict[str, Any]] = {}
         self.fail_next: tuple[int, dict[str, Any]] | None = None
         self.fail_always: tuple[int, dict[str, Any]] | None = None
+        self.raise_after_create: BaseException | None = None
 
     def __call__(
         self,
@@ -84,6 +88,8 @@ class FakePublishGraph:
             return status, payload
         if method == "GET" and clean.endswith("/content_publishing_limit"):
             return 200, {"data": [{"quota_usage": self.quota_usage, "config": {"quota_total": self.quota_total}}]}
+        if method == "GET" and (clean.endswith("/feed") or clean.endswith("/media")):
+            return 200, {"data": [{"id": key, **value} for key, value in self.created.items()]}
         if method == "GET":
             stored = self.created.get(clean.lstrip("/"), {})
             return 200, {
@@ -102,6 +108,10 @@ class FakePublishGraph:
         object_id = f"obj{len(self.created) + 1}"
         stored = dict(body or {})
         self.created[object_id] = stored
+        if self.raise_after_create is not None:
+            exc = self.raise_after_create
+            self.raise_after_create = None
+            raise exc
         return 200, {"id": object_id, "post_id": object_id, "video_id": object_id}
 
 
@@ -264,3 +274,38 @@ class TestDispatchUnexpected(unittest.TestCase):
         self.assertNotIn("secret-token-should-not-leak", str(body))
         self.assertNotIn("Traceback", str(body))
         self.assertTrue(logged.exception.called or logged.error.called)
+
+
+class TestReviewParsers(unittest.TestCase):
+    def test_bad_list_filter_is_400(self) -> None:
+        with self.assertRaises(PublishError) as caught:
+            parse_filter_instant("not-a-date")
+        self.assertEqual(caught.exception.status, 400)
+        self.assertEqual(caught.exception.code, "planned_at_invalid")
+
+    def test_reschedule_rejects_date_only(self) -> None:
+        with self.assertRaises(PublishError) as caught:
+            parse_reschedule_instant("2026-12-29")
+        self.assertEqual(caught.exception.status, 400)
+        parsed = parse_reschedule_instant("2026-12-29T04:00:00+00:00")
+        self.assertEqual(parsed.tzinfo, timezone.utc)
+
+    def test_db_error_does_not_map_infrastructure_to_400(self) -> None:
+        service = ContentPublish(lambda: None)
+
+        class Infra(Exception):
+            pgcode = "08006"
+
+        with self.assertRaises(Infra):
+            service._db_error(Infra())
+        mapped = service._db_error(type("Data", (Exception,), {"pgcode": "23505"})())
+        self.assertEqual(mapped.status, 409)
+
+    def test_transport_reset_is_unknown(self) -> None:
+        def boom(method, url, headers, body):
+            raise ConnectionResetError("reset")
+
+        client = PublishGraphClient(transport=boom, environ={"PTT_META_GRAPH_VERSION": "v21.0"})
+        with self.assertRaises(PublishGraphError) as caught:
+            client.request("POST", "/123/feed", TOKEN, {"message": "x"})
+        self.assertEqual(caught.exception.code, "transport_unknown")

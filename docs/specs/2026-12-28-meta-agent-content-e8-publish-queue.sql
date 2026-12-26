@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS publish_jobs (
     next_attempt_at               TIMESTAMPTZ,
     lease_owner                   TEXT,
     lease_expires_at              TIMESTAMPTZ,
+    late_override                 BOOLEAN NOT NULL DEFAULT false,
     last_error_code               TEXT,
     cancel_reason                 TEXT,
     cancelled_by                  TEXT,
@@ -86,6 +87,8 @@ CREATE TABLE IF NOT EXISTS publish_jobs (
     CONSTRAINT publish_jobs_variant_fk
       FOREIGN KEY (tenant_id, variant_id) REFERENCES content_variants (tenant_id, id)
 );
+
+ALTER TABLE publish_jobs ADD COLUMN IF NOT EXISTS late_override BOOLEAN NOT NULL DEFAULT false;
 
 CREATE TABLE IF NOT EXISTS publish_attempts (
     id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),

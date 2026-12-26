@@ -10,7 +10,7 @@ import hashlib
 import json
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Optional
 
 from ptt_meta.agent_flags import content_flag_enabled
@@ -106,6 +106,34 @@ def _as_dt(value: Any) -> datetime | None:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
         return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
     return None
+
+
+def parse_filter_instant(value: str | None) -> datetime | None:
+    """List filters accept a real timestamp. A bad string is a client error, not a 500."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise PublishError("planned_at_invalid", 400)
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise PublishError("planned_at_invalid", 400) from exc
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def parse_reschedule_instant(value: str) -> datetime:
+    """Reschedule requires a full ISO-8601 instant with a time and a timezone."""
+    if not isinstance(value, str) or "T" not in value:
+        raise PublishError("planned_at_invalid", 400)
+    if not (value.endswith("Z") or "+" in value[10:] or value.count("-") > 2):
+        raise PublishError("planned_at_invalid", 400)
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise PublishError("planned_at_invalid", 400) from exc
+    if parsed.tzinfo is None:
+        raise PublishError("planned_at_invalid", 400)
+    return parsed.astimezone(timezone.utc)
 
 
 SAFE_POLICY = {
@@ -205,6 +233,7 @@ def _public_job(row: Mapping[str, Any], attempts: list[dict[str, Any]] | None = 
         "ai_disclosure_confirmed_at": _iso(row.get("ai_disclosure_confirmed_at")),
         "attempt_count": row.get("attempt_count"),
         "next_attempt_at": _iso(row.get("next_attempt_at")),
+        "late_override": bool(row.get("late_override")),
         "last_error_code": row.get("last_error_code"),
         "cancel_reason": row.get("cancel_reason"),
         "created_at": _iso(row.get("created_at")),
@@ -299,11 +328,13 @@ class ContentPublish:
 
     def _db_error(self, exc: Exception) -> PublishError:
         code = getattr(exc, "pgcode", None)
-        if code in {"23503", "23514"}:
-            return PublishError("not_found", 404)
         if code == "23505":
             return PublishError("conflict", 409)
-        return PublishError("content_publish_failed", 400)
+        if code == "23503":
+            return PublishError("not_found", 404)
+        if code in {"23502", "23514", "22P02", "22007", "22008", "22023"}:
+            return PublishError("content_publish_failed", 400)
+        raise exc
 
     def _audit(self, cur: Any, tenant: str, actor: str, action: str, object_ref: str,
                after: Mapping[str, Any] | None = None) -> None:
@@ -418,10 +449,10 @@ class ContentPublish:
                     params.append(state)
                 if planned_from:
                     sql += " AND planned_at >= %s"
-                    params.append(planned_from)
+                    params.append(parse_filter_instant(planned_from))
                 if planned_to:
                     sql += " AND planned_at <= %s"
-                    params.append(planned_to)
+                    params.append(parse_filter_instant(planned_to))
                 if target_id:
                     sql += " AND target_id = %s::uuid"
                     params.append(target_id)
@@ -759,12 +790,7 @@ class ContentPublish:
 
     def reschedule(self, tenant: str, actor: str, job_id: str, planned_at: str, *,
                    client_scope: Any = "*") -> dict[str, Any]:
-        try:
-            planned = _as_dt(planned_at)
-        except ValueError as exc:
-            raise PublishError("planned_at_invalid", 400) from exc
-        if planned is None:
-            raise PublishError("planned_at_invalid", 400)
+        planned = parse_reschedule_instant(planned_at)
         if planned <= _now(self._clock):
             raise PublishError("planned_at_passed", 400)
 
@@ -775,6 +801,10 @@ class ContentPublish:
                 raise PublishError("already_published", 409)
             if job["state"] not in UNPUSHED_STATES:
                 raise PublishError("not_reschedulable", 409)
+            policy = publishing_policy(load_content_policy(cur, tenant, str(job["client_id"])))
+            horizon = _now(self._clock) + timedelta(days=int(policy["publishing.fb_meta_max_days"]))
+            if planned > horizon:
+                raise PublishError("planned_at_too_far", 400)
             self.recheck(
                 conn, cur, tenant, str(job["client_id"]), str(job["content_item_id"]),
                 str(job["variant_id"]) if job.get("variant_id") else None,
@@ -785,7 +815,7 @@ class ContentPublish:
                 """
                 UPDATE publish_jobs
                    SET planned_at = %s, state = 'QUEUED', hold_reason = NULL, resume_state = NULL,
-                       next_attempt_at = %s, updated_at = %s
+                       next_attempt_at = %s, lease_owner = NULL, lease_expires_at = NULL, updated_at = %s
                  WHERE tenant_id = %s::uuid AND id = %s::uuid
                 """,
                 (planned, now, now, tenant, job_id),
@@ -808,14 +838,15 @@ class ContentPublish:
             if resume not in {"QUEUED", "META_SCHEDULED", "CONTAINER_CREATED"}:
                 resume = "QUEUED"
             now = _now(self._clock)
+            late_override = bool(job.get("late_override")) or job.get("hold_reason") == "late_needs_decision"
             cur.execute(
                 """
                 UPDATE publish_jobs
                    SET state = %s, hold_reason = NULL, resume_state = NULL, attempt_count = 0,
-                       next_attempt_at = %s, last_error_code = NULL, updated_at = %s
+                       next_attempt_at = %s, last_error_code = NULL, late_override = %s, updated_at = %s
                  WHERE tenant_id = %s::uuid AND id = %s::uuid
                 """,
-                (resume, now, now, tenant, job_id),
+                (resume, now, late_override, now, tenant, job_id),
             )
             self._audit(cur, tenant, actor, "content_publish.retry", job_id, {"state": resume})
             return _public_job(self._load_job(cur, tenant, job_id))
@@ -827,12 +858,20 @@ class ContentPublish:
         def work(conn: Any, cur: Any, job: dict[str, Any]) -> dict[str, Any]:
             if not job.get("ai_disclosure_required"):
                 raise PublishError("disclosure_not_required", 409)
+            if job["state"] in {"CANCELLED", "FAILED", "PUBLISHED"}:
+                raise PublishError("disclosure_not_pending", 409)
+            if job["state"] != "ON_HOLD" or job.get("hold_reason") != "ai_disclosure_unverified":
+                raise PublishError("disclosure_not_pending", 409)
+            self.recheck(
+                conn, cur, tenant, str(job["client_id"]), str(job["content_item_id"]),
+                str(job["variant_id"]) if job.get("variant_id") else None,
+                str(job["target_id"]), planned_at=_as_dt(job.get("planned_at")), require_future=False,
+            )
             now = _now(self._clock)
-            next_state = job["state"]
-            hold = job.get("hold_reason")
-            if job["state"] == "ON_HOLD" and hold == "ai_disclosure_unverified":
-                next_state = job.get("resume_state") or "QUEUED"
-                hold = None
+            next_state = job.get("resume_state") or "QUEUED"
+            if next_state not in {"QUEUED", "META_SCHEDULED", "CONTAINER_CREATED"}:
+                next_state = "QUEUED"
+            hold = None
             cur.execute(
                 """
                 UPDATE publish_jobs

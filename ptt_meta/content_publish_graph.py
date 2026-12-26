@@ -74,7 +74,10 @@ class PublishGraphClient:
             raise PublishGraphError("graph_host_invalid")
         headers = {"Authorization": f"OAuth {token}"}
         self.requests.append({"method": method.upper(), "path": clean})
-        status, payload = self.transport(method.upper(), url, headers, dict(body) if body else None)
+        try:
+            status, payload = self.transport(method.upper(), url, headers, dict(body) if body else None)
+        except (TimeoutError, ConnectionResetError, ConnectionError, OSError) as exc:
+            raise PublishGraphError("transport_unknown") from exc
         data = payload if isinstance(payload, dict) else {}
         if status >= 400 or data.get("error"):
             err = data.get("error") if isinstance(data.get("error"), dict) else {}
