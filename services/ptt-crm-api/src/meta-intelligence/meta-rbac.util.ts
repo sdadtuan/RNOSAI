@@ -65,11 +65,21 @@ export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
     'content_channel:manage',
     'content_publish:view',
     'content_publish:manage',
+    'content_kill:view',
+    'content_kill:activate',
+    'content_kill:deactivate',
+    'content_breaker:reset',
+    'content_post:request',
+    'content_post:execute',
   ],
   approver: [
     'meta_campaign_write:approve_high',
     'content:approve_ca3',
     'content:takedown',
+    'content_kill:view',
+    'content_kill:activate',
+    'content_kill:deactivate',
+    'content_post:execute',
     'kb_source:approve',
     'meta_agent_rec:view',
     'meta_agent_rec:decide',
@@ -94,6 +104,9 @@ export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
     'meta_intelligence:view',
     'meta_report:send',
     'content:approve_ca2_am',
+    'content_kill:view',
+    'content_kill:activate',
+    'content_post:request',
     'meta_agent_preflight:declare',
     'meta_agent_preflight:view',
     'meta_agent_memory:read',
@@ -103,7 +116,14 @@ export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
   client_viewer: ['client_portal:read'],
   client_approver: ['client_budget:approve', 'content:approve_ca3', 'kb_source:approve'],
   // Content Agent E2: same caps as the editor row of tenant_role_templates after the E2 migration.
-  editor: ['content:approve_ca1', 'content:approve_ca2_editor', 'content_calendar:manage'],
+  editor: [
+    'content:approve_ca1',
+    'content:approve_ca2_editor',
+    'content_calendar:manage',
+    'content_kill:view',
+    'content_kill:activate',
+    'content_post:request',
+  ],
 };
 
 export function decideTenantRole(input: {
