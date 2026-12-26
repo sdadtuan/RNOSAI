@@ -7,6 +7,12 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 
+from ptt_meta.content_breaker import evaluate_cb12, note_publish_failure, note_publish_success
+from ptt_meta.content_kill import (
+    evaluate_publish_kill,
+    record_kill_action,
+    safety_enabled,
+)
 from ptt_meta.content_publish import (
     ContentPublish,
     PublishError,
@@ -32,7 +38,10 @@ WRITE_STEPS = frozenset({
 class PublishQueue:
     def __init__(self, service: ContentPublish, *, transport: Any = None) -> None:
         self.service = service
-        self.transport = transport
+        self.transport = transport if transport is not None else getattr(service, "_transport", None)
+        self._gate_cur = None
+        self._gate_job: dict[str, Any] | None = None
+        self._gate_mode = "publish"
 
     def graph(self) -> PublishGraphClient:
         return PublishGraphClient(transport=self.transport, environ=self.service._environ)
@@ -331,9 +340,30 @@ class PublishQueue:
         if not graph.available:
             self._hold(cur, job, "transport_missing")
             return
+        self._gate_cur = cur
+        self._gate_job = job
+        self._gate_mode = "publish"
         if not publish_gate_check(self.service._environ):
             self._hold(cur, job, "content_publish_disabled")
             return
+        if safety_enabled(self.service._environ):
+            kill = evaluate_publish_kill(
+                cur, tenant, client, str(job["target_id"]), self.service._environ,
+            )
+            if kill.blocked:
+                self._attempt(cur, job, "kill_gate", "held", error_code=kill.reason)
+                if kill.level and not kill.unknown:
+                    record_kill_action(
+                        cur, job, level=kill.level, category="stopped_internal",
+                        activated_at=kill.activated_at or now, switch_id=kill.switch_id, now=now,
+                    )
+                self._release_own_lease(cur, job)
+                return
+            breaker = evaluate_cb12(cur, tenant, str(job["target_id"]), self.service._environ)
+            if breaker.blocked:
+                self._attempt(cur, job, "breaker_gate", "held", error_code=breaker.reason)
+                self._release_own_lease(cur, job)
+                return
 
         if self._unknown_write(cur, job) and not self._retryable_media_unknown(cur, job):
             self._recover_unknown(conn, cur, job, graph, checked)
@@ -376,6 +406,10 @@ class PublishQueue:
         )
         if kind == "E_AUTH" or exc.code == "token_invalid":
             self._hold(cur, job, "auth_error")
+            note_publish_failure(
+                cur, conn, job, reason="auth_error", immediate=True,
+                clock_now=_now(self.service._clock), environ=self.service._environ,
+            )
             self._notify(conn, job, f"Job đăng {job['id']} lỗi xác thực, cần kết nối lại.")
             return
         if kind == "E_META_VALIDATION":
@@ -384,14 +418,41 @@ class PublishQueue:
         count = int(job.get("attempt_count") or 0) + 1
         if count >= int(policy.get("publishing.max_attempts") or 5):
             job["attempt_count"] = count
+            note_publish_failure(
+                cur, conn, job, reason=kind, immediate=False,
+                clock_now=_now(self.service._clock), environ=self.service._environ,
+            )
             self._fail(conn, cur, job, kind)
             return
+        note_publish_failure(
+            cur, conn, job, reason=kind, immediate=False,
+            clock_now=_now(self.service._clock), environ=self.service._environ,
+        )
         self._retry_later(cur, job, policy, kind)
 
     def _call(self, graph: PublishGraphClient, method: str, path: str, token: str,
               body: Mapping[str, Any] | None = None, query: Mapping[str, str] | None = None) -> dict[str, Any]:
         if not publish_gate_check(self.service._environ):
             raise PublishGraphError("content_publish_disabled")
+        if safety_enabled(self.service._environ) and self._gate_cur is not None and self._gate_job is not None:
+            allow = self._gate_mode in {"protect", "r3"}
+            kill = evaluate_publish_kill(
+                self._gate_cur,
+                str(self._gate_job["tenant_id"]),
+                str(self._gate_job["client_id"]),
+                str(self._gate_job["target_id"]),
+                self.service._environ,
+                allow_k1_k2_k6=allow,
+            )
+            if kill.blocked:
+                raise PublishGraphError(kill.reason or "kill_switch_active")
+            if self._gate_mode == "publish":
+                breaker = evaluate_cb12(
+                    self._gate_cur, str(self._gate_job["tenant_id"]),
+                    str(self._gate_job["target_id"]), self.service._environ,
+                )
+                if breaker.blocked:
+                    raise PublishGraphError(breaker.reason or "cb12_open")
         return graph.request(method, path, token, body, query=query)
 
     def _write(self, conn: Any, cur: Any, job: dict[str, Any], graph: PublishGraphClient,
@@ -491,6 +552,8 @@ class PublishQueue:
         )
         job["state"] = "PUBLISHED"
         job["delay_seconds"] = delay
+        if safety_enabled(self.service._environ):
+            note_publish_success(cur, str(job["tenant_id"]), str(job["target_id"]))
 
     def _readback_published(self, cur: Any, job: dict[str, Any], graph: PublishGraphClient,
                             checked: Mapping[str, Any]) -> None:
@@ -600,6 +663,9 @@ class PublishQueue:
             if scheduled_job:
                 scheduled = row.get("scheduled_publish_time")
                 if stamp is None or scheduled is None or int(scheduled) != stamp:
+                    continue
+                # E8 cleanup: a scheduled lookup must also ignore objects created before this attempt.
+                if not self._created_after(row.get("created_time"), started):
                     continue
             else:
                 created = row.get("timestamp") if job["channel"] == "ig" else row.get("created_time")
@@ -1028,6 +1094,10 @@ class PublishQueue:
         remaining = total - usage
         if remaining <= 0:
             self._hold(cur, job, "ig_quota_exhausted")
+            note_publish_failure(
+                cur, conn, job, reason="ig_quota_exhausted", immediate=True,
+                clock_now=_now(self.service._clock), environ=self.service._environ,
+            )
             self._notify(conn, job, f"Job đăng {job['id']} hết quota IG.")
             return
         reserve = policy.get("publishing.ig_quota_reserve")
@@ -1048,6 +1118,11 @@ class PublishQueue:
         conn = self.service._connect()
         processed = 0
         try:
+            if safety_enabled(self.service._environ):
+                processed += self.cancel_killed_schedules(conn, tenant, owner)
+                from ptt_meta.content_post_requests import ContentPostRequests
+
+                ContentPostRequests(self.service, transport=self.transport).execute_approved(tenant)
             with conn.cursor() as cur:
                 self.service._scope(cur, tenant, None)
                 policy = publishing_policy({})
@@ -1065,3 +1140,221 @@ class PublishQueue:
         finally:
             conn.close()
         return processed
+
+    def cancel_killed_schedules(self, conn: Any, tenant: str, owner: str) -> int:
+        now = _now(self.service._clock)
+        done = 0
+        with conn.cursor() as cur:
+            self.service._scope(cur, tenant, None)
+            cur.execute(
+                """
+                SELECT * FROM publish_jobs
+                 WHERE tenant_id = %s::uuid
+                   AND state = 'META_SCHEDULED'
+                   AND meta_object_id IS NOT NULL
+                   AND (lease_expires_at IS NULL OR lease_expires_at <= %s)
+                 ORDER BY planned_at, created_at
+                 FOR UPDATE SKIP LOCKED
+                """,
+                (tenant, now),
+            )
+            names = [d[0] for d in cur.description]
+            jobs = [dict(zip(names, row)) for row in cur.fetchall()]
+        conn.commit()
+        for job in jobs:
+            with conn.cursor() as cur:
+                self.service._scope(cur, tenant, str(job["client_id"]))
+                kill = evaluate_publish_kill(
+                    cur, tenant, str(job["client_id"]), str(job["target_id"]), self.service._environ,
+                )
+                if not kill.blocked or kill.unknown:
+                    conn.commit()
+                    continue
+                lease_seconds = 300
+                cur.execute(
+                    """
+                    UPDATE publish_jobs
+                       SET lease_owner = %s, lease_expires_at = %s, updated_at = %s
+                     WHERE tenant_id = %s::uuid AND id = %s::uuid
+                    """,
+                    (owner, now, now, tenant, str(job["id"])),
+                )
+                job["lease_owner"] = owner
+                self.cancel_scheduled_on_meta(
+                    conn, cur, job, reason=kill.reason or "kill", actor=owner,
+                    user_cancel=False, kill=kill,
+                )
+                done += 1
+            conn.commit()
+        return done
+
+    def cancel_scheduled_on_meta(
+        self,
+        conn: Any,
+        cur: Any,
+        job: dict[str, Any],
+        *,
+        reason: str,
+        actor: str,
+        user_cancel: bool,
+        kill: Any = None,
+    ) -> str:
+        now = _now(self.service._clock)
+        kill_gate = evaluate_publish_kill(
+            cur, str(job["tenant_id"]), str(job["client_id"]), str(job["target_id"]),
+            self.service._environ, allow_k1_k2_k6=True,
+        )
+        if kill_gate.blocked:
+            if kill is not None:
+                record_kill_action(
+                    cur, job, level=kill.level or kill_gate.level or "K0", category="cancel_failed",
+                    activated_at=kill.activated_at or kill_gate.activated_at or now,
+                    switch_id=kill.switch_id, error_code=kill_gate.reason or "kill_switch_active:K0", now=now,
+                )
+            return kill_gate.reason or "kill_switch_active:K0"
+        if str(job.get("format") or "") == "reel":
+            if kill is not None:
+                record_kill_action(
+                    cur, job, level=kill.level or "K6", category="cancel_unsupported",
+                    activated_at=kill.activated_at or now, switch_id=kill.switch_id,
+                    error_code="reels_cancel_unsupported", now=now,
+                )
+            return "reels_cancel_unsupported"
+        graph = self.graph()
+        if not graph.available:
+            if kill is not None:
+                record_kill_action(
+                    cur, job, level=kill.level or "K6", category="cancel_failed",
+                    activated_at=kill.activated_at or now, switch_id=kill.switch_id,
+                    error_code="transport_missing", now=now,
+                )
+            return "transport_missing"
+        try:
+            checked = self.service.recheck(
+                conn, cur, str(job["tenant_id"]), str(job["client_id"]), str(job["content_item_id"]),
+                str(job["variant_id"]) if job.get("variant_id") else None,
+                str(job["target_id"]), planned_at=_as_dt(job.get("planned_at")), require_future=False,
+            )
+        except PublishError:
+            checked = None
+        token = None
+        if checked:
+            token = self._token_for(checked)
+        if not token:
+            cur.execute(
+                "SELECT * FROM publish_targets WHERE tenant_id = %s::uuid AND id = %s::uuid",
+                (str(job["tenant_id"]), str(job["target_id"])),
+            )
+            target = self.service._row(cur) or {}
+            token = self.service.decrypt_blob(target.get("page_token_encrypted"))
+        if not token:
+            return "target_not_ready"
+        object_id = str(job.get("meta_object_id") or "")
+        self._gate_cur = cur
+        self._gate_job = job
+        self._gate_mode = "protect"
+        try:
+            payload = graph.request(
+                "GET", f"/{object_id}", token, query={"fields": "id,is_published"},
+            )
+        except PublishGraphError as exc:
+            if kill is not None:
+                record_kill_action(
+                    cur, job, level=kill.level or "K6", category="cancel_failed",
+                    activated_at=kill.activated_at or now, switch_id=kill.switch_id,
+                    error_code=exc.code, now=now,
+                )
+            return "cancel_failed"
+        if payload.get("is_published") is True:
+            if kill is not None:
+                record_kill_action(
+                    cur, job, level=kill.level or "K6", category="published_during_kill",
+                    activated_at=kill.activated_at or now, switch_id=kill.switch_id, now=now,
+                )
+            return "published_during_kill"
+        self._begin_attempt(cur, job)
+        self._attempt(cur, job, "kill_cancel" if kill is not None else "user_cancel", "unknown",
+                      method="DELETE", path=f"/{object_id}")
+        self._commit_scope(conn, cur, job)
+        unknown = False
+        try:
+            graph.request("DELETE", f"/{object_id}", token)
+        except PublishGraphError as exc:
+            if exc.code == "transport_unknown":
+                unknown = True
+                cur.execute(
+                    """
+                    UPDATE publish_attempts
+                       SET error_code = 'transport_unknown'
+                     WHERE tenant_id = %s::uuid AND job_id = %s::uuid
+                       AND attempt_no = %s AND step = %s AND outcome = 'unknown'
+                    """,
+                    (
+                        str(job["tenant_id"]), str(job["id"]),
+                        int(job.get("_attempt_no") or 0),
+                        "kill_cancel" if kill is not None else "user_cancel",
+                    ),
+                )
+            else:
+                if kill is not None:
+                    record_kill_action(
+                        cur, job, level=kill.level or "K6", category="cancel_failed",
+                        activated_at=kill.activated_at or now, switch_id=kill.switch_id,
+                        error_code=exc.code, now=now,
+                    )
+                return "cancel_failed"
+        gone = self._object_gone(graph, object_id, token)
+        if gone is not True:
+            if kill is not None:
+                record_kill_action(
+                    cur, job, level=kill.level or "K6", category="cancel_failed",
+                    activated_at=kill.activated_at or now, switch_id=kill.switch_id,
+                    error_code="cancel_unknown" if unknown or gone is None else "still_present",
+                    now=now,
+                )
+            return "cancel_unknown" if unknown or gone is None else "cancel_failed"
+        if user_cancel:
+            cur.execute(
+                """
+                UPDATE publish_jobs
+                   SET state = 'CANCELLED', cancel_reason = %s, cancelled_by = %s, cancelled_at = %s,
+                       meta_object_id = NULL, meta_scheduled_publish_time = NULL,
+                       lease_owner = NULL, lease_expires_at = NULL, updated_at = %s
+                 WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """,
+                (reason, actor, now, now, str(job["tenant_id"]), str(job["id"])),
+            )
+            job["state"] = "CANCELLED"
+        else:
+            cur.execute(
+                """
+                UPDATE publish_jobs
+                   SET state = 'QUEUED', meta_object_id = NULL, meta_scheduled_publish_time = NULL,
+                       hold_reason = NULL, resume_state = NULL, lease_owner = NULL, lease_expires_at = NULL,
+                       next_attempt_at = %s, updated_at = %s
+                 WHERE tenant_id = %s::uuid AND id = %s::uuid
+                """,
+                (now, now, str(job["tenant_id"]), str(job["id"])),
+            )
+            job["state"] = "QUEUED"
+            job["meta_object_id"] = None
+        if kill is not None:
+            record_kill_action(
+                cur, job, level=kill.level or "K6", category="cancelled_on_meta",
+                activated_at=kill.activated_at or now, switch_id=kill.switch_id, now=now,
+            )
+        self._begin_attempt(cur, job)
+        self._attempt(cur, job, "kill_cancel" if kill is not None else "user_cancel", "ok",
+                      method="DELETE", path=f"/{object_id}")
+        return "cancelled_on_meta"
+
+    def _object_gone(self, graph: PublishGraphClient, object_id: str, token: str) -> bool | None:
+        try:
+            payload = graph.request("GET", f"/{object_id}", token, query={"fields": "id"})
+        except PublishGraphError as exc:
+            if exc.http_status == 404:
+                return True
+            if exc.code == "transport_unknown":
+                return None
+            return True if exc.code == "graph_error" else None
+        return not bool(payload.get("id"))

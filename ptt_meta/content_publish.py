@@ -152,6 +152,8 @@ SAFE_POLICY = {
     "publishing.retry_backoff_seconds": 60,
     "publishing.lease_seconds": 300,
     "publishing.ig_status_poll_seconds": 60,
+    "publishing.kill_sla_seconds": 60,
+    "publishing.breaker_consecutive_failures": 3,
     "ai_disclosure.require_verified_before_publish": True,
     "ai_disclosure.fb_feed_method": "edit_after_create_then_verify_or_manual",
 }
@@ -271,6 +273,7 @@ class ContentPublish:
         decrypt: Decrypt | None = None,
         media_url: MediaUrl | None = None,
         audit_writer: AuditWriter | None = None,
+        transport: Any = None,
     ) -> None:
         self._connect = connect
         self._clock = clock
@@ -278,6 +281,7 @@ class ContentPublish:
         self._decrypt = decrypt
         self._media_url = media_url
         self._audit_writer = audit_writer
+        self._transport = transport
 
     def _approval(self) -> ContentApproval:
         return ContentApproval(self._connect, clock=self._clock, environ=self._environ)
@@ -770,8 +774,21 @@ class ContentPublish:
     def cancel(self, tenant: str, actor: str, job_id: str, *, reason: str = "",
                client_scope: Any = "*") -> dict[str, Any]:
         def work(conn: Any, cur: Any, job: dict[str, Any]) -> dict[str, Any]:
+            from ptt_meta.content_kill import safety_enabled
+
             if job["state"] == "META_SCHEDULED":
-                raise PublishError("already_on_meta_cancel_in_e9", 409)
+                if not safety_enabled(self._environ):
+                    raise PublishError("already_on_meta_cancel_in_e9", 409)
+                now = _now(self._clock)
+                self._refuse_in_flight(job, now)
+                from ptt_meta.content_publish_queue import PublishQueue
+
+                outcome = PublishQueue(self, transport=self._transport).cancel_scheduled_on_meta(
+                    conn, cur, job, reason=reason or "cancelled", actor=actor, user_cancel=True,
+                )
+                if outcome != "cancelled_on_meta":
+                    raise PublishError(outcome, 409)
+                return _public_job(self._load_job(cur, tenant, job_id))
             if job["state"] == "PUBLISHED":
                 raise PublishError("already_published", 409)
             if job["state"] in {"CANCELLED", "FAILED"}:
@@ -801,11 +818,29 @@ class ContentPublish:
             raise PublishError("planned_at_passed", 400)
 
         def work(conn: Any, cur: Any, job: dict[str, Any]) -> dict[str, Any]:
+            from ptt_meta.content_kill import safety_enabled
+
             if job["state"] == "META_SCHEDULED":
-                raise PublishError("already_on_meta_cancel_in_e9", 409)
+                if not safety_enabled(self._environ):
+                    raise PublishError("already_on_meta_cancel_in_e9", 409)
+                self._refuse_in_flight(job, _now(self._clock))
+                from ptt_meta.content_publish_queue import PublishQueue
+
+                outcome = PublishQueue(self, transport=self._transport).cancel_scheduled_on_meta(
+                    conn, cur, job, reason="reschedule", actor=actor, user_cancel=False,
+                )
+                if outcome != "cancelled_on_meta":
+                    raise PublishError(outcome, 409)
+                job = self._load_job(cur, tenant, job_id, for_update=True)
+            elif job["state"] == "PUBLISHED":
+                raise PublishError("already_published", 409)
+            elif job["state"] not in UNPUSHED_STATES:
+                raise PublishError("not_reschedulable", 409)
+            else:
+                self._refuse_in_flight(job, _now(self._clock))
             if job["state"] == "PUBLISHED":
                 raise PublishError("already_published", 409)
-            if job["state"] not in UNPUSHED_STATES:
+            if job["state"] not in UNPUSHED_STATES and job["state"] != "QUEUED":
                 raise PublishError("not_reschedulable", 409)
             self._refuse_in_flight(job, _now(self._clock))
             policy = publishing_policy(load_content_policy(cur, tenant, str(job["client_id"])))

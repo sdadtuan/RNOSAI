@@ -61,7 +61,11 @@ BEGIN
   IF EXISTS (SELECT 1 FROM tenant_role_templates
              WHERE role_code = 'editor'
                AND caps <> '["content:approve_ca1", "content:approve_ca2_editor"]'::jsonb
-               AND caps <> '["content:approve_ca1", "content:approve_ca2_editor", "content_calendar:manage"]'::jsonb) THEN
+               AND caps <> '["content:approve_ca1", "content:approve_ca2_editor", "content_calendar:manage"]'::jsonb
+               AND NOT (
+                 caps @> '["content:approve_ca1", "content:approve_ca2_editor", "content_calendar:manage"]'::jsonb
+                 AND caps @> '["content_kill:view"]'::jsonb
+               )) THEN
     RAISE EXCEPTION 'content-gd1-schema: role template editor already exists with other caps';
   END IF;
 END $$;
