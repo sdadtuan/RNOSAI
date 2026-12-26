@@ -29,6 +29,7 @@ import {
 import { canViewSeoReports } from '@/lib/seo/caps';
 import { SeoGscTrendChart } from '@/lib/seo/charts';
 import { formatAvgCtr, formatIctDateTime, nextSeoCustomerSearch, pickSeoCustomerId, withSeoCustomerHref } from '@/lib/seo-uat-batch3';
+import { seoClientOptionLabel } from '@/lib/seo-uat-batch5-5';
 
 const DASHBOARD_TYPES = [
   { key: 'executive', label: 'Executive' },
@@ -291,10 +292,10 @@ function SeoReportsContent() {
                   router.replace(qs ? `?${qs}` : '?', { scroll: false });
                 }}
               >
-                <option value="">— Chọn client —</option>
+                <option value="">— Chọn dự án —</option>
                 {clients.map((c) => (
                   <option key={c.customer_id} value={c.customer_id}>
-                    {c.customer_name} (#{c.customer_id})
+                    {seoClientOptionLabel(c, clients)}
                   </option>
                 ))}
               </select>
@@ -325,7 +326,7 @@ function SeoReportsContent() {
         {error && <p className="error">{error}</p>}
 
         {!customerId ? (
-          <p className="muted">Chọn client để xem báo cáo.</p>
+          <p className="muted">Chọn dự án để xem báo cáo.</p>
         ) : loading ? (
           <p className="muted">Đang tải…</p>
         ) : (

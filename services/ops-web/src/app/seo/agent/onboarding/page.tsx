@@ -14,6 +14,7 @@ import { seoTemplateDisplayName } from '@/lib/seo-template-label';
 import { onboardingProjectMessage } from './project-required';
 import { countValidTrackedKeywords, mergeGeoPrompts, unknownIndustryPromptNotice } from '@/lib/seo-uat-batch1';
 import { seoScopedHref } from '@/lib/seo-uat-batch3';
+import { seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
 import {
   createSeoProject,
   deleteSeoPrompt,
@@ -470,7 +471,7 @@ function SeoOnboardingPage() {
   ];
 
   return (
-    <SeoPageShell user={user} onLogout={logout} title="Khởi tạo triển khai" showModuleNav={false} hideToolbar breadcrumb={[{ label: 'SEO / AEO', href: '/seo/hub' }, { label: 'SEO Agent', href: '/seo/agent' }, { label: 'Khởi tạo triển khai' }]} breadcrumbExtra={token ? <SeoScopeBar token={token} value={scopeValue} onChange={applyScope} projectCount={projectMeta.projectCount} tier={projectMeta.tier} /> : null}>
+    <SeoPageShell user={user} onLogout={logout} title="Khởi tạo triển khai" hideToolbar breadcrumb={[{ label: 'SEO / AEO', href: '/seo/hub' }, { label: 'SEO Agent', href: '/seo/agent' }, { label: 'Khởi tạo triển khai' }]} breadcrumbExtra={token ? <SeoScopeBar token={token} value={scopeValue} onChange={applyScope} projectCount={projectMeta.projectCount} tier={projectMeta.tier} /> : null}>
       <div className={styles.page}>
         <div className={styles.saHead}>
           <div>
@@ -567,7 +568,7 @@ function SeoOnboardingPage() {
                 {projects.map((row) => (
                   <li key={row.id}>
                     <button type="button" role="option" aria-selected={projectPick === row.id} className={`combo-opt${projectPick === row.id ? ' sel' : ''}`} onClick={() => { setProjectPick(row.id); setProjectName(row.name); }}>
-                      <span><b>{row.name}</b><small className="combo-sub" data-sa="project-sub">{row.status === 'active' ? 'Đang chạy' : row.status}</small></span>
+                      <span><b>{row.name}</b><small className="combo-sub" data-sa="project-sub">{seoStatusLabelVi(row.status)}</small></span>
                     </button>
                   </li>
                 ))}

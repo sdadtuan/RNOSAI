@@ -29,6 +29,7 @@ import {
 } from '@/lib/auth';
 import { canConfigureSeoSettings, canViewSeoClientWorkspace } from '@/lib/seo/caps';
 import { formatIctDateTime } from '@/lib/seo-uat-batch3';
+import { formatSeoProjectLabel, primarySeoDomain, seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
 import type { SeoClientTab } from '@/lib/seo/types';
 
 function parseTab(raw: string | null): SeoClientTab {
@@ -98,7 +99,7 @@ export default function SeoClientWorkspacePage() {
   const loadWorkspace = useCallback(
     async (access: string) => {
       if (!Number.isFinite(customerId)) {
-        setError('Client ID không hợp lệ');
+        setError('Mã dự án không hợp lệ');
         return;
       }
       setLoading(true);
@@ -228,7 +229,7 @@ export default function SeoClientWorkspacePage() {
 
   if (!user) {
     return (
-      <SeoPageShell user={null} onLogout={logout} loading showModuleNav={false} title="Client workspace">
+      <SeoPageShell user={null} onLogout={logout} loading title="Hồ sơ dự án">
         <span />
       </SeoPageShell>
     );
@@ -240,20 +241,19 @@ export default function SeoClientWorkspacePage() {
     <SeoPageShell
       user={user}
       onLogout={logout}
-      showModuleNav={false}
       hideToolbar
-      title="Client workspace"
+      title="Hồ sơ dự án"
       breadcrumb={[
         { label: 'SEO / AEO', href: '/seo/hub' },
-        { label: 'Clients', href: '/seo/clients' },
-        { label: client?.customer_name ?? `#${customerId}` },
+        { label: 'Hồ sơ & dữ liệu', href: '/seo/clients' },
+        { label: formatSeoProjectLabel({ name: client?.customer_name, domain: primarySeoDomain(workspace?.settings.domains), customerId }) },
       ]}
     >
       <DetailPageLayout
         backHref="/seo/clients"
-        backLabel="← Clients"
-        title={client?.customer_name ?? `Client #${customerId}`}
-        subtitle={`ID ${customerId} · ${client?.customer_company ?? '—'}`}
+        backLabel="← Hồ sơ dự án"
+        title={formatSeoProjectLabel({ name: client?.customer_name, domain: primarySeoDomain(workspace?.settings.domains), customerId })}
+        subtitle={client?.customer_company ?? '—'}
       >
         <SeoClientWorkspaceNav
           customerId={customerId}
@@ -276,7 +276,7 @@ export default function SeoClientWorkspacePage() {
                   Health
                 </p>
                 <strong>
-                  {client?.health_score ?? '—'} · {client?.health_tier ?? '—'}
+                  {client?.health_score ?? '—'} · {seoStatusLabelVi(client?.health_tier)}
                 </strong>
               </div>
               <div className="summary-card">
@@ -302,21 +302,21 @@ export default function SeoClientWorkspacePage() {
             <div className="page-card stack-gap">
             <h2 style={{ marginTop: 0, fontSize: '1.05rem' }}>Content delivery</h2>
             <div style={{ display: 'flex', gap: '1.5rem', flexWrap: 'wrap' }}>
-              <span>In writing: {workspace.content_delivery.in_writing ?? 0}</span>
-              <span>In review: {workspace.content_delivery.in_review ?? 0}</span>
-              <span>Overdue: {workspace.content_delivery.overdue ?? 0}</span>
-              <span>Published: {workspace.content_delivery.published ?? 0}</span>
+              <span>Đang viết: {workspace.content_delivery.in_writing ?? 0}</span>
+              <span>Chờ duyệt: {workspace.content_delivery.in_review ?? 0}</span>
+              <span>Quá hạn: {workspace.content_delivery.overdue ?? 0}</span>
+              <span>Đã xuất bản: {workspace.content_delivery.published ?? 0}</span>
             </div>
           </div>
 
             <div className="page-card stack-gap">
               <h2 style={{ marginTop: 0, fontSize: '1.05rem' }}>Integrations</h2>
             <p style={{ margin: '0.25rem 0' }}>
-              GSC: {workspace.integrations.gsc.connected ? 'Connected' : 'Disconnected'}{' '}
+              GSC: {workspace.integrations.gsc.connected ? seoStatusLabelVi('connected') : seoStatusLabelVi('disconnected')}{' '}
               {workspace.integrations.gsc.site_url ? `· ${workspace.integrations.gsc.site_url}` : ''}
             </p>
             <p style={{ margin: '0.25rem 0' }}>
-              GA4: {workspace.integrations.ga4.connected ? 'Connected' : 'Disconnected'}{' '}
+              GA4: {workspace.integrations.ga4.connected ? seoStatusLabelVi('connected') : seoStatusLabelVi('disconnected')}{' '}
               {workspace.integrations.ga4.property_id ? `· ${workspace.integrations.ga4.property_id}` : ''}
             </p>
           </div>
@@ -338,7 +338,7 @@ export default function SeoClientWorkspacePage() {
                   {workspace.sync_runs.map((run) => (
                     <tr key={run.id}>
                       <td>{run.source}</td>
-                      <td>{run.status}</td>
+                      <td>{seoStatusLabelVi(run.status)}</td>
                       <td>{run.rows_imported}</td>
                       <td>{run.started_at ? formatIctDateTime(run.started_at) : '—'}</td>
                     </tr>
@@ -375,7 +375,7 @@ export default function SeoClientWorkspacePage() {
                   </Link>
                   <span className="muted">
                     {' '}
-                    · {t.severity} · {t.status}
+                    · {t.severity} · {seoStatusLabelVi(t.status)}
                   </span>
                 </li>
               ))}

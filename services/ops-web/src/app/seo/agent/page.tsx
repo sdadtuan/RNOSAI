@@ -121,7 +121,6 @@ function ListInner() {
       user={user}
       onLogout={logout}
       title="SEO Agent"
-      showModuleNav={false}
       hideToolbar
       breadcrumb={[{ label: 'SEO / AEO', href: '/seo/hub' }, { label: 'SEO Agent' }]}
       breadcrumbExtra={token ? <SeoScopeBar token={token} value={scope} onChange={setScope} /> : null}

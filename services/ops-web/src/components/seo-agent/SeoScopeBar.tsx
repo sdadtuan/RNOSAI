@@ -4,6 +4,7 @@ import { useEffect, useId, useState } from 'react';
 import { fetchSeoProjects, searchSeoCustomers } from '@/lib/seo-agent-api';
 import type { SeoCustomerHit, SeoProjectHit } from '@/lib/seo-agent-contract';
 import { avatarCode } from '@/lib/seo/vi-format';
+import { formatSeoProjectLabel, seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
 
 export interface ScopeValue {
   customerId: string;
@@ -39,7 +40,7 @@ function customerSub(hit: SeoCustomerHit, extra?: { projectCount?: number | null
 function projectSub(project: SeoProjectHit): string {
   const parts: string[] = [];
   if (project.domain) parts.push(project.domain);
-  if (project.status) parts.push(project.status);
+  if (project.status) parts.push(seoStatusLabelVi(project.status));
   return parts.join(' · ');
 }
 
@@ -97,7 +98,7 @@ export function SeoScopeBar({ token, value, onChange, compact = true, projectCou
       <div className="scope-pop">
         <button type="button" className="scope-sel" aria-haspopup="listbox" aria-expanded={open === 'customer'} aria-controls={listId} onClick={() => { setOpen(open === 'customer' ? null : 'customer'); setActive(0); setQuery(''); }}>
           <span className="av" data-sa="scope-avatar">{avatarCode(value.customerCode)}</span>
-          <span>{value.customerName || 'Chọn khách hàng'}</span>
+          <span>{value.customerName ? formatSeoProjectLabel({ name: value.customerName, domain: projects.find((project) => project.id === value.projectId)?.domain }) : 'Chọn khách hàng'}</span>
           <span className="car">▾</span>
         </button>
         {open === 'customer' ? (

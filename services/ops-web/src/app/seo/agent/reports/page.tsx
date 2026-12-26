@@ -48,7 +48,7 @@ function ReportsInner() {
   };
 
   return (
-    <SeoPageShell user={user} onLogout={logout} title="Báo cáo tuần" showModuleNav={false} hideToolbar breadcrumb={[{ label: 'SEO / AEO', href: '/seo/hub' }, { label: 'SEO Agent', href: '/seo/agent' }, { label: 'Báo cáo' }]} breadcrumbExtra={token ? <SeoScopeBar token={token} value={scope} onChange={setScope} /> : null}>
+    <SeoPageShell user={user} onLogout={logout} title="Báo cáo tuần" hideToolbar breadcrumb={[{ label: 'SEO / AEO', href: '/seo/hub' }, { label: 'SEO Agent', href: '/seo/agent' }, { label: 'Báo cáo' }]} breadcrumbExtra={token ? <SeoScopeBar token={token} value={scope} onChange={setScope} /> : null}>
       <div className="seo-agent-page">
         <div className="sa-head">
           <div>

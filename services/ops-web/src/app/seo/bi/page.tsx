@@ -24,6 +24,7 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canViewSeoBi } from '@/lib/seo/caps';
+import { seoClientOptionLabel } from '@/lib/seo-uat-batch5-5';
 
 export default function SeoBiPage() {
   return (
@@ -181,10 +182,10 @@ function SeoBiContent() {
                   if (token) void load(token, v || undefined);
                 }}
               >
-                <option value="">Tất cả clients</option>
+                <option value="">Tất cả dự án</option>
                 {clients.map((c) => (
                   <option key={c.customer_id} value={String(c.customer_id)}>
-                    {c.customer_name} (#{c.customer_id})
+                    {seoClientOptionLabel(c, clients)}
                   </option>
                 ))}
               </select>
@@ -234,7 +235,7 @@ function SeoBiContent() {
 
             {customerId ? (
               <div className="page-card stack-gap">
-                <h2>Organic attribution (#{customerId})</h2>
+                <h2>Organic attribution — {seoClientOptionLabel(clients.find((c) => String(c.customer_id) === customerId) ?? { customer_id: customerId, customer_name: '', domains: [] }, clients)}</h2>
                 <pre style={{ fontSize: '0.85rem', overflow: 'auto' }}>
                   {JSON.stringify(attribution.summary ?? {}, null, 2)}
                 </pre>

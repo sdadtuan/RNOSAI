@@ -18,6 +18,7 @@ import {
 import { canViewSeoHub } from '@/lib/seo/caps';
 import { SeoGscTrendChart } from '@/lib/seo/charts';
 import { seoTechnicalHref, withSeoCustomerHref } from '@/lib/seo-uat-batch3';
+import { seoClientOptionLabel } from '@/lib/seo-uat-batch5-5';
 
 function tierClass(tier: string): string {
   if (tier === 'good') return 'badge';
@@ -90,6 +91,14 @@ export default function SeoHubPage() {
   );
 
   useEffect(() => {
+    const qs = new URLSearchParams(window.location.search);
+    const cid = qs.get('customer_id');
+    const nextDays = qs.get('days');
+    if (cid) setCustomerId(cid);
+    if (nextDays === '28' || nextDays === '90') setDays(Number(nextDays));
+  }, []);
+
+  useEffect(() => {
     void (async () => {
       const access = await ensureAuth();
       if (!access) return;
@@ -120,10 +129,17 @@ export default function SeoHubPage() {
       <div className="page-card stack-gap">
         <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
           <label className="muted">
-            Days{' '}
+            Kỳ đo{' '}
             <select
               value={days}
-              onChange={(e) => setDays(Number(e.target.value))}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                setDays(next);
+                const qs = new URLSearchParams();
+                if (customerId) qs.set('customer_id', customerId);
+                qs.set('days', String(next));
+                router.replace(`/seo/hub?${qs.toString()}`);
+              }}
               style={{ marginLeft: '0.35rem' }}
             >
               <option value={28}>28</option>
@@ -131,18 +147,31 @@ export default function SeoHubPage() {
             </select>
           </label>
           <label className="muted">
-            Client ID{' '}
-            <input
+            Dự án{' '}
+            <select
               value={customerId}
-              onChange={(e) => setCustomerId(e.target.value)}
-              placeholder="all"
-              style={{ width: 80, marginLeft: '0.35rem' }}
-            />
+              onChange={(e) => {
+                const next = e.target.value;
+                setCustomerId(next);
+                const qs = new URLSearchParams();
+                if (next) qs.set('customer_id', next);
+                qs.set('days', String(days));
+                router.replace(`/seo/hub?${qs.toString()}`);
+              }}
+              style={{ marginLeft: '0.35rem' }}
+            >
+              <option value="">Tất cả dự án</option>
+              {(hub?.clients ?? []).map((c) => (
+                <option key={c.customer_id} value={String(c.customer_id)}>
+                  {seoClientOptionLabel(c, hub?.clients ?? [])}
+                </option>
+              ))}
+            </select>
           </label>
           <label className="muted">
-            Market{' '}
+            Thị trường{' '}
             <select value={market} onChange={(e) => setMarket(e.target.value)} style={{ marginLeft: '0.35rem' }}>
-              <option value="">All</option>
+              <option value="">Tất cả</option>
               <option value="VN">VN</option>
               <option value="US">US</option>
             </select>
@@ -177,16 +206,16 @@ export default function SeoHubPage() {
             <h2 style={{ marginTop: 0, fontSize: '1.1rem' }}>Content delivery</h2>
             <div style={{ display: 'flex', gap: '1.5rem', flexWrap: 'wrap' }}>
               <Link href={withSeoCustomerHref('/seo/content', { customerId })} className="nav-link">
-                In writing: {hub.executive.content_delivery.in_writing ?? 0}
+                Đang viết: {hub.executive.content_delivery.in_writing ?? 0}
               </Link>
               <Link href={withSeoCustomerHref('/seo/content?view=review', { customerId })} className="nav-link">
-                In review: {hub.executive.content_delivery.in_review ?? 0}
+                Chờ duyệt: {hub.executive.content_delivery.in_review ?? 0}
               </Link>
               <Link href={withSeoCustomerHref('/seo/content?view=refresh', { customerId })} className="nav-link">
-                Overdue: {hub.executive.content_delivery.overdue ?? 0}
+                Quá hạn: {hub.executive.content_delivery.overdue ?? 0}
               </Link>
               <Link href={withSeoCustomerHref('/seo/content', { customerId })} className="nav-link">
-                Published: {hub.executive.content_delivery.published ?? 0}
+                Đã xuất bản: {hub.executive.content_delivery.published ?? 0}
               </Link>
             </div>
           </div>
@@ -279,25 +308,23 @@ export default function SeoHubPage() {
         ) : null}
 
         <div className="page-card stack-gap">
-          <h2 style={{ marginTop: 0, fontSize: '1.1rem' }}>Clients overview</h2>
+          <h2 style={{ marginTop: 0, fontSize: '1.1rem' }}>Tổng quan dự án</h2>
           <div className="data-table-wrap">
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>ID</th>
-                  <th>Client</th>
+                  <th>Dự án</th>
                   <th>AEO</th>
-                  <th>Critical</th>
-                  <th>Health</th>
+                  <th>Lỗi nghiêm trọng</th>
+                  <th>Sức khoẻ</th>
                 </tr>
               </thead>
               <tbody>
                 {(hub?.clients ?? []).map((c) => (
                   <tr key={c.customer_id}>
-                    <td>{c.customer_id}</td>
                     <td>
                       <Link href={`/seo/clients/${c.customer_id}`} className="nav-link">
-                        {c.customer_name}
+                        {seoClientOptionLabel(c, hub?.clients ?? [])}
                       </Link>
                     </td>
                     <td>
@@ -316,7 +343,7 @@ export default function SeoHubPage() {
                         className="nav-link"
                         style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}
                       >
-                        <SeoScoreMeter value={c.health_score} label={`Health ${c.customer_name}`} />
+                        <SeoScoreMeter value={c.health_score} label={`Sức khoẻ ${c.customer_name}`} />
                         <span className={tierClass(c.health_tier)}>{c.health_tier}</span>
                       </Link>
                     </td>

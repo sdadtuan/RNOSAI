@@ -20,6 +20,7 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canViewSeoGateA } from '@/lib/seo/caps';
+import { seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
 
 type GateAReadiness = {
   ok?: boolean;
@@ -228,7 +229,7 @@ function SeoGateAContent() {
                 {(readiness.qa_checklist ?? []).map((item) => (
                   <li key={item.id}>
                     {item.label}
-                    <span className="muted"> — {item.status}</span>
+                    <span className="muted"> — {seoStatusLabelVi(item.status)}</span>
                   </li>
                 ))}
               </ul>

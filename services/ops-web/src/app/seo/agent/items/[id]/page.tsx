@@ -465,7 +465,7 @@ function ItemInner() {
   const selectedCount = linkChoice.count;
 
   return (
-    <SeoPageShell user={user} onLogout={logout} title="Chi tiết đề xuất" showModuleNav={false} hideToolbar breadcrumb={[{ label: 'SEO / AEO', href: '/seo/hub' }, { label: 'SEO Agent', href: '/seo/agent' }, { label: item?.external_ref || 'Chi tiết' }]} breadcrumbExtra={token ? <SeoScopeBar token={token} value={scope} onChange={setScope} /> : null}>
+    <SeoPageShell user={user} onLogout={logout} title="Chi tiết đề xuất" hideToolbar breadcrumb={[{ label: 'SEO / AEO', href: '/seo/hub' }, { label: 'SEO Agent', href: '/seo/agent' }, { label: item?.external_ref || 'Chi tiết' }]} breadcrumbExtra={token ? <SeoScopeBar token={token} value={scope} onChange={setScope} /> : null}>
       <div className="seo-agent-page" data-sa="screen-detail">
         {loading ? <SkeletonRows count={4} /> : null}
         {error ? <ErrorCard message={error} /> : null}

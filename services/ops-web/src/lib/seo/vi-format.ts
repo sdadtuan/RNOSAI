@@ -1,4 +1,5 @@
 import type { ItemStatus, ProposalType, Severity, SeverityGroup } from '@/lib/seo-agent-contract';
+import { SEO_STATUS_LABELS_VI } from '@/lib/seo-uat-batch5-5';
 
 const SAIGON = 'Asia/Saigon';
 
@@ -16,11 +17,13 @@ export function severityLabel(group: SeverityGroup | Severity | string | null | 
 }
 
 export function statusLabel(status: ItemStatus | string | null | undefined): string {
+  if (status === 'open' || status === 'info') return 'Thông tin';
+  const key = String(status ?? '').trim();
+  if (key && SEO_STATUS_LABELS_VI[key]) return SEO_STATUS_LABELS_VI[key];
   if (status === 'pending' || status === 'pending_approval') return 'Chờ duyệt';
   if (status === 'approved') return 'Đã duyệt';
   if (status === 'rejected') return 'Từ chối';
   if (status === 'expired') return 'Hết hạn';
-  if (status === 'open' || status === 'info') return 'Thông tin';
   return 'Thông tin';
 }
 
