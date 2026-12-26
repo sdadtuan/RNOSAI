@@ -762,6 +762,11 @@ class ContentPublish:
             conn.close()
         return result
 
+    def _refuse_in_flight(self, job: Mapping[str, Any], now: datetime) -> None:
+        expires = _as_dt(job.get("lease_expires_at"))
+        if job.get("lease_owner") and expires is not None and expires > now:
+            raise PublishError("job_in_flight", 409)
+
     def cancel(self, tenant: str, actor: str, job_id: str, *, reason: str = "",
                client_scope: Any = "*") -> dict[str, Any]:
         def work(conn: Any, cur: Any, job: dict[str, Any]) -> dict[str, Any]:
@@ -774,6 +779,7 @@ class ContentPublish:
             if job["state"] not in UNPUSHED_STATES and job["state"] != "QUEUED":
                 raise PublishError("not_cancellable", 409)
             now = _now(self._clock)
+            self._refuse_in_flight(job, now)
             cur.execute(
                 """
                 UPDATE publish_jobs
@@ -801,6 +807,7 @@ class ContentPublish:
                 raise PublishError("already_published", 409)
             if job["state"] not in UNPUSHED_STATES:
                 raise PublishError("not_reschedulable", 409)
+            self._refuse_in_flight(job, _now(self._clock))
             policy = publishing_policy(load_content_policy(cur, tenant, str(job["client_id"])))
             horizon = _now(self._clock) + timedelta(days=int(policy["publishing.fb_meta_max_days"]))
             if planned > horizon:
@@ -815,7 +822,8 @@ class ContentPublish:
                 """
                 UPDATE publish_jobs
                    SET planned_at = %s, state = 'QUEUED', hold_reason = NULL, resume_state = NULL,
-                       next_attempt_at = %s, lease_owner = NULL, lease_expires_at = NULL, updated_at = %s
+                       next_attempt_at = %s, lease_owner = NULL, lease_expires_at = NULL,
+                       late_override = false, updated_at = %s
                  WHERE tenant_id = %s::uuid AND id = %s::uuid
                 """,
                 (planned, now, now, tenant, job_id),

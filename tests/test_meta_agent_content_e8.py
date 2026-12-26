@@ -62,6 +62,10 @@ class FakePublishGraph:
         self.fail_next: tuple[int, dict[str, Any]] | None = None
         self.fail_always: tuple[int, dict[str, Any]] | None = None
         self.raise_after_create: BaseException | None = None
+        self.raise_before_create: BaseException | None = None
+        self.raise_on_get: BaseException | None = None
+        self.raise_on_photo_n: int | None = None
+        self._photo_posts = 0
 
     def __call__(
         self,
@@ -89,8 +93,18 @@ class FakePublishGraph:
         if method == "GET" and clean.endswith("/content_publishing_limit"):
             return 200, {"data": [{"quota_usage": self.quota_usage, "config": {"quota_total": self.quota_total}}]}
         if method == "GET" and (clean.endswith("/feed") or clean.endswith("/media")):
-            return 200, {"data": [{"id": key, **value} for key, value in self.created.items()]}
+            rows = []
+            for key, value in self.created.items():
+                row = {"id": key, **value}
+                row.setdefault("created_time", "2026-12-28T02:00:00+00:00")
+                row.setdefault("timestamp", "2026-12-28T02:00:00+00:00")
+                rows.append(row)
+            return 200, {"data": rows}
         if method == "GET":
+            if self.raise_on_get is not None:
+                exc = self.raise_on_get
+                self.raise_on_get = None
+                raise exc
             stored = self.created.get(clean.lstrip("/"), {})
             return 200, {
                 "id": clean.lstrip("/"),
@@ -105,8 +119,19 @@ class FakePublishGraph:
         if existing in self.created:
             self.created[existing].update(dict(body or {}))
             return 200, {"id": existing, "success": True, "post_id": existing}
+        if method == "POST" and clean.endswith("/photos"):
+            self._photo_posts += 1
+            if self.raise_on_photo_n is not None and self._photo_posts == self.raise_on_photo_n:
+                self.raise_on_photo_n = None
+                raise ConnectionResetError("reset")
+        if self.raise_before_create is not None:
+            exc = self.raise_before_create
+            self.raise_before_create = None
+            raise exc
         object_id = f"obj{len(self.created) + 1}"
         stored = dict(body or {})
+        stored.setdefault("created_time", "2026-12-28T02:00:00+00:00")
+        stored.setdefault("timestamp", "2026-12-28T02:00:00+00:00")
         self.created[object_id] = stored
         if self.raise_after_create is not None:
             exc = self.raise_after_create

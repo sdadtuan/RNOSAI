@@ -259,6 +259,31 @@ class PublishQueue:
         step = str(row[1] or "")
         return step in WRITE_STEPS or step.startswith("fb_photo") or step.startswith("ig_container_child")
 
+    def _last_unknown_step(self, cur: Any, job: Mapping[str, Any]) -> tuple[str, datetime | None]:
+        cur.execute(
+            """
+            SELECT step, started_at FROM publish_attempts
+             WHERE tenant_id = %s::uuid AND job_id = %s::uuid
+               AND (
+                    step = ANY(%s)
+                    OR step LIKE 'fb_photo%%'
+                    OR step LIKE 'ig_container_child%%'
+               )
+             ORDER BY created_at DESC, attempt_no DESC LIMIT 1
+            """,
+            (str(job["tenant_id"]), str(job["id"]), list(WRITE_STEPS)),
+        )
+        row = cur.fetchone()
+        if not row:
+            return "", None
+        return str(row[0] or ""), _as_dt(row[1])
+
+    def _retryable_media_unknown(self, cur: Any, job: Mapping[str, Any]) -> bool:
+        step, _started = self._last_unknown_step(cur, job)
+        if str(job.get("format") or "") == "carousel" and (step == "fb_photo" or step.startswith("fb_photo_")):
+            return True
+        return step.startswith("ig_container_child")
+
     def _begin_attempt(self, cur: Any, job: dict[str, Any]) -> None:
         cur.execute(
             """
@@ -310,7 +335,7 @@ class PublishQueue:
             self._hold(cur, job, "content_publish_disabled")
             return
 
-        if self._unknown_write(cur, job):
+        if self._unknown_write(cur, job) and not self._retryable_media_unknown(cur, job):
             self._recover_unknown(conn, cur, job, graph, checked)
             return
 
@@ -370,7 +395,9 @@ class PublishQueue:
         return graph.request(method, path, token, body, query=query)
 
     def _write(self, conn: Any, cur: Any, job: dict[str, Any], graph: PublishGraphClient,
-               step: str, path: str, token: str, body: Mapping[str, Any]) -> dict[str, Any]:
+               step: str, path: str, token: str, body: Mapping[str, Any], *,
+               remember: str | None = None, remember_state: str | None = None,
+               scheduled: datetime | None = None) -> dict[str, Any]:
         if not self._still_owned(cur, job):
             raise PublishGraphError("lease_lost")
         self._begin_attempt(cur, job)
@@ -389,7 +416,51 @@ class PublishQueue:
             raise
         self._begin_attempt(cur, job)
         self._attempt(cur, job, step, "ok", method="POST", path=path)
+        object_id = str(created.get("post_id") or created.get("id") or created.get("video_id") or "")
+        if remember == "object" and object_id:
+            self._remember_object(cur, job, object_id, state=remember_state, scheduled=scheduled)
+        elif remember == "container" and object_id:
+            self._remember_container(cur, job, object_id)
+        self._commit_scope(conn, cur, job)
         return created
+
+    def _remember_object(self, cur: Any, job: dict[str, Any], object_id: str, *,
+                         state: str | None = None, scheduled: datetime | None = None) -> None:
+        now = _now(self.service._clock)
+        next_state = state or job.get("state")
+        cur.execute(
+            """
+            UPDATE publish_jobs
+               SET meta_object_id = %s, state = %s, meta_scheduled_publish_time = COALESCE(%s, meta_scheduled_publish_time),
+                   next_attempt_at = COALESCE(%s, next_attempt_at), updated_at = %s
+             WHERE tenant_id = %s::uuid AND id = %s::uuid
+               AND lease_owner = %s AND planned_at = %s
+            """,
+            (
+                object_id, next_state, scheduled, scheduled, now,
+                str(job["tenant_id"]), str(job["id"]), job.get("lease_owner"), job.get("planned_at"),
+            ),
+        )
+        if cur.rowcount == 1:
+            job["meta_object_id"] = object_id
+            job["state"] = next_state
+
+    def _remember_container(self, cur: Any, job: dict[str, Any], container_id: str) -> None:
+        now = _now(self.service._clock)
+        cur.execute(
+            """
+            UPDATE publish_jobs
+               SET state = 'CONTAINER_CREATED', container_id = %s, container_created_at = %s,
+                   next_attempt_at = %s, updated_at = %s
+             WHERE tenant_id = %s::uuid AND id = %s::uuid
+               AND lease_owner = %s AND planned_at = %s
+            """,
+            (container_id, now, now, now, str(job["tenant_id"]), str(job["id"]), job.get("lease_owner"), job.get("planned_at")),
+        )
+        if cur.rowcount == 1:
+            job["state"] = "CONTAINER_CREATED"
+            job["container_id"] = container_id
+            job["container_created_at"] = now
 
     def _mark_published(self, cur: Any, job: dict[str, Any], payload: Mapping[str, Any], planned: datetime) -> None:
         now = _now(self.service._clock)
@@ -439,55 +510,105 @@ class PublishQueue:
 
     def _recover_unknown(self, conn: Any, cur: Any, job: dict[str, Any], graph: PublishGraphClient,
                          checked: Mapping[str, Any]) -> None:
-        if not job.get("meta_object_id"):
-            found = self._lookup_written_object(graph, job, checked)
+        if not job.get("meta_object_id") and not (job.get("channel") == "ig" and job.get("container_id") and not self._unknown_publish(cur, job)):
+            found = self._lookup_written_object(cur, graph, job, checked)
             if found:
-                job["meta_object_id"] = found
-                cur.execute(
-                    """
-                    UPDATE publish_jobs SET meta_object_id = %s, updated_at = %s
-                     WHERE tenant_id = %s::uuid AND id = %s::uuid
-                       AND lease_owner = %s AND state = %s AND planned_at = %s
-                    """,
-                    (
-                        found, _now(self.service._clock), str(job["tenant_id"]), str(job["id"]),
-                        job.get("lease_owner"), job.get("state"), job.get("planned_at"),
-                    ),
-                )
-                if cur.rowcount != 1:
-                    return
+                if job.get("channel") == "ig" and self._last_unknown_step(cur, job)[0] == "ig_container":
+                    self._remember_container(cur, job, found)
+                else:
+                    job["meta_object_id"] = found
+                    cur.execute(
+                        """
+                        UPDATE publish_jobs SET meta_object_id = %s, updated_at = %s
+                         WHERE tenant_id = %s::uuid AND id = %s::uuid
+                           AND lease_owner = %s AND state = %s AND planned_at = %s
+                        """,
+                        (
+                            found, _now(self.service._clock), str(job["tenant_id"]), str(job["id"]),
+                            job.get("lease_owner"), job.get("state"), job.get("planned_at"),
+                        ),
+                    )
+                    if cur.rowcount != 1:
+                        return
             else:
-                self._hold(cur, job, "unknown_write_unresolved")
+                self._hold(cur, job, "unknown_write_needs_review")
                 self._notify(conn, job, f"Job đăng {job['id']} ghi Meta không rõ kết quả, cần người đối chiếu.")
                 return
+        if job.get("channel") == "ig" and job.get("container_id") and not job.get("meta_object_id"):
+            return
         self._readback_published(cur, job, graph, checked)
 
-    def _lookup_written_object(self, graph: PublishGraphClient, job: Mapping[str, Any],
+    def _unknown_publish(self, cur: Any, job: Mapping[str, Any]) -> bool:
+        step, _started = self._last_unknown_step(cur, job)
+        return step == "ig_publish"
+
+    def _object_taken(self, cur: Any, job: Mapping[str, Any], object_id: str) -> bool:
+        cur.execute(
+            """
+            SELECT 1 FROM publish_jobs
+             WHERE tenant_id = %s::uuid AND id <> %s::uuid
+               AND (meta_object_id = %s OR container_id = %s)
+             LIMIT 1
+            """,
+            (str(job["tenant_id"]), str(job["id"]), object_id, object_id),
+        )
+        return cur.fetchone() is not None
+
+    def _created_after(self, value: Any, started: datetime | None) -> bool:
+        if started is None or value in (None, ""):
+            return False
+        parsed = _as_dt(str(value).replace("+0000", "+00:00"))
+        return parsed is not None and parsed >= started
+
+    def _lookup_written_object(self, cur: Any, graph: PublishGraphClient, job: Mapping[str, Any],
                                checked: Mapping[str, Any]) -> str | None:
         token = self._token_for(checked)
         if not token:
             return None
+        _step, started = self._last_unknown_step(cur, job)
+        caption = str(checked.get("caption") or "")
+        planned = _as_dt(job.get("planned_at"))
+        stamp = int(planned.timestamp()) if planned else None
+        scheduled_job = job.get("mode") == "meta_scheduled"
         if job["channel"] == "ig":
             ig_user_id = str(checked["target"].get("ig_user_id") or "")
             if not ig_user_id:
                 return None
-            payload = self._call(graph, "GET", f"/{ig_user_id}/media", token, query={"fields": "id"})
+            payload = self._call(
+                graph, "GET", f"/{ig_user_id}/media", token,
+                query={"fields": "id,caption,timestamp"},
+            )
         else:
             page_id = str(checked["target"].get("page_id") or "")
             if not page_id:
                 return None
-            payload = self._call(graph, "GET", f"/{page_id}/feed", token, query={"fields": "id,scheduled_publish_time"})
+            payload = self._call(
+                graph, "GET", f"/{page_id}/feed", token,
+                query={"fields": "id,message,scheduled_publish_time,created_time"},
+            )
         rows = payload.get("data") if isinstance(payload.get("data"), list) else []
-        planned = _as_dt(job.get("planned_at"))
-        stamp = int(planned.timestamp()) if planned else None
+        matches: list[str] = []
         for row in rows:
             if not isinstance(row, dict) or not row.get("id"):
                 continue
-            scheduled = row.get("scheduled_publish_time")
-            if stamp is not None and scheduled is not None and int(scheduled) != stamp:
+            object_id = str(row["id"])
+            if self._object_taken(cur, job, object_id):
                 continue
-            return str(row["id"])
-        return None
+            text = str(row.get("caption") if job["channel"] == "ig" else row.get("message") or "")
+            if text != caption:
+                continue
+            if scheduled_job:
+                scheduled = row.get("scheduled_publish_time")
+                if stamp is None or scheduled is None or int(scheduled) != stamp:
+                    continue
+            else:
+                created = row.get("timestamp") if job["channel"] == "ig" else row.get("created_time")
+                if not self._created_after(created, started):
+                    continue
+            matches.append(object_id)
+        if len(matches) != 1:
+            return None
+        return matches[0]
 
     def _apply_fb_disclosure(self, conn: Any, cur: Any, job: dict[str, Any], graph: PublishGraphClient,
                              token: str, post_id: str) -> bool:
@@ -577,8 +698,11 @@ class PublishQueue:
                     return
                 attached.append({"media_fbid": media_id})
             body["attached_media"] = attached
-        created = self._write(conn, cur, job, graph, step, path, token, body)
-        post_id = str(created.get("post_id") or created.get("id") or "")
+        created = self._write(
+            conn, cur, job, graph, step, path, token, body,
+            remember="object", remember_state="META_SCHEDULED", scheduled=planned,
+        )
+        post_id = str(job.get("meta_object_id") or created.get("post_id") or created.get("id") or "")
         read = self._call(
             graph, "GET", f"/{post_id}", token,
             query={"fields": "id,scheduled_publish_time,is_published,permalink"},
@@ -611,6 +735,9 @@ class PublishQueue:
                 "UPDATE publish_jobs SET next_attempt_at = %s, updated_at = %s WHERE tenant_id = %s::uuid AND id = %s::uuid",
                 (planned, now, str(job["tenant_id"]), str(job["id"])),
             )
+            return
+        if job.get("meta_object_id"):
+            self._readback_published(cur, job, graph, checked)
             return
         token = self._token_for(checked)
         page_id = str(checked["target"].get("page_id") or "")
@@ -645,9 +772,10 @@ class PublishQueue:
                     return
                 attached.append({"media_fbid": media_id})
             body["attached_media"] = attached
-        created = self._write(conn, cur, job, graph, "fb_publish_now", path, token, body)
-        post_id = str(created.get("post_id") or created.get("id") or "")
-        job["meta_object_id"] = post_id
+        created = self._write(
+            conn, cur, job, graph, "fb_publish_now", path, token, body, remember="object",
+        )
+        post_id = str(job.get("meta_object_id") or created.get("post_id") or created.get("id") or "")
         if not self._apply_fb_disclosure(conn, cur, job, graph, token, post_id):
             return
         self._readback_published(cur, job, graph, {**checked, "target": checked["target"]})
@@ -733,9 +861,13 @@ class PublishQueue:
                 )
                 return
             publish_body["video_state"] = "PUBLISHED"
-        published = self._write(conn, cur, job, graph, "reels_publish", f"/{page_id}/video_reels", token, publish_body)
-        object_id = str(published.get("id") or video_id)
-        job["meta_object_id"] = object_id
+        published = self._write(
+            conn, cur, job, graph, "reels_publish", f"/{page_id}/video_reels", token, publish_body,
+            remember="object",
+            remember_state="META_SCHEDULED" if publish_body.get("video_state") == "SCHEDULED" else None,
+            scheduled=planned if publish_body.get("video_state") == "SCHEDULED" else None,
+        )
+        object_id = str(job.get("meta_object_id") or published.get("id") or video_id)
         if job.get("ai_disclosure_required"):
             cur.execute(
                 """
@@ -772,6 +904,9 @@ class PublishQueue:
         ig_user_id = str(checked["target"].get("ig_user_id") or "")
         if not ig_user_id or ig_user_id == "me":
             self._hold(cur, job, "target_not_ready")
+            return
+        if job.get("meta_object_id"):
+            self._readback_published(cur, job, graph, checked)
             return
         if job.get("container_created_at"):
             created_at = _as_dt(job.get("container_created_at"))
@@ -816,7 +951,10 @@ class PublishQueue:
                                                "caption": checked.get("caption") or ""}
                 if job.get("ai_disclosure_required"):
                     parent_body["is_ai_generated"] = True
-                created = self._write(conn, cur, job, graph, "ig_container", f"/{ig_user_id}/media", token, parent_body)
+                created = self._write(
+                    conn, cur, job, graph, "ig_container", f"/{ig_user_id}/media", token, parent_body,
+                    remember="container",
+                )
             else:
                 body: dict[str, Any] = {"caption": checked.get("caption") or ""}
                 if fmt == "reel":
@@ -826,8 +964,11 @@ class PublishQueue:
                     body["image_url"] = (urls or [""])[0]
                 if job.get("ai_disclosure_required"):
                     body["is_ai_generated"] = True
-                created = self._write(conn, cur, job, graph, "ig_container", f"/{ig_user_id}/media", token, body)
-            container_id = str(created.get("id") or "")
+                created = self._write(
+                    conn, cur, job, graph, "ig_container", f"/{ig_user_id}/media", token, body,
+                    remember="container",
+                )
+            container_id = str(job.get("container_id") or created.get("id") or "")
             cur.execute(
                 """
                 UPDATE publish_jobs
@@ -896,10 +1037,9 @@ class PublishQueue:
             return
         published = self._write(
             conn, cur, job, graph, "ig_publish", f"/{ig_user_id}/media_publish", token or "",
-            {"creation_id": job["container_id"]},
+            {"creation_id": job["container_id"]}, remember="object",
         )
-        media_id = str(published.get("id") or "")
-        job["meta_object_id"] = media_id
+        media_id = str(job.get("meta_object_id") or published.get("id") or "")
         read = self._call(graph, "GET", f"/{media_id}", token or "", query={"fields": "id,permalink,timestamp"})
         self._attempt(cur, job, "ig_readback", "ok", method="GET", path=f"/{media_id}")
         self._mark_published(cur, job, read, planned)
