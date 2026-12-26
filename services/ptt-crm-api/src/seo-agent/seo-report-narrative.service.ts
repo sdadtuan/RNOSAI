@@ -4,7 +4,10 @@ import { SeoAgentRepository } from './seo-agent.repository';
 import { SeoLinkRepository } from './seo-link.repository';
 import { SeoHttp, dispatchSeoHttp, redactSecrets } from './seo-http';
 import { SEO_MODEL_OPENAI, costFromUsage, openaiEstimateUsd } from './seo-pricing';
-import { SEO_ENV_KEYS, SeoEnv, providerConfigured } from './seo-providers';
+import { SeoEnv, providerConfigured } from './seo-providers';
+import { evaluateSeoAiBudget, seoAiBudgetMessage } from './seo-ai-budget';
+import { seoOpenAiAuthHeader } from './seo-openai-key';
+import { findFabricatedNumbers, withZeroFabricationGuard } from './seo-zero-fabricate';
 import { itemExpiresAt } from './seo-approval.util';
 import { SeoMonthlyReportRepository } from './seo-monthly-report.repository';
 import { MonthlySnapshot, NarrativeSections } from './seo-monthly-report.types';
@@ -85,7 +88,8 @@ export function buildNarrativePrompt(snapshot: MonthlySnapshot): { system: strin
     'Bạn viết nhận xét báo cáo SEO hằng tháng cho khách hàng của công ty PTT, bằng tiếng Việt, giọng rõ ràng, thân thiện.',
     'Quy tắc bắt buộc:',
     '- Chỉ dùng các con số có trong JSON được cung cấp. Không tính thêm, không ước lượng, không làm tròn thành số khác.',
-    '- Không bịa dữ kiện. Mục nào JSON không có dữ liệu thì để mảng rỗng hoặc bỏ trống.',
+    '- Không bịa dữ kiện. Mục nào JSON không có dữ liệu thì để mảng rỗng hoặc bỏ trống, hoặc ghi "chưa có dữ liệu".',
+    '- Chỉ nêu số liệu có trong JSON. Không tự ước lượng hay bịa con số.',
     '- Phần "pdf" dành cho chủ doanh nghiệp: câu ngắn, không dùng thuật ngữ kỹ thuật (không viết CWV, LCP, CTR, index, crawl...).',
     '- "done": tối đa 3 việc đã làm trong tháng, chỉ lấy từ dữ liệu. "next": tối đa 3 việc nên làm tháng sau.',
     '- "plan[].owner" chỉ là "PTT" hoặc "Khách hàng". "plan[].priority" là P1, P2 hoặc P3. "plan[].due_date" dạng YYYY-MM-DD thuộc tháng kế tiếp.',
@@ -93,7 +97,7 @@ export function buildNarrativePrompt(snapshot: MonthlySnapshot): { system: strin
     'Trả về duy nhất một đối tượng JSON với các khóa: summary_lines (≤5 chuỗi), cwv_comments (≤3), kpi_targets, plan (≤20 phần tử gồm task, kpi_affected, target, owner, due_date, priority, status, note), client_support (≤3), pdf { done, next, conclusions { gsc, cwv, issues, geo } }.',
   ].join('\n');
   const user = `Dữ liệu tháng ${snapshot.period.monthNum}/${snapshot.period.year} (JSON):\n${JSON.stringify(promptSnapshot(snapshot))}`;
-  return { system, user };
+  return { system: withZeroFabricationGuard(system), user };
 }
 
 export function summaryOf(sections: NarrativeSections): string | null {
@@ -114,7 +118,29 @@ export class SeoReportNarrativeService {
 
   /** Checks a narrative against its snapshot: every number that is not in the snapshot is listed. */
   verify(sections: NarrativeSections, snapshot: MonthlySnapshot): string[] {
-    return findUnverifiedNumbers(narrativeTexts(sections), allowedNumberKeys(snapshot));
+    const listed = findUnverifiedNumbers(narrativeTexts(sections), allowedNumberKeys(snapshot));
+    const fabricated = findFabricatedNumbers(narrativeTexts(sections).join('\n'), promptSnapshot(snapshot));
+    return [...new Set([...listed, ...fabricated])];
+  }
+
+  private async linkSpend(): Promise<{ dailyUsd: number; monthlyUsd: number }> {
+    const reader = (this.link as { openaiSpend?: () => Promise<{ dailyUsd: number; monthlyUsd: number }> }).openaiSpend;
+    if (typeof reader !== 'function') return { dailyUsd: 0, monthlyUsd: 0 };
+    return reader.call(this.link);
+  }
+
+  private async recordBudgetAlerts(decision: ReturnType<typeof evaluateSeoAiBudget>): Promise<void> {
+    const writer = (this.link as { recordAiBudgetEvent?: (input: { periodKind: string; periodKey: string; threshold: string; spendUsd: number }) => Promise<boolean> }).recordAiBudgetEvent;
+    if (typeof writer !== 'function') return;
+    const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    for (const alert of decision.alerts) {
+      await writer.call(this.link, {
+        periodKind: alert === 'daily_5' ? 'day' : 'month',
+        periodKey: alert === 'daily_5' ? day : day.slice(0, 7),
+        threshold: alert,
+        spendUsd: alert === 'daily_5' ? decision.dailyUsd : decision.monthlyUsd,
+      });
+    }
   }
 
   async generate(input: {
@@ -131,6 +157,16 @@ export class SeoReportNarrativeService {
     if (existing) return { status: 'pending_exists', itemId: existing.id, version: existing.version };
 
     if (!providerConfigured(this.env, 'openai')) return { status: 'provider_not_configured' };
+
+    const spend = await this.linkSpend();
+    const seoBudget = evaluateSeoAiBudget({
+      monthlyUsd: spend.monthlyUsd,
+      dailyUsd: spend.dailyUsd,
+      nextCostUsd: 0.05,
+      env: this.env,
+    });
+    if (!seoBudget.allow) return { status: 'waiting_budget', reason: seoAiBudgetMessage(seoBudget) };
+    await this.recordBudgetAlerts(seoBudget);
 
     const prompt = buildNarrativePrompt(snapshot);
     const inputTokens = Math.ceil((prompt.system.length + prompt.user.length) / 3);
@@ -154,7 +190,7 @@ export class SeoReportNarrativeService {
       const response = await this.http({
         url: 'https://api.openai.com/v1/chat/completions',
         method: 'POST',
-        headers: { authorization: `Bearer ${this.env[SEO_ENV_KEYS.openai]}`, 'content-type': 'application/json' },
+        headers: { authorization: seoOpenAiAuthHeader(this.env), 'content-type': 'application/json' },
         body: JSON.stringify({
           model: SEO_MODEL_OPENAI,
           response_format: { type: 'json_object' },

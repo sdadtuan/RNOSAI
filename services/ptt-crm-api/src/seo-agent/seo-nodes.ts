@@ -17,7 +17,11 @@ import { detectBrandMention } from './seo-geo.util';
 import { costFromUsage, DATAFORSEO_USD_PER_TASK, GEMINI_USD_PER_1K, openaiEstimateUsd, OPENAI_WEB_SEARCH_USD_PER_CALL, PERPLEXITY_USD_PER_CALL, SEO_EMBEDDING_DIMS, SEO_MODEL_EMBEDDING, SEO_MODEL_GEMINI, SEO_MODEL_OPENAI, SEO_MODEL_PERPLEXITY } from './seo-pricing';
 import { cannibalizedQueries, clickDropAlert, gscAccessToken, gscDateRange, resetGscTokenCache } from './seo-gsc';
 import { hostOf, redactSecrets, sameSiteHost, SeoHttp } from './seo-http';
-import { roundMs, toDecimalOrNull } from './seo-number.util';
+import { roundMs, toDecimalOrNull, toIntOrNull, toIntOrZero } from './seo-number.util';
+import { seoOpenAiAuthHeader } from './seo-openai-key';
+import { sanitizeRankAbsolute } from './seo-rank-write';
+import { isSerpBlockedError, serpFallbackResult, translateSeoJobError } from './seo-serp-fallback';
+import { findFabricatedNumbers, withZeroFabricationGuard } from './seo-zero-fabricate';
 import { suggestInternalLinks } from './seo-links.util';
 import { nodeTimeoutMs, providerConfigured, requiredProviders, SEO_ENV_KEYS, SEO_ESTIMATE_USD, SeoEnv } from './seo-providers';
 import { buildWeeklyReport, isoWeekBounds, previousSaigonIsoWeek, WeeklyReportInput } from './seo-report.util';
@@ -223,8 +227,21 @@ export async function executeSeoNode(input: ExecuteSeoInput): Promise<SeoNodeRes
     if (input.nodeType === 'seo_weekly_report') return runReport(input);
     return { status: 'error', error: 'not_implemented', output: {}, costs: [] };
   } catch (err) {
-    return { status: 'error', error: err instanceof Error ? err.message : 'seo_node_failed', output: {}, costs: [] };
+    const message = err instanceof Error ? err.message : 'seo_node_failed';
+    if (isSerpBlockedError(message)) {
+      return serpFallbackResult(message, (input.store.ranks || []).map((row) => ({ keyword: row.keyword, previous: row.rank })));
+    }
+    const translated = /invalid input syntax for type integer/i.test(message) ? translateSeoJobError(message) : message;
+    return { status: 'error', error: translated, output: { error_code: message, message_vi: translateSeoJobError(message) }, costs: [] };
   }
+}
+
+function scrubFabricatedNumbers(text: string, context: unknown): string {
+  let out = String(text ?? '');
+  for (const token of findFabricatedNumbers(out, context)) {
+    out = out.split(token).join('chưa có dữ liệu');
+  }
+  return out;
 }
 
 async function runCrawl(input: ExecuteSeoInput): Promise<SeoNodeResult> {
@@ -517,8 +534,9 @@ async function runGeo(input: ExecuteSeoInput): Promise<SeoNodeResult> {
       }
       if (index > 0) await pause(input, 1000);
       const answer = await askEngine(input, engine, prompt.promptText);
+      const safeAnswer = scrubFabricatedNumbers(answer.text, { prompt: prompt.promptText, site: site.domain, brands: site.brandNames });
       const hit = detectBrandMention({
-        answer: answer.text,
+        answer: safeAnswer,
         brandNames: site.brandNames,
         brandDomains: site.brandDomains,
         competitors,
@@ -530,7 +548,7 @@ async function runGeo(input: ExecuteSeoInput): Promise<SeoNodeResult> {
       if (!answer.error && hit.brandMentioned) {
         const sentimentBudget = await budgetFor(input, 'openai', openaiEstimateUsd(120, 16));
         if (sentimentBudget.allow && providerConfigured(input.env, 'openai')) {
-          sentiment = await readSentiment(input, answer.text);
+          sentiment = await readSentiment(input, safeAnswer);
           if (sentiment) costs.push({ provider: 'openai', costUsd: openaiEstimateUsd(120, 16) });
         }
       }
@@ -594,10 +612,10 @@ async function askEngine(input: ExecuteSeoInput, engine: BudgetProvider, prompt:
       const response = await input.http({
         url: 'https://api.openai.com/v1/responses',
         method: 'POST',
-        headers: { authorization: `Bearer ${input.env[SEO_ENV_KEYS.openai]}`, 'content-type': 'application/json' },
+        headers: { authorization: seoOpenAiAuthHeader(input.env), 'content-type': 'application/json' },
         body: JSON.stringify({
           model: SEO_MODEL_OPENAI,
-          input: prompt,
+          input: withZeroFabricationGuard(prompt),
           tools: [{ type: 'web_search', user_location: { type: 'approximate', country: 'VN' } }],
         }),
         timeoutMs,
@@ -682,11 +700,11 @@ async function readSentiment(input: ExecuteSeoInput, answer: string): Promise<st
   const response = await input.http({
     url: 'https://api.openai.com/v1/chat/completions',
     method: 'POST',
-    headers: { authorization: `Bearer ${input.env[SEO_ENV_KEYS.openai]}`, 'content-type': 'application/json' },
+    headers: { authorization: seoOpenAiAuthHeader(input.env), 'content-type': 'application/json' },
     body: JSON.stringify({
       model: SEO_MODEL_OPENAI,
       response_format: { type: 'json_object' },
-      messages: [{ role: 'user', content: `Trả JSON {"sentiment":"positive|neutral|negative"} cho đoạn: ${answer.slice(0, 500)}` }],
+      messages: [{ role: 'user', content: withZeroFabricationGuard(`Trả JSON {"sentiment":"positive|neutral|negative"} cho đoạn: ${answer.slice(0, 500)}`) }],
     }),
     timeoutMs: nodeTimeoutMs(input.config),
   });
@@ -721,11 +739,11 @@ async function runOnpage(input: ExecuteSeoInput): Promise<SeoNodeResult> {
     const response = await input.http({
       url: 'https://api.openai.com/v1/chat/completions',
       method: 'POST',
-      headers: { authorization: `Bearer ${input.env[SEO_ENV_KEYS.openai]}`, 'content-type': 'application/json' },
+      headers: { authorization: seoOpenAiAuthHeader(input.env), 'content-type': 'application/json' },
       body: JSON.stringify({
         model: SEO_MODEL_OPENAI,
         response_format: { type: 'json_object' },
-        messages: [{ role: 'user', content: onpagePrompt(chunk, input.store) }],
+        messages: [{ role: 'user', content: withZeroFabricationGuard(onpagePrompt(chunk, input.store)) }],
       }),
       timeoutMs: nodeTimeoutMs(input.config),
     });
@@ -747,8 +765,8 @@ async function runOnpage(input: ExecuteSeoInput): Promise<SeoNodeResult> {
         url: String(issue.url || chunk[0].url),
         code: String(issue.code || 'LLM'),
         severity: String(issue.severity || 'medium'),
-        message: String(issue.message || ''),
-        suggestion: String(issue.suggestion || ''),
+        message: scrubFabricatedNumbers(String(issue.message || ''), chunk),
+        suggestion: scrubFabricatedNumbers(String(issue.suggestion || ''), chunk),
         source: 'llm',
         status: 'proposed',
       });
@@ -922,7 +940,7 @@ async function runKeywords(input: ExecuteSeoInput): Promise<SeoNodeResult> {
     const embed = await input.http({
       url: 'https://api.openai.com/v1/embeddings',
       method: 'POST',
-      headers: { authorization: `Bearer ${input.env[SEO_ENV_KEYS.openai]}`, 'content-type': 'application/json' },
+      headers: { authorization: seoOpenAiAuthHeader(input.env), 'content-type': 'application/json' },
       body: JSON.stringify({ model: SEO_MODEL_EMBEDDING, dimensions: SEO_EMBEDDING_DIMS, input: uncached }),
       timeoutMs: nodeTimeoutMs(input.config),
     });
@@ -1033,11 +1051,11 @@ async function runBrief(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   const briefCall = await input.http({
     url: 'https://api.openai.com/v1/chat/completions',
     method: 'POST',
-    headers: { authorization: `Bearer ${input.env[SEO_ENV_KEYS.openai]}`, 'content-type': 'application/json' },
+    headers: { authorization: seoOpenAiAuthHeader(input.env), 'content-type': 'application/json' },
     body: JSON.stringify({
       model: SEO_MODEL_OPENAI,
       response_format: { type: 'json_object' },
-      messages: [{ role: 'user', content: `Viết JSON {"brief":{"title":"","meta":"","h1":"","outline":[],"faq":[],"entities":[],"internal_links":[],"gaps":[],"to_verify":[]}} cho "${keyword}". Trang thật: ${pages.join(', ')}. SERP: ${serpSlice}. Link nội bộ chỉ từ trang thật.` }],
+      messages: [{ role: 'user', content: withZeroFabricationGuard(`Viết JSON {"brief":{"title":"","meta":"","h1":"","outline":[],"faq":[],"entities":[],"internal_links":[],"gaps":[],"to_verify":[]}} cho "${keyword}". Trang thật: ${pages.join(', ')}. SERP: ${serpSlice}. Link nội bộ chỉ từ trang thật.`) }],
     }),
     timeoutMs: nodeTimeoutMs(input.config),
   });
@@ -1057,11 +1075,11 @@ async function runBrief(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   const draftCall = await input.http({
     url: 'https://api.openai.com/v1/chat/completions',
     method: 'POST',
-    headers: { authorization: `Bearer ${input.env[SEO_ENV_KEYS.openai]}`, 'content-type': 'application/json' },
+    headers: { authorization: seoOpenAiAuthHeader(input.env), 'content-type': 'application/json' },
     body: JSON.stringify({
       model: SEO_MODEL_OPENAI,
       response_format: { type: 'json_object' },
-      messages: [{ role: 'user', content: `Viết JSON {"draft_md":""} cho "${keyword}" từ brief ${JSON.stringify(briefRaw)} và SERP ${serpSlice}. Trang thật: ${pages.join(', ')}. Đánh dấu [CẦN XÁC MINH] cho link ngoài danh sách. Không nói đã đăng.` }],
+      messages: [{ role: 'user', content: withZeroFabricationGuard(`Viết JSON {"draft_md":""} cho "${keyword}" từ brief ${JSON.stringify(briefRaw)} và SERP ${serpSlice}. Trang thật: ${pages.join(', ')}. Đánh dấu [CẦN XÁC MINH] cho link ngoài danh sách. Không nói đã đăng.`) }],
     }),
     timeoutMs: nodeTimeoutMs(input.config),
   });
@@ -1071,6 +1089,8 @@ async function runBrief(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   try { draftRaw = JSON.parse(draftJson?.choices?.[0]?.message?.content || '') as Record<string, unknown>; }
   catch { return { status: 'error', error: 'draft_invalid_json', output: {}, costs: [{ provider: 'dataforseo', costUsd: serpCost }, { provider: 'openai', costUsd: briefEstimate + draftEstimate }] }; }
   const merged = { ...briefRaw, ...draftRaw };
+  const briefContext = { keyword, pages, serp: serpJson };
+  if (typeof merged.draft_md === 'string') merged.draft_md = scrubFabricatedNumbers(merged.draft_md, briefContext);
   const draft = normalizeContentBrief({ targetKeyword: keyword, raw: merged, knownPages: pages, serpSnapshot: serpJson });
   return {
     status: 'ok',
@@ -1179,13 +1199,25 @@ async function runRanks(input: ExecuteSeoInput): Promise<SeoNodeResult> {
       return { status: 'waiting_budget', error: decision.allow ? undefined : decision.reason, output: { provider: 'dataforseo', rows, persist: rankPersist(rows, day) }, costs };
     }
     if (index > 0) await pause(input, 1000);
-    const response = await input.http({
-      url: 'https://api.dataforseo.com/v3/serp/google/organic/live/advanced',
-      method: 'POST',
-      headers: { authorization: `Basic ${Buffer.from(`${login}:${password}`).toString('base64')}`, 'content-type': 'application/json' },
-      body: JSON.stringify([{ keyword: row.keyword, location_code: row.locationCode, language_code: row.languageCode, device: row.device, depth: row.depth }]),
-      timeoutMs: nodeTimeoutMs(input.config),
-    });
+    let response;
+    try {
+      response = await input.http({
+        url: 'https://api.dataforseo.com/v3/serp/google/organic/live/advanced',
+        method: 'POST',
+        headers: { authorization: `Basic ${Buffer.from(`${login}:${password}`).toString('base64')}`, 'content-type': 'application/json' },
+        body: JSON.stringify([{ keyword: row.keyword, location_code: toIntOrNull(row.locationCode) ?? 2704, language_code: row.languageCode, device: row.device, depth: toIntOrNull(row.depth) ?? 30 }]),
+        timeoutMs: nodeTimeoutMs(input.config),
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'seo_node_failed';
+      if (isSerpBlockedError(message)) {
+        return serpFallbackResult(message, tracked.map((item) => ({
+          keyword: item.keyword,
+          previous: previous.get(item.keyword) ?? null,
+        })));
+      }
+      return { status: 'error', error: translateSeoJobError(message), output: { error_code: message, message_vi: translateSeoJobError(message) }, costs };
+    }
     if (response.status >= 400) continue;
     const json = readJson<{ tasks?: Array<{ data?: { keyword?: string }; result?: Array<{ items?: Array<{ type?: string; rank_absolute?: number; url?: string }>; cost?: number }> }> }>(response.body);
     if (!json) {
@@ -1200,7 +1232,7 @@ async function runRanks(input: ExecuteSeoInput): Promise<SeoNodeResult> {
     costs.push({ provider: 'dataforseo', costUsd: cost });
     rows.push({
       keyword: row.keyword,
-      rank: hit?.rank_absolute ?? null,
+      rank: sanitizeRankAbsolute(hit?.rank_absolute ?? null),
       url: hit?.url ?? null,
       previous: previous.get(row.keyword) ?? null,
       cost,
@@ -1229,7 +1261,7 @@ function rankPersist(rows: Array<Record<string, unknown>>, day: string): SeoPers
     rows: rows.map((row) => ({
       keyword: String(row.keyword || ''),
       checkDate: day,
-      rankAbsolute: row.rank == null ? null : Number(row.rank),
+      rankAbsolute: sanitizeRankAbsolute(row.rank),
       foundUrl: row.url == null ? null : String(row.url),
       costUsd: row.cost == null ? null : Number(row.cost),
       device: String(row.device || 'desktop'),
@@ -1302,15 +1334,15 @@ function crawlPersist(base: string, pages: ParsedPage[], scored: { score: number
     const inlinks = inl[normUrl(page.url)] || 0;
     return {
       url: page.url,
-      statusCode: page.status,
+      statusCode: toIntOrNull(page.status),
       indexable: page.status === 200 && !page.noindex,
       canonical: page.canonical || null,
       title: page.title || null,
       metaDesc: page.metaDesc || null,
       h1: page.h1 || null,
-      h1Count: page.h1Count,
-      wordCount: page.wordCount,
-      inlinks,
+      h1Count: toIntOrNull(page.h1Count),
+      wordCount: toIntOrNull(page.wordCount),
+      inlinks: toIntOrZero(inlinks),
       isOrphan: page.status === 200 && inlinks === 0 && normUrl(page.url) !== home,
       textExcerpt: page.textExcerpt || null,
       contentHash: page.contentHash || null,

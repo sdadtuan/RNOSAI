@@ -83,6 +83,10 @@ export function parseRankCsv(csvText: string, today = new Date().toISOString().s
         errors.push({ line: lineNo, error: `Vị trí không hợp lệ "${posRaw}". Dùng số >= 1.` });
         continue;
       }
+      if (!Number.isInteger(position)) {
+        errors.push({ line: lineNo, error: `Vị trí "${posRaw}" phải là số nguyên >= 1.` });
+        continue;
+      }
     }
     rows.push({
       line: lineNo,

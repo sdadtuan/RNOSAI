@@ -15,6 +15,7 @@ import { formatDetailTime, formatListTime, typeLabel, workflowName } from '@/lib
 import { SeoScopeBar } from '@/components/seo-agent/SeoScopeBar';
 import { useSeoScope } from '@/components/seo-agent/useSeoScope';
 import { seoScopedHref } from '@/lib/seo-uat-batch3';
+import { displaySeoAlertTitle } from '@/lib/seo-uat-batch5';
 import { DecisionPanel } from '@/components/seo-agent/DecisionPanel';
 import { JsonLdBlock } from '@/components/seo-agent/JsonLdBlock';
 import { EmptyState, ErrorCard, SeverityBadge, SkeletonRows, WorkflowBadge } from '@/components/seo-agent/bits';
@@ -325,7 +326,7 @@ function GenericBody({ item }: { item: SeoItem }) {
   }
   if (type === 'alert') {
     const payload = item.payload;
-    return <div className="card2"><div className="ch"><h3>Chi tiết cảnh báo</h3></div><div className="cb"><p>{item.summary || item.title}</p><dl className="kv">{['metric', 'before', 'after', 'delta_pct', 'detail'].filter((key) => payload[key] != null).map((key) => <span key={key} style={{ display: 'contents' }}><dt>{key === 'delta_pct' ? 'Thay đổi' : key === 'detail' ? 'Chi tiết' : key === 'metric' ? 'Chỉ số' : key === 'before' ? 'Trước' : 'Sau'}</dt><dd>{String(payload[key])}</dd></span>)}</dl></div></div>;
+    return <div className="card2"><div className="ch"><h3>Chi tiết cảnh báo</h3></div><div className="cb"><p>{displaySeoAlertTitle(item.summary || item.title)}</p><dl className="kv">{['metric', 'before', 'after', 'delta_pct', 'detail'].filter((key) => payload[key] != null).map((key) => <span key={key} style={{ display: 'contents' }}><dt>{key === 'delta_pct' ? 'Thay đổi' : key === 'detail' ? 'Chi tiết' : key === 'metric' ? 'Chỉ số' : key === 'before' ? 'Trước' : 'Sau'}</dt><dd>{String(payload[key])}</dd></span>)}</dl></div></div>;
   }
   const entries = Object.entries(item.payload).filter(([, value]) => value == null || ['string', 'number', 'boolean'].includes(typeof value));
   return <div className="card2"><div className="ch"><h3>Nội dung</h3></div><div className="cb"><dl className="kv">{entries.map(([key, value]) => <span key={key} style={{ display: 'contents' }}><dt>{key}</dt><dd>{String(value)}</dd></span>)}{entries.length === 0 ? <dd>Chưa có trường hiển thị.</dd> : null}</dl></div></div>;
@@ -474,7 +475,7 @@ function ItemInner() {
           <>
             <div className="sa-head">
               <div>
-                <h1 data-sa="title">{item.title}</h1>
+                <h1 data-sa="title">{displaySeoAlertTitle(item.title)}</h1>
                 <p className="sub" data-sa="subtitle">{item.kind === 'alert' || item.proposal_type === 'alert' ? 'Cảnh báo' : 'Đề xuất'} · {typeLabel(item.proposal_type)} · {item.site?.domain || item.domain || '—'} · <WorkflowBadge code={item.workflow_code} /> · <SeverityBadge severity={item.severity} group={item.severity_group} /></p>
               </div>
               <div className="sa-actions"><Link className="btn btn-secondary sm" href={seoScopedHref('/seo/agent', searchParams.toString())}>← Danh sách</Link></div>
