@@ -10354,6 +10354,41 @@ html.ops-shell-collapsed .ops-nav-group-links {
   box-shadow: 0 2px 8px rgba(23, 105, 47, 0.08);
 }
 
+.seo-workspace-scope {
+  margin: 0 0 0.65rem;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: rgba(23, 105, 47, 0.06);
+  font-size: 0.875rem;
+}
+
+.seo-workspace-nav {
+  display: grid;
+  gap: 0.55rem;
+  margin: 0 0 0.85rem;
+}
+
+.seo-workspace-nav__group {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.seo-workspace-nav__stage {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--muted, #5b6470);
+}
+
+.seo-workspace-nav__group.is-advanced .seo-workspace-nav__stage {
+  color: var(--muted, #6b7280);
+}
+
+.seo-workspace-nav .module-sub-nav {
+  margin: 0;
+}
+
 .module-sub-nav {
   display: flex;
   gap: 0.35rem;

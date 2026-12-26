@@ -110,7 +110,6 @@ function MonthlyInner() {
       user={user}
       onLogout={logout}
       title="Báo cáo tháng"
-      showModuleNav={false}
       hideToolbar
       breadcrumb={[{ label: 'SEO / AEO', href: '/seo/hub' }, { label: 'SEO Agent', href: '/seo/agent' }, { label: 'Báo cáo tháng' }]}
       breadcrumbExtra={token ? <SeoScopeBar token={token} value={scope} onChange={setScope} /> : null}

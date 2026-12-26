@@ -29,6 +29,7 @@ import {
 } from '@/lib/auth';
 import { canViewSeoTechnical, canWriteSeoTechnical } from '@/lib/seo/caps';
 import { cwvCaptureMessage, nextSeoCustomerSearch, pickSeoCustomerId } from '@/lib/seo-uat-batch3';
+import { seoClientOptionLabel, seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const;
 
@@ -248,10 +249,10 @@ function SeoTechnicalContent() {
                   router.replace(qs ? `?${qs}` : '?', { scroll: false });
                 }}
               >
-                <option value="">— Chọn client —</option>
+                <option value="">— Chọn dự án —</option>
                 {clients.map((c) => (
                   <option key={c.customer_id} value={c.customer_id}>
-                    {c.customer_name} (#{c.customer_id})
+                    {seoClientOptionLabel(c, clients)}
                   </option>
                 ))}
               </select>
@@ -288,7 +289,7 @@ function SeoTechnicalContent() {
         {toast && <p className="badge">{toast}</p>}
 
         {!customerId ? (
-          <p className="muted">Chọn client để xem technical issues.</p>
+          <p className="muted">Chọn dự án để xem lỗi kỹ thuật.</p>
         ) : loading ? (
           <p className="muted">Đang tải…</p>
         ) : (
@@ -460,7 +461,7 @@ function SeoTechnicalContent() {
                       <td>
                         <span className={severityClass(issue.severity)}>{issue.severity}</span>
                       </td>
-                      <td>{issue.status}</td>
+                      <td>{seoStatusLabelVi(issue.status)}</td>
                       <td>{issue.description || '—'}</td>
                       <td>{issue.discovered_at ?? '—'}</td>
                       {canWrite && (

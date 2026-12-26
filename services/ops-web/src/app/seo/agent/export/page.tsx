@@ -13,7 +13,7 @@ function ExportInner() {
   const { user, token, loading, error, logout } = useAdminCrmAuth((staff) => canViewSeoHub(staff));
   const { scope, setScope } = useSeoScope();
   return (
-    <SeoPageShell user={user} onLogout={logout} title="Xuất Excel" showModuleNav={false} hideToolbar breadcrumb={[{ label: 'SEO / AEO', href: '/seo/hub' }, { label: 'SEO Agent', href: '/seo/agent' }, { label: 'Xuất Excel' }]} breadcrumbExtra={token ? <SeoScopeBar token={token} value={scope} onChange={setScope} /> : null}>
+    <SeoPageShell user={user} onLogout={logout} title="Xuất Excel" hideToolbar breadcrumb={[{ label: 'SEO / AEO', href: '/seo/hub' }, { label: 'SEO Agent', href: '/seo/agent' }, { label: 'Xuất Excel' }]} breadcrumbExtra={token ? <SeoScopeBar token={token} value={scope} onChange={setScope} /> : null}>
       <div className="seo-agent-page" data-sa="screen-07">
         {loading ? <SkeletonRows /> : null}
         {error ? <p className="error-card">{error}</p> : null}

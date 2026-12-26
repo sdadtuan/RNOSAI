@@ -102,7 +102,7 @@ function ReportInner() {
   const weekLabel = report?.week.iso?.replace(/^(\d{4})-W(\d+)/, (_, year, week) => `tuần ${Number(week)}/${year}`) ?? '';
 
   return (
-    <SeoPageShell user={user} onLogout={logout} title={report?.title || 'Báo cáo tuần'} showModuleNav={false} hideToolbar breadcrumb={[{ label: 'SEO / AEO', href: '/seo/hub' }, { label: 'SEO Agent', href: '/seo/agent' }, { label: 'Báo cáo', href: '/seo/agent/reports' }, { label: report?.title || 'Báo cáo tuần' }]} breadcrumbExtra={token ? <SeoScopeBar token={token} value={scope} onChange={setScope} /> : null}>
+    <SeoPageShell user={user} onLogout={logout} title={report?.title || 'Báo cáo tuần'} hideToolbar breadcrumb={[{ label: 'SEO / AEO', href: '/seo/hub' }, { label: 'SEO Agent', href: '/seo/agent' }, { label: 'Báo cáo', href: '/seo/agent/reports' }, { label: report?.title || 'Báo cáo tuần' }]} breadcrumbExtra={token ? <SeoScopeBar token={token} value={scope} onChange={setScope} /> : null}>
       <div className="seo-agent-page" data-sa="screen-05">
         {loading || (token && !report && !missing) ? <SkeletonRows count={3} /> : null}
         {error ? <ErrorCard message={error} /> : null}

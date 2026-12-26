@@ -24,6 +24,7 @@ import {
 } from '@/lib/auth';
 import { canViewSeoContent } from '@/lib/seo/caps';
 import { withSeoCustomerHref } from '@/lib/seo-uat-batch3';
+import { seoClientOptionLabel, seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
 
 export default function SeoContentPipelinePage() {
   return (
@@ -162,7 +163,7 @@ function SeoContentPipelineContent() {
       <Link href={`/seo/content/${item.id}`} className="card" style={{ display: 'block', marginBottom: '0.5rem' }}>
         <strong>{item.title}</strong>
         <div className="muted" style={{ fontSize: '0.85rem' }}>
-          #{item.id} · {item.workflow_status}
+          #{item.id} · {seoStatusLabelVi(item.workflow_status)}
           {item.due_date ? ` · due ${item.due_date}` : ''}
         </div>
         {overdue && <span className="error" style={{ fontSize: '0.75rem' }}>Quá hạn</span>}
@@ -186,7 +187,7 @@ function SeoContentPipelineContent() {
       <div className="page-card stack-gap">
         <div className="form-row" style={{ alignItems: 'end', gap: '1rem', flexWrap: 'wrap' }}>
             <label>
-              Client filter
+              Lọc dự án
               <select
                 value={customerId}
                 onChange={(e) => {
@@ -198,10 +199,10 @@ function SeoContentPipelineContent() {
                   router.replace(`/seo/content${qs.toString() ? `?${qs.toString()}` : ''}`);
                 }}
               >
-                <option value="">Tất cả clients</option>
+                <option value="">Tất cả dự án</option>
                 {clients.map((c) => (
                   <option key={c.customer_id} value={c.customer_id}>
-                    {c.customer_name} (#{c.customer_id})
+                    {seoClientOptionLabel(c, clients)}
                   </option>
                 ))}
               </select>
@@ -219,9 +220,9 @@ function SeoContentPipelineContent() {
                   router.replace(`/seo/content${qs.toString() ? `?${qs.toString()}` : ''}`);
                 }}
               >
-                <option value="all">Full pipeline</option>
-                <option value="review">Review only</option>
-                <option value="refresh">Cần refresh</option>
+                <option value="all">Toàn bộ pipeline</option>
+                <option value="review">Chỉ chờ duyệt</option>
+                <option value="refresh">Cần làm mới</option>
               </select>
             </label>
           </div>
@@ -243,7 +244,7 @@ function SeoContentPipelineContent() {
             {(filteredBoard?.columns ?? []).map((col) => (
               <div key={col.key} className="page-card stack-gap" style={{ minHeight: 320 }}>
                 <h3 style={{ fontSize: '0.95rem', marginBottom: '0.5rem' }}>
-                  {col.label} ({col.items.length})
+                  {seoStatusLabelVi(col.key) !== col.key ? seoStatusLabelVi(col.key) : col.label} ({col.items.length})
                 </h3>
                 {col.items.length === 0 ? (
                   <p className="muted" style={{ fontSize: '0.85rem' }}>

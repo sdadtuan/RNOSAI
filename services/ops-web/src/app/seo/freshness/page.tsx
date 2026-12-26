@@ -22,6 +22,7 @@ import {
 } from '@/lib/auth';
 import { canViewSeoFreshness, canWriteSeo } from '@/lib/seo/caps';
 import { nextSeoCustomerSearch, pickSeoCustomerId, withSeoCustomerHref } from '@/lib/seo-uat-batch3';
+import { seoClientOptionLabel, seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
 
 export default function SeoFreshnessPage() {
   return (
@@ -144,7 +145,7 @@ function SeoFreshnessContent() {
             >
               <option value="">— chọn —</option>
               {clients.map((c) => (
-                <option key={c.customer_id} value={c.customer_id}>{c.customer_name}</option>
+                <option key={c.customer_id} value={c.customer_id}>{seoClientOptionLabel(c, clients)}</option>
               ))}
             </select>
           </label>
@@ -198,7 +199,7 @@ function SeoFreshnessContent() {
                     <td>{String(item.decay_score)}</td>
                     <td>{String(item.refresh_priority)}</td>
                     <td>{String(item.age_days)}</td>
-                    <td>{String(item.workflow_status)}</td>
+                    <td>{seoStatusLabelVi(String(item.workflow_status))}</td>
                   </tr>
                 ))}
                 {!items.length && (

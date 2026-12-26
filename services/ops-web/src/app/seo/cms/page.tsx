@@ -23,6 +23,7 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canViewSeoCms } from '@/lib/seo/caps';
+import { seoClientOptionLabel } from '@/lib/seo-uat-batch5-5';
 
 export default function SeoCmsPage() {
   return (
@@ -167,10 +168,10 @@ function SeoCmsContent() {
                     if (token && v) void loadClient(token, v);
                   }}
                 >
-                  <option value="">Chọn client</option>
+                  <option value="">Chọn dự án</option>
                   {clients.map((c) => (
                     <option key={c.customer_id} value={String(c.customer_id)}>
-                      {c.customer_name} (#{c.customer_id})
+                      {seoClientOptionLabel(c, clients)}
                     </option>
                   ))}
                 </select>

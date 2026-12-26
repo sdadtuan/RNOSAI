@@ -22,6 +22,7 @@ import {
 } from '@/lib/auth';
 import { canConfigureSeoSettings, canViewSeoAutomations } from '@/lib/seo/caps';
 import { formatIctDateTime, nextSeoCustomerSearch, pickSeoCustomerId, withSeoCustomerHref } from '@/lib/seo-uat-batch3';
+import { seoClientOptionLabel } from '@/lib/seo-uat-batch5-5';
 
 export default function SeoAutomationsPage() {
   return (
@@ -147,7 +148,7 @@ function SeoAutomationsContent() {
             >
               <option value="">Tất cả</option>
               {clients.map((c) => (
-                <option key={c.customer_id} value={c.customer_id}>{c.customer_name}</option>
+                <option key={c.customer_id} value={c.customer_id}>{seoClientOptionLabel(c, clients)}</option>
               ))}
             </select>
           </label>

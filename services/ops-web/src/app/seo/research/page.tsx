@@ -37,6 +37,7 @@ import {
 } from '@/lib/auth';
 import { canViewSeoResearch, canWriteSeo } from '@/lib/seo/caps';
 import { nextSeoCustomerSearch, pickSeoCustomerId, withSeoCustomerHref } from '@/lib/seo-uat-batch3';
+import { seoClientOptionLabel, seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
 import type { SeoResearchTab } from '@/lib/seo/types';
 
 const TABS: Array<{ key: SeoResearchTab; label: string }> = [
@@ -389,10 +390,10 @@ function SeoResearchContent() {
                   router.replace(qs ? `?${qs}` : '?', { scroll: false });
                 }}
               >
-                <option value="">— Chọn client —</option>
+                <option value="">— Chọn dự án —</option>
                 {clients.map((c) => (
                   <option key={c.customer_id} value={c.customer_id}>
-                    {c.customer_name} (#{c.customer_id})
+                    {seoClientOptionLabel(c, clients)}
                   </option>
                 ))}
               </select>
@@ -469,7 +470,7 @@ function SeoResearchContent() {
         {toast && <p className="badge">{toast}</p>}
 
         {!customerId ? (
-          <p className="muted">Chọn client để xem dữ liệu research.</p>
+          <p className="muted">Chọn dự án để xem dữ liệu nghiên cứu.</p>
         ) : loading ? (
           <p className="muted">Đang tải…</p>
         ) : tab === 'serp' ? (
@@ -648,7 +649,7 @@ function SeoResearchContent() {
                     <td>{c.name}</td>
                     <td>{c.intent || '—'}</td>
                     <td>{c.keyword_count}</td>
-                    <td>{c.status}</td>
+                    <td>{seoStatusLabelVi(c.status)}</td>
                   </tr>
                 ))}
               </tbody>

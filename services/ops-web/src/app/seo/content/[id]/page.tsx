@@ -32,6 +32,7 @@ import {
 } from '@/lib/auth';
 import { canApproveSeo, canViewSeoContent, canWriteSeo, isSeoAccountManager } from '@/lib/seo/caps';
 import { withSeoCustomerHref } from '@/lib/seo-uat-batch3';
+import { seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
 import {
   REAPPROVAL_WARNING,
   detectSeoEscalation,
@@ -341,22 +342,21 @@ export default function SeoContentDetailPage() {
       user={user}
       onLogout={logout}
       loading={!user}
-      showModuleNav={false}
       hideToolbar
-      title="Content"
+      title="Nội dung"
       breadcrumb={[
         { label: 'SEO / AEO', href: '/seo/hub' },
-        { label: 'Content', href: withSeoCustomerHref('/seo/content', { customerId: content?.customer_id != null ? String(content.customer_id) : '' }) },
+        { label: 'Nội dung', href: withSeoCustomerHref('/seo/content', { customerId: content?.customer_id != null ? String(content.customer_id) : '' }) },
         { label: content?.title ?? `#${contentId}` },
       ]}
     >
       <DetailPageLayout
         backHref={withSeoCustomerHref('/seo/content', { customerId: content?.customer_id != null ? String(content.customer_id) : '' })}
         backLabel="← Pipeline"
-        title={content?.title ?? 'Content detail'}
+        title={content?.title ?? 'Chi tiết nội dung'}
         subtitle={
           content
-            ? `#${content.id} · Client ${content.customer_id} · ${content.workflow_status}${
+            ? `#${content.id} · ${seoStatusLabelVi(content.workflow_status)}${
                 content.target_keyword?.phrase ? ` · KW: ${content.target_keyword.phrase}` : ''
               }`
             : undefined
@@ -376,7 +376,7 @@ export default function SeoContentDetailPage() {
               >
                 {STATUS_OPTIONS.map((s) => (
                   <option key={s} value={s}>
-                    {s}
+                    {seoStatusLabelVi(s)}
                   </option>
                 ))}
               </select>
@@ -568,7 +568,7 @@ export default function SeoContentDetailPage() {
                 <ul style={{ listStyle: 'none', padding: 0 }}>
                   {(content.approvals ?? []).map((a) => (
                     <li key={a.stage} style={{ marginBottom: '0.5rem' }}>
-                      <strong>{a.stage}</strong>: {a.status}
+                      <strong>{seoStatusLabelVi(a.stage)}</strong>: {seoStatusLabelVi(a.status)}
                       {a.version_number != null ? ` · v${a.version_number}` : ''}
                       {` · ${displayStaffName(a.actor_id, a.actor_name)}`}
                       {a.created_at_ict || a.created_at ? ` · ${a.created_at_ict || formatIctDateTime(a.created_at)}` : ''}

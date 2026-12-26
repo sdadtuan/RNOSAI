@@ -15,6 +15,7 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canViewSeoHub } from '@/lib/seo/caps';
+import { seoClientOptionLabel, seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
 
 export default function SeoClientsPage() {
   const router = useRouter();
@@ -83,8 +84,8 @@ export default function SeoClientsPage() {
       user={user}
       onLogout={logout}
       loading={!user}
-      title="SEO Clients"
-      subtitle="Danh sách client SEO · workspace B1"
+      title="Hồ sơ dự án SEO"
+      subtitle="Website, domain, ngành và nguồn dữ liệu"
     >
       <div className="page-card stack-gap">
         {error ? <p className="error">{error}</p> : null}
@@ -94,35 +95,33 @@ export default function SeoClientsPage() {
           <table className="data-table">
             <thead>
               <tr>
-                <th>ID</th>
-                <th>Tên</th>
+                <th>Dự án</th>
                 <th>Domains</th>
-                <th>Tier</th>
-                <th>Settings</th>
-                <th>Health</th>
+                <th>Gói</th>
+                <th>Cấu hình</th>
+                <th>Sức khoẻ</th>
                 <th></th>
               </tr>
             </thead>
             <tbody>
               {clients.map((c) => (
                 <tr key={c.customer_id} id={`c${c.customer_id}`}>
-                  <td>{c.customer_id}</td>
                   <td>
                     <Link href={`/seo/clients/${c.customer_id}`} className="nav-link">
-                      {c.customer_name}
+                      {seoClientOptionLabel(c, clients)}
                     </Link>
                   </td>
                   <td>{c.domains.join(', ') || '—'}</td>
                   <td>{c.contract_tier}</td>
-                  <td>{c.settings_ok ? 'OK' : 'Missing'}</td>
+                  <td>{c.settings_ok ? seoStatusLabelVi('ok') : seoStatusLabelVi('missing')}</td>
                   <td>
                     <span className={c.health_tier === 'bad' ? 'error' : 'muted'}>
-                      {c.health_score} · {c.health_tier}
+                      {c.health_score} · {seoStatusLabelVi(c.health_tier)}
                     </span>
                   </td>
                   <td>
                     <Link href={`/seo/clients/${c.customer_id}?tab=settings`} className="btn btn-secondary btn-sm">
-                      Settings
+                      Cấu hình
                     </Link>
                   </td>
                 </tr>

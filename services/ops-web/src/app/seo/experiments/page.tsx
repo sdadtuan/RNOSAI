@@ -23,6 +23,7 @@ import {
 } from '@/lib/auth';
 import { canViewSeoExperiments, canWriteSeo } from '@/lib/seo/caps';
 import { nextSeoCustomerSearch, pickSeoCustomerId } from '@/lib/seo-uat-batch3';
+import { seoClientOptionLabel } from '@/lib/seo-uat-batch5-5';
 
 export default function SeoExperimentsPage() {
   return (
@@ -155,7 +156,7 @@ function SeoExperimentsContent() {
             >
               <option value="">— chọn —</option>
               {clients.map((c) => (
-                <option key={c.customer_id} value={c.customer_id}>{c.customer_name}</option>
+                <option key={c.customer_id} value={c.customer_id}>{seoClientOptionLabel(c, clients)}</option>
               ))}
             </select>
           </label>

@@ -26,6 +26,7 @@ import {
 } from '@/lib/auth';
 import { canViewSeoAeo, canWriteSeo } from '@/lib/seo/caps';
 import { nextSeoCustomerSearch, pickSeoCustomerId } from '@/lib/seo-uat-batch3';
+import { seoClientOptionLabel } from '@/lib/seo-uat-batch5-5';
 
 export default function SeoAeoPage() {
   return (
@@ -142,7 +143,7 @@ function SeoAeoContent() {
       actions={
         customerId ? (
           <Link href={`/seo/clients/${customerId}`} className="btn btn-sm btn-secondary">
-            Client workspace
+            Hồ sơ dự án
           </Link>
         ) : null
       }
@@ -163,7 +164,7 @@ function SeoAeoContent() {
             >
               <option value="">— chọn —</option>
               {clients.map((c) => (
-                <option key={c.customer_id} value={c.customer_id}>{c.customer_name}</option>
+                <option key={c.customer_id} value={c.customer_id}>{seoClientOptionLabel(c, clients)}</option>
               ))}
             </select>
           </label>
