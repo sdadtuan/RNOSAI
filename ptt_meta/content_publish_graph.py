@@ -1,0 +1,98 @@
+"""E8 Page/IG writer. Injectable transport, no default network, graph.facebook.com only.
+
+The token goes in the Authorization header, never in the URL. Request paths are recorded
+without query strings so tests can assert that /me is never used as an Instagram user id
+and graph.instagram.com is never called. PUBLISH_REAL_ENABLED does not open a network path.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any, Callable, Mapping, Optional
+from urllib.parse import urlencode, urlparse
+
+from ptt_meta.graph_reader import OBJECT_ID
+from ptt_meta.graph_version import GRAPH_VERSION_UNSET, graph_api_version
+
+GRAPH_HOST = "graph.facebook.com"
+Transport = Callable[[str, str, Mapping[str, str], Optional[Mapping[str, Any]]], tuple[int, dict[str, Any]]]
+
+_PATH = re.compile(r"^/[A-Za-z0-9_./]+$")
+
+
+class PublishGraphError(Exception):
+    def __init__(self, code: str, *, http_status: int | None = None,
+                 meta_code: int | None = None, meta_subcode: int | None = None) -> None:
+        super().__init__(code)
+        self.code = code
+        self.http_status = http_status
+        self.meta_code = meta_code
+        self.meta_subcode = meta_subcode
+
+
+def _version(environ: Mapping[str, str] | None) -> str:
+    version = graph_api_version(environ)
+    if not version:
+        raise PublishGraphError(GRAPH_VERSION_UNSET)
+    return version
+
+
+class PublishGraphClient:
+    """No transport means no network. Callers treat that as hold_reason=transport_missing."""
+
+    def __init__(
+        self,
+        *,
+        transport: Transport | None = None,
+        environ: Mapping[str, str] | None = None,
+    ) -> None:
+        self.transport = transport
+        self.environ = environ
+        self.requests: list[dict[str, Any]] = []
+
+    @property
+    def available(self) -> bool:
+        return self.transport is not None
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        token: str,
+        body: Mapping[str, Any] | None = None,
+        *,
+        query: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
+        if self.transport is None:
+            raise PublishGraphError("transport_missing")
+        clean = path if path.startswith("/") else f"/{path}"
+        self._assert_path(clean, method)
+        version = _version(self.environ)
+        suffix = f"?{urlencode(dict(query))}" if query else ""
+        url = f"https://{GRAPH_HOST}/{version}{clean}{suffix}"
+        parsed = urlparse(url)
+        if parsed.hostname != GRAPH_HOST:
+            raise PublishGraphError("graph_host_invalid")
+        headers = {"Authorization": f"OAuth {token}"}
+        self.requests.append({"method": method.upper(), "path": clean})
+        status, payload = self.transport(method.upper(), url, headers, dict(body) if body else None)
+        data = payload if isinstance(payload, dict) else {}
+        if status >= 400 or data.get("error"):
+            err = data.get("error") if isinstance(data.get("error"), dict) else {}
+            code = int(err.get("code") or 0) or None
+            sub = int(err.get("error_subcode") or 0) or None
+            if code == 190:
+                raise PublishGraphError("token_invalid", http_status=status, meta_code=code, meta_subcode=sub)
+            raise PublishGraphError("graph_error", http_status=status, meta_code=code, meta_subcode=sub)
+        return data
+
+    def _assert_path(self, path: str, method: str) -> None:
+        if not _PATH.fullmatch(path):
+            raise PublishGraphError("object_id_invalid")
+        if path == "/me" or path.startswith("/me/"):
+            if method.upper() != "GET" or path in {"/me/media", "/me/media_publish"}:
+                raise PublishGraphError("ig_user_id_invalid")
+            raise PublishGraphError("ig_user_id_invalid")
+        first = path.lstrip("/").split("/", 1)[0]
+        if first != "me" and not OBJECT_ID.fullmatch(first) and first not in {"me"}:
+            if not re.fullmatch(r"[A-Za-z0-9_]+", first):
+                raise PublishGraphError("object_id_invalid")

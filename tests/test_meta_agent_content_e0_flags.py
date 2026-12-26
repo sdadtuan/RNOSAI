@@ -123,6 +123,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "services/ops-web/src/components/meta-agent/ContentChannelsScreen.tsx",
             "services/ops-web/src/components/meta-agent/ContentGenerationScreen.tsx",
             "services/ops-web/src/components/meta-agent/ContentPlanningScreens.tsx",
+            "services/ops-web/src/components/meta-agent/ContentPublishScreen.tsx",
             "services/ops-web/src/components/ops-nav-meta-agent.ts",
             "services/ops-web/src/lib/meta-agent/content-generation.spec.ts",
             "services/ops-web/src/lib/meta-agent/content-planning.spec.ts",
@@ -162,6 +163,8 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "ptt_meta/content_compliance_api.py",
             "ptt_meta/content_generation.py",
             "ptt_meta/content_planning.py",
+            "ptt_meta/content_publish.py",
+            "ptt_meta/content_publish_worker.py",
             "services/ptt-crm-api/src/http/json-body.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-approval/content-approval.http.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-approval/content-approval.rules.ts",
@@ -177,6 +180,8 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.pg.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.rules.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.rules.ts",
+            "services/ptt-crm-api/src/meta-agent/content-publish/content-publish.http.spec.ts",
+            "services/ptt-crm-api/src/meta-agent/content-publish/content-publish.rules.ts",
             "services/ptt-crm-api/src/portal/portal-content-approvals.http.spec.ts",
         ])
         allowed_names = {
@@ -188,6 +193,8 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "PTT_META_AGENT_CONTENT_APPROVAL_ENABLED",
             "PTT_META_AGENT_CONTENT_CHANNEL_CONNECT_ENABLED",
             "PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED",
+            "PTT_META_AGENT_CONTENT_PUBLISH_ENABLED",
+            "PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED",
         }
         for path, names in readers.items():
             self.assertLessEqual(names, allowed_names, path)
