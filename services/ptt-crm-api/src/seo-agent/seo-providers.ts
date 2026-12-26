@@ -1,6 +1,7 @@
 import { BudgetProvider } from '../automation-engine/budget-guard.util';
 import { readGscServiceAccount } from './seo-gsc';
 import { OPENAI_WEB_SEARCH_USD_PER_CALL, openaiEstimateUsd } from './seo-pricing';
+import { seoOpenAiConfigured } from './seo-openai-key';
 
 /** Names only. No default values. A missing key is provider_not_configured. */
 export const SEO_ENV_KEYS = {
@@ -41,7 +42,7 @@ export function envValue(env: SeoEnv, key: string): string {
 }
 
 export function providerConfigured(env: SeoEnv, provider: BudgetProvider | string): boolean {
-  if (provider === 'openai') return envValue(env, SEO_ENV_KEYS.openai).length > 0;
+  if (provider === 'openai') return seoOpenAiConfigured(env);
   if (provider === 'gemini') return envValue(env, SEO_ENV_KEYS.gemini).length > 0;
   if (provider === 'perplexity') return envValue(env, SEO_ENV_KEYS.perplexity).length > 0;
   if (provider === 'pagespeed') return envValue(env, SEO_ENV_KEYS.pagespeed).length > 0;

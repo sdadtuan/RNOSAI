@@ -698,6 +698,26 @@ export class SeoLinkRepository implements OnModuleDestroy {
     return Number(count.rows[0]?.n ?? 0);
   }
 
+  async openaiSpend(): Promise<{ dailyUsd: number; monthlyUsd: number }> {
+    const spend = await this.spendInTx(this.db, 'openai', null, null);
+    return spend.global;
+  }
+
+  async recordAiBudgetEvent(input: { periodKind: string; periodKey: string; threshold: string; spendUsd: number }): Promise<boolean> {
+    try {
+      const inserted = await this.db.query(
+        `INSERT INTO seo_aeo.seo_ai_budget_events (period_kind, period_key, threshold, spend_usd)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (period_kind, period_key, threshold) DO NOTHING
+         RETURNING id`,
+        [input.periodKind, input.periodKey, input.threshold, input.spendUsd],
+      );
+      return Boolean(inserted.rows[0]);
+    } catch {
+      return true;
+    }
+  }
+
   private async spendInTx(client: Sql, provider: string, customerId: string | null, projectId: string | null): Promise<{ global: { dailyUsd: number; monthlyUsd: number }; customer: { dailyUsd: number; monthlyUsd: number } | null; project: { dailyUsd: number; monthlyUsd: number } | null }> {
     const read = async (scope: string, scopeCustomer: string | null, scopeProject: string | null) => {
       const result = await client.query(

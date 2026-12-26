@@ -7,6 +7,7 @@ import { SeoLinkRepository } from '../seo-agent/seo-link.repository';
 import { AutomationEngineRepository, EngineExecutionRow } from './automation-engine.repository';
 import { SEO_NODE_EXECUTOR, SeoNodeExecutor } from './seo-node.port';
 import { webhookHostAllowed } from './webhook-url.util';
+import { translateSeoJobError } from '../seo-agent/seo-serp-fallback';
 
 const TERMINAL = new Set(['succeeded', 'failed', 'cancelled']);
 
@@ -383,9 +384,9 @@ export class AutomationRunnerService {
       proposalType: 'alert',
       workflowCode: 'WF09',
       severity: 'high',
-      title: `Bước lỗi: ${error}`,
-      summary: error,
-      payload: { detail: error, fingerprint },
+      title: `Bước lỗi: ${translateSeoJobError(error)}`,
+      summary: translateSeoJobError(error),
+      payload: { detail: error, message_vi: translateSeoJobError(error), fingerprint },
       evidence: { execution_id: execution.id },
       expiresAt: null,
       kind: 'alert',
@@ -400,8 +401,8 @@ export class AutomationRunnerService {
       await this.notifications.create({
         user_id: userId,
         kind: 'seo_agent_alert',
-        title: `Bước lỗi: ${error}`,
-        body: error,
+        title: `Bước lỗi: ${translateSeoJobError(error)}`,
+        body: translateSeoJobError(error),
         link_href: '/seo/agent',
         meta_json: { execution_id: execution.id },
       });

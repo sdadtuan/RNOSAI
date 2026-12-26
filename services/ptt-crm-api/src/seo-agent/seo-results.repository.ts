@@ -5,6 +5,7 @@ import { AppConfigService } from '../config/app-config.service';
 import { PersistIssue, PersistPage, SeoPersist } from './seo-persist';
 import { summariseGeo } from './seo-geo.util';
 import { roundMs, toDecimalOrNull, toIntOrNull, toIntOrZero } from './seo-number.util';
+import { sanitizeRankAbsolute } from './seo-rank-write';
 import { mirrorPayloadToSeoAeo } from './seo-aeo-mirror.util';
 
 type Sql = Pool | PoolClient;
@@ -387,7 +388,7 @@ export class SeoResultsRepository implements OnModuleDestroy {
              SET search_volume = COALESCE(EXCLUDED.search_volume, seo_agent_keyword_metrics.search_volume),
                  keyword_difficulty = COALESCE(EXCLUDED.keyword_difficulty, seo_agent_keyword_metrics.keyword_difficulty),
                  fetched_at = CASE WHEN EXCLUDED.search_volume IS NOT NULL THEN NOW() ELSE seo_agent_keyword_metrics.fetched_at END`,
-          [row.keyword, row.locationCode, row.languageCode, toIntOrNull(row.searchVolume), toIntOrNull(row.keywordDifficulty)],
+          [row.keyword, toIntOrNull(row.locationCode) ?? 2704, row.languageCode, toIntOrNull(row.searchVolume), toIntOrNull(row.keywordDifficulty)],
         );
       }
       for (const row of payload.embeddings) {
@@ -397,7 +398,7 @@ export class SeoResultsRepository implements OnModuleDestroy {
            ON CONFLICT (kind, ref_key, model, dims) DO UPDATE
              SET embedding = EXCLUDED.embedding, content_hash = EXCLUDED.content_hash, site_id = EXCLUDED.site_id
            WHERE seo_agent_embeddings.content_hash IS DISTINCT FROM EXCLUDED.content_hash`,
-          [input.siteId, row.kind, row.refKey, row.model, row.dims, JSON.stringify(row.embedding), row.contentHash],
+          [input.siteId, row.kind, row.refKey, row.model, toIntOrNull(row.dims), JSON.stringify(row.embedding), row.contentHash],
         );
       }
       for (const row of payload.clusters) {
@@ -430,6 +431,9 @@ export class SeoResultsRepository implements OnModuleDestroy {
         );
         const trackedId = tracked.rows[0]?.id ? String(tracked.rows[0].id) : null;
         if (!trackedId) continue;
+        const nextRank = sanitizeRankAbsolute(row.rankAbsolute);
+        const incomingPresent = row.rankAbsolute != null && String(row.rankAbsolute).trim() !== '';
+        if (incomingPresent && nextRank == null) continue;
         await client.query(
           `INSERT INTO seo_agent_rank_history (
              site_id, tracked_id, keyword, check_date, rank_absolute, found_url, cost_usd, device, target_match, top10, serp_features
@@ -439,7 +443,7 @@ export class SeoResultsRepository implements OnModuleDestroy {
                  device = EXCLUDED.device, target_match = EXCLUDED.target_match, top10 = EXCLUDED.top10,
                  serp_features = EXCLUDED.serp_features`,
           [
-            input.siteId, trackedId, row.keyword, row.checkDate, toIntOrNull(row.rankAbsolute), row.foundUrl, row.costUsd,
+            input.siteId, trackedId, row.keyword, row.checkDate, nextRank, row.foundUrl, row.costUsd,
             row.device, row.targetMatch, JSON.stringify(row.top10 ?? []), row.serpFeatures ?? [],
           ],
         );
@@ -497,7 +501,7 @@ export class SeoResultsRepository implements OnModuleDestroy {
       `INSERT INTO seo_agent_audits (site_id, audit_type, pages_checked, score, summary, run_id, execution_id, finished_at)
        VALUES ($1::uuid, $2, $3, $4, $5::jsonb, $6, $7::uuid, NOW())
        RETURNING id::text`,
-      [input.siteId, auditType, audit.pagesChecked, audit.score, JSON.stringify(audit.summary), input.runId, input.executionId],
+      [input.siteId, auditType, toIntOrZero(audit.pagesChecked), audit.score, JSON.stringify(audit.summary), input.runId, input.executionId],
     );
     const auditId = String(inserted.rows[0].id);
     const seen = new Set<string>();
@@ -561,8 +565,8 @@ async function upsertPage(client: Sql, siteId: string, page: PersistPage): Promi
        schema_types = EXCLUDED.schema_types, hreflang = EXCLUDED.hreflang,
        redirect_to = EXCLUDED.redirect_to, fetch_error = EXCLUDED.fetch_error, fetched_at = NOW()`,
     [
-      siteId, page.url, page.statusCode, page.indexable, page.canonical, page.title, page.metaDesc, page.h1,
-      page.h1Count, page.wordCount, page.inlinks, page.isOrphan, page.textExcerpt, page.contentHash,
+      siteId, page.url, toIntOrNull(page.statusCode), page.indexable, page.canonical, page.title, page.metaDesc, page.h1,
+      toIntOrNull(page.h1Count), toIntOrNull(page.wordCount), toIntOrNull(page.inlinks), page.isOrphan, page.textExcerpt, page.contentHash,
       page.schemaTypes, JSON.stringify(page.hreflang ?? []), page.redirectTo, page.fetchError,
     ],
   );

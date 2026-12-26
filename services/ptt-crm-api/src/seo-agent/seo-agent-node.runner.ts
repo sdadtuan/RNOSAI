@@ -12,6 +12,8 @@ import { PERSISTED_NODE_TYPES, SeoPersist } from './seo-persist';
 import { SeoAgentRepository } from './seo-agent.repository';
 import { SeoAgentService } from './seo-agent.service';
 import { previousSaigonIsoWeek } from './seo-report.util';
+import { evaluateSeoAiBudget, seoAiBudgetAlertTitle, seoAiBudgetMessage } from './seo-ai-budget';
+import { translateSeoJobError } from './seo-serp-fallback';
 import { SeoLinkRepository } from './seo-link.repository';
 import { SeoResultsRepository } from './seo-results.repository';
 
@@ -67,6 +69,16 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       let estimate = Number.isFinite(parsedEstimate) && parsedEstimate > 0 ? parsedEstimate : fallback;
       if (request.nodeType === 'seo_geo_visibility' && provider === 'openai') estimate = Math.max(estimate, fallback);
       if (!this.links || !request.execution.id) break;
+      if (provider === 'openai') {
+        const spend = typeof this.links.openaiSpend === 'function' ? await this.links.openaiSpend() : { dailyUsd: 0, monthlyUsd: 0 };
+        const seoBudget = evaluateSeoAiBudget({ monthlyUsd: spend.monthlyUsd, dailyUsd: spend.dailyUsd, nextCostUsd: estimate, env: this.env });
+        await this.emitSeoBudgetAlerts(site, siteRow, request, seoBudget);
+        if (!seoBudget.allow) {
+          for (const row of reserved) await this.links.release(row.id);
+          if (site) await this.budgetAlert(site, siteRow, request, seoAiBudgetMessage(seoBudget), `seo-ai-monthly-cap|${vnDay()}`);
+          return { status: 'waiting_budget', error: seoAiBudgetMessage(seoBudget), output: { provider, reason: 'monthly_cap', message_vi: seoAiBudgetMessage(seoBudget) } };
+        }
+      }
       const hold = await this.links.reserve({
         executionId: request.execution.id,
         nodeKey: request.nodeKey,
@@ -168,16 +180,21 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
     const keepPartial = result.status === 'ok' || (result.status === 'waiting_budget' && Boolean(result.output.persist));
     if (keepPartial && site && PERSISTED_NODE_TYPES.has(request.nodeType)) {
       const payload = isPersist(result.output.persist) ? result.output.persist : null;
-      await this.results.persist({
-        siteId: site.id,
-        executionId: request.execution.id || null,
-        customerId: request.execution.customer_id,
-        projectId: request.execution.project_id,
-        nodeKey: request.nodeKey,
-        runId: request.execution.id || 'run',
-        payload,
-        costs: this.links ? [] : result.costs,
-      });
+      try {
+        await this.results.persist({
+          siteId: site.id,
+          executionId: request.execution.id || null,
+          customerId: request.execution.customer_id,
+          projectId: request.execution.project_id,
+          nodeKey: request.nodeKey,
+          runId: request.execution.id || 'run',
+          payload,
+          costs: this.links ? [] : result.costs,
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'persist_failed';
+        return { status: 'error', error: translateSeoJobError(message), output: { error_code: message, message_vi: translateSeoJobError(message) } };
+      }
     } else if (result.status === 'ok' && result.costs.length && request.execution.id && !this.links) {
       for (const cost of result.costs) {
         if (cost.costUsd < 0) continue;
@@ -323,6 +340,26 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
         };
       }
       return { status: 'error', error: code, output: body };
+    }
+  }
+
+  private async emitSeoBudgetAlerts(
+    site: SeoSiteContext | null,
+    siteRow: Record<string, unknown> | null | undefined,
+    request: SeoNodeRunRequest,
+    decision: ReturnType<typeof evaluateSeoAiBudget>,
+  ): Promise<void> {
+    if (!this.links || !site) return;
+    const day = vnDay();
+    const month = day.slice(0, 7);
+    for (const alert of decision.alerts) {
+      const periodKind = alert === 'daily_5' ? 'day' : 'month';
+      const periodKey = alert === 'daily_5' ? day : month;
+      const first = typeof this.links.recordAiBudgetEvent === 'function'
+        ? await this.links.recordAiBudgetEvent({ periodKind, periodKey, threshold: alert, spendUsd: alert === 'daily_5' ? decision.dailyUsd : decision.monthlyUsd })
+        : true;
+      if (!first) continue;
+      await this.budgetAlert(site, siteRow, request, seoAiBudgetAlertTitle(alert, decision.monthlyCapUsd, decision.dailyAlertUsd), `seo-ai-budget|${alert}|${periodKey}`);
     }
   }
 

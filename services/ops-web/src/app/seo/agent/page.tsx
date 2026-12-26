@@ -16,6 +16,7 @@ import { EmptyState, ErrorCard, SeverityBadge, SkeletonRows, StatusChip, Workflo
 import { ExportDialog } from '@/components/seo-agent/ExportDialog';
 import { seoAgentListFilters } from '@/lib/seo-uat-batch1';
 import { normalizeAlertTitleQuery, seoScopedHref } from '@/lib/seo-uat-batch3';
+import { displaySeoAlertTitle } from '@/lib/seo-uat-batch5';
 
 const TABS: Array<{ id: ItemTab; label: string; hot?: boolean }> = [
   { id: 'pending', label: 'Chờ duyệt', hot: true },
@@ -200,7 +201,7 @@ function ListInner() {
               return (
                 <article key={row.id} className="list-card">
                   <SeverityBadge severity={row.severity} group={row.severity_group} />
-                  <Link href={href}><b>{row.title}</b></Link>
+                  <Link href={href}><b>{displaySeoAlertTitle(row.title)}</b></Link>
                   <span className="hint">{typeLabel(row.proposal_type)} · {row.site?.domain || row.domain || '—'} · {formatListTime(row.created_at)}</span>
                   <StatusChip status={row.status} />
                 </article>
@@ -227,7 +228,7 @@ function ListInner() {
                   return (
                     <tr key={row.id} className="row-link" onClick={() => router.push(href)}>
                       <td data-sa="td"><SeverityBadge severity={row.severity} group={row.severity_group} /></td>
-                      <td><div className="ttl"><Link href={href} onClick={(event) => event.stopPropagation()}>{row.title}</Link></div>{row.external_ref ? <span className="ref">{row.external_ref}</span> : null}</td>
+                      <td><div className="ttl"><Link href={href} onClick={(event) => event.stopPropagation()}>{displaySeoAlertTitle(row.title)}</Link></div>{row.external_ref ? <span className="ref">{row.external_ref}</span> : null}</td>
                       <td className="cat">{typeLabel(row.proposal_type)}</td>
                       <td className="site">{row.site?.domain || row.domain || '—'}</td>
                       <td><WorkflowBadge code={row.workflow_code} /></td>
