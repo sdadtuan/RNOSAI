@@ -10,6 +10,7 @@ from typing import Any, Mapping
 from ptt_meta.content_breaker import evaluate_cb12, note_publish_failure, note_publish_success
 from ptt_meta.content_kill import (
     evaluate_publish_kill,
+    graph_object_missing,
     record_kill_action,
     safety_enabled,
 )
@@ -1170,16 +1171,22 @@ class PublishQueue:
                 if not kill.blocked or kill.unknown:
                     conn.commit()
                     continue
-                lease_seconds = 300
+                policy = publishing_policy(load_content_policy(cur, tenant, str(job["client_id"])))
+                lease_seconds = int(policy.get("publishing.lease_seconds") or 300)
+                expires = now + timedelta(seconds=lease_seconds)
                 cur.execute(
                     """
                     UPDATE publish_jobs
                        SET lease_owner = %s, lease_expires_at = %s, updated_at = %s
-                     WHERE tenant_id = %s::uuid AND id = %s::uuid
+                     WHERE tenant_id = %s::uuid AND id = %s::uuid AND state = 'META_SCHEDULED'
                     """,
-                    (owner, now, now, tenant, str(job["id"])),
+                    (owner, expires, now, tenant, str(job["id"])),
                 )
                 job["lease_owner"] = owner
+                job["lease_expires_at"] = expires
+            conn.commit()
+            with conn.cursor() as cur:
+                self.service._scope(cur, tenant, str(job["client_id"]))
                 self.cancel_scheduled_on_meta(
                     conn, cur, job, reason=kill.reason or "kill", actor=owner,
                     user_cancel=False, kill=kill,
@@ -1250,6 +1257,8 @@ class PublishQueue:
         if not token:
             return "target_not_ready"
         object_id = str(job.get("meta_object_id") or "")
+        if not self._still_owned(cur, job) or str(job.get("state") or "") != "META_SCHEDULED":
+            return "job_in_flight" if job.get("lease_owner") else "cancel_failed"
         self._gate_cur = cur
         self._gate_job = job
         self._gate_mode = "protect"
@@ -1272,6 +1281,8 @@ class PublishQueue:
                     activated_at=kill.activated_at or now, switch_id=kill.switch_id, now=now,
                 )
             return "published_during_kill"
+        if not self._still_owned(cur, job) or str(job.get("state") or "") != "META_SCHEDULED":
+            return "job_in_flight" if job.get("lease_owner") else "cancel_failed"
         self._begin_attempt(cur, job)
         self._attempt(cur, job, "kill_cancel" if kill is not None else "user_cancel", "unknown",
                       method="DELETE", path=f"/{object_id}")
@@ -1313,6 +1324,7 @@ class PublishQueue:
                     now=now,
                 )
             return "cancel_unknown" if unknown or gone is None else "cancel_failed"
+        owner = job.get("lease_owner")
         if user_cancel:
             cur.execute(
                 """
@@ -1320,10 +1332,13 @@ class PublishQueue:
                    SET state = 'CANCELLED', cancel_reason = %s, cancelled_by = %s, cancelled_at = %s,
                        meta_object_id = NULL, meta_scheduled_publish_time = NULL,
                        lease_owner = NULL, lease_expires_at = NULL, updated_at = %s
-                 WHERE tenant_id = %s::uuid AND id = %s::uuid
+                 WHERE tenant_id = %s::uuid AND id = %s::uuid AND state = 'META_SCHEDULED'
+                   AND (lease_owner IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= %s)
                 """,
-                (reason, actor, now, now, str(job["tenant_id"]), str(job["id"])),
+                (reason, actor, now, now, str(job["tenant_id"]), str(job["id"]), now),
             )
+            if cur.rowcount != 1:
+                return "cancel_failed"
             job["state"] = "CANCELLED"
         else:
             cur.execute(
@@ -1332,10 +1347,13 @@ class PublishQueue:
                    SET state = 'QUEUED', meta_object_id = NULL, meta_scheduled_publish_time = NULL,
                        hold_reason = NULL, resume_state = NULL, lease_owner = NULL, lease_expires_at = NULL,
                        next_attempt_at = %s, updated_at = %s
-                 WHERE tenant_id = %s::uuid AND id = %s::uuid
+                 WHERE tenant_id = %s::uuid AND id = %s::uuid AND state = 'META_SCHEDULED'
+                   AND (%s IS NULL OR lease_owner = %s)
                 """,
-                (now, now, str(job["tenant_id"]), str(job["id"])),
+                (now, now, str(job["tenant_id"]), str(job["id"]), owner, owner),
             )
+            if cur.rowcount != 1:
+                return "cancel_failed"
             job["state"] = "QUEUED"
             job["meta_object_id"] = None
         if kill is not None:
@@ -1352,9 +1370,7 @@ class PublishQueue:
         try:
             payload = graph.request("GET", f"/{object_id}", token, query={"fields": "id"})
         except PublishGraphError as exc:
-            if exc.http_status == 404:
+            if graph_object_missing(exc):
                 return True
-            if exc.code == "transport_unknown":
-                return None
-            return True if exc.code == "graph_error" else None
+            return None
         return not bool(payload.get("id"))

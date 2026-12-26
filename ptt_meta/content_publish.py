@@ -824,25 +824,12 @@ class ContentPublish:
                 if not safety_enabled(self._environ):
                     raise PublishError("already_on_meta_cancel_in_e9", 409)
                 self._refuse_in_flight(job, _now(self._clock))
-                from ptt_meta.content_publish_queue import PublishQueue
-
-                outcome = PublishQueue(self, transport=self._transport).cancel_scheduled_on_meta(
-                    conn, cur, job, reason="reschedule", actor=actor, user_cancel=False,
-                )
-                if outcome != "cancelled_on_meta":
-                    raise PublishError(outcome, 409)
-                job = self._load_job(cur, tenant, job_id, for_update=True)
             elif job["state"] == "PUBLISHED":
                 raise PublishError("already_published", 409)
             elif job["state"] not in UNPUSHED_STATES:
                 raise PublishError("not_reschedulable", 409)
             else:
                 self._refuse_in_flight(job, _now(self._clock))
-            if job["state"] == "PUBLISHED":
-                raise PublishError("already_published", 409)
-            if job["state"] not in UNPUSHED_STATES and job["state"] != "QUEUED":
-                raise PublishError("not_reschedulable", 409)
-            self._refuse_in_flight(job, _now(self._clock))
             policy = publishing_policy(load_content_policy(cur, tenant, str(job["client_id"])))
             horizon = _now(self._clock) + timedelta(days=int(policy["publishing.fb_meta_max_days"]))
             if planned > horizon:
@@ -852,6 +839,20 @@ class ContentPublish:
                 str(job["variant_id"]) if job.get("variant_id") else None,
                 str(job["target_id"]), planned_at=planned, require_future=True,
             )
+            if job["state"] == "META_SCHEDULED":
+                from ptt_meta.content_publish_queue import PublishQueue
+
+                outcome = PublishQueue(self, transport=self._transport).cancel_scheduled_on_meta(
+                    conn, cur, job, reason="reschedule", actor=actor, user_cancel=False,
+                )
+                if outcome != "cancelled_on_meta":
+                    raise PublishError(outcome, 409)
+                job = self._load_job(cur, tenant, job_id, for_update=True)
+            if job["state"] == "PUBLISHED":
+                raise PublishError("already_published", 409)
+            if job["state"] not in UNPUSHED_STATES and job["state"] != "QUEUED":
+                raise PublishError("not_reschedulable", 409)
+            self._refuse_in_flight(job, _now(self._clock))
             now = _now(self._clock)
             cur.execute(
                 """

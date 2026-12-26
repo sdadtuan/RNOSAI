@@ -104,6 +104,8 @@ class FakeE9Graph(FakePublishGraph):
         self.deleted: set[str] = set()
         self.raise_on_delete: BaseException | None = None
         self.delete_calls = 0
+        self.get_fail_after_delete: tuple[int, dict[str, Any]] | None = None
+        self.on_get: Any = None
 
     def __call__(self, method: str, url: str, headers: dict[str, str], body: dict[str, Any] | None = None):
         parsed = urlparse(url)
@@ -122,6 +124,14 @@ class FakeE9Graph(FakePublishGraph):
             self.created.pop(object_id, None)
             self.deleted.add(object_id)
             return 200, {"success": True}
+        if method == "GET" and self.on_get is not None:
+            self.on_get(object_id)
+        if method == "GET" and self.get_fail_after_delete is not None and self.delete_calls:
+            status, payload = self.get_fail_after_delete
+            self.calls.append({"method": method, "path": clean, "body": {}})
+            self.urls.append(url)
+            self.headers.append(dict(headers))
+            return status, payload
         if method == "GET" and object_id in self.deleted and object_id not in self.created:
             self.calls.append({"method": method, "path": clean, "body": {}})
             self.urls.append(url)
@@ -474,6 +484,32 @@ class TestMigration(_Base):
             result = self._psql("postgres", path)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_rerun_e1_e2_rejects_unexpected_editor_cap(self) -> None:
+        e1 = ROOT / "docs" / "specs" / "2026-12-22-meta-agent-content-gd1-schema.sql"
+        e2 = ROOT / "docs" / "specs" / "2026-12-22-meta-agent-content-e2-planning.sql"
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT caps FROM tenant_role_templates WHERE role_code = 'editor'")
+            original = cur.fetchone()[0]
+            cur.execute(
+                """
+                UPDATE tenant_role_templates
+                   SET caps = caps || '["unexpected:admin_everything"]'::jsonb
+                 WHERE role_code = 'editor'
+                """
+            )
+        try:
+            refused_e1 = self._psql("postgres", e1)
+            refused_e2 = self._psql("postgres", e2)
+            self.assertNotEqual(refused_e1.returncode, 0)
+            self.assertNotEqual(refused_e2.returncode, 0)
+            self.assertIn("editor", ((refused_e1.stderr or "") + (refused_e2.stderr or "")).lower())
+        finally:
+            with self.admin.cursor() as cur:
+                cur.execute(
+                    "UPDATE tenant_role_templates SET caps = %s::jsonb WHERE role_code = 'editor'",
+                    (json.dumps(original) if not isinstance(original, str) else original,),
+                )
+
 
 class TestKillAndCancel(_Base):
     def test_k6_blocks_publish_and_cancels_scheduled_nearest_first(self) -> None:
@@ -637,6 +673,148 @@ class TestKillAndCancel(_Base):
         with self.assertRaises(PublishError) as caught:
             e8.cancel(TENANT_A, "admin-a", third["id"])
         self.assertEqual(caught.exception.code, "already_on_meta_cancel_in_e9")
+
+    def test_reschedule_checks_before_meta_delete(self) -> None:
+        stored, fake, _ = self.schedule()
+        object_id = stored["meta_object_id"]
+        fake.calls.clear()
+        with self.assertRaises(PublishError) as too_far:
+            self.service(transport=fake).reschedule(
+                TENANT_A, "admin-a", stored["id"], (CLOCK + timedelta(days=400)).isoformat(),
+            )
+        self.assertEqual(too_far.exception.status, 400)
+        self.assertEqual(too_far.exception.code, "planned_at_too_far")
+        self.assertFalse(any(call["method"] == "DELETE" for call in fake.calls))
+        still = self.service().get_job(TENANT_A, "admin-a", stored["id"], client_id=CLIENT_A)
+        self.assertEqual(still["state"], "META_SCHEDULED")
+        self.assertEqual(still["meta_object_id"], object_id)
+
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE content_items SET caption = %s WHERE id = %s",
+                ("Caption da doi.", stored["content_item_id"]),
+            )
+        fake.calls.clear()
+        with self.assertRaises(PublishError) as mismatch:
+            self.service(transport=fake).reschedule(
+                TENANT_A, "admin-a", stored["id"], (CLOCK + timedelta(hours=5)).isoformat(),
+            )
+        self.assertEqual(mismatch.exception.status, 409)
+        self.assertEqual(mismatch.exception.code, "fingerprint_mismatch")
+        self.assertFalse(any(call["method"] == "DELETE" for call in fake.calls))
+        again = self.service().get_job(TENANT_A, "admin-a", stored["id"], client_id=CLIENT_A)
+        self.assertEqual(again["state"], "META_SCHEDULED")
+        self.assertEqual(again["meta_object_id"], object_id)
+
+    def test_k6_cancel_lease_blocks_user_cancel_and_keeps_cancelled(self) -> None:
+        stored, fake, _ = self.schedule()
+        ContentKill(self.service()).activate(TENANT_A, "admin-a", {"scope": "tenant", "reason": "stop"})
+        seen: dict[str, Any] = {}
+
+        def during_get(_object_id: str) -> None:
+            if seen:
+                return
+            with self.admin.cursor() as cur:
+                cur.execute(
+                    "SELECT lease_owner, lease_expires_at, state FROM publish_jobs WHERE id = %s",
+                    (stored["id"],),
+                )
+                owner, expires, state = cur.fetchone()
+            seen["owner"] = owner
+            seen["expires"] = expires
+            seen["state"] = state
+
+        fake.on_get = during_get
+        with block_outbound_network():
+            PublishQueue(self.service(transport=fake), transport=fake).process_tenant(TENANT_A)
+        self.assertTrue(seen.get("owner"))
+        self.assertGreater(seen["expires"], CLOCK)
+        self.assertEqual(seen["expires"], CLOCK + timedelta(seconds=300))
+        self.assertEqual(seen["state"], "META_SCHEDULED")
+
+        leased, fake_leased, _ = self.schedule()
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE publish_jobs
+                   SET lease_owner = 'e9-worker', lease_expires_at = %s
+                 WHERE id = %s
+                """,
+                (CLOCK + timedelta(seconds=300), leased["id"]),
+            )
+        with self.assertRaises(PublishError) as caught:
+            self.service(transport=fake_leased).cancel(TENANT_A, "admin-a", leased["id"], reason="user")
+        self.assertEqual(caught.exception.code, "job_in_flight")
+
+        other, fake2, _ = self.schedule()
+        ContentKill(self.service()).activate(TENANT_A, "admin-a", {"scope": "tenant", "reason": "stop2"})
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE publish_jobs
+                   SET state = 'CANCELLED', lease_owner = 'e9-worker', lease_expires_at = %s
+                 WHERE id = %s
+                """,
+                (CLOCK + timedelta(seconds=300), other["id"]),
+            )
+        queue = PublishQueue(self.service(transport=fake2), transport=fake2)
+        conn = self.app_connect()
+        try:
+            with conn.cursor() as cur:
+                self.service()._scope(cur, TENANT_A, CLIENT_A)
+                job = self.service()._load_job(cur, TENANT_A, other["id"])
+                job["lease_owner"] = "e9-worker"
+                queue.cancel_scheduled_on_meta(
+                    conn, cur, job, reason="kill", actor="e9-worker", user_cancel=False,
+                )
+            conn.commit()
+        finally:
+            conn.close()
+        kept = self.service().get_job(TENANT_A, "admin-a", other["id"], client_id=CLIENT_A)
+        self.assertEqual(kept["state"], "CANCELLED")
+
+    def test_unknown_delete_rate_limit_readback_is_not_gone(self) -> None:
+        stored, fake, _ = self.schedule()
+        object_id = stored["meta_object_id"]
+        fake.raise_on_delete = ConnectionResetError("reset")
+        fake.get_fail_after_delete = (400, {"error": {"message": "Application request limit reached", "code": 4}})
+        with self.assertRaises(PublishError) as caught:
+            self.service(transport=fake).cancel(TENANT_A, "admin-a", stored["id"], reason="user")
+        self.assertEqual(caught.exception.status, 409)
+        self.assertEqual(caught.exception.code, "cancel_unknown")
+        still = self.service().get_job(TENANT_A, "admin-a", stored["id"], client_id=CLIENT_A)
+        self.assertEqual(still["state"], "META_SCHEDULED")
+        self.assertEqual(still["meta_object_id"], object_id)
+
+        other, fake2, _ = self.schedule()
+        ContentKill(self.service()).activate(TENANT_A, "admin-a", {"scope": "tenant", "reason": "stop"})
+        fake2.raise_on_delete = ConnectionResetError("reset")
+        fake2.get_fail_after_delete = (400, {"error": {"message": "Application request limit reached", "code": 4}})
+        with block_outbound_network():
+            PublishQueue(self.service(transport=fake2), transport=fake2).process_tenant(TENANT_A)
+        held = self.service().get_job(TENANT_A, "admin-a", other["id"], client_id=CLIENT_A)
+        self.assertEqual(held["state"], "META_SCHEDULED")
+        self.assertEqual(held["meta_object_id"], other["meta_object_id"])
+
+    def test_k6_target_scope_hides_other_client(self) -> None:
+        target_id = self.target(client=CLIENT_A2)
+        ContentKill(self.service()).activate(
+            TENANT_A, "admin-a", {"scope": "target", "target_id": target_id, "reason": "kenh"},
+        )
+        with self.assertRaises(PublishError) as caught:
+            ContentKill(self.service()).deactivate(
+                TENANT_A, "approver-a",
+                {"scope": "target", "target_id": target_id, "reason": "tat"},
+                client_scope=[CLIENT_A],
+            )
+        self.assertEqual(caught.exception.status, 404)
+        listed = ContentKill(self.service()).list_switches(
+            TENANT_A, "editor-a", client_scope=[CLIENT_A],
+        )["switches"]
+        self.assertFalse(any(row.get("scope_id") == f"target:{target_id}" for row in listed))
+        report = ContentKill(self.service()).report(TENANT_A, "editor-a", client_scope=[CLIENT_A])
+        dumped = json.dumps(report)
+        self.assertNotIn(target_id, dumped)
 
     def test_flag_off_and_scope_and_kind(self) -> None:
         def boom():
@@ -865,6 +1043,83 @@ class TestBreakerAndR3(_Base):
             PublishQueue(self.service(transport=fake), transport=fake).process_tenant(TENANT_A)
         stored = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
         self.assertEqual(stored["state"], "META_SCHEDULED")
+
+    def test_cb12_reconnect_resets_consecutive_failures(self) -> None:
+        item_id, target_id, _ = self.ready()
+        job = self.enqueue(item_id, target_id)
+        fake = FakeE9Graph()
+        fake.fail_always = (500, {"error": {"code": 1}})
+        for _ in range(3):
+            with self.admin.cursor() as cur:
+                cur.execute(
+                    "UPDATE publish_jobs SET next_attempt_at = %s, state = 'QUEUED' WHERE id = %s",
+                    (CLOCK, job["id"]),
+                )
+            with block_outbound_network():
+                PublishQueue(self.service(transport=fake), transport=fake).process_tenant(TENANT_A)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE publish_targets SET status = 'connected', last_checked_at = %s WHERE id = %s",
+                (CLOCK + timedelta(minutes=1), target_id),
+            )
+        conn = self.app_connect()
+        try:
+            with conn.cursor() as cur:
+                self.service()._scope(cur, TENANT_A, CLIENT_A)
+                from ptt_meta.content_breaker import evaluate_cb12
+                evaluate_cb12(cur, TENANT_A, target_id, FLAGS)
+            conn.commit()
+        finally:
+            conn.close()
+        rows = ContentBreaker(self.service()).list_breakers(TENANT_A, "admin-a")["breakers"]
+        closed = [row for row in rows if row["target_id"] == target_id][0]
+        self.assertEqual(closed["state"], "closed")
+        self.assertEqual(int((closed.get("meta") or {}).get("consecutive_failures") or 0), 0)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE publish_jobs SET next_attempt_at = %s, state = 'QUEUED', hold_reason = NULL WHERE id = %s",
+                (CLOCK, job["id"]),
+            )
+        with block_outbound_network():
+            PublishQueue(self.service(transport=fake), transport=fake).process_tenant(TENANT_A)
+        rows = ContentBreaker(self.service()).list_breakers(TENANT_A, "admin-a")["breakers"]
+        after = [row for row in rows if row["target_id"] == target_id][0]
+        self.assertEqual(after["state"], "closed")
+        self.assertEqual(int((after.get("meta") or {}).get("consecutive_failures") or 0), 1)
+
+    def test_r3_execute_k0_keeps_approved(self) -> None:
+        stored, fake, _ = self.schedule()
+        fake.created[stored["meta_object_id"]]["is_published"] = True
+        later = CLOCK + timedelta(hours=2, seconds=12)
+        service = self.service(transport=fake, clock=lambda: later)
+        with block_outbound_network():
+            PublishQueue(service, transport=fake).process_tenant(TENANT_A)
+        posts = ContentPostRequests(service, transport=fake)
+        created = posts.create(TENANT_A, "editor-a", {
+            "job_id": stored["id"], "action": "post_delete", "reason": "go bai",
+        })
+        posts.decide(TENANT_A, "approver-a", created["id"], approve=True)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO meta_kill_switches (tenant_id, level, active, reason, actor, activated_at)
+                VALUES (%s, 'K0', true, 'k0', 'platform', %s)
+                """,
+                (TENANT_A, CLOCK),
+            )
+        fake.calls.clear()
+        with self.assertRaises(PublishError) as caught:
+            posts.execute(TENANT_A, "approver-a", created["id"])
+        self.assertEqual(caught.exception.status, 409)
+        self.assertEqual(caught.exception.code, "kill_switch_active:K0")
+        kept = posts.list_requests(TENANT_A, "approver-a")
+        row = [item for item in kept["requests"] if item["id"] == created["id"]][0]
+        self.assertEqual(row["status"], "APPROVED")
+        self.assertFalse(any(call["method"] == "DELETE" for call in fake.calls))
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE meta_kill_switches SET active = false WHERE level = 'K0'")
+        done = posts.execute(TENANT_A, "approver-a", created["id"])
+        self.assertEqual(done["status"], "DONE")
 
     def test_r3_caption_disclosure_and_kill_does_not_delete_published(self) -> None:
         stored, fake, _ = self.schedule()

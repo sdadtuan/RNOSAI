@@ -77,7 +77,9 @@ def _close_if_reconnected(cur: Any, tenant: str, target_id: str) -> None:
     cur.execute(
         """
         UPDATE meta_circuit_breakers
-           SET state = 'closed', opened_at = NULL, reason = 'reconnected', updated_at = NOW()
+           SET state = 'closed', opened_at = NULL, reason = 'reconnected',
+               meta = COALESCE(meta, '{}'::jsonb) || '{"consecutive_failures": 0}'::jsonb,
+               updated_at = NOW()
          WHERE tenant_id = %s::uuid AND scope = %s AND scope_id = %s AND breaker_code = %s
         """,
         (tenant, BREAKER_SCOPE, target_id, BREAKER_CODE),

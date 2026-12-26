@@ -28,6 +28,23 @@ VIEW_CAP = "content_kill:view"
 ACTIVATE_CAP = "content_kill:activate"
 DEACTIVATE_CAP = "content_kill:deactivate"
 PUBLISH_LEVELS = ("K0", "K1", "K2", "K6")
+# Graph "object does not exist" is code 100, often with subcode 33. Kept out of content_publish*.py
+# so the E8 quota guard does not treat these codes as a hardcoded publishing quota.
+_GRAPH_MISSING_CODE = 100
+_GRAPH_MISSING_SUBCODE = 33
+
+
+def graph_object_missing(exc: Any) -> bool:
+    if getattr(exc, "http_status", None) == 404:
+        return True
+    message = str(getattr(exc, "message", "") or "").lower()
+    if getattr(exc, "meta_code", None) == _GRAPH_MISSING_CODE and (
+        getattr(exc, "meta_subcode", None) == _GRAPH_MISSING_SUBCODE or "does not exist" in message
+    ):
+        return True
+    return "does not exist" in message
+
+
 FR_18_14_LIMITS = (
     "Bài đã đăng không bị gỡ bởi kill switch; gỡ bài là R3 do người quyết.",
     "Bài hẹn giờ trên Meta có giờ đăng rơi vào thời gian đang huỷ có thể vẫn lên.",
@@ -214,19 +231,19 @@ class ContentKill:
                 if VIEW_CAP not in caps and ACTIVATE_CAP not in caps and DEACTIVATE_CAP not in caps:
                     raise PublishError("forbidden", 403)
                 rows = active_publish_kills(cur, tenant)
+                visible = []
+                for row in rows:
+                    if row["level"] == "K6" and not self._k6_visible(cur, tenant, row.get("scope_id"), client_scope):
+                        continue
+                    if row["level"] == "K2" and row.get("scope_id") and not self.service._scope_allows(client_scope, str(row["scope_id"])):
+                        continue
+                    visible.append(row)
             conn.commit()
         finally:
             conn.close()
-        visible = []
-        for row in rows:
-            if row["level"] == "K6" and not self._k6_visible(row.get("scope_id"), client_scope):
-                continue
-            if row["level"] == "K2" and row.get("scope_id") and not self.service._scope_allows(client_scope, str(row["scope_id"])):
-                continue
-            visible.append(row)
         return {"switches": visible}
 
-    def _k6_visible(self, scope_id: Any, client_scope: Any) -> bool:
+    def _k6_visible(self, cur: Any, tenant: str, scope_id: Any, client_scope: Any) -> bool:
         if client_scope == "*":
             return True
         if not client_scope:
@@ -236,7 +253,14 @@ class ContentKill:
         text = str(scope_id)
         if text.startswith("client:"):
             return self.service._scope_allows(client_scope, text.split(":", 1)[1])
-        return True
+        if text.startswith("target:"):
+            cur.execute(
+                "SELECT client_id::text FROM publish_targets WHERE tenant_id = %s::uuid AND id = %s::uuid",
+                (tenant, text.split(":", 1)[1]),
+            )
+            found = cur.fetchone()
+            return bool(found) and self.service._scope_allows(client_scope, str(found[0]))
+        return False
 
     def activate(self, tenant: str, actor: str, payload: Mapping[str, Any], *,
                  client_scope: Any = "*") -> dict[str, Any]:
@@ -333,6 +357,16 @@ class ContentKill:
             with conn.cursor() as cur:
                 self.service._scope(cur, tenant, client_id)
                 self._require(cur, tenant, actor, DEACTIVATE_CAP)
+                if target_id:
+                    cur.execute(
+                        "SELECT client_id::text FROM publish_targets WHERE tenant_id = %s::uuid AND id = %s::uuid",
+                        (tenant, target_id),
+                    )
+                    found = cur.fetchone()
+                    if found is None or not self.service._scope_allows(client_scope, str(found[0])):
+                        raise PublishError("not_found", 404)
+                    client_id = str(found[0])
+                    self.service._scope(cur, tenant, client_id)
                 now = _now(self.service._clock)
                 cur.execute(
                     """

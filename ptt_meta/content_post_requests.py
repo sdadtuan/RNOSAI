@@ -12,7 +12,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, Mapping
 
-from ptt_meta.content_kill import evaluate_publish_kill, safety_enabled
+from ptt_meta.content_kill import evaluate_publish_kill, graph_object_missing, safety_enabled
 from ptt_meta.content_publish import ContentPublish, PublishError, _iso, _now
 from ptt_meta.content_publish_graph import PublishGraphClient, PublishGraphError
 
@@ -283,7 +283,13 @@ class ContentPostRequests:
                     if row["status"] != "APPROVED":
                         conn.commit()
                         continue
-                    self._execute_row(conn, cur, row, "e9-worker")
+                    try:
+                        self._execute_row(conn, cur, row, "e9-worker")
+                    except PublishError as exc:
+                        if str(exc.code).startswith("kill_switch_active"):
+                            conn.commit()
+                            continue
+                        raise
                     done += 1
                 conn.commit()
         except Exception:
@@ -302,15 +308,7 @@ class ContentPostRequests:
         )
         now = _now(self.service._clock)
         if kill.blocked:
-            cur.execute(
-                """
-                UPDATE content_post_requests
-                   SET status = 'FAILED', result_code = %s, executed_at = %s, updated_at = %s
-                 WHERE tenant_id = %s::uuid AND id = %s::uuid
-                """,
-                (kill.reason or "kill_switch_active:K0", now, now, tenant, str(row["id"])),
-            )
-            return _public(self._load(cur, tenant, str(row["id"])))
+            raise PublishError(kill.reason or "kill_switch_active:K0", 409)
         job = self.service._load_job(cur, tenant, str(row["job_id"]))
         cur.execute(
             "SELECT * FROM publish_targets WHERE tenant_id = %s::uuid AND id = %s::uuid",
@@ -393,10 +391,8 @@ class ContentPostRequests:
         try:
             payload = graph.request("GET", f"/{object_id}", token, query={"fields": "id"})
         except PublishGraphError as exc:
-            if exc.http_status == 404 or exc.code == "graph_error":
+            if graph_object_missing(exc):
                 return True
-            if exc.code == "transport_unknown":
-                return None
             return None
         return not bool(payload.get("id"))
 
