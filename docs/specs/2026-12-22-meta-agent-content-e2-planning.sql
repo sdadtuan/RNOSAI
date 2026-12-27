@@ -20,7 +20,7 @@ BEGIN
              WHERE role_code = 'editor'
                AND NOT (
                  caps @> '["content:approve_ca1", "content:approve_ca2_editor"]'::jsonb
-                 AND caps <@ '["content:approve_ca1", "content:approve_ca2_editor", "content_calendar:manage", "content_kill:view", "content_kill:activate", "content_post:request"]'::jsonb
+                 AND caps <@ '["content:approve_ca1", "content:approve_ca2_editor", "content_calendar:manage", "content_kill:view", "content_kill:activate", "content_post:request", "content_insights:view", "content_boost:propose"]'::jsonb
                )) THEN
     RAISE EXCEPTION 'content-e2-planning: role template editor has caps this migration did not set';
   END IF;

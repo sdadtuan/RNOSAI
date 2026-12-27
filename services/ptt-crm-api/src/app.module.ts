@@ -44,6 +44,7 @@ import { contentApprovalImports } from './meta-agent/content-approval/content-ap
 import { contentChannelsImports } from './meta-agent/content-channels/content-channels.module';
 import { contentPublishImports } from './meta-agent/content-publish/content-publish.module';
 import { contentSafetyImports } from './meta-agent/content-safety/content-safety.module';
+import { contentInsightsImports } from './meta-agent/content-insights/content-insights.module';
 import { portalContentApprovalImports } from './portal/portal-content-approvals.module';
 import { MetaTenantRbacModule } from './meta-agent/meta-tenant-rbac.module';
 import { AiIntelligenceModule } from './ai-intelligence/ai-intelligence.module';
@@ -274,6 +275,7 @@ import { P13Module } from './p13/p13.module';
     ...contentChannelsImports(),
     ...contentPublishImports(),
     ...contentSafetyImports(),
+    ...contentInsightsImports(),
     ...portalContentApprovalImports(),
     AiIntelligenceModule,
     AutomationWorkflowsModule,

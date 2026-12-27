@@ -71,6 +71,8 @@ export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
     'content_breaker:reset',
     'content_post:request',
     'content_post:execute',
+    'content_insights:view',
+    'content_boost:propose',
   ],
   approver: [
     'meta_campaign_write:approve_high',
@@ -80,6 +82,7 @@ export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
     'content_kill:activate',
     'content_kill:deactivate',
     'content_post:execute',
+    'content_insights:view',
     'kb_source:approve',
     'meta_agent_rec:view',
     'meta_agent_rec:decide',
@@ -107,6 +110,8 @@ export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
     'content_kill:view',
     'content_kill:activate',
     'content_post:request',
+    'content_insights:view',
+    'content_boost:propose',
     'meta_agent_preflight:declare',
     'meta_agent_preflight:view',
     'meta_agent_memory:read',
@@ -123,6 +128,8 @@ export const TENANT_ROLE_TEMPLATES: Record<string, readonly string[]> = {
     'content_kill:view',
     'content_kill:activate',
     'content_post:request',
+    'content_insights:view',
+    'content_boost:propose',
   ],
 };
 

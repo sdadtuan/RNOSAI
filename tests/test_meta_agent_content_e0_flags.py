@@ -122,6 +122,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "services/ops-web/src/components/meta-agent/ContentApprovalScreen.tsx",
             "services/ops-web/src/components/meta-agent/ContentChannelsScreen.tsx",
             "services/ops-web/src/components/meta-agent/ContentGenerationScreen.tsx",
+            "services/ops-web/src/components/meta-agent/ContentInsightsScreen.tsx",
             "services/ops-web/src/components/meta-agent/ContentPlanningScreens.tsx",
             "services/ops-web/src/components/meta-agent/ContentPublishScreen.tsx",
             "services/ops-web/src/components/ops-nav-meta-agent.ts",
@@ -162,6 +163,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "ptt_meta/content_compliance.py",
             "ptt_meta/content_compliance_api.py",
             "ptt_meta/content_generation.py",
+            "ptt_meta/content_insights.py",
             "ptt_meta/content_kill.py",
             "ptt_meta/content_planning.py",
             "ptt_meta/content_publish.py",
@@ -177,6 +179,8 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "services/ptt-crm-api/src/meta-agent/content-compliance/content-compliance.rules.ts",
             "services/ptt-crm-api/src/meta-agent/content-generation/content-generation.http.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-generation/content-generation.rules.ts",
+            "services/ptt-crm-api/src/meta-agent/content-insights/content-insights.http.spec.ts",
+            "services/ptt-crm-api/src/meta-agent/content-insights/content-insights.rules.ts",
             "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.http.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.pg.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.rules.spec.ts",
@@ -199,6 +203,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "PTT_META_AGENT_CONTENT_PUBLISH_ENABLED",
             "PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED",
             "PTT_META_AGENT_CONTENT_KILL_K6_ENABLED",
+            "PTT_META_AGENT_CONTENT_INSIGHTS_ENABLED",
         }
         for path, names in readers.items():
             self.assertLessEqual(names, allowed_names, path)
