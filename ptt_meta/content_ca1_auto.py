@@ -7,11 +7,13 @@ not happen on ship. No LLM and no embedding. Graph, clock and token decrypt stay
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping
 
 from ptt_meta.agent_flags import content_flag_enabled
+from ptt_meta.log_mask import mask_text
 from ptt_meta.content_approval import (
     ContentApproval,
     template_hash,
@@ -23,7 +25,14 @@ from ptt_meta.content_publish import ContentPublish, PublishError, _now
 from ptt_meta.outbox_store import insert_outbox
 from ptt_meta.policy_params import CONTENT_POLICY_DEFAULTS, load_content_policy
 
+logger = logging.getLogger(__name__)
+
 CA1_AUTO_FLAG = "PTT_META_AGENT_CONTENT_CA1_AUTO_ENABLED"
+_AUTO_BLOCK_CODES = frozenset({
+    "fingerprint_mismatch", "compliance_not_pass", "crisis_mode_active",
+    "ca1_auto_recheck_failed", "level_raised", "ai_disclosure_missing",
+    "illustration_label_missing",
+})
 APPROVAL_FLAG = "PTT_META_AGENT_CONTENT_APPROVAL_ENABLED"
 DISABLED = "content_ca1_auto_disabled"
 VIEW_CAP = "content_ca1_auto:view"
@@ -435,8 +444,6 @@ class ContentCa1Auto:
                 posts = ContentPostRequests(self._publish, transport=transport or self._publish._transport)
                 row = posts._load(cur, tenant, request_id, for_update=True)
                 result = posts._execute_row(conn, cur, row, actor)
-                if result.get("status") in {"DONE", "MANUAL_REQUIRED"}:
-                    self._disable_after_takedown(cur, conn, tenant, str(job["client_id"]), str(job["content_item_id"]))
             conn.commit()
         except Ca1AutoError:
             conn.rollback()
@@ -543,7 +550,30 @@ class ContentCa1Auto:
         row = cur.fetchone()
         if not row:
             return
-        self._refresh_trust(cur, conn, tenant, client, row[0], row[1], force_disable="quick_takedown")
+        template_id, pillar_id = row[0], row[1]
+        if template_id:
+            cur.execute(
+                """
+                SELECT enabled, disabled_reason FROM content_trust_scores
+                 WHERE tenant_id = %s::uuid AND client_id = %s::uuid AND template_id = %s::uuid
+                """,
+                (tenant, client, template_id),
+            )
+        elif pillar_id:
+            cur.execute(
+                """
+                SELECT enabled, disabled_reason FROM content_trust_scores
+                 WHERE tenant_id = %s::uuid AND client_id = %s::uuid
+                   AND template_id IS NULL AND pillar_id = %s::uuid
+                """,
+                (tenant, client, pillar_id),
+            )
+        else:
+            return
+        found = cur.fetchone()
+        if found and not found[0] and found[1] == "quick_takedown":
+            return
+        self._refresh_trust(cur, conn, tenant, client, template_id, pillar_id, force_disable="quick_takedown")
 
     def _refresh_trust(self, cur: Any, conn: Any, tenant: str, client: str, template_id: str | None,
                        pillar_id: str | None, force_disable: str | None = None) -> dict[str, Any]:
@@ -683,64 +713,80 @@ def maybe_after_shadow(approval: ContentApproval, cur: Any, tenant: str, client:
                        level_info: Mapping[str, Any]) -> None:
     """Evaluate CA1 auto-approval after the E6 shadow row. Errors fail closed to the Editor."""
     try:
-        if not ca1_auto_enabled(approval._environ):
-            return
-        policy = load_content_policy(cur, tenant, client)
-        if policy.get("content_approval.ca1_auto_approve") is not True:
-            return
-        platform = _platform_policy(cur, tenant)
-        policy, changed = clamp_ca1_thresholds(platform, policy)
-        if changed:
-            approval._audit(cur, tenant, SYSTEM_ACTOR, "content_ca1_auto.clamp", str(cycle["id"]), {
-                "clamped": True,
-            })
-        cur.execute(
-            """
-            SELECT 1 FROM content_auto_approvals
-             WHERE tenant_id = %s::uuid AND approval_id = %s::uuid AND mode = 'auto'
-            """,
-            (tenant, cycle["id"]),
-        )
-        if cur.fetchone():
-            return
-        checks, nearest, similarity, trust_value = _evaluate(
-            approval, cur, tenant, client, cycle, subject, level_info, policy,
-        )
-        failed = [key for key in CHECK_KEYS if not checks.get(key, {}).get("pass")]
-        passed = not failed
-        cur.execute(
-            """
-            INSERT INTO content_auto_approvals (
-                tenant_id, content_item_id, checks, ruleset_version, trust_score, nearest_content_id,
-                similarity, client_id, variant_id, approval_id, mode, would_auto, decision, failed_conditions
-            ) VALUES (
-                %s::uuid, %s::uuid, %s::jsonb, %s, %s, %s::uuid, %s, %s::uuid, %s::uuid, %s::uuid,
-                %s, %s, %s, %s::jsonb
-            )
-            """,
-            (
-                tenant, cycle["content_item_id"], json.dumps(checks), RULESET, trust_value, nearest,
-                similarity, client, cycle.get("variant_id"), cycle["id"],
-                "auto" if passed else None, passed, "approved" if passed else "not_auto", json.dumps(failed),
-            ),
-        )
-        if not passed:
-            return
-        now = _now(approval._clock)
-        expires = approval._approval_expiry(cycle, subject, now)
-        cur.execute(
-            """
-            UPDATE content_approvals
-               SET state = 'APPROVED', stage = 'internal', decision = 'approved', approved_at = %s,
-                   approval_expires_at = %s, approver_role = %s, approver_id = %s,
-                   internal_approver_id = %s, updated_at = NOW()
-             WHERE tenant_id = %s::uuid AND id = %s::uuid AND state = 'PENDING_INTERNAL'
-            """,
-            (now, expires, SYSTEM_ROLE, SYSTEM_ACTOR, SYSTEM_ACTOR, tenant, cycle["id"]),
-        )
-        approval._event(cur, tenant, client, cycle["id"], "approved", SYSTEM_ACTOR, "staff", {"stage": "internal"})
+        cur.execute("SAVEPOINT ca1_auto_eval")
     except Exception:
         return
+    try:
+        _evaluate_after_shadow(approval, cur, tenant, client, cycle, subject, level_info)
+        cur.execute("RELEASE SAVEPOINT ca1_auto_eval")
+    except Exception as exc:
+        try:
+            cur.execute("ROLLBACK TO SAVEPOINT ca1_auto_eval")
+            cur.execute("RELEASE SAVEPOINT ca1_auto_eval")
+        except Exception:
+            raise
+        logger.error("CA1 auto evaluation failed (%s)", mask_text(type(exc).__name__))
+
+
+def _evaluate_after_shadow(approval: ContentApproval, cur: Any, tenant: str, client: str,
+                           cycle: Mapping[str, Any], subject: Mapping[str, Any],
+                           level_info: Mapping[str, Any]) -> None:
+    if not ca1_auto_enabled(approval._environ):
+        return
+    policy = load_content_policy(cur, tenant, client)
+    if policy.get("content_approval.ca1_auto_approve") is not True:
+        return
+    platform = _platform_policy(cur, tenant)
+    policy, changed = clamp_ca1_thresholds(platform, policy)
+    if changed:
+        approval._audit(cur, tenant, SYSTEM_ACTOR, "content_ca1_auto.clamp", str(cycle["id"]), {
+            "clamped": True,
+        })
+    cur.execute(
+        """
+        SELECT 1 FROM content_auto_approvals
+         WHERE tenant_id = %s::uuid AND approval_id = %s::uuid AND mode = 'auto'
+        """,
+        (tenant, cycle["id"]),
+    )
+    if cur.fetchone():
+        return
+    checks, nearest, similarity, trust_value = _evaluate(
+        approval, cur, tenant, client, cycle, subject, level_info, policy,
+    )
+    failed = [key for key in CHECK_KEYS if not checks.get(key, {}).get("pass")]
+    passed = not failed
+    cur.execute(
+        """
+        INSERT INTO content_auto_approvals (
+            tenant_id, content_item_id, checks, ruleset_version, trust_score, nearest_content_id,
+            similarity, client_id, variant_id, approval_id, mode, would_auto, decision, failed_conditions
+        ) VALUES (
+            %s::uuid, %s::uuid, %s::jsonb, %s, %s, %s::uuid, %s, %s::uuid, %s::uuid, %s::uuid,
+            %s, %s, %s, %s::jsonb
+        )
+        """,
+        (
+            tenant, cycle["content_item_id"], json.dumps(checks), RULESET, trust_value, nearest,
+            similarity, client, cycle.get("variant_id"), cycle["id"],
+            "auto" if passed else None, passed, "approved" if passed else "not_auto", json.dumps(failed),
+        ),
+    )
+    if not passed:
+        return
+    now = _now(approval._clock)
+    expires = approval._approval_expiry(cycle, subject, now)
+    cur.execute(
+        """
+        UPDATE content_approvals
+           SET state = 'APPROVED', stage = 'internal', decision = 'approved', approved_at = %s,
+               approval_expires_at = %s, approver_role = %s, approver_id = %s,
+               internal_approver_id = %s, updated_at = NOW()
+         WHERE tenant_id = %s::uuid AND id = %s::uuid AND state = 'PENDING_INTERNAL'
+        """,
+        (now, expires, SYSTEM_ROLE, SYSTEM_ACTOR, SYSTEM_ACTOR, tenant, cycle["id"]),
+    )
+    approval._event(cur, tenant, client, cycle["id"], "approved", SYSTEM_ACTOR, "staff", {"stage": "internal"})
 
 
 def recheck_auto(publish: ContentPublish, conn: Any, cur: Any, tenant: str, client: str,
@@ -765,16 +811,77 @@ def recheck_auto(publish: ContentPublish, conn: Any, cur: Any, tenant: str, clie
         approval, cur, tenant, client, cycle, subject, level_info, policy,
     )
     if any(not checks.get(key, {}).get("pass") for key in CHECK_KEYS) or approval._crisis_active(cur, tenant, client):
-        cur.execute(
-            """
-            UPDATE content_approvals
-               SET state = 'PENDING_INTERNAL', decision = NULL, approved_at = NULL,
-                   approval_expires_at = NULL, updated_at = NOW()
-             WHERE tenant_id = %s::uuid AND id = %s::uuid
-            """,
-            (tenant, cycle["id"]),
+        persist_auto_recheck_block(
+            publish, tenant, client, str(cycle["content_item_id"]), cycle.get("variant_id"),
+            "ca1_auto_recheck_failed", cur=cur,
         )
         raise PublishError("ca1_auto_recheck_failed", 409)
+
+
+def disable_after_quick_takedown(publish: ContentPublish, conn: Any, cur: Any, row: Mapping[str, Any],
+                                 result: Mapping[str, Any]) -> None:
+    if not row.get("quick_takedown"):
+        return
+    if result.get("status") not in {"DONE", "MANUAL_REQUIRED"}:
+        return
+    job = publish._load_job(cur, str(row["tenant_id"]), str(row["job_id"]))
+    auto = ContentCa1Auto(
+        publish._connect, clock=publish._clock, environ=publish._environ,
+        decrypt=publish._decrypt, media_url=publish._media_url, transport=publish._transport,
+    )
+    auto._disable_after_takedown(
+        cur, conn, str(row["tenant_id"]), str(row["client_id"]), str(job["content_item_id"]),
+    )
+
+
+def persist_auto_recheck_block(publish: ContentPublish, tenant: str, client: str, item_id: str,
+                               variant_id: str | None, error_code: str, *, cur: Any = None) -> None:
+    if error_code not in _AUTO_BLOCK_CODES:
+        return
+    if cur is not None:
+        _persist_auto_recheck_block(publish, cur, tenant, client, item_id, variant_id, error_code)
+        return
+    conn = publish._connect()
+    try:
+        with conn.cursor() as owned:
+            publish._scope(owned, tenant, client)
+            _persist_auto_recheck_block(publish, owned, tenant, client, item_id, variant_id, error_code)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        logger.error("CA1 auto recheck revoke failed (%s)", mask_text(error_code))
+        raise
+    finally:
+        conn.close()
+
+
+def _persist_auto_recheck_block(publish: ContentPublish, cur: Any, tenant: str, client: str,
+                                item_id: str, variant_id: str | None, error_code: str) -> None:
+    approval = publish._approval()
+    cycle = publish._latest_approval(cur, tenant, item_id, variant_id)
+    cur.execute(
+        "SELECT approver_role, approver_id, state FROM content_approvals WHERE tenant_id = %s::uuid AND id = %s::uuid",
+        (tenant, cycle["id"]),
+    )
+    row = cur.fetchone()
+    if not row or row[2] != "APPROVED":
+        return
+    if row[0] != SYSTEM_ROLE and row[1] != SYSTEM_ACTOR:
+        return
+    if error_code == "fingerprint_mismatch":
+        approval._invalidate(cur, tenant, cycle, "fingerprint_changed", SYSTEM_ACTOR)
+        return
+    cur.execute(
+        """
+        UPDATE content_approvals
+           SET state = 'PENDING_INTERNAL', decision = NULL, approved_at = NULL,
+               approval_expires_at = NULL, approver_role = NULL, approver_id = NULL,
+               internal_approver_id = NULL, updated_at = NOW()
+         WHERE tenant_id = %s::uuid AND id = %s::uuid AND state = 'APPROVED'
+        """,
+        (tenant, cycle["id"]),
+    )
+    approval._event(cur, tenant, client, cycle["id"], "auto_revoked", SYSTEM_ACTOR, "system", {"reason": error_code})
 
 
 def refresh_after_outcome(approval: ContentApproval, cur: Any, tenant: str, cycle: Mapping[str, Any]) -> None:

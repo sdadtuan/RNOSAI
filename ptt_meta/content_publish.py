@@ -515,6 +515,20 @@ class ContentPublish:
             conn.close()
         return _public_job(job, attempts)
 
+    def _revoke_auto_block(self, cur: Any, tenant: str, client: str, item_id: str,
+                           variant_id: str | None, error_code: str) -> None:
+        from ptt_meta.content_ca1_auto import persist_auto_recheck_block
+
+        persist_auto_recheck_block(
+            self, tenant, client, item_id, variant_id, error_code, cur=cur,
+        )
+
+    def _persist_auto_block_after_rollback(self, tenant: str, client: str, item_id: str,
+                                           variant_id: str | None, error_code: str) -> None:
+        from ptt_meta.content_ca1_auto import persist_auto_recheck_block
+
+        persist_auto_recheck_block(self, tenant, client, item_id, variant_id, error_code)
+
     def _latest_approval(self, cur: Any, tenant: str, item_id: str, variant_id: str | None) -> dict[str, Any]:
         if variant_id:
             cur.execute(
@@ -558,19 +572,24 @@ class ContentPublish:
                 raise PublishError("not_approved", 409)
         subject, assets, _ctx = approval._load_subject(cur, tenant, client, item_id, variant_id)
         if cycle.get("fingerprint") != subject.get("fingerprint"):
+            self._revoke_auto_block(cur, tenant, client, item_id, variant_id, "fingerprint_mismatch")
             raise PublishError("fingerprint_mismatch", 409)
         if not compliance_enabled(self._environ):
+            self._revoke_auto_block(cur, tenant, client, item_id, variant_id, "compliance_not_pass")
             raise PublishError("compliance_not_pass", 409)
         gate = content_compliance_gate(
             conn, tenant_id=tenant, client_id=client, item_id=item_id, variant_id=variant_id,
         )
         if not gate.get("allowed"):
+            self._revoke_auto_block(cur, tenant, client, item_id, variant_id, "compliance_not_pass")
             raise PublishError("compliance_not_pass", 409)
         try:
             approval._publish_gates(cur, tenant, client, subject, assets)
         except ApprovalError as exc:
+            self._revoke_auto_block(cur, tenant, client, item_id, variant_id, exc.code)
             raise PublishError(exc.code, 409) from exc
         if approval._crisis_active(cur, tenant, client):
+            self._revoke_auto_block(cur, tenant, client, item_id, variant_id, "crisis_mode_active")
             raise PublishError("crisis_mode_active", 409)
         from ptt_meta.content_ca1_auto import recheck_auto
 
@@ -578,6 +597,7 @@ class ContentPublish:
         policy = load_approval_policy(cur, tenant, client)
         effective = approval._effective_level(cur, tenant, client, subject, assets, policy)
         if LEVEL_RANK[effective["level"]] > LEVEL_RANK.get(cycle["level"], 0):
+            self._revoke_auto_block(cur, tenant, client, item_id, variant_id, "level_raised")
             raise PublishError("level_raised", 409)
         cur.execute(
             """
@@ -733,8 +753,9 @@ class ContentPublish:
                 self._audit(cur, tenant, actor, "content_publish.enqueue", job_id, {"state": "QUEUED"})
                 job = self._load_job(cur, tenant, job_id)
             conn.commit()
-        except PublishError:
+        except PublishError as exc:
             conn.rollback()
+            self._persist_auto_block_after_rollback(tenant, client, item_id, variant_id, exc.code)
             raise
         except Exception as exc:
             conn.rollback()
@@ -749,6 +770,7 @@ class ContentPublish:
                     worker: Callable[[Any, Any, dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
         require_publish(self._environ)
         conn = self._connect()
+        job: dict[str, Any] | None = None
         try:
             with conn.cursor() as cur:
                 self._scope(cur, tenant, None)
@@ -759,8 +781,13 @@ class ContentPublish:
                 self._scope(cur, tenant, str(job["client_id"]))
                 result = worker(conn, cur, job)
             conn.commit()
-        except PublishError:
+        except PublishError as exc:
             conn.rollback()
+            if job is not None:
+                self._persist_auto_block_after_rollback(
+                    tenant, str(job["client_id"]), str(job["content_item_id"]),
+                    str(job["variant_id"]) if job.get("variant_id") else None, exc.code,
+                )
             raise
         except Exception as exc:
             conn.rollback()

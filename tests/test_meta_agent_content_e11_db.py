@@ -5,6 +5,7 @@ Application queries use a NOSUPERUSER NOBYPASSRLS role. Graph, clock and token d
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import threading
@@ -20,6 +21,7 @@ from ptt_meta.content_approval import ContentApproval, template_hash
 from ptt_meta.content_ca1_auto import ContentCa1Auto
 from ptt_meta.content_ca1_auto_api import dispatch_ca1_auto
 from ptt_meta.content_compliance import ContentCompliance
+from ptt_meta.content_post_requests import ContentPostRequests
 from ptt_meta.content_publish import ContentPublish, PublishError
 from ptt_meta.content_publish_queue import PublishQueue
 from tests.meta_agent_net_guard import block_outbound_network
@@ -490,6 +492,11 @@ class _Base(unittest.TestCase):
             stored = service.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
         return stored, fake, target_id
 
+    def _trust_id(self, template_id: str) -> str:
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT id::text FROM content_trust_scores WHERE template_id = %s", (template_id,))
+            return cur.fetchone()[0]
+
 
 class TestMigration(_Base):
     def _psql(self, user: str, path: Path, single: bool = False) -> subprocess.CompletedProcess[str]:
@@ -736,6 +743,43 @@ class TestAutoApproval(_Base):
         self.assertNotEqual(person_cycle["state"], "APPROVED")
         self.assertFalse(any(row[0] == "auto" for row in self.auto_rows(person)))
 
+    def test_auto_eval_sql_error_keeps_pending_internal(self) -> None:
+        item_id, _ = self.eligible()
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                CREATE OR REPLACE FUNCTION e11_fail_auto_eval() RETURNS trigger AS $$
+                BEGIN
+                  IF NEW.decision IS NOT NULL THEN
+                    RAISE EXCEPTION 'e11 forced auto eval failure';
+                  END IF;
+                  RETURN NEW;
+                END;
+                $$ LANGUAGE plpgsql
+                """
+            )
+            cur.execute("DROP TRIGGER IF EXISTS e11_fail_auto_eval ON content_auto_approvals")
+            cur.execute(
+                """
+                CREATE TRIGGER e11_fail_auto_eval
+                  BEFORE INSERT ON content_auto_approvals
+                  FOR EACH ROW EXECUTE FUNCTION e11_fail_auto_eval()
+                """
+            )
+        try:
+            with self.assertLogs("ptt_meta.content_ca1_auto", level="ERROR") as captured:
+                cycle = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+            self.assertEqual(cycle["state"], "PENDING_INTERNAL")
+            self.assertFalse(any(row[1] in {"approved", "not_auto"} for row in self.auto_rows(item_id)))
+            self.assertTrue(any(row[0] == "shadow" for row in self.auto_rows(item_id)))
+            joined = "\n".join(captured.output)
+            self.assertNotIn(PLAINTEXT, joined)
+            self.assertNotIn("e11-test-vault-key-not-production", joined)
+        finally:
+            with self.admin.cursor() as cur:
+                cur.execute("DROP TRIGGER IF EXISTS e11_fail_auto_eval ON content_auto_approvals")
+                cur.execute("DROP FUNCTION IF EXISTS e11_fail_auto_eval()")
+
     def test_sac_crisis_and_higher_levels_do_not_auto(self) -> None:
         item_id, _ = self.eligible(sac=["HOUSING"])
         try:
@@ -958,6 +1002,266 @@ class TestRecheckCancelTakedown(_Base):
         dumped = json.dumps(done)
         self.assertNotIn(PLAINTEXT, dumped)
         self.assertNotIn("token_encrypted", dumped)
+
+    def _posts(self, fake: FakeE9Graph) -> ContentPostRequests:
+        return ContentPostRequests(self.publish(transport=fake), transport=fake)
+
+    def _trust(self, template_id: str) -> tuple[bool, str | None]:
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "SELECT enabled, disabled_reason FROM content_trust_scores WHERE template_id = %s",
+                (template_id,),
+            )
+            enabled, reason = cur.fetchone()
+        return bool(enabled), reason
+
+    def _outbox_count(self, prefix: str) -> int:
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "SELECT count(*) FROM notification_outbox WHERE dedupe_key LIKE %s",
+                (prefix + "%",),
+            )
+            return int(cur.fetchone()[0])
+
+    def _audit_count(self, action: str) -> int:
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "SELECT count(*) FROM meta_agent_audit_log WHERE action = %s",
+                (action,),
+            )
+            return int(cur.fetchone()[0])
+
+    def test_editor_quick_takedown_execute_disables_trust_once(self) -> None:
+        item_id, template_id = self.eligible()
+        self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        stored, fake, _target = self.publish_auto(item_id)
+        self.assertEqual(stored["state"], "PUBLISHED")
+        pending = self.auto().quick_takedown(TENANT_A, "editor-a", stored["id"], "gỡ khẩn")
+        self.assertEqual(pending["status"], "PENDING_APPROVAL")
+        posts = self._posts(fake)
+        posts.decide(TENANT_A, "approver-a", pending["id"], approve=True)
+        done = posts.execute(TENANT_A, "approver-a", pending["id"])
+        self.assertEqual(done["status"], "DONE")
+        self.assertTrue(any(call["method"] == "DELETE" for call in fake.calls))
+        enabled, reason = self._trust(template_id)
+        self.assertFalse(enabled)
+        self.assertEqual(reason, "quick_takedown")
+        notices = self._outbox_count("content-ca1-auto:trust:")
+        audits = self._audit_count("content_ca1_auto.quick_takedown")
+        with self.assertRaises(PublishError) as again:
+            posts.execute(TENANT_A, "approver-a", pending["id"])
+        self.assertEqual(again.exception.code, "not_approved")
+        self.assertEqual(self._outbox_count("content-ca1-auto:trust:"), notices)
+        self.assertEqual(self._audit_count("content_ca1_auto.quick_takedown"), audits)
+        enabled, reason = self._trust(template_id)
+        self.assertFalse(enabled)
+        self.assertEqual(reason, "quick_takedown")
+
+        recovered_item, recovered_template = self.eligible(caption="Bài gỡ lại.")
+        self.approval().submit(TENANT_A, CLIENT_A, "editor-a", recovered_item)
+        recovered_job, recovered_fake, _ = self.publish_auto(recovered_item)
+        recovered = self.auto().quick_takedown(TENANT_A, "am-a", recovered_job["id"], "gỡ lại")
+        recovered_posts = self._posts(recovered_fake)
+        recovered_posts.decide(TENANT_A, "approver-a", recovered["id"], approve=True)
+        recovered_fake.raise_on_delete = ConnectionResetError("reset")
+        recovered_fake.get_fail_after_delete = (
+            403, {"error": {"code": 200, "message": "Permissions error: does not exist or missing"}},
+        )
+        unknown = recovered_posts.execute(TENANT_A, "approver-a", recovered["id"])
+        self.assertEqual(unknown["status"], "FAILED")
+        self.assertEqual(unknown["result_code"], "delete_unknown")
+        self.assertTrue(self._trust(recovered_template)[0])
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE content_post_requests SET status = 'APPROVED', result_code = NULL WHERE id = %s",
+                (recovered["id"],),
+            )
+        recovered_fake.get_fail_after_delete = None
+        recovered_done = recovered_posts.execute(TENANT_A, "approver-a", recovered["id"])
+        self.assertEqual(recovered_done["status"], "DONE")
+        enabled, reason = self._trust(recovered_template)
+        self.assertFalse(enabled)
+        self.assertEqual(reason, "quick_takedown")
+
+        worker_item, worker_template = self.eligible(caption="Bài worker gỡ.")
+        self.approval().submit(TENANT_A, CLIENT_A, "editor-a", worker_item)
+        worker_job, worker_fake, _ = self.publish_auto(worker_item)
+        worker_req = self.auto().quick_takedown(TENANT_A, "editor-a", worker_job["id"], "gỡ worker")
+        self._posts(worker_fake).decide(TENANT_A, "approver-a", worker_req["id"], approve=True)
+        with block_outbound_network():
+            PublishQueue(self.publish(transport=worker_fake), transport=worker_fake).process_tenant(TENANT_A)
+        enabled, reason = self._trust(worker_template)
+        self.assertFalse(enabled)
+        self.assertEqual(reason, "quick_takedown")
+
+        r3_item, r3_template = self.eligible(caption="Bài R3 thường.")
+        self.approval().submit(TENANT_A, CLIENT_A, "editor-a", r3_item)
+        r3_job, r3_fake, _ = self.publish_auto(r3_item)
+        r3_posts = self._posts(r3_fake)
+        r3 = r3_posts.create(TENANT_A, "editor-a", {
+            "job_id": r3_job["id"], "action": "post_delete", "reason": "go bai",
+        })
+        r3_posts.decide(TENANT_A, "approver-a", r3["id"], approve=True)
+        r3_done = r3_posts.execute(TENANT_A, "approver-a", r3["id"])
+        self.assertEqual(r3_done["status"], "DONE")
+        self.assertTrue(self._trust(r3_template)[0])
+        self.auto().reenable(TENANT_A, "editor-a", self._trust_id(template_id), "đã xem lại")
+        self.assertTrue(self._trust(template_id)[0])
+
+    def _hold_queued(self, item_id: str) -> tuple[dict[str, Any], str]:
+        target_id = self.target()
+        job = self.publish().enqueue(TENANT_A, "admin-a", {
+            "client_id": CLIENT_A, "content_item_id": item_id, "target_id": target_id,
+        })
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE publish_jobs
+                   SET state = 'ON_HOLD', hold_reason = 'held_for_recheck', resume_state = 'QUEUED'
+                 WHERE id = %s
+                """,
+                (job["id"],),
+            )
+        return job, target_id
+
+    def _assert_retry_blocked(self, job_id: str) -> None:
+        with self.assertRaises(PublishError):
+            self.publish().retry(TENANT_A, "admin-a", job_id)
+        stored = self.publish().get_job(TENANT_A, "admin-a", job_id, client_id=CLIENT_A)
+        self.assertNotEqual(stored["state"], "PUBLISHED")
+        self.assertNotEqual(stored["state"], "QUEUED")
+
+    def test_auto_recheck_crisis_returns_to_editor_and_blocks_retry(self) -> None:
+        item_id, _ = self.eligible()
+        cycle = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        self.assertEqual(cycle["state"], "APPROVED")
+        job, _target = self._hold_queued(item_id)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO content_crisis_events (id, tenant_id, client_id, action, reason, actor_id)
+                VALUES (%s, %s, %s, 'enable', 'khung hoang', 'admin-a')
+                """,
+                (str(uuid.uuid4()), TENANT_A, CLIENT_A),
+            )
+        with self.assertRaises(PublishError) as blocked:
+            self.publish().retry(TENANT_A, "admin-a", job["id"])
+        self.assertEqual(blocked.exception.code, "crisis_mode_active")
+        self.assertEqual(self.latest(item_id)["state"], "PENDING_INTERNAL")
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO content_crisis_events (id, tenant_id, client_id, action, reason, actor_id)
+                VALUES (%s, %s, %s, 'reopen', 'het khung hoang', 'admin-a')
+                """,
+                (str(uuid.uuid4()), TENANT_A, CLIENT_A),
+            )
+        self._assert_retry_blocked(job["id"])
+        fake = FakeE9Graph()
+        with block_outbound_network():
+            PublishQueue(self.publish(transport=fake), transport=fake).process_tenant(TENANT_A)
+        stored = self.publish().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        self.assertNotEqual(stored["state"], "PUBLISHED")
+        self.assertEqual(self.latest(item_id)["state"], "PENDING_INTERNAL")
+
+        self.policy(auto=False)
+        human = self.item(caption="Bài người duyệt.")
+        human_cycle = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", human)
+        self.approval().decide(
+            TENANT_A, CLIENT_A, "editor-a", human_cycle["id"],
+            decision="approved", cycle_id=human_cycle["id"], fingerprint=human_cycle["fingerprint"],
+        )
+        human_job, _ = self._hold_queued(human)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO content_crisis_events (id, tenant_id, client_id, action, reason, actor_id)
+                VALUES (%s, %s, %s, 'enable', 'khung hoang nguoi', 'admin-a')
+                """,
+                (str(uuid.uuid4()), TENANT_A, CLIENT_A),
+            )
+        with self.assertRaises(PublishError) as human_blocked:
+            self.publish().retry(TENANT_A, "admin-a", human_job["id"])
+        self.assertEqual(human_blocked.exception.code, "crisis_mode_active")
+        self.assertEqual(self.latest(human)["state"], "APPROVED")
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO content_crisis_events (id, tenant_id, client_id, action, reason, actor_id)
+                VALUES (%s, %s, %s, 'reopen', 'het khung hoang nguoi', 'admin-a')
+                """,
+                (str(uuid.uuid4()), TENANT_A, CLIENT_A),
+            )
+        retried = self.publish().retry(TENANT_A, "admin-a", human_job["id"])
+        self.assertEqual(retried["state"], "QUEUED")
+        self.assertEqual(self.latest(human)["state"], "APPROVED")
+
+    def test_auto_recheck_edited_content_invalidates_and_blocks_retry(self) -> None:
+        item_id, _ = self.eligible()
+        self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        job, _target = self._hold_queued(item_id)
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE content_items SET caption = 'Nội dung đã đổi.' WHERE id = %s", (item_id,))
+        with self.assertRaises(PublishError) as blocked:
+            self.publish().retry(TENANT_A, "admin-a", job["id"])
+        self.assertEqual(blocked.exception.code, "fingerprint_mismatch")
+        latest = self.latest(item_id)
+        self.assertEqual(latest["state"], "DRAFT")
+        self._assert_retry_blocked(job["id"])
+        ContentCompliance(
+            self.app_connect, ocr=FakeOcr("Nội dung đã đổi."), distortion=FakeDistortion(), landing=FakeLanding(),
+        ).check_item(TENANT_A, CLIENT_A, item_id)
+        resubmitted = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        self.assertIn(resubmitted["state"], {"PENDING_INTERNAL", "APPROVED"})
+        self.assertNotEqual(resubmitted["id"], "")
+
+        self.policy(auto=False)
+        human = self.item(caption="Bài người sửa.")
+        human_cycle = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", human)
+        self.approval().decide(
+            TENANT_A, CLIENT_A, "editor-a", human_cycle["id"],
+            decision="approved", cycle_id=human_cycle["id"], fingerprint=human_cycle["fingerprint"],
+        )
+        human_job, _ = self._hold_queued(human)
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE content_items SET caption = 'Người đã sửa.' WHERE id = %s", (human,))
+        with self.assertRaises(PublishError) as human_blocked:
+            self.publish().retry(TENANT_A, "admin-a", human_job["id"])
+        self.assertEqual(human_blocked.exception.code, "fingerprint_mismatch")
+        self.assertEqual(self.latest(human)["state"], "APPROVED")
+
+    def test_auto_recheck_expired_compliance_returns_to_editor(self) -> None:
+        item_id, _ = self.eligible()
+        self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        job, _target = self._hold_queued(item_id)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE content_compliance_checks SET verdict = 'BLOCK' WHERE content_item_id = %s",
+                (item_id,),
+            )
+        with self.assertRaises(PublishError) as blocked:
+            self.publish().retry(TENANT_A, "admin-a", job["id"])
+        self.assertEqual(blocked.exception.code, "compliance_not_pass")
+        self.assertEqual(self.latest(item_id)["state"], "PENDING_INTERNAL")
+        self._assert_retry_blocked(job["id"])
+
+        self.policy(auto=False)
+        human = self.item(caption="Bài người hết hạn.")
+        human_cycle = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", human)
+        self.approval().decide(
+            TENANT_A, CLIENT_A, "editor-a", human_cycle["id"],
+            decision="approved", cycle_id=human_cycle["id"], fingerprint=human_cycle["fingerprint"],
+        )
+        human_job, _ = self._hold_queued(human)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE content_compliance_checks SET verdict = 'BLOCK' WHERE content_item_id = %s",
+                (human,),
+            )
+        with self.assertRaises(PublishError) as human_blocked:
+            self.publish().retry(TENANT_A, "admin-a", human_job["id"])
+        self.assertEqual(human_blocked.exception.code, "compliance_not_pass")
+        self.assertEqual(self.latest(human)["state"], "APPROVED")
 
 
 class TestApiAndRls(_Base):
