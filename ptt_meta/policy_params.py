@@ -356,6 +356,16 @@ CONTENT_POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
     _row("publishing.ig_status_poll_seconds", 60, "E8 đề xuất", STATUS_MD),
     _row("publishing.kill_sla_seconds", 60, "FR-18.13, Phụ lục A", STATUS_MD),
     _row("publishing.breaker_consecutive_failures", 3, "FR-18.16, Phụ lục A", STATUS_MD),
+    # E10 proposals. Unset numbers stay null; ranking still displays, boost stays closed.
+    _row("content.top_post_percentile", None, "FR-18.18, Phụ lục A", STATUS_UNSET),
+    _row("content.insights_min_posts_for_ranking", None, "FR-18.18 (đề xuất)", STATUS_UNSET),
+    _row("content.insights_lookback_days", 28, "FR-18.18 (đề xuất)", STATUS_MD),
+    _row("content.insights_refresh_hours", 24, "FR-18.17 (đề xuất)", STATUS_MD),
+    _row("content.boost_default_daily_budget", None, "QC-15", STATUS_UNSET),
+    _row("content.boost_max_daily_budget", None, "FR-18.19 (đề xuất)", STATUS_UNSET),
+    _row("content.boost_max_monthly_budget", None, "FR-18.19 (đề xuất)", STATUS_UNSET),
+    _row("content.boost_proposal_ttl_hours", 72, "PB-15 (đề xuất)", STATUS_MD),
+    _row("PB-15", {"enabled": False, "max_level": "L1", "top_post_percentile": None}, "Phụ lục A", STATUS_DECIDED),
 )
 
 
