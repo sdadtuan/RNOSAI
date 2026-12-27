@@ -21,12 +21,14 @@ _PATH = re.compile(r"^/[A-Za-z0-9_./]+$")
 
 class PublishGraphError(Exception):
     def __init__(self, code: str, *, http_status: int | None = None,
-                 meta_code: int | None = None, meta_subcode: int | None = None) -> None:
+                 meta_code: int | None = None, meta_subcode: int | None = None,
+                 message: str | None = None) -> None:
         super().__init__(code)
         self.code = code
         self.http_status = http_status
         self.meta_code = meta_code
         self.meta_subcode = meta_subcode
+        self.message = message
 
 
 def _version(environ: Mapping[str, str] | None) -> str:
@@ -83,9 +85,14 @@ class PublishGraphClient:
             err = data.get("error") if isinstance(data.get("error"), dict) else {}
             code = int(err.get("code") or 0) or None
             sub = int(err.get("error_subcode") or 0) or None
+            message = str(err.get("message") or "")
             if code == 190:
-                raise PublishGraphError("token_invalid", http_status=status, meta_code=code, meta_subcode=sub)
-            raise PublishGraphError("graph_error", http_status=status, meta_code=code, meta_subcode=sub)
+                raise PublishGraphError(
+                    "token_invalid", http_status=status, meta_code=code, meta_subcode=sub, message=message,
+                )
+            raise PublishGraphError(
+                "graph_error", http_status=status, meta_code=code, meta_subcode=sub, message=message,
+            )
         return data
 
     def _assert_path(self, path: str, method: str) -> None:

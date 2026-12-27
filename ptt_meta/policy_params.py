@@ -354,6 +354,8 @@ CONTENT_POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
     _row("publishing.retry_backoff_seconds", 60, "E8 đề xuất", STATUS_MD),
     _row("publishing.lease_seconds", 300, "E8 đề xuất", STATUS_MD),
     _row("publishing.ig_status_poll_seconds", 60, "E8 đề xuất", STATUS_MD),
+    _row("publishing.kill_sla_seconds", 60, "FR-18.13, Phụ lục A", STATUS_MD),
+    _row("publishing.breaker_consecutive_failures", 3, "FR-18.16, Phụ lục A", STATUS_MD),
 )
 
 

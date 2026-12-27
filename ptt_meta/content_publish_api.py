@@ -73,6 +73,7 @@ def dispatch_publish(deps: Any, who: Any, method: str, path: str, query: Mapping
         environ=getattr(deps, "environ", None),
         decrypt=getattr(deps, "content_publish_decrypt", None),
         media_url=getattr(deps, "content_publish_media_url", None),
+        transport=getattr(deps, "content_publish_transport", None),
     )
     try:
         return _staff(service, who, method, path, query, params, payload)

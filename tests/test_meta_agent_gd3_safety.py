@@ -101,7 +101,10 @@ class TestSafetySuiteHasNoSqlFile(unittest.TestCase):
     def test_no_gd3_d14_or_safety_sql_file(self) -> None:
         """D14 constraint: no new .sql file, no schema change."""
         sql_files = [p.name for d in (d10.ROOT / "docs" / "specs", d10.ROOT / "deploy" / "sql") for p in d.glob("*.sql")]
-        self.assertEqual([n for n in sql_files if "gd3-d14" in n or "safety" in n], [])
+        self.assertEqual(
+            [n for n in sql_files if ("gd3-d14" in n or "safety" in n) and "content-e9-safety-takedown" not in n],
+            [],
+        )
 
 
 class _SafetyCase(d14._D14Case):

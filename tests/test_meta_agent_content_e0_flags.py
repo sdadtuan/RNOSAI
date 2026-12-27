@@ -162,6 +162,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "ptt_meta/content_compliance.py",
             "ptt_meta/content_compliance_api.py",
             "ptt_meta/content_generation.py",
+            "ptt_meta/content_kill.py",
             "ptt_meta/content_planning.py",
             "ptt_meta/content_publish.py",
             "ptt_meta/content_publish_worker.py",
@@ -182,6 +183,8 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "services/ptt-crm-api/src/meta-agent/content-planning/content-planning.rules.ts",
             "services/ptt-crm-api/src/meta-agent/content-publish/content-publish.http.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-publish/content-publish.rules.ts",
+            "services/ptt-crm-api/src/meta-agent/content-safety/content-safety.http.spec.ts",
+            "services/ptt-crm-api/src/meta-agent/content-safety/content-safety.rules.ts",
             "services/ptt-crm-api/src/portal/portal-content-approvals.http.spec.ts",
         ])
         allowed_names = {
@@ -195,6 +198,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED",
             "PTT_META_AGENT_CONTENT_PUBLISH_ENABLED",
             "PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED",
+            "PTT_META_AGENT_CONTENT_KILL_K6_ENABLED",
         }
         for path, names in readers.items():
             self.assertLessEqual(names, allowed_names, path)
