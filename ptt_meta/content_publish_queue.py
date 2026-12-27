@@ -321,6 +321,14 @@ class PublishQueue:
                 planned_at=_as_dt(job.get("planned_at")),
                 require_future=False,
             )
+            if str(job.get("approval_fingerprint") or "") != str(checked.get("fingerprint") or ""):
+                self._attempt(cur, job, "recheck", "held", error_code="fingerprint_mismatch")
+                if str(job.get("state") or "") in {"QUEUED", "ON_HOLD"}:
+                    self._cancel(cur, job, "approval_superseded")
+                else:
+                    self._hold(cur, job, "fingerprint_mismatch")
+                self._notify(conn, job, f"Job đăng {job['id']} dừng: fingerprint_mismatch")
+                return
             self._attempt(cur, job, "recheck", "ok")
         except PublishError as exc:
             self._attempt(cur, job, "recheck", "held", error_code=exc.code)

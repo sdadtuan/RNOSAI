@@ -789,16 +789,19 @@ def _evaluate_after_shadow(approval: ContentApproval, cur: Any, tenant: str, cli
     approval._event(cur, tenant, client, cycle["id"], "approved", SYSTEM_ACTOR, "staff", {"stage": "internal"})
 
 
+def _system_approved(role: Any, actor_id: Any) -> bool:
+    return role == SYSTEM_ROLE and actor_id == SYSTEM_ACTOR
+
+
 def recheck_auto(publish: ContentPublish, conn: Any, cur: Any, tenant: str, client: str,
                  cycle: Mapping[str, Any]) -> None:
-    if cycle.get("approver_role") != SYSTEM_ROLE and cycle.get("approver_id") != SYSTEM_ACTOR:
-        cur.execute(
-            "SELECT approver_role, approver_id FROM content_approvals WHERE tenant_id = %s::uuid AND id = %s::uuid",
-            (tenant, cycle["id"]),
-        )
-        row = cur.fetchone()
-        if not row or (row[0] != SYSTEM_ROLE and row[1] != SYSTEM_ACTOR):
-            return
+    cur.execute(
+        "SELECT approver_role, approver_id FROM content_approvals WHERE tenant_id = %s::uuid AND id = %s::uuid",
+        (tenant, cycle["id"]),
+    )
+    row = cur.fetchone()
+    if not row or not _system_approved(row[0], row[1]):
+        return
     if not ca1_auto_enabled(publish._environ):
         raise PublishError("ca1_auto_recheck_failed", 409)
     approval = publish._approval()
@@ -866,22 +869,25 @@ def _persist_auto_recheck_block(publish: ContentPublish, cur: Any, tenant: str, 
     row = cur.fetchone()
     if not row or row[2] != "APPROVED":
         return
-    if row[0] != SYSTEM_ROLE and row[1] != SYSTEM_ACTOR:
+    if not _system_approved(row[0], row[1]):
         return
     if error_code == "fingerprint_mismatch":
         approval._invalidate(cur, tenant, cycle, "fingerprint_changed", SYSTEM_ACTOR)
-        return
-    cur.execute(
-        """
-        UPDATE content_approvals
-           SET state = 'PENDING_INTERNAL', decision = NULL, approved_at = NULL,
-               approval_expires_at = NULL, approver_role = NULL, approver_id = NULL,
-               internal_approver_id = NULL, updated_at = NOW()
-         WHERE tenant_id = %s::uuid AND id = %s::uuid AND state = 'APPROVED'
-        """,
-        (tenant, cycle["id"]),
+    else:
+        cur.execute(
+            """
+            UPDATE content_approvals
+               SET state = 'PENDING_INTERNAL', decision = NULL, approved_at = NULL,
+                   approval_expires_at = NULL, approver_role = NULL, approver_id = NULL,
+                   internal_approver_id = NULL, updated_at = NOW()
+             WHERE tenant_id = %s::uuid AND id = %s::uuid AND state = 'APPROVED'
+            """,
+            (tenant, cycle["id"]),
+        )
+        approval._event(cur, tenant, client, cycle["id"], "auto_revoked", SYSTEM_ACTOR, "system", {"reason": error_code})
+    publish.cancel_unpublished_jobs(
+        cur, tenant, item_id, variant_id, reason=error_code, actor=SYSTEM_ACTOR,
     )
-    approval._event(cur, tenant, client, cycle["id"], "auto_revoked", SYSTEM_ACTOR, "system", {"reason": error_code})
 
 
 def refresh_after_outcome(approval: ContentApproval, cur: Any, tenant: str, cycle: Mapping[str, Any]) -> None:

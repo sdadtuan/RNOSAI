@@ -529,6 +529,135 @@ class ContentPublish:
 
         persist_auto_recheck_block(self, tenant, client, item_id, variant_id, error_code)
 
+    def _cancel_superseded_after_rollback(self, tenant: str, client: str, item_id: str,
+                                          variant_id: str | None) -> None:
+        conn = self._connect()
+        try:
+            with conn.cursor() as cur:
+                self._scope(cur, tenant, client)
+                approval = self._approval()
+                subject, _assets, _ctx = approval._load_subject(cur, tenant, client, item_id, variant_id)
+                current = str(subject.get("fingerprint") or "")
+                cur.execute(
+                    """
+                    SELECT id::text, approval_fingerprint, state, lease_owner, lease_expires_at
+                      FROM publish_jobs
+                     WHERE tenant_id = %s::uuid AND content_item_id = %s::uuid
+                       AND variant_id IS NOT DISTINCT FROM %s
+                       AND state IN ('QUEUED', 'ON_HOLD')
+                    """,
+                    (tenant, item_id, variant_id),
+                )
+                now = _now(self._clock)
+                for job_id, fingerprint, state, lease_owner, lease_expires in cur.fetchall():
+                    if str(fingerprint or "") == current:
+                        continue
+                    expires = _as_dt(lease_expires)
+                    if lease_owner and expires is not None and expires > now:
+                        continue
+                    cur.execute(
+                        """
+                        UPDATE publish_jobs
+                           SET state = 'CANCELLED', cancel_reason = 'approval_superseded',
+                               cancelled_by = 'system', cancelled_at = %s, lease_owner = NULL,
+                               lease_expires_at = NULL, hold_reason = NULL, resume_state = NULL,
+                               updated_at = %s
+                         WHERE tenant_id = %s::uuid AND id = %s::uuid
+                           AND state IN ('QUEUED', 'ON_HOLD')
+                        """,
+                        (now, now, tenant, job_id),
+                    )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            logger.error("superseded publish job cancel failed")
+            raise
+        finally:
+            conn.close()
+
+    def _lock_item_target(self, cur: Any, tenant: str, item_id: str, variant_id: str | None,
+                          target_id: str) -> None:
+        cur.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            (f"publish_target:{tenant}:{item_id}:{variant_id or ''}:{target_id}",),
+        )
+
+    def cancel_unpublished_jobs(self, cur: Any, tenant: str, item_id: str, variant_id: str | None, *,
+                                reason: str, actor: str, target_id: str | None = None) -> None:
+        now = _now(self._clock)
+        sql = """
+            UPDATE publish_jobs
+               SET state = 'CANCELLED', cancel_reason = %s, cancelled_by = %s, cancelled_at = %s,
+                   lease_owner = NULL, lease_expires_at = NULL, hold_reason = NULL, resume_state = NULL,
+                   updated_at = %s
+             WHERE tenant_id = %s::uuid AND content_item_id = %s::uuid
+               AND variant_id IS NOT DISTINCT FROM %s
+               AND state IN ('QUEUED', 'ON_HOLD')
+               AND (lease_owner IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= %s)
+        """
+        params: list[Any] = [reason, actor, now, now, tenant, item_id, variant_id, now]
+        if target_id:
+            sql += " AND target_id = %s::uuid"
+            params.append(target_id)
+        cur.execute(sql, params)
+
+    def _unfinished_target_jobs(self, cur: Any, tenant: str, item_id: str, variant_id: str | None,
+                                target_id: str) -> list[dict[str, Any]]:
+        cur.execute(
+            """
+            SELECT * FROM publish_jobs
+             WHERE tenant_id = %s::uuid AND content_item_id = %s::uuid
+               AND variant_id IS NOT DISTINCT FROM %s
+               AND target_id = %s::uuid
+               AND state NOT IN ('CANCELLED', 'FAILED', 'PUBLISHED')
+             ORDER BY created_at
+             FOR UPDATE
+            """,
+            (tenant, item_id, variant_id, target_id),
+        )
+        names = [d[0] for d in cur.description]
+        return [dict(zip(names, row)) for row in cur.fetchall()]
+
+    def _retire_stale_target_jobs(self, cur: Any, tenant: str, item_id: str, variant_id: str | None,
+                                 target_id: str, fingerprint: str, actor: str) -> dict[str, Any] | None:
+        kept: dict[str, Any] | None = None
+        now = _now(self._clock)
+        for job in self._unfinished_target_jobs(cur, tenant, item_id, variant_id, target_id):
+            same = str(job.get("approval_fingerprint") or "") == fingerprint
+            state = str(job.get("state") or "")
+            if same:
+                if kept is None:
+                    kept = job
+                    continue
+                if state in {"QUEUED", "ON_HOLD"}:
+                    self._refuse_in_flight(job, now)
+                    cur.execute(
+                        """
+                        UPDATE publish_jobs
+                           SET state = 'CANCELLED', cancel_reason = 'duplicate_target', cancelled_by = %s,
+                               cancelled_at = %s, lease_owner = NULL, lease_expires_at = NULL,
+                               hold_reason = NULL, resume_state = NULL, updated_at = %s
+                         WHERE tenant_id = %s::uuid AND id = %s::uuid
+                        """,
+                        (actor, now, now, tenant, str(job["id"])),
+                    )
+                continue
+            if state in {"META_SCHEDULED", "CONTAINER_CREATED"}:
+                raise PublishError("job_in_flight", 409)
+            if state in {"QUEUED", "ON_HOLD"}:
+                self._refuse_in_flight(job, now)
+                cur.execute(
+                    """
+                    UPDATE publish_jobs
+                       SET state = 'CANCELLED', cancel_reason = 'approval_superseded', cancelled_by = %s,
+                           cancelled_at = %s, lease_owner = NULL, lease_expires_at = NULL,
+                           hold_reason = NULL, resume_state = NULL, updated_at = %s
+                     WHERE tenant_id = %s::uuid AND id = %s::uuid
+                    """,
+                    (actor, now, now, tenant, str(job["id"])),
+                )
+        return kept
+
     def _latest_approval(self, cur: Any, tenant: str, item_id: str, variant_id: str | None) -> dict[str, Any]:
         if variant_id:
             cur.execute(
@@ -691,22 +820,17 @@ class ContentPublish:
             with conn.cursor() as cur:
                 self._scope(cur, tenant, client)
                 self._require_manage(cur, tenant, actor)
+                self._lock_item_target(cur, tenant, item_id, variant_id, target_id)
                 checked = self.recheck(conn, cur, tenant, client, item_id, variant_id, target_id)
-                key = idempotency_key(tenant, item_id, variant_id, target_id, str(checked["fingerprint"]))
-                cur.execute(
-                    """
-                    SELECT * FROM publish_jobs
-                    WHERE tenant_id = %s::uuid AND idempotency_key = %s
-                      AND state NOT IN ('CANCELLED', 'FAILED')
-                    """,
-                    (tenant, key),
+                existing = self._retire_stale_target_jobs(
+                    cur, tenant, item_id, variant_id, target_id, str(checked["fingerprint"]), actor,
                 )
-                existing = self._row(cur)
                 if existing is not None:
                     conn.commit()
                     body = _public_job(existing)
                     body["idempotent"] = True
                     return body
+                key = idempotency_key(tenant, item_id, variant_id, target_id, str(checked["fingerprint"]))
                 job_id = str(uuid.uuid4())
                 now = _now(self._clock)
                 try:
@@ -735,15 +859,20 @@ class ContentPublish:
                     conn.rollback()
                     with conn.cursor() as cur2:
                         self._scope(cur2, tenant, client)
-                        cur2.execute(
-                            """
-                            SELECT * FROM publish_jobs
-                            WHERE tenant_id = %s::uuid AND idempotency_key = %s
-                              AND state NOT IN ('CANCELLED', 'FAILED')
-                            """,
-                            (tenant, key),
+                        self._lock_item_target(cur2, tenant, item_id, variant_id, target_id)
+                        raced = self._retire_stale_target_jobs(
+                            cur2, tenant, item_id, variant_id, target_id, str(checked["fingerprint"]), actor,
                         )
-                        raced = self._row(cur2)
+                        if raced is None:
+                            cur2.execute(
+                                """
+                                SELECT * FROM publish_jobs
+                                WHERE tenant_id = %s::uuid AND idempotency_key = %s
+                                  AND state NOT IN ('CANCELLED', 'FAILED')
+                                """,
+                                (tenant, key),
+                            )
+                            raced = self._row(cur2)
                     if raced is not None:
                         conn.commit()
                         body = _public_job(raced)
@@ -788,6 +917,11 @@ class ContentPublish:
                     tenant, str(job["client_id"]), str(job["content_item_id"]),
                     str(job["variant_id"]) if job.get("variant_id") else None, exc.code,
                 )
+                if exc.code == "fingerprint_mismatch":
+                    self._cancel_superseded_after_rollback(
+                        tenant, str(job["client_id"]), str(job["content_item_id"]),
+                        str(job["variant_id"]) if job.get("variant_id") else None,
+                    )
             raise
         except Exception as exc:
             conn.rollback()
@@ -903,11 +1037,26 @@ class ContentPublish:
         def work(conn: Any, cur: Any, job: dict[str, Any]) -> dict[str, Any]:
             if job["state"] not in {"FAILED", "ON_HOLD"}:
                 raise PublishError("not_retryable", 409)
-            self.recheck(
+            checked = self.recheck(
                 conn, cur, tenant, str(job["client_id"]), str(job["content_item_id"]),
                 str(job["variant_id"]) if job.get("variant_id") else None,
                 str(job["target_id"]), planned_at=_as_dt(job.get("planned_at")), require_future=False,
             )
+            if str(job.get("approval_fingerprint") or "") != str(checked.get("fingerprint") or ""):
+                if str(job.get("state") or "") in {"QUEUED", "ON_HOLD"}:
+                    now = _now(self._clock)
+                    self._refuse_in_flight(job, now)
+                    cur.execute(
+                        """
+                        UPDATE publish_jobs
+                           SET state = 'CANCELLED', cancel_reason = 'approval_superseded', cancelled_by = %s,
+                               cancelled_at = %s, lease_owner = NULL, lease_expires_at = NULL,
+                               hold_reason = NULL, resume_state = NULL, updated_at = %s
+                         WHERE tenant_id = %s::uuid AND id = %s::uuid
+                        """,
+                        (actor, now, now, tenant, job_id),
+                    )
+                raise PublishError("fingerprint_mismatch", 409)
             resume = job.get("resume_state") or "QUEUED"
             if resume not in {"QUEUED", "META_SCHEDULED", "CONTAINER_CREATED"}:
                 resume = "QUEUED"

@@ -1263,6 +1263,257 @@ class TestRecheckCancelTakedown(_Base):
         self.assertEqual(human_blocked.exception.code, "compliance_not_pass")
         self.assertEqual(self.latest(human)["state"], "APPROVED")
 
+    def _edit_resubmit_editor(self, item_id: str, template_id: str, caption: str) -> dict[str, Any]:
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE content_items SET caption = %s WHERE id = %s", (caption, item_id))
+        ContentCompliance(
+            self.app_connect, ocr=FakeOcr(caption), distortion=FakeDistortion(), landing=FakeLanding(),
+        ).check_item(TENANT_A, CLIENT_A, item_id)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE content_trust_scores SET enabled = false, disabled_reason = 'manual' WHERE template_id = %s",
+                (template_id,),
+            )
+        cycle = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        self.assertEqual(cycle["state"], "PENDING_INTERNAL")
+        return self.approval().decide(
+            TENANT_A, CLIENT_A, "editor-a", cycle["id"],
+            decision="approved", cycle_id=cycle["id"], fingerprint=cycle["fingerprint"],
+        )
+
+    def test_editor_reapproval_is_not_treated_as_auto(self) -> None:
+        item_id, template_id = self.eligible()
+        first = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        self.assertEqual(first["state"], "APPROVED")
+        job, _target = self._hold_queued(item_id)
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE content_items SET caption = 'Nội dung editor duyệt lại.' WHERE id = %s", (item_id,))
+        with self.assertRaises(PublishError):
+            self.publish().retry(TENANT_A, "admin-a", job["id"])
+        approved = self._edit_resubmit_editor(item_id, template_id, "Nội dung editor duyệt lại.")
+        self.assertEqual(approved["state"], "APPROVED")
+        stored = self.latest(item_id)
+        self.assertEqual(stored["approver_id"], "editor-a")
+        self.assertNotEqual(stored["approver_role"], "system_ca1_auto")
+
+        fresh, _ = self._hold_queued(item_id)
+        retried = self.publish().retry(TENANT_A, "admin-a", fresh["id"])
+        self.assertEqual(retried["state"], "QUEUED")
+        self.assertEqual(self.latest(item_id)["state"], "APPROVED")
+
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO content_crisis_events (id, tenant_id, client_id, action, reason, actor_id)
+                VALUES (%s, %s, %s, 'enable', 'khung hoang editor', 'admin-a')
+                """,
+                (str(uuid.uuid4()), TENANT_A, CLIENT_A),
+            )
+            cur.execute(
+                "UPDATE publish_jobs SET state = 'ON_HOLD', hold_reason = 'held_for_recheck', resume_state = 'QUEUED' WHERE id = %s",
+                (fresh["id"],),
+            )
+        with self.assertRaises(PublishError) as crisis:
+            self.publish().retry(TENANT_A, "admin-a", fresh["id"])
+        self.assertEqual(crisis.exception.code, "crisis_mode_active")
+        self.assertEqual(self.latest(item_id)["state"], "APPROVED")
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO content_crisis_events (id, tenant_id, client_id, action, reason, actor_id)
+                VALUES (%s, %s, %s, 'reopen', 'het khung hoang editor', 'admin-a')
+                """,
+                (str(uuid.uuid4()), TENANT_A, CLIENT_A),
+            )
+        after_crisis = self.publish().retry(TENANT_A, "admin-a", fresh["id"])
+        self.assertEqual(after_crisis["state"], "QUEUED")
+
+        off = dict(FLAGS)
+        off["PTT_META_AGENT_CONTENT_CA1_AUTO_ENABLED"] = "0"
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE publish_jobs SET state = 'ON_HOLD', hold_reason = 'held_for_recheck', resume_state = 'QUEUED' WHERE id = %s",
+                (fresh["id"],),
+            )
+        flag_off = self.publish(flags=off).retry(TENANT_A, "admin-a", fresh["id"])
+        self.assertEqual(flag_off["state"], "QUEUED")
+        self.assertEqual(self.latest(item_id)["state"], "APPROVED")
+
+    def test_reapproved_post_retry_of_old_job_publishes_once(self) -> None:
+        item_id, _template_id = self.eligible()
+        self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        target_id = self.target()
+        old = self.publish().enqueue(TENANT_A, "admin-a", {
+            "client_id": CLIENT_A, "content_item_id": item_id, "target_id": target_id,
+        })
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE publish_jobs SET state = 'ON_HOLD', hold_reason = 'held_for_recheck', resume_state = 'QUEUED' WHERE id = %s",
+                (old["id"],),
+            )
+            cur.execute("UPDATE content_items SET caption = 'Nội dung job mới.' WHERE id = %s", (item_id,))
+        with self.assertRaises(PublishError):
+            self.publish().retry(TENANT_A, "admin-a", old["id"])
+        ContentCompliance(
+            self.app_connect, ocr=FakeOcr("Nội dung job mới."), distortion=FakeDistortion(), landing=FakeLanding(),
+        ).check_item(TENANT_A, CLIENT_A, item_id)
+        resubmitted = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        if resubmitted["state"] == "PENDING_INTERNAL":
+            resubmitted = self.approval().decide(
+                TENANT_A, CLIENT_A, "editor-a", resubmitted["id"],
+                decision="approved", cycle_id=resubmitted["id"], fingerprint=resubmitted["fingerprint"],
+            )
+        self.assertEqual(resubmitted["state"], "APPROVED")
+        new = self.publish().enqueue(TENANT_A, "admin-a", {
+            "client_id": CLIENT_A, "content_item_id": item_id, "target_id": target_id,
+        })
+        try:
+            self.publish().retry(TENANT_A, "admin-a", old["id"])
+        except PublishError:
+            pass
+        fake = FakeE9Graph()
+        with block_outbound_network():
+            PublishQueue(self.publish(transport=fake), transport=fake).process_tenant(TENANT_A)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                SELECT count(*) FROM publish_jobs
+                 WHERE content_item_id = %s AND target_id = %s
+                   AND state IN ('PUBLISHED', 'META_SCHEDULED', 'CONTAINER_CREATED')
+                """,
+                (item_id, target_id),
+            )
+            published = int(cur.fetchone()[0])
+            cur.execute(
+                """
+                SELECT count(*) FROM publish_jobs
+                 WHERE content_item_id = %s AND target_id = %s
+                   AND state IN ('QUEUED', 'ON_HOLD')
+                """,
+                (item_id, target_id),
+            )
+            live = int(cur.fetchone()[0])
+        self.assertEqual(published, 1)
+        self.assertEqual(live, 0)
+        self.assertNotEqual(new["id"], "")
+
+    def test_parallel_enqueue_same_target_creates_one_job(self) -> None:
+        self.policy(auto=False)
+        item_id = self.item(caption="Bài enqueue song song.")
+        cycle = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        self.approval().decide(
+            TENANT_A, CLIENT_A, "editor-a", cycle["id"],
+            decision="approved", cycle_id=cycle["id"], fingerprint=cycle["fingerprint"],
+        )
+        target_id = self.target()
+        other_target = self.target()
+        old = self.publish().enqueue(TENANT_A, "admin-a", {
+            "client_id": CLIENT_A, "content_item_id": item_id, "target_id": target_id,
+        })
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE publish_jobs SET state = 'ON_HOLD', hold_reason = 'held_for_recheck', resume_state = 'QUEUED' WHERE id = %s",
+                (old["id"],),
+            )
+            cur.execute("UPDATE content_items SET caption = 'Bài enqueue song song đã sửa.' WHERE id = %s", (item_id,))
+        ContentCompliance(
+            self.app_connect, ocr=FakeOcr("Bài enqueue song song đã sửa."), distortion=FakeDistortion(), landing=FakeLanding(),
+        ).check_item(TENANT_A, CLIENT_A, item_id)
+        cycle = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        self.approval().decide(
+            TENANT_A, CLIENT_A, "editor-a", cycle["id"],
+            decision="approved", cycle_id=cycle["id"], fingerprint=cycle["fingerprint"],
+        )
+        results: list[Any] = []
+
+        def run() -> None:
+            try:
+                results.append(self.publish().enqueue(TENANT_A, "admin-a", {
+                    "client_id": CLIENT_A, "content_item_id": item_id, "target_id": target_id,
+                }))
+            except Exception as exc:  # noqa: BLE001
+                results.append(exc)
+
+        threads = [threading.Thread(target=run) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        ids = {row["id"] for row in results if isinstance(row, dict)}
+        self.assertEqual(len(ids), 1)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                SELECT count(*) FROM publish_jobs
+                 WHERE content_item_id = %s AND target_id = %s
+                   AND state NOT IN ('CANCELLED', 'FAILED', 'PUBLISHED')
+                """,
+                (item_id, target_id),
+            )
+            self.assertEqual(int(cur.fetchone()[0]), 1)
+        second = self.publish().enqueue(TENANT_A, "admin-a", {
+            "client_id": CLIENT_A, "content_item_id": item_id, "target_id": other_target,
+        })
+        self.assertNotEqual(second["target_id"], target_id)
+        fake = FakeE9Graph()
+        with block_outbound_network():
+            PublishQueue(self.publish(transport=fake), transport=fake).process_tenant(TENANT_A)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                SELECT count(*) FROM publish_jobs
+                 WHERE content_item_id = %s
+                   AND state IN ('PUBLISHED', 'META_SCHEDULED', 'CONTAINER_CREATED')
+                """,
+                (item_id,),
+            )
+            self.assertEqual(int(cur.fetchone()[0]), 2)
+
+    def test_auto_post_still_returns_to_editor_on_blocks(self) -> None:
+        item_id, _ = self.eligible()
+        self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        job, _ = self._hold_queued(item_id)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO content_crisis_events (id, tenant_id, client_id, action, reason, actor_id)
+                VALUES (%s, %s, %s, 'enable', 'van tu dong', 'admin-a')
+                """,
+                (str(uuid.uuid4()), TENANT_A, CLIENT_A),
+            )
+        with self.assertRaises(PublishError):
+            self.publish().retry(TENANT_A, "admin-a", job["id"])
+        self.assertEqual(self.latest(item_id)["state"], "PENDING_INTERNAL")
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO content_crisis_events (id, tenant_id, client_id, action, reason, actor_id)
+                VALUES (%s, %s, %s, 'reopen', 'het khung hoang tu dong', 'admin-a')
+                """,
+                (str(uuid.uuid4()), TENANT_A, CLIENT_A),
+            )
+
+        edited, _ = self.eligible(caption="Bài tự duyệt sửa.")
+        self.approval().submit(TENANT_A, CLIENT_A, "editor-a", edited)
+        edited_job, _ = self._hold_queued(edited)
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE content_items SET caption = 'Đã sửa lần nữa.' WHERE id = %s", (edited,))
+        with self.assertRaises(PublishError):
+            self.publish().retry(TENANT_A, "admin-a", edited_job["id"])
+        self.assertEqual(self.latest(edited)["state"], "DRAFT")
+
+        stale, _ = self.eligible(caption="Bài tự duyệt hết hạn.")
+        self.approval().submit(TENANT_A, CLIENT_A, "editor-a", stale)
+        stale_job, _ = self._hold_queued(stale)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE content_compliance_checks SET verdict = 'BLOCK' WHERE content_item_id = %s",
+                (stale,),
+            )
+        with self.assertRaises(PublishError):
+            self.publish().retry(TENANT_A, "admin-a", stale_job["id"])
+        self.assertEqual(self.latest(stale)["state"], "PENDING_INTERNAL")
+
 
 class TestApiAndRls(_Base):
     def test_scope_kind_and_uuid(self) -> None:

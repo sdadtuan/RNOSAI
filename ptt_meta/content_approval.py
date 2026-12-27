@@ -866,6 +866,7 @@ class ContentApproval:
                SET state = 'DRAFT', stage = NULL, editor_approver_id = NULL, am_approver_id = NULL,
                    internal_approver_id = NULL, client_approver_id = NULL, client_visible_at = NULL,
                    approved_at = NULL, approval_expires_at = NULL, decision = NULL, invalidated_reason = %s,
+                   approver_role = NULL, approver_id = NULL,
                    expedite_requested = false, expedite_reason = NULL, expedite_requested_by = NULL,
                    expedite_requested_at = NULL, expedite_request_fingerprint = NULL,
                    expedite_confirmed_by = NULL, expedite_confirmed_at = NULL, expedite_confirm_reason = NULL,
@@ -1265,6 +1266,7 @@ class ContentApproval:
                                client_approver_id = NULL, client_visible_at = NULL, decision = NULL,
                                invalidated_reason = NULL, delegation_id = NULL, escalated_to = NULL,
                                approved_at = NULL, approval_expires_at = NULL,
+                               approver_role = NULL, approver_id = NULL,
                                {expedite_sql}
                                updated_at = NOW()
                          WHERE tenant_id = %s::uuid AND id = %s::uuid
@@ -1656,17 +1658,34 @@ class ContentApproval:
         )
         self._approve(cur, tenant, cycle, cycle["subject"], actor, now, "client")
 
+    def _actor_role(self, cur: Any, tenant: str, actor: str, stage: str) -> str:
+        if stage == "client":
+            return "client"
+        cur.execute(
+            """
+            SELECT role_code FROM tenant_role_assignments
+             WHERE tenant_id = %s::uuid AND user_ref = %s
+            """,
+            (tenant, actor),
+        )
+        roles = [str(row[0]) for row in cur.fetchall()]
+        for preferred in ("editor", "approver", "account_manager", "admin_tenant"):
+            if preferred in roles:
+                return preferred
+        return roles[0] if roles else "staff"
+
     def _approve(self, cur: Any, tenant: str, cycle: Mapping[str, Any], subject: Mapping[str, Any],
                  actor: str, now: datetime, stage: str) -> None:
         expires = self._approval_expiry(cycle, subject, now)
+        role = self._actor_role(cur, tenant, actor, stage)
         cur.execute(
             """
             UPDATE content_approvals
                SET state = 'APPROVED', stage = %s, decision = 'approved', approved_at = %s,
-                   approval_expires_at = %s, updated_at = NOW()
+                   approval_expires_at = %s, approver_role = %s, approver_id = %s, updated_at = NOW()
              WHERE tenant_id = %s::uuid AND id = %s::uuid
             """,
-            (stage, now, expires, tenant, cycle["id"]),
+            (stage, now, expires, role, actor, tenant, cycle["id"]),
         )
         self._event(cur, tenant, cycle["client_id"], cycle["id"], "approved", actor, "staff" if stage != "client" else "client", {"stage": stage})
 
