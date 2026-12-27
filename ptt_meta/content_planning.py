@@ -491,7 +491,28 @@ class ContentPlanning:
                 "ORDER BY c.planned_at, c.channel",
                 (tenant, client, db_channel, db_channel, status, status, start, start, end, end),
             )
-            return [_slot(row) for row in cur.fetchall()]
+            slots = []
+            from ptt_meta.content_ca1_auto import ca1_auto_enabled
+
+            show_auto = ca1_auto_enabled()
+            for row in cur.fetchall():
+                slot = _slot(row)
+                slot["auto_approved"] = False
+                if show_auto:
+                    cur.execute(
+                        """
+                        SELECT 1 FROM content_items i
+                          JOIN content_approvals a
+                            ON a.tenant_id = i.tenant_id AND a.content_item_id = i.id
+                         WHERE i.tenant_id = %s::uuid AND i.calendar_id = %s::uuid
+                           AND a.approver_role = 'system_ca1_auto' AND a.state = 'APPROVED'
+                         LIMIT 1
+                        """,
+                        (tenant, slot["id"]),
+                    )
+                    slot["auto_approved"] = cur.fetchone() is not None
+                slots.append(slot)
+            return slots
 
     def create_slot(self, tenant_id: str, client_id: str, data: Mapping[str, Any], *, actor: str) -> dict[str, Any]:
         _require_enabled()

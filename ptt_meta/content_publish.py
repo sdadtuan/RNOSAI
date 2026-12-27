@@ -572,6 +572,9 @@ class ContentPublish:
             raise PublishError(exc.code, 409) from exc
         if approval._crisis_active(cur, tenant, client):
             raise PublishError("crisis_mode_active", 409)
+        from ptt_meta.content_ca1_auto import recheck_auto
+
+        recheck_auto(self, conn, cur, tenant, client, cycle)
         policy = load_approval_policy(cur, tenant, client)
         effective = approval._effective_level(cur, tenant, client, subject, assets, policy)
         if LEVEL_RANK[effective["level"]] > LEVEL_RANK.get(cycle["level"], 0):

@@ -1297,6 +1297,10 @@ class ContentApproval:
                 locked = self._lock(cur, tenant, approval_id)
                 if level == "CA1":
                     shadow = self._shadow(cur, tenant, client, locked, subject, level_info, policy_raw)
+                    from ptt_meta.content_ca1_auto import maybe_after_shadow
+
+                    maybe_after_shadow(self, cur, tenant, client, locked, subject, level_info)
+                    locked = self._lock(cur, tenant, approval_id)
                     recipients = self._users_with_cap(cur, tenant, client, "content:approve_ca1")
                 elif level == "CA2":
                     recipients = (
@@ -1697,6 +1701,9 @@ class ContentApproval:
             """,
             (outcome, tenant, cycle["id"]),
         )
+        from ptt_meta.content_ca1_auto import refresh_after_outcome
+
+        refresh_after_outcome(self, cur, tenant, cycle)
 
     def raise_level(self, tenant: str, client: str, actor: str, item_id: str, level: str, reason: str, *,
                     client_scope: Any = "*") -> dict[str, Any]:

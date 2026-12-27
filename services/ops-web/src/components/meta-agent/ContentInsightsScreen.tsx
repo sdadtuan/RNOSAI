@@ -163,6 +163,9 @@ export function ContentInsightsPanels({
       <Card>
         <h2>Báo cáo tuần content</h2>
         {(report?.sentences ?? []).map((line) => <p key={line}>{line}</p>)}
+        {(report?.published ?? []).filter((row) => row.auto_approved).map((row) => (
+          <p key={`auto-${row.job_id}`}>tự duyệt · {row.job_id}</p>
+        ))}
         {(report?.boost_results ?? []).map((row) => (
           <p key={row.proposal_id}>{row.label} · độ tin cậy {row.confidence}</p>
         ))}

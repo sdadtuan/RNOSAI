@@ -50,7 +50,7 @@ export type BoostProposal = {
 
 export type WeeklyReport = {
   sentences: string[];
-  published: Array<{ job_id: string; channel: string }>;
+  published: Array<{ job_id: string; channel: string; auto_approved?: boolean }>;
   boost_results: Array<{ proposal_id: string; label: string; confidence: string }>;
   limits: string[];
 };

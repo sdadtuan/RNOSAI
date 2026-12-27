@@ -333,6 +333,7 @@ function CalendarBody() {
                     <td>{s.campaign_ref ?? 'Chưa chốt'}</td>
                     <td>
                       <ToneBadge view={{ label: SLOT_STATUS[s.status]?.label ?? s.status, tone: (SLOT_STATUS[s.status]?.tone ?? 'muted') as Tone }} />
+                      {s.auto_approved ? <small> tự duyệt</small> : null}
                       {s.approved_at ? <small> {localTime(s.approved_at, s.timezone)}</small> : null}
                     </td>
                     {canManage ? (

@@ -120,6 +120,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
         # E0 added no page. E2 put the two planning pages and their menu entries behind the flag.
         self.assertEqual(users, [
             "services/ops-web/src/components/meta-agent/ContentApprovalScreen.tsx",
+            "services/ops-web/src/components/meta-agent/ContentCa1AutoScreen.tsx",
             "services/ops-web/src/components/meta-agent/ContentChannelsScreen.tsx",
             "services/ops-web/src/components/meta-agent/ContentGenerationScreen.tsx",
             "services/ops-web/src/components/meta-agent/ContentInsightsScreen.tsx",
@@ -158,6 +159,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "ptt_meta/content_approval.py",
             "ptt_meta/content_approval_api.py",
             "ptt_meta/content_approval_worker.py",
+            "ptt_meta/content_ca1_auto.py",
             "ptt_meta/content_channels.py",
             "ptt_meta/content_claim_verifier.py",
             "ptt_meta/content_compliance.py",
@@ -173,6 +175,8 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "services/ptt-crm-api/src/meta-agent/content-approval/content-approval.rules.ts",
             "services/ptt-crm-api/src/meta-agent/content-assets/content-assets.http.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-assets/content-assets.rules.ts",
+            "services/ptt-crm-api/src/meta-agent/content-ca1-auto/content-ca1-auto.http.spec.ts",
+            "services/ptt-crm-api/src/meta-agent/content-ca1-auto/content-ca1-auto.rules.ts",
             "services/ptt-crm-api/src/meta-agent/content-channels/content-channels.http.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-channels/content-channels.rules.ts",
             "services/ptt-crm-api/src/meta-agent/content-compliance/content-compliance.http.spec.ts",
@@ -204,6 +208,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED",
             "PTT_META_AGENT_CONTENT_KILL_K6_ENABLED",
             "PTT_META_AGENT_CONTENT_INSIGHTS_ENABLED",
+            "PTT_META_AGENT_CONTENT_CA1_AUTO_ENABLED",
         }
         for path, names in readers.items():
             self.assertLessEqual(names, allowed_names, path)

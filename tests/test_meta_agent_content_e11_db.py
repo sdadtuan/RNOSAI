@@ -1,0 +1,1006 @@
+"""Content Agent E11 on Postgres. Throwaway DB only: name contains test, port is not 5432/5433.
+
+Application queries use a NOSUPERUSER NOBYPASSRLS role. Graph, clock and token decrypt are fakes.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import threading
+import unittest
+import uuid
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+from unittest import mock
+from urllib.parse import urlparse
+
+from ptt_meta.content_approval import ContentApproval, template_hash
+from ptt_meta.content_ca1_auto import ContentCa1Auto
+from ptt_meta.content_ca1_auto_api import dispatch_ca1_auto
+from ptt_meta.content_compliance import ContentCompliance
+from ptt_meta.content_publish import ContentPublish, PublishError
+from ptt_meta.content_publish_queue import PublishQueue
+from tests.meta_agent_net_guard import block_outbound_network
+from tests.test_meta_agent_content_e4_db import FakeDistortion, FakeLanding, FakeOcr
+from tests.test_meta_agent_content_e8 import FakePublishGraph
+from tests.test_meta_agent_content_e9_db import FakeE9Graph
+from tests.test_meta_agent_content_e8_db import (
+    CLIENT_A,
+    CLIENT_A2,
+    CLIENT_B,
+    CLOCK,
+    PAGE_PERMS,
+    TENANT_A,
+    TENANT_B,
+    _decrypt,
+    _media,
+)
+from tests.test_meta_agent_gd3_d3_db import _connect, _run
+
+ROOT = Path(__file__).resolve().parents[1]
+UP = ROOT / "docs" / "specs" / "2026-12-31-meta-agent-content-e11-ca1-auto.sql"
+DOWN = ROOT / "docs" / "specs" / "2026-12-31-meta-agent-content-e11-ca1-auto.down.sql"
+E10_UP = ROOT / "docs" / "specs" / "2026-12-30-meta-agent-content-e10-insights-boost.sql"
+E9_UP = ROOT / "docs" / "specs" / "2026-12-29-meta-agent-content-e9-safety-takedown.sql"
+E8_UP = ROOT / "docs" / "specs" / "2026-12-28-meta-agent-content-e8-publish-queue.sql"
+E7_UP = ROOT / "docs" / "specs" / "2026-12-27-meta-agent-content-e7-channels.sql"
+E6_UP = ROOT / "docs" / "specs" / "2026-12-26-meta-agent-content-e6-approval.sql"
+E5_UP = ROOT / "docs" / "specs" / "2026-12-25-meta-agent-content-e5-assets.sql"
+E4_UP = ROOT / "docs" / "specs" / "2026-12-24-meta-agent-content-e4-compliance.sql"
+E3_UP = ROOT / "docs" / "specs" / "2026-12-23-meta-agent-content-e3-generation.sql"
+URL_ENV = "PTT_META_CONTENT_E11_TEST_DATABASE_URL"
+APP = "content_e11_rls_app"
+PSQL = os.environ.get("PSQL", "/opt/homebrew/opt/postgresql@17/bin/psql")
+PLAINTEXT = "fake-e11-db-token-value"
+FLAGS = {
+    "PTT_META_AGENT_CONTENT_CA1_AUTO_ENABLED": "1",
+    "PTT_META_AGENT_CONTENT_PUBLISH_ENABLED": "1",
+    "PTT_META_AGENT_CONTENT_KILL_K6_ENABLED": "1",
+    "PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED": "0",
+    "PTT_META_AGENT_CONTENT_APPROVAL_ENABLED": "1",
+    "PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED": "1",
+    "PTT_META_AGENT_AUDIT_LOG_ENABLED": "1",
+    "PTT_META_GRAPH_VERSION": "v21.0",
+    "PTT_TOKEN_VAULT_KEY": "e11-test-vault-key-not-production",
+    "PTT_META_AGENT_PREFLIGHT_ENABLED": "0",
+    "PTT_META_AGENT_KILL_SWITCH_ENABLED": "0",
+}
+TABLES = (
+    "content_kill_actions", "content_post_requests", "publish_jobs", "publish_attempts",
+    "publish_targets", "meta_connections", "content_items", "content_variants", "content_calendar",
+    "content_assets", "asset_provenance", "content_compliance_checks", "content_approvals",
+    "content_approval_events", "content_crisis_events", "content_template_approvals",
+    "content_auto_approvals", "content_trust_scores", "client_delegations", "business_calendars",
+    "business_holidays", "brand_kits", "kb_sources", "kb_claims", "clients", "tenants", "meta_policies",
+    "notification_outbox", "tenant_role_assignments", "tenant_role_templates", "meta_client_context",
+    "meta_client_preflight_config", "meta_preflight_dictionaries", "portal_client_users",
+    "meta_agent_audit_log", "asset_reviews", "meta_kill_switches", "meta_circuit_breakers",
+    "content_insights", "content_boost_proposals", "sac_decisions", "content_pillars",
+)
+
+
+def _require_safe_url() -> str:
+    url = os.environ.get(URL_ENV, "").strip()
+    if not url:
+        raise unittest.SkipTest(f"{URL_ENV} is not set")
+    parsed = urlparse(url)
+    if "test" not in parsed.path.rsplit("/", 1)[-1]:
+        raise unittest.SkipTest("database name must contain 'test'")
+    if parsed.port in (None, 5432, 5433):
+        raise unittest.SkipTest("refusing ports 5432/5433")
+    return url
+
+
+class _Who:
+    def __init__(self, *, kind="staff", actor="admin-a", tenant=TENANT_A, client_scope="*"):
+        self.kind = kind
+        self.actor = actor
+        self.tenant = tenant
+        self.client = ""
+        self.client_scope = client_scope
+
+
+class _Deps:
+    def __init__(self, connect, transport=None, environ=None):
+        self.connect = connect
+        self.environ = FLAGS if environ is None else environ
+        self.clock = lambda: CLOCK
+        self.content_publish_transport = transport
+        self.content_publish_decrypt = _decrypt
+        self.content_publish_media_url = _media
+
+
+def setUpModule() -> None:
+    url = _require_safe_url()
+    admin = _connect(url)
+    try:
+        for path in (E3_UP, E4_UP, E5_UP, E6_UP, E7_UP, E8_UP, E9_UP, E10_UP, UP):
+            _run(admin, path)
+        with admin.cursor() as cur:
+            cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (APP,))
+            if cur.fetchone():
+                cur.execute(f"DROP OWNED BY {APP}")
+                cur.execute(f"DROP ROLE {APP}")
+            cur.execute(f"CREATE ROLE {APP} LOGIN NOSUPERUSER NOBYPASSRLS")
+            for table in TABLES:
+                cur.execute(
+                    "SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = %s",
+                    (table,),
+                )
+                if cur.fetchone():
+                    cur.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO {APP}")
+            cur.execute("GRANT EXECUTE ON FUNCTION ptt_meta_k0_active() TO {0}".format(APP))
+    finally:
+        admin.close()
+
+
+class _Base(unittest.TestCase):
+    url: str
+    admin: Any
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.url = _require_safe_url()
+        cls.admin = _connect(cls.url)
+        cls.flags = mock.patch.dict(os.environ, FLAGS)
+        cls.flags.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.flags.stop()
+        cls.admin.close()
+
+    def app_connect(self) -> Any:
+        conn = _connect(self.url, autocommit=False)
+        with conn.cursor() as cur:
+            cur.execute(f"SET ROLE {APP}")
+        conn.commit()
+        return conn
+
+    def approval(self, flags=None) -> ContentApproval:
+        checker = ContentCompliance(
+            self.app_connect, ocr=FakeOcr("Bài giới thiệu."), distortion=FakeDistortion(), landing=FakeLanding(),
+        )
+        return ContentApproval(self.app_connect, clock=lambda: CLOCK, compliance=checker, environ=flags or FLAGS)
+
+    def publish(self, transport=None, flags=None) -> ContentPublish:
+        return ContentPublish(
+            self.app_connect, clock=lambda: CLOCK, environ=flags or FLAGS,
+            decrypt=_decrypt, media_url=_media, transport=transport,
+        )
+
+    def auto(self, transport=None) -> ContentCa1Auto:
+        return ContentCa1Auto(
+            self.app_connect, clock=lambda: CLOCK, environ=FLAGS,
+            decrypt=_decrypt, media_url=_media, transport=transport,
+        )
+
+    def setUp(self) -> None:
+        _run(self.admin, UP)
+        with self.admin.cursor() as cur:
+            for table in TABLES:
+                cur.execute(
+                    "SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = %s",
+                    (table,),
+                )
+                if cur.fetchone():
+                    cur.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO {APP}")
+            for tenant, name in ((TENANT_A, "A"), (TENANT_B, "B")):
+                cur.execute(
+                    "INSERT INTO tenants (id, name, status) VALUES (%s, %s, 'active') ON CONFLICT DO NOTHING",
+                    (tenant, f"FAKE {name}"),
+                )
+            for client, tenant, code in (
+                (CLIENT_A, TENANT_A, "E8-A"), (CLIENT_A2, TENANT_A, "E8-A2"), (CLIENT_B, TENANT_B, "E8-B"),
+            ):
+                cur.execute(
+                    "INSERT INTO clients (id, code, name, tenant_id) VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                    (client, code, f"FAKE {code}", tenant),
+                )
+            cur.execute("SET session_replication_role = replica")
+            for table in (
+                "content_kill_actions", "content_post_requests", "publish_attempts", "publish_jobs",
+                "publish_targets", "meta_connections", "content_approval_events", "content_crisis_events",
+                "content_template_approvals", "content_auto_approvals", "content_trust_scores",
+                "content_approvals", "content_compliance_checks", "asset_provenance", "content_assets",
+                "content_variants", "content_items", "content_calendar", "content_pillars",
+                "tenant_role_assignments", "meta_client_context", "meta_client_preflight_config",
+                "meta_preflight_dictionaries", "meta_policies", "notification_outbox",
+                "meta_kill_switches", "meta_circuit_breakers", "content_insights",
+                "content_boost_proposals", "sac_decisions",
+            ):
+                cur.execute(
+                    "SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = %s",
+                    (table,),
+                )
+                if cur.fetchone():
+                    cur.execute(f"DELETE FROM {table} WHERE tenant_id = ANY(%s::uuid[])", ([TENANT_A, TENANT_B],))
+            cur.execute("SET session_replication_role = origin")
+            for client, tenant in ((CLIENT_A, TENANT_A), (CLIENT_A2, TENANT_A), (CLIENT_B, TENANT_B)):
+                cur.execute(
+                    """
+                    INSERT INTO meta_client_preflight_config (
+                        id, tenant_id, client_id, industry, allowed_domains, allowed_locations,
+                        declared_by, approved_by, status
+                    ) VALUES (%s, %s, %s, 'dịch vụ', '["example.invalid"]'::jsonb, '["VN"]'::jsonb, 'fake', 'fake', 'đã duyệt')
+                    """,
+                    (str(uuid.uuid4()), tenant, client),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO meta_preflight_dictionaries (id, tenant_id, client_id, industry, term, severity)
+                    VALUES (%s, %s, %s, 'dịch vụ', 'cấm-xyz', 'BLOCK')
+                    """,
+                    (str(uuid.uuid4()), tenant, client),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO meta_client_context (
+                        id, tenant_id, client_id, sac_categories, advertiser_country, declared_by, status
+                    ) VALUES (%s, %s, %s, '[]'::jsonb, 'VN', 'fake', 'đã duyệt')
+                    """,
+                    (str(uuid.uuid4()), tenant, client),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO meta_policies (id, tenant_id, scope, scope_id, version, document, active)
+                    VALUES (%s, %s, 'client', %s, 1, %s::jsonb, true)
+                    """,
+                    (str(uuid.uuid4()), tenant, client, json.dumps({"content_compliance": {"restricted_industries": []}})),
+                )
+            for user, role, tenant in (
+                ("admin-a", "admin_tenant", TENANT_A),
+                ("editor-a", "editor", TENANT_A),
+                ("am-a", "account_manager", TENANT_A),
+                ("approver-a", "approver", TENANT_A),
+                ("admin-b", "admin_tenant", TENANT_B),
+            ):
+                cur.execute(
+                    "INSERT INTO tenant_role_assignments (id, tenant_id, user_ref, role_code) VALUES (%s, %s, %s, %s)",
+                    (str(uuid.uuid4()), tenant, user, role),
+                )
+
+    def policy(self, *, client: str = CLIENT_A, tenant: str = TENANT_A, auto: bool = True,
+               thresholds: bool = True, extra: dict[str, Any] | None = None) -> None:
+        document: dict[str, Any] = {
+            "content_compliance": {"restricted_industries": []},
+            "content_approval": {"ca1_auto_approve": auto},
+        }
+        if thresholds:
+            document["content_approval"].update({
+                "ca1_trust": {"min_shadow_posts": 2, "window_days": 30, "min_agreement_rate": 0.5},
+                "ca1_auto_max_reject_rate": 0.5,
+                "ca1_dedup": {"window_days": 14, "method": "text_shingle_jaccard", "max_similarity": 0.8},
+            })
+        if extra:
+            document.update(extra)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE meta_policies SET active = false WHERE tenant_id = %s AND scope = 'client' AND scope_id = %s",
+                (tenant, client),
+            )
+            cur.execute(
+                """
+                INSERT INTO meta_policies (id, tenant_id, scope, scope_id, version, document, active)
+                VALUES (%s, %s, 'client', %s, 2, %s::jsonb, true)
+                """,
+                (str(uuid.uuid4()), tenant, client, json.dumps(document)),
+            )
+            if thresholds:
+                cur.execute(
+                    """
+                    INSERT INTO meta_policies (id, tenant_id, scope, scope_id, version, document, active)
+                    VALUES (%s, %s, 'platform', %s, 1, %s::jsonb, true)
+                    """,
+                    (str(uuid.uuid4()), tenant, tenant, json.dumps({
+                        "content_approval": {
+                            "ca1_trust": {"min_shadow_posts": 2, "window_days": 30, "min_agreement_rate": 0.5},
+                            "ca1_auto_max_reject_rate": 0.5,
+                            "ca1_dedup": {"max_similarity": 0.8},
+                        }
+                    })),
+                )
+
+    def template(self, *, client: str = CLIENT_A, tenant: str = TENANT_A) -> str:
+        template_id = str(uuid.uuid4())
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO content_items (
+                    id, tenant_id, client_id, format, channel, caption, status,
+                    created_by, is_template, claims_used
+                ) VALUES (%s, %s, %s, 'post', 'fb_page', 'Mẫu bài giới thiệu.', 'draft', 'creator-a', true, '[]'::jsonb)
+                """,
+                (template_id, tenant, client),
+            )
+            digest = template_hash({
+                "caption": "Mẫu bài giới thiệu.", "script": None, "hashtags": None, "cta": None,
+                "claims_used": [], "format": "post", "channel": "fb_page",
+            })
+            cur.execute(
+                """
+                INSERT INTO content_template_approvals
+                    (tenant_id, client_id, template_id, content_hash, approved_by)
+                VALUES (%s, %s, %s, %s, 'approver-a')
+                """,
+                (tenant, client, template_id, digest),
+            )
+        return template_id
+
+    def item(self, *, client: str = CLIENT_A, tenant: str = TENANT_A, caption: str = "Bài giới thiệu.",
+             template_id: str | None = None, sac: list[str] | None = None, claims: list[Any] | None = None,
+             check: bool = True) -> str:
+        item_id = str(uuid.uuid4())
+        calendar = str(uuid.uuid4())
+        with self.admin.cursor() as cur:
+            if sac is not None:
+                cur.execute(
+                    "UPDATE meta_client_context SET sac_categories = %s::jsonb WHERE client_id = %s::uuid",
+                    (json.dumps(sac), client),
+                )
+            cur.execute(
+                """
+                INSERT INTO content_calendar (id, tenant_id, client_id, channel, planned_at, status)
+                VALUES (%s, %s, %s, 'fb_page', %s, 'planned')
+                """,
+                (calendar, tenant, client, CLOCK + timedelta(hours=2)),
+            )
+            cur.execute(
+                """
+                INSERT INTO content_items (
+                    id, tenant_id, client_id, calendar_id, format, channel, caption, status,
+                    created_by, is_template, claims_used, template_id
+                ) VALUES (%s, %s, %s, %s, 'post', 'fb_page', %s, 'draft', 'creator-a', false, %s::jsonb, %s)
+                """,
+                (item_id, tenant, client, calendar, caption, json.dumps(claims or []), template_id),
+            )
+        if check:
+            ContentCompliance(
+                self.app_connect, ocr=FakeOcr(caption), distortion=FakeDistortion(), landing=FakeLanding(),
+            ).check_item(tenant, client, item_id)
+        return item_id
+
+    def seed_trust(self, template_id: str, *, client: str = CLIENT_A, tenant: str = TENANT_A,
+                   outcomes: list[str] | None = None, enabled: bool = True) -> None:
+        outcomes = outcomes or ["approved_verbatim", "approved_verbatim"]
+        with self.admin.cursor() as cur:
+            for outcome in outcomes:
+                shadow_item = str(uuid.uuid4())
+                approval_id = str(uuid.uuid4())
+                cur.execute(
+                    """
+                    INSERT INTO content_items (
+                        id, tenant_id, client_id, format, channel, caption, status,
+                        created_by, is_template, claims_used, template_id
+                    ) VALUES (%s, %s, %s, 'post', 'fb_page', 'Bài shadow.', 'draft', 'creator-a', false, '[]'::jsonb, %s)
+                    """,
+                    (shadow_item, tenant, client, template_id),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO content_approvals (
+                        id, tenant_id, client_id, content_item_id, level, state, fingerprint, submitted_by
+                    ) VALUES (%s, %s, %s, %s, 'CA1', 'APPROVED', 'fp', 'editor-a')
+                    """,
+                    (approval_id, tenant, client, shadow_item),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO content_auto_approvals (
+                        tenant_id, content_item_id, checks, ruleset_version, client_id, approval_id,
+                        mode, would_auto, human_outcome, decided_at
+                    ) VALUES (%s, %s, '{}'::jsonb, 'e6', %s, %s, 'shadow', false, %s, %s)
+                    """,
+                    (tenant, shadow_item, client, approval_id, outcome, CLOCK),
+                )
+            cur.execute(
+                "DELETE FROM content_trust_scores WHERE tenant_id = %s AND client_id = %s AND template_id = %s",
+                (tenant, client, template_id),
+            )
+            cur.execute(
+                """
+                INSERT INTO content_trust_scores (
+                    tenant_id, client_id, template_id, shadow_posts, agreement_rate, reject_rate, enabled
+                ) VALUES (%s, %s, %s, %s, 1, 0, %s)
+                """,
+                (tenant, client, template_id, len(outcomes), enabled),
+            )
+
+    def eligible(self, **kwargs: Any) -> tuple[str, str]:
+        self.policy()
+        template_id = self.template()
+        self.seed_trust(template_id)
+        item_id = self.item(template_id=template_id, **kwargs)
+        return item_id, template_id
+
+    def latest(self, item_id: str) -> dict[str, Any]:
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id::text, state, approver_role, approver_id, level
+                  FROM content_approvals WHERE content_item_id = %s ORDER BY created_at DESC LIMIT 1
+                """,
+                (item_id,),
+            )
+            row = cur.fetchone()
+        return {"id": row[0], "state": row[1], "approver_role": row[2], "approver_id": row[3], "level": row[4]}
+
+    def auto_rows(self, item_id: str) -> list[tuple[Any, ...]]:
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                SELECT mode, decision, checks, trust_score, nearest_content_id, similarity, ruleset_version
+                  FROM content_auto_approvals WHERE content_item_id = %s ORDER BY decided_at
+                """,
+                (item_id,),
+            )
+            return list(cur.fetchall())
+
+    def target(self, *, client: str = CLIENT_A, tenant: str = TENANT_A, channel: str = "fb_page") -> str:
+        connection_id = str(uuid.uuid4())
+        target_id = str(uuid.uuid4())
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO meta_connections (
+                    id, tenant_id, client_id, login_type, token_encrypted, token_expires_at,
+                    granted_permissions, status, last_checked_at
+                ) VALUES (%s, %s, %s, 'fb_login_business', %s, %s, %s::jsonb, 'connected', %s)
+                """,
+                (connection_id, tenant, client, b"user", CLOCK + timedelta(days=30), json.dumps(PAGE_PERMS), CLOCK),
+            )
+            cur.execute(
+                """
+                INSERT INTO publish_targets (
+                    id, tenant_id, client_id, connection_id, channel, page_id, display_name,
+                    account_type, login_type, granted_permissions, page_tasks, ppa_status,
+                    page_token_encrypted, status, last_checked_at
+                ) VALUES (
+                    %s, %s, %s, %s, %s, %s, 'FAKE', 'PAGE', 'fb_login_business', %s::jsonb,
+                    '["CREATE_CONTENT", "MANAGE", "MODERATE"]'::jsonb, 'completed', %s, 'connected', %s
+                )
+                """,
+                (
+                    target_id, tenant, client, connection_id, channel,
+                    str(100000 + (uuid.uuid4().int % 800000)), json.dumps(PAGE_PERMS), b"page", CLOCK,
+                ),
+            )
+        return target_id
+
+    def publish_auto(self, item_id: str) -> tuple[dict[str, Any], FakeE9Graph, str]:
+        target_id = self.target()
+        job = self.publish().enqueue(TENANT_A, "admin-a", {
+            "client_id": CLIENT_A, "content_item_id": item_id, "target_id": target_id,
+        })
+        fake = FakeE9Graph()
+        with block_outbound_network():
+            PublishQueue(self.publish(transport=fake), transport=fake).process_tenant(TENANT_A)
+        stored = self.publish().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        if stored.get("meta_object_id"):
+            fake.created.setdefault(stored["meta_object_id"], {})["is_published"] = True
+            later = CLOCK + timedelta(hours=2, seconds=12)
+            service = ContentPublish(
+                self.app_connect, clock=lambda: later, environ=FLAGS,
+                decrypt=_decrypt, media_url=_media, transport=fake,
+            )
+            with block_outbound_network():
+                PublishQueue(service, transport=fake).process_tenant(TENANT_A)
+            stored = service.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        return stored, fake, target_id
+
+
+class TestMigration(_Base):
+    def _psql(self, user: str, path: Path, single: bool = False) -> subprocess.CompletedProcess[str]:
+        parsed = urlparse(self.url)
+        env = os.environ.copy()
+        env["PGPASSWORD"] = ""
+        cmd = [PSQL, "-h", parsed.hostname or "127.0.0.1", "-p", str(parsed.port), "-U", user,
+               "-d", parsed.path.rsplit("/", 1)[-1], "-v", "ON_ERROR_STOP=1"]
+        if single:
+            cmd.append("-1")
+        cmd.extend(["-f", str(path)])
+        return subprocess.run(cmd, capture_output=True, text=True, env=env)
+
+    def _schema(self) -> tuple[Any, ...]:
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                SELECT c.relname, a.attname
+                  FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
+                 WHERE c.relname IN ('content_auto_approvals', 'content_trust_scores', 'content_post_requests')
+                   AND a.attnum > 0 AND NOT a.attisdropped
+                 ORDER BY 1, 2
+                """
+            )
+            columns = cur.fetchall()
+            cur.execute(
+                """
+                SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid)
+                  FROM pg_constraint
+                 WHERE conname IN (
+                    'content_auto_approvals_mode_check',
+                    'content_post_requests_decider_differs',
+                    'content_auto_approvals_auto_once'
+                 )
+                 ORDER BY 1, 2
+                """
+            )
+            checks = cur.fetchall()
+            cur.execute(
+                """
+                SELECT role_code, caps FROM tenant_role_templates
+                 WHERE role_code IN ('admin_tenant', 'approver', 'editor', 'account_manager')
+                 ORDER BY 1
+                """
+            )
+            caps = cur.fetchall()
+            cur.execute(
+                """
+                SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class
+                 WHERE relname IN ('content_auto_approvals', 'content_trust_scores', 'content_post_requests')
+                 ORDER BY 1
+                """
+            )
+            rls = cur.fetchall()
+            cur.execute(
+                """
+                SELECT tablename, policyname, qual, with_check
+                  FROM pg_policies
+                 WHERE tablename IN ('content_auto_approvals', 'content_trust_scores', 'content_post_requests')
+                 ORDER BY 1, 2
+                """
+            )
+            policies = cur.fetchall()
+            cur.execute(
+                """
+                SELECT event_object_table, trigger_name, action_timing, event_manipulation
+                  FROM information_schema.triggers
+                 WHERE event_object_table IN ('content_auto_approvals', 'content_trust_scores', 'content_post_requests')
+                 ORDER BY 1, 2, 4
+                """
+            )
+            triggers = cur.fetchall()
+            cur.execute(
+                """
+                SELECT tablename, indexname, indexdef
+                  FROM pg_indexes
+                 WHERE tablename IN ('content_auto_approvals', 'content_trust_scores', 'content_post_requests')
+                 ORDER BY 1, 2
+                """
+            )
+            indexes = cur.fetchall()
+        return columns, checks, caps, rls, policies, triggers, indexes
+
+    def _cycle(self, user: str) -> None:
+        for single in (False, True):
+            up = self._psql(user, UP, single)
+            self.assertEqual(up.returncode, 0, up.stderr)
+            up = self._psql(user, UP, single)
+            self.assertEqual(up.returncode, 0, up.stderr)
+        before = self._schema()
+        for single in (False, True):
+            down = self._psql(user, DOWN, single)
+            self.assertEqual(down.returncode, 0, down.stderr)
+        down = self._psql(user, DOWN)
+        self.assertEqual(down.returncode, 0, down.stderr)
+        up = self._psql(user, UP)
+        self.assertEqual(up.returncode, 0, up.stderr)
+        self.assertEqual(self._schema(), before)
+
+    def test_up_twice_down_twice_up(self) -> None:
+        self._cycle("postgres")
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT caps FROM tenant_role_templates WHERE role_code = 'editor'")
+            caps = cur.fetchone()[0]
+        self.assertIn("content_ca1_auto:view", caps)
+        self.assertIn("content_ca1_auto:manage", caps)
+        self.assertIn("content_ca1_auto:quick_takedown", caps)
+
+    def test_owner_role_migration_roundtrip(self) -> None:
+        owner = "content_e11_owner"
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (owner,))
+            if cur.fetchone():
+                cur.execute(f"REASSIGN OWNED BY {owner} TO postgres")
+                cur.execute(f"DROP OWNED BY {owner}")
+                cur.execute(f"DROP ROLE {owner}")
+            cur.execute(f"CREATE ROLE {owner} LOGIN NOSUPERUSER NOBYPASSRLS")
+            cur.execute(f"GRANT CREATE, USAGE ON SCHEMA public TO {owner}")
+            for table in (
+                "content_auto_approvals", "content_trust_scores", "content_post_requests",
+                "schema_migrations", "tenant_role_templates",
+            ):
+                cur.execute(f"ALTER TABLE {table} OWNER TO {owner}")
+            cur.execute(f"GRANT ALL ON schema_migrations TO {owner}")
+        try:
+            self._cycle(owner)
+        finally:
+            with self.admin.cursor() as cur:
+                cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (owner,))
+                if cur.fetchone() is not None:
+                    cur.execute(
+                        "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tableowner = %s",
+                        (owner,),
+                    )
+                    for (table,) in cur.fetchall():
+                        cur.execute(f"ALTER TABLE {table} OWNER TO postgres")
+                    cur.execute(f"REVOKE CREATE, USAGE ON SCHEMA public FROM {owner}")
+                    cur.execute(f"REASSIGN OWNED BY {owner} TO postgres")
+                    cur.execute(f"DROP OWNED BY {owner}")
+                    cur.execute(f"DROP ROLE {owner}")
+            _run(self.admin, UP)
+
+    def test_down_refuses_while_auto_rows_remain(self) -> None:
+        item_id, _ = self.eligible()
+        self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        refused = self._psql("postgres", DOWN)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("content-e11", refused.stderr)
+
+
+class TestAutoApproval(_Base):
+    def test_default_and_flag_off_do_not_auto_approve(self) -> None:
+        item_id, _ = self.eligible()
+        off = dict(FLAGS)
+        off["PTT_META_AGENT_CONTENT_CA1_AUTO_ENABLED"] = "0"
+        cycle = self.approval(off).submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        self.assertEqual(cycle["state"], "PENDING_INTERNAL")
+        self.assertFalse(any(row[0] == "auto" for row in self.auto_rows(item_id)))
+
+    def test_tenant_not_enabled_does_not_auto_approve(self) -> None:
+        self.policy(auto=False)
+        template_id = self.template()
+        self.seed_trust(template_id)
+        item_id = self.item(template_id=template_id)
+        cycle = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        self.assertEqual(cycle["state"], "PENDING_INTERNAL")
+
+    def test_null_thresholds_send_to_editor(self) -> None:
+        self.policy(thresholds=False)
+        template_id = self.template()
+        self.seed_trust(template_id)
+        item_id = self.item(template_id=template_id)
+        cycle = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        self.assertEqual(cycle["state"], "PENDING_INTERNAL")
+        rows = [row for row in self.auto_rows(item_id) if row[1] == "not_auto"]
+        self.assertTrue(rows)
+
+    def test_each_missing_condition_sends_to_editor(self) -> None:
+        self.policy()
+        bare = self.item()
+        self.assertEqual(self.approval().submit(TENANT_A, CLIENT_A, "editor-a", bare)["state"], "PENDING_INTERNAL")
+
+        template_id = self.template()
+        self.seed_trust(template_id, outcomes=["rejected", "rejected"])
+        low = self.item(template_id=template_id, caption="Bài trust thấp.")
+        self.assertEqual(self.approval().submit(TENANT_A, CLIENT_A, "editor-a", low)["state"], "PENDING_INTERNAL")
+
+        self.seed_trust(template_id)
+        similar_caption = "Bài giới thiệu sản phẩm mới hôm nay cho khách."
+        published = self.item(template_id=template_id, caption=similar_caption)
+        cycle = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", published)
+        target_id = self.target()
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT fingerprint FROM content_approvals WHERE id = %s", (cycle["id"],))
+            fingerprint = cur.fetchone()[0]
+            cur.execute(
+                """
+                INSERT INTO publish_jobs (
+                    id, tenant_id, client_id, content_item_id, approval_id, approval_fingerprint,
+                    target_id, channel, planned_at, mode, state, idempotency_key
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'fb_page', %s, 'meta_scheduled', 'PUBLISHED', %s)
+                """,
+                (
+                    str(uuid.uuid4()), TENANT_A, CLIENT_A, published, cycle["id"], fingerprint,
+                    target_id, CLOCK, f"e11-{published}",
+                ),
+            )
+        twin = self.item(template_id=template_id, caption=similar_caption)
+        self.assertEqual(self.approval().submit(TENANT_A, CLIENT_A, "editor-a", twin)["state"], "PENDING_INTERNAL")
+
+        self.policy()
+        missing_template = self.template()
+        missing = self.item(template_id=missing_template, caption="Bài thiếu trust.")
+        self.assertEqual(self.approval().submit(TENANT_A, CLIENT_A, "editor-a", missing)["state"], "PENDING_INTERNAL")
+
+        priced, _ = self.eligible(caption="Ưu đãi mở bán.")
+        priced_cycle = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", priced)
+        self.assertNotEqual(priced_cycle["state"], "APPROVED")
+        self.assertFalse(any(row[0] == "auto" for row in self.auto_rows(priced)))
+
+        person, _ = self.eligible(caption="Bài có người thật.")
+        asset_id = str(uuid.uuid4())
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO content_assets (
+                    id, tenant_id, content_item_id, aspect_ratio, mime, bytes, storage_ref, origin,
+                    client_id, selected, content_sha256
+                ) VALUES (%s, %s, %s, '1:1', 'image/jpeg', 1200, %s, 'real', %s, true, %s)
+                """,
+                (asset_id, TENANT_A, person, f"local/{asset_id}", CLIENT_A, f"e11-{asset_id}"),
+            )
+            cur.execute(
+                """
+                INSERT INTO asset_provenance (tenant_id, asset_id, params, talent_release)
+                VALUES (%s, %s, %s::jsonb, 'đã xác nhận')
+                """,
+                (TENANT_A, asset_id, json.dumps({"has_real_person": True})),
+            )
+        ContentCompliance(
+            self.app_connect, ocr=FakeOcr("Bài có người thật."), distortion=FakeDistortion(), landing=FakeLanding(),
+        ).check_item(TENANT_A, CLIENT_A, person)
+        person_cycle = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", person)
+        self.assertNotEqual(person_cycle["state"], "APPROVED")
+        self.assertFalse(any(row[0] == "auto" for row in self.auto_rows(person)))
+
+    def test_sac_crisis_and_higher_levels_do_not_auto(self) -> None:
+        item_id, _ = self.eligible(sac=["HOUSING"])
+        try:
+            sac_cycle = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+            self.assertNotEqual(sac_cycle["state"], "APPROVED")
+        except Exception:
+            self.assertNotEqual(self.latest(item_id)["state"] if self._has_cycle(item_id) else "NONE", "APPROVED")
+        clean, _ = self.eligible()
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO content_crisis_events (id, tenant_id, client_id, action, reason, actor_id)
+                VALUES (%s, %s, %s, 'enable', 'test', 'admin-a')
+                """,
+                (str(uuid.uuid4()), TENANT_A, CLIENT_A),
+            )
+        try:
+            crisis_cycle = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", clean)
+            self.assertNotEqual(crisis_cycle["state"], "APPROVED")
+        except Exception as exc:
+            self.assertNotEqual(getattr(exc, "code", ""), "")
+
+    def test_eligible_post_is_system_approved_once(self) -> None:
+        item_id, _ = self.eligible()
+        cycle = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        self.assertEqual(cycle["state"], "APPROVED")
+        stored = self.latest(item_id)
+        self.assertEqual(stored["approver_role"], "system_ca1_auto")
+        self.assertEqual(stored["approver_id"], "system:ca1_auto")
+        auto = [row for row in self.auto_rows(item_id) if row[0] == "auto"]
+        self.assertEqual(len(auto), 1)
+        self.assertEqual(auto[0][1], "approved")
+        checks = auto[0][2] if isinstance(auto[0][2], dict) else json.loads(auto[0][2])
+        for key in (
+            "compliance_and_template", "no_price_claim", "no_real_person_or_photoreal",
+            "no_sac_or_restricted", "trust_score", "dedup",
+        ):
+            self.assertIn(key, checks)
+        with self.assertRaises(Exception):
+            self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        self.assertEqual(self.latest(item_id)["state"], "APPROVED")
+        self.assertEqual(len([row for row in self.auto_rows(item_id) if row[0] == "auto"]), 1)
+
+        other, _ = self.eligible(caption="Bài song song.")
+        errors: list[BaseException] = []
+
+        def run() -> None:
+            try:
+                self.approval().submit(TENANT_A, CLIENT_A, "editor-a", other)
+            except Exception as exc:  # one concurrent submit may lose the open-cycle race
+                errors.append(exc)
+
+        threads = [threading.Thread(target=run) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(8)
+        self.assertEqual(len([row for row in self.auto_rows(other) if row[0] == "auto"]), 1)
+
+    def test_draft_similarity_does_not_block_and_shadow_still_compares_drafts(self) -> None:
+        item_id, template_id = self.eligible(caption="Bài giới thiệu sản phẩm mới hôm nay cho khách.")
+        self.item(template_id=template_id, caption="Bài giới thiệu sản phẩm mới hôm nay cho khách.", check=False)
+        cycle = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        self.assertEqual(cycle["state"], "APPROVED")
+        shadow = [row for row in self.auto_rows(item_id) if row[0] == "shadow"]
+        self.assertTrue(shadow)
+
+    def test_looser_client_threshold_is_not_applied(self) -> None:
+        self.policy()
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO meta_policies (id, tenant_id, scope, scope_id, version, document, active)
+                VALUES (%s, %s, 'tenant', %s, 3, %s::jsonb, true)
+                """,
+                (str(uuid.uuid4()), TENANT_A, TENANT_A, json.dumps({
+                    "content_approval": {
+                        "ca1_auto_approve": True,
+                        "ca1_trust": {"min_shadow_posts": 1, "window_days": 30, "min_agreement_rate": 0.1},
+                        "ca1_auto_max_reject_rate": 0.9,
+                        "ca1_dedup": {"max_similarity": 0.99},
+                    }
+                })),
+            )
+        template_id = self.template()
+        self.seed_trust(template_id, outcomes=["approved_verbatim"])
+        item_id = self.item(template_id=template_id)
+        cycle = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        self.assertEqual(cycle["state"], "PENDING_INTERNAL")
+
+    def test_trust_drop_disables_type_and_editor_can_reenable(self) -> None:
+        item_id, template_id = self.eligible()
+        self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE content_auto_approvals SET human_outcome = 'rejected' WHERE client_id = %s AND mode = 'shadow'",
+                (CLIENT_A,),
+            )
+        self.auto().refresh_trust(TENANT_A, CLIENT_A, template_id=template_id)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "SELECT enabled, disabled_reason FROM content_trust_scores WHERE template_id = %s",
+                (template_id,),
+            )
+            enabled, reason = cur.fetchone()
+            cur.execute("SELECT count(*) FROM notification_outbox WHERE tenant_id = %s", (TENANT_A,))
+            notices = cur.fetchone()[0]
+        self.assertFalse(enabled)
+        self.assertTrue(reason)
+        self.assertGreaterEqual(notices, 1)
+        with self.assertRaises(Exception):
+            self.auto().reenable(TENANT_A, "approver-a", self._trust_id(template_id), "bật lại")
+        self.auto().reenable(TENANT_A, "editor-a", self._trust_id(template_id), "đã xem lại")
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT enabled FROM content_trust_scores WHERE template_id = %s", (template_id,))
+            self.assertTrue(cur.fetchone()[0])
+
+    def _has_cycle(self, item_id: str) -> bool:
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT 1 FROM content_approvals WHERE content_item_id = %s", (item_id,))
+            return cur.fetchone() is not None
+
+    def _trust_id(self, template_id: str) -> str:
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT id::text FROM content_trust_scores WHERE template_id = %s", (template_id,))
+            return cur.fetchone()[0]
+
+
+class TestRecheckCancelTakedown(_Base):
+    def test_recheck_blocks_changed_auto_post_and_editor_can_cancel(self) -> None:
+        item_id, _ = self.eligible()
+        self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        target_id = self.target()
+        job = self.publish().enqueue(TENANT_A, "admin-a", {
+            "client_id": CLIENT_A, "content_item_id": item_id, "target_id": target_id,
+        })
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE content_items SET caption = 'Nội dung đã đổi.' WHERE id = %s", (item_id,))
+        with self.assertRaises(PublishError):
+            conn = self.app_connect()
+            try:
+                with conn.cursor() as cur:
+                    self.publish().recheck(conn, cur, TENANT_A, CLIENT_A, item_id, None, target_id)
+            finally:
+                conn.close()
+        cancelled = self.auto().cancel_job(TENANT_A, "editor-a", job["id"], reason="huỷ")
+        self.assertEqual(cancelled["state"], "CANCELLED")
+
+        held, _ = self.eligible(caption="Bài K6.")
+        self.approval().submit(TENANT_A, CLIENT_A, "editor-a", held)
+        target_id = self.target()
+        queued = self.publish().enqueue(TENANT_A, "admin-a", {
+            "client_id": CLIENT_A, "content_item_id": held, "target_id": target_id,
+        })
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO meta_kill_switches (id, tenant_id, level, scope_id, active, reason, actor, activated_at)
+                VALUES (%s, %s, 'K6', %s, true, 'k6', 'admin-a', %s)
+                """,
+                (str(uuid.uuid4()), TENANT_A, CLIENT_A, CLOCK),
+            )
+        fake = FakeE9Graph()
+        with block_outbound_network():
+            PublishQueue(self.publish(transport=fake), transport=fake).process_tenant(TENANT_A)
+        stored = self.publish().get_job(TENANT_A, "admin-a", queued["id"], client_id=CLIENT_A)
+        self.assertNotEqual(stored["state"], "PUBLISHED")
+        self.assertFalse(any(call["method"] == "DELETE" for call in fake.calls))
+
+    def test_quick_takedown_roles_reason_and_once(self) -> None:
+        item_id, template_id = self.eligible()
+        self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        stored, fake, _target = self.publish_auto(item_id)
+        self.assertEqual(stored["state"], "PUBLISHED")
+        self.assertFalse(any(call["method"] == "DELETE" for call in fake.calls))
+        with self.assertRaises(Exception) as missing:
+            self.auto().quick_takedown(TENANT_A, "approver-a", stored["id"], "")
+        self.assertEqual(getattr(missing.exception, "status", 400), 400)
+        done = self.auto().quick_takedown(TENANT_A, "approver-a", stored["id"], "gỡ nhanh", transport=fake)
+        self.assertIn(done["status"], {"DONE", "MANUAL_REQUIRED"})
+        again = self.auto().quick_takedown(TENANT_A, "admin-a", stored["id"], "gỡ lần hai", transport=fake)
+        self.assertEqual(again["id"], done["id"])
+
+        other, _ = self.eligible(caption="Bài editor gỡ.")
+        self.approval().submit(TENANT_A, CLIENT_A, "editor-a", other)
+        other_job, _fake, _ = self.publish_auto(other)
+        editor = self.auto().quick_takedown(TENANT_A, "editor-a", other_job["id"], "gỡ giúp")
+        self.assertEqual(editor["status"], "PENDING_APPROVAL")
+        still = self.publish().get_job(TENANT_A, "admin-a", other_job["id"], client_id=CLIENT_A)
+        self.assertEqual(still["state"], "PUBLISHED")
+        am_job_item, _ = self.eligible(caption="Bài AM gỡ.")
+        self.approval().submit(TENANT_A, CLIENT_A, "editor-a", am_job_item)
+        am_job, am_fake, _ = self.publish_auto(am_job_item)
+        am = self.auto().quick_takedown(TENANT_A, "am-a", am_job["id"], "gỡ giúp")
+        self.assertEqual(am["status"], "PENDING_APPROVAL")
+        self.assertEqual(self.publish().get_job(TENANT_A, "admin-a", am_job["id"], client_id=CLIENT_A)["state"], "PUBLISHED")
+        self.assertFalse(any(call["method"] == "DELETE" for call in am_fake.calls))
+
+        ig_item, _ = self.eligible(caption="Bài IG.")
+        self.approval().submit(TENANT_A, CLIENT_A, "editor-a", ig_item)
+        ig_job, ig_fake, ig_target = self.publish_auto(ig_item)
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE publish_jobs SET channel = 'ig' WHERE id = %s", (ig_job["id"],))
+        ig = self.auto().quick_takedown(TENANT_A, "approver-a", ig_job["id"], "gỡ IG", transport=ig_fake)
+        self.assertEqual(ig["status"], "MANUAL_REQUIRED")
+        self.assertFalse(any(call["method"] == "DELETE" for call in ig_fake.calls))
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "SELECT enabled, disabled_reason FROM content_trust_scores WHERE template_id = %s",
+                (template_id,),
+            )
+            enabled, reason = cur.fetchone()
+            cur.execute(
+                "SELECT count(*) FROM content_post_requests WHERE job_id = %s AND quick_takedown",
+                (stored["id"],),
+            )
+            self.assertEqual(cur.fetchone()[0], 1)
+        self.assertFalse(enabled)
+        self.assertEqual(reason, "quick_takedown")
+        dumped = json.dumps(done)
+        self.assertNotIn(PLAINTEXT, dumped)
+        self.assertNotIn("token_encrypted", dumped)
+
+
+class TestApiAndRls(_Base):
+    def test_scope_kind_and_uuid(self) -> None:
+        status, body = dispatch_ca1_auto(
+            _Deps(self.app_connect), _Who(client_scope=None), "GET", "/content-ca1-auto/log",
+            {"client_id": CLIENT_A}, b"",
+        )
+        self.assertIn(status, {200, 404})
+        if status == 200:
+            self.assertEqual(body.get("rows"), [])
+        status, _body = dispatch_ca1_auto(
+            _Deps(self.app_connect), _Who(client_scope=[CLIENT_A2]), "GET", "/content-ca1-auto/log",
+            {"client_id": CLIENT_A}, b"",
+        )
+        self.assertEqual(status, 404)
+        status, _body = dispatch_ca1_auto(
+            _Deps(self.app_connect), _Who(kind="client"), "GET", "/content-ca1-auto/me", {}, b"",
+        )
+        self.assertEqual(status, 404)
+        status, body = dispatch_ca1_auto(
+            _Deps(self.app_connect), _Who(), "GET", "/content-ca1-auto/log", {"client_id": "bad"}, b"",
+        )
+        self.assertEqual(status, 400)
+
+    def test_rls_hides_other_tenant_and_client(self) -> None:
+        item_id, _ = self.eligible()
+        self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        conn = self.app_connect()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT set_config('app.tenant_id', %s, true)", (TENANT_B,))
+                cur.execute("SELECT count(*) FROM content_auto_approvals WHERE content_item_id = %s", (item_id,))
+                self.assertEqual(cur.fetchone()[0], 0)
+                cur.execute("SELECT set_config('app.tenant_id', %s, true)", (TENANT_A,))
+                cur.execute("SELECT set_config('app.client_id', %s, true)", (CLIENT_A2,))
+                cur.execute("SELECT count(*) FROM content_trust_scores WHERE client_id = %s", (CLIENT_A,))
+                self.assertEqual(cur.fetchone()[0], 0)
+                cur.execute("SELECT count(*) FROM content_auto_approvals WHERE content_item_id = %s", (item_id,))
+                self.assertEqual(cur.fetchone()[0], 0)
+        finally:
+            conn.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
