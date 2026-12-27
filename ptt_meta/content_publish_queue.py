@@ -309,10 +309,19 @@ class PublishQueue:
         client = str(job["client_id"])
         now = _now(self.service._clock)
         policy = publishing_policy(load_content_policy(cur, tenant, client))
+        variant_id = str(job["variant_id"]) if job.get("variant_id") else None
+        self.service._lock_item_target(
+            cur, tenant, str(job["content_item_id"]), variant_id, str(job["target_id"]),
+        )
+        try:
+            self.service._latest_approval(cur, tenant, str(job["content_item_id"]), variant_id)
+        except PublishError:
+            pass
         if not self._still_owned(cur, job):
             self._release_own_lease(cur, job)
             return
         self._begin_attempt(cur, job)
+        uncertain = self.service.unknown_write_pending(cur, job)
         try:
             checked = self.service.recheck(
                 conn, cur, tenant, client, str(job["content_item_id"]),
@@ -323,6 +332,13 @@ class PublishQueue:
             )
             if str(job.get("approval_fingerprint") or "") != str(checked.get("fingerprint") or ""):
                 self._attempt(cur, job, "recheck", "held", error_code="fingerprint_mismatch")
+                if uncertain:
+                    graph = self.graph()
+                    if graph.available:
+                        self._recover_unknown(conn, cur, job, graph, checked)
+                    else:
+                        self._hold(cur, job, "unknown_write_needs_review")
+                    return
                 if str(job.get("state") or "") in {"QUEUED", "ON_HOLD"}:
                     self._cancel(cur, job, "approval_superseded")
                 else:
@@ -332,7 +348,9 @@ class PublishQueue:
             self._attempt(cur, job, "recheck", "ok")
         except PublishError as exc:
             self._attempt(cur, job, "recheck", "held", error_code=exc.code)
-            if exc.code == "not_approved":
+            if uncertain:
+                self._hold(cur, job, "unknown_write_needs_review")
+            elif exc.code == "not_approved":
                 self._cancel(cur, job, exc.code)
             else:
                 self._hold(cur, job, exc.code)

@@ -40,6 +40,12 @@ FB_FORMATS = frozenset({"post", "photo", "carousel", "reel"})
 IG_FORMATS = frozenset({"photo", "carousel", "reel"})
 LIVE_STATES = frozenset({"QUEUED", "META_SCHEDULED", "CONTAINER_CREATED", "PUBLISHED", "ON_HOLD"})
 UNPUSHED_STATES = frozenset({"QUEUED", "ON_HOLD", "CONTAINER_CREATED"})
+UNCERTAIN_HOLDS = frozenset({"transport_unknown", "unknown_write_needs_review"})
+WRITE_STEPS = (
+    "fb_create_scheduled", "fb_publish_now", "fb_photo", "fb_disclosure_edit",
+    "reels_start", "reels_upload", "reels_publish",
+    "ig_container_child", "ig_container", "ig_publish",
+)
 
 Clock = Callable[[], datetime]
 AuditWriter = Callable[..., None]
@@ -535,25 +541,29 @@ class ContentPublish:
         try:
             with conn.cursor() as cur:
                 self._scope(cur, tenant, client)
+                self._latest_approval(cur, tenant, item_id, variant_id)
                 approval = self._approval()
                 subject, _assets, _ctx = approval._load_subject(cur, tenant, client, item_id, variant_id)
                 current = str(subject.get("fingerprint") or "")
                 cur.execute(
                     """
-                    SELECT id::text, approval_fingerprint, state, lease_owner, lease_expires_at
+                    SELECT *
                       FROM publish_jobs
                      WHERE tenant_id = %s::uuid AND content_item_id = %s::uuid
                        AND variant_id IS NOT DISTINCT FROM %s
                        AND state IN ('QUEUED', 'ON_HOLD')
+                     ORDER BY created_at
+                     FOR UPDATE
                     """,
                     (tenant, item_id, variant_id),
                 )
+                names = [d[0] for d in cur.description]
                 now = _now(self._clock)
-                for job_id, fingerprint, state, lease_owner, lease_expires in cur.fetchall():
-                    if str(fingerprint or "") == current:
+                for raw in cur.fetchall():
+                    job = dict(zip(names, raw))
+                    if str(job.get("approval_fingerprint") or "") == current:
                         continue
-                    expires = _as_dt(lease_expires)
-                    if lease_owner and expires is not None and expires > now:
+                    if self._protected_publish(cur, job, now):
                         continue
                     cur.execute(
                         """
@@ -565,7 +575,7 @@ class ContentPublish:
                          WHERE tenant_id = %s::uuid AND id = %s::uuid
                            AND state IN ('QUEUED', 'ON_HOLD')
                         """,
-                        (now, now, tenant, job_id),
+                        (now, now, tenant, str(job["id"])),
                     )
             conn.commit()
         except Exception:
@@ -582,24 +592,79 @@ class ContentPublish:
             (f"publish_target:{tenant}:{item_id}:{variant_id or ''}:{target_id}",),
         )
 
+    def unknown_write_pending(self, cur: Any, job: Mapping[str, Any]) -> bool:
+        hold = str(job.get("hold_reason") or "")
+        if hold in UNCERTAIN_HOLDS:
+            return True
+        if str(job.get("last_error_code") or "") == "transport_unknown":
+            return True
+        cur.execute(
+            """
+            SELECT outcome, step FROM publish_attempts
+             WHERE tenant_id = %s::uuid AND job_id = %s::uuid
+               AND (
+                    step = ANY(%s)
+                    OR step LIKE 'fb_photo%%'
+                    OR step LIKE 'ig_container_child%%'
+               )
+             ORDER BY created_at DESC, attempt_no DESC LIMIT 1
+            """,
+            (str(job["tenant_id"]), str(job["id"]), list(WRITE_STEPS)),
+        )
+        row = cur.fetchone()
+        if not row or row[0] != "unknown":
+            return False
+        step = str(row[1] or "")
+        return step in WRITE_STEPS or step.startswith("fb_photo") or step.startswith("ig_container_child")
+
+    def _protected_publish(self, cur: Any, job: Mapping[str, Any], now: datetime) -> bool:
+        expires = _as_dt(job.get("lease_expires_at"))
+        if job.get("lease_owner") and expires is not None and expires > now:
+            return True
+        if str(job.get("state") or "") in {"META_SCHEDULED", "CONTAINER_CREATED"}:
+            return True
+        return self.unknown_write_pending(cur, job)
+
     def cancel_unpublished_jobs(self, cur: Any, tenant: str, item_id: str, variant_id: str | None, *,
                                 reason: str, actor: str, target_id: str | None = None) -> None:
         now = _now(self._clock)
         sql = """
-            UPDATE publish_jobs
-               SET state = 'CANCELLED', cancel_reason = %s, cancelled_by = %s, cancelled_at = %s,
-                   lease_owner = NULL, lease_expires_at = NULL, hold_reason = NULL, resume_state = NULL,
-                   updated_at = %s
+            SELECT * FROM publish_jobs
              WHERE tenant_id = %s::uuid AND content_item_id = %s::uuid
                AND variant_id IS NOT DISTINCT FROM %s
                AND state IN ('QUEUED', 'ON_HOLD')
-               AND (lease_owner IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= %s)
+             ORDER BY created_at
+             FOR UPDATE
         """
-        params: list[Any] = [reason, actor, now, now, tenant, item_id, variant_id, now]
+        params: list[Any] = [tenant, item_id, variant_id]
         if target_id:
-            sql += " AND target_id = %s::uuid"
+            sql = """
+            SELECT * FROM publish_jobs
+             WHERE tenant_id = %s::uuid AND content_item_id = %s::uuid
+               AND variant_id IS NOT DISTINCT FROM %s
+               AND target_id = %s::uuid
+               AND state IN ('QUEUED', 'ON_HOLD')
+             ORDER BY created_at
+             FOR UPDATE
+            """
             params.append(target_id)
         cur.execute(sql, params)
+        names = [d[0] for d in cur.description]
+        for raw in cur.fetchall():
+            job = dict(zip(names, raw))
+            if self._protected_publish(cur, job, now):
+                continue
+            cur.execute(
+                """
+                UPDATE publish_jobs
+                   SET state = 'CANCELLED', cancel_reason = %s, cancelled_by = %s, cancelled_at = %s,
+                       lease_owner = NULL, lease_expires_at = NULL, hold_reason = NULL, resume_state = NULL,
+                       updated_at = %s
+                 WHERE tenant_id = %s::uuid AND id = %s::uuid
+                   AND state IN ('QUEUED', 'ON_HOLD')
+                """,
+                (reason, actor, now, now, tenant, str(job["id"])),
+            )
 
     def _unfinished_target_jobs(self, cur: Any, tenant: str, item_id: str, variant_id: str | None,
                                 target_id: str) -> list[dict[str, Any]]:
@@ -630,6 +695,8 @@ class ContentPublish:
                     kept = job
                     continue
                 if state in {"QUEUED", "ON_HOLD"}:
+                    if self._protected_publish(cur, job, now):
+                        continue
                     self._refuse_in_flight(job, now)
                     cur.execute(
                         """
@@ -642,7 +709,7 @@ class ContentPublish:
                         (actor, now, now, tenant, str(job["id"])),
                     )
                 continue
-            if state in {"META_SCHEDULED", "CONTAINER_CREATED"}:
+            if state in {"META_SCHEDULED", "CONTAINER_CREATED"} or self._protected_publish(cur, job, now):
                 raise PublishError("job_in_flight", 409)
             if state in {"QUEUED", "ON_HOLD"}:
                 self._refuse_in_flight(job, now)
@@ -860,6 +927,7 @@ class ContentPublish:
                     with conn.cursor() as cur2:
                         self._scope(cur2, tenant, client)
                         self._lock_item_target(cur2, tenant, item_id, variant_id, target_id)
+                        self._latest_approval(cur2, tenant, item_id, variant_id)
                         raced = self._retire_stale_target_jobs(
                             cur2, tenant, item_id, variant_id, target_id, str(checked["fingerprint"]), actor,
                         )
@@ -904,10 +972,22 @@ class ContentPublish:
             with conn.cursor() as cur:
                 self._scope(cur, tenant, None)
                 self._require_manage(cur, tenant, actor)
-                job = self._load_job(cur, tenant, job_id, for_update=True)
-                if not self._scope_allows(client_scope, str(job["client_id"])):
+                peeked = self._load_job(cur, tenant, job_id)
+                if not self._scope_allows(client_scope, str(peeked["client_id"])):
                     raise PublishError("not_found", 404)
-                self._scope(cur, tenant, str(job["client_id"]))
+                self._scope(cur, tenant, str(peeked["client_id"]))
+                variant_id = str(peeked["variant_id"]) if peeked.get("variant_id") else None
+                self._lock_item_target(
+                    cur, tenant, str(peeked["content_item_id"]), variant_id, str(peeked["target_id"]),
+                )
+                self._latest_approval(cur, tenant, str(peeked["content_item_id"]), variant_id)
+                job = self._load_job(cur, tenant, job_id, for_update=True)
+                if (
+                    str(job["client_id"]) != str(peeked["client_id"])
+                    or str(job["content_item_id"]) != str(peeked["content_item_id"])
+                    or str(job["target_id"]) != str(peeked["target_id"])
+                ):
+                    raise PublishError("not_found", 404)
                 result = worker(conn, cur, job)
             conn.commit()
         except PublishError as exc:
@@ -961,6 +1041,8 @@ class ContentPublish:
                 raise PublishError("not_cancellable", 409)
             now = _now(self._clock)
             self._refuse_in_flight(job, now)
+            if self.unknown_write_pending(cur, job):
+                raise PublishError("unknown_write_needs_review", 409)
             cur.execute(
                 """
                 UPDATE publish_jobs
@@ -1043,8 +1125,10 @@ class ContentPublish:
                 str(job["target_id"]), planned_at=_as_dt(job.get("planned_at")), require_future=False,
             )
             if str(job.get("approval_fingerprint") or "") != str(checked.get("fingerprint") or ""):
+                now = _now(self._clock)
+                if self._protected_publish(cur, job, now):
+                    raise PublishError("fingerprint_mismatch", 409)
                 if str(job.get("state") or "") in {"QUEUED", "ON_HOLD"}:
-                    now = _now(self._clock)
                     self._refuse_in_flight(job, now)
                     cur.execute(
                         """

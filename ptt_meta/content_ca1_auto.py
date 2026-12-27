@@ -360,7 +360,7 @@ class ContentCa1Auto:
                 if MANAGE_CAP not in caps and "content:approve_ca1" not in caps:
                     raise Ca1AutoError("forbidden", 403)
                 self._publish._scope(cur, tenant, None)
-                job = self._publish._load_job(cur, tenant, job_id, for_update=True)
+                job = self._publish._load_job(cur, tenant, job_id)
                 if not self._publish._scope_allows(client_scope, str(job["client_id"])):
                     raise Ca1AutoError("not_found", 404)
                 if not self._is_auto_job(cur, tenant, job):
@@ -464,14 +464,25 @@ class ContentCa1Auto:
         try:
             with conn.cursor() as cur:
                 self._publish._scope(cur, tenant, None)
-                job = self._publish._load_job(cur, tenant, job_id, for_update=True)
-                if not self._publish._scope_allows(client_scope, str(job["client_id"])):
+                peeked = self._publish._load_job(cur, tenant, job_id)
+                if not self._publish._scope_allows(client_scope, str(peeked["client_id"])):
                     raise Ca1AutoError("not_found", 404)
+                self._publish._scope(cur, tenant, str(peeked["client_id"]))
+                variant_id = str(peeked["variant_id"]) if peeked.get("variant_id") else None
+                self._publish._lock_item_target(
+                    cur, tenant, str(peeked["content_item_id"]), variant_id, str(peeked["target_id"]),
+                )
+                self._publish._latest_approval(
+                    cur, tenant, str(peeked["content_item_id"]), variant_id,
+                )
+                job = self._publish._load_job(cur, tenant, job_id, for_update=True)
                 if job["state"] == "PUBLISHED":
                     raise Ca1AutoError("already_published", 409)
                 if job["state"] not in {"QUEUED", "META_SCHEDULED", "ON_HOLD", "CONTAINER_CREATED"}:
                     raise Ca1AutoError("not_cancellable", 409)
                 now = _now(self._clock)
+                if self._publish.unknown_write_pending(cur, job):
+                    raise Ca1AutoError("unknown_write_needs_review", 409)
                 if job["state"] == "META_SCHEDULED":
                     from ptt_meta.content_kill import safety_enabled
                     from ptt_meta.content_publish_queue import PublishQueue
