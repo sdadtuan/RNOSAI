@@ -38,6 +38,14 @@ export type BoostProposal = {
   ad_account_id: string | null;
   daily_budget: number | null;
   duration_days: number | null;
+  currency?: string | null;
+  caption_excerpt?: string | null;
+  channel?: string | null;
+  permalink?: string | null;
+  rank_metric?: string | null;
+  rank_value?: number | null;
+  client_median?: number | null;
+  percentile?: number | null;
 };
 
 export type WeeklyReport = {
@@ -89,6 +97,13 @@ export function rejectBoost(token: string, id: string, reason: string) {
   return consoleCall(token, `${BASE}/boost-proposals/${encodeURIComponent(id)}/reject`, {
     method: 'POST',
     body: JSON.stringify({ reason }),
+  });
+}
+
+export function cancelBoost(token: string, id: string, reason: string, manualCampaignCreated: boolean) {
+  return consoleCall(token, `${BASE}/boost-proposals/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+    body: JSON.stringify({ reason, manual_campaign_created: manualCampaignCreated }),
   });
 }
 

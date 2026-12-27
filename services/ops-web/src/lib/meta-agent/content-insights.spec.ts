@@ -15,8 +15,10 @@ const ranking = [{
 }];
 const proposals = [{
   id: 'p1', job_id: 'j1', status: 'PROPOSED', requires_ca3: true, ai_disclosure_required: true,
-  ai_disclosure_note: 'cần kiểm khi tạo ad thật', blocked_reason: null, cr_id: null,
-  manual_note: null, ad_account_id: null, daily_budget: null, duration_days: null,
+  ai_disclosure_note: 'cần kiểm khi tạo ad thật', blocked_reason: 'kill_switch_active:K1', cr_id: null,
+  manual_note: null, ad_account_id: null, daily_budget: 10, duration_days: 2, currency: 'VND',
+  caption_excerpt: 'Bài giới thiệu.', channel: 'fb_page', permalink: 'https://example.invalid/p',
+  rank_metric: 'reach', rank_value: 12, client_median: 8, percentile: 90,
 }];
 const report = {
   sentences: ['Đã đăng 1 bài.'],
@@ -45,6 +47,12 @@ describe('Content Agent E10 ops-web', () => {
     expect(html).toContain('cần kiểm');
     expect(html).toContain('Xác nhận đề xuất');
     expect(html).toContain('chỉ báo yếu');
+    expect(html).toContain('Bài giới thiệu.');
+    expect(html).toContain('fb_page');
+    expect(html).toContain('https://example.invalid/p');
+    expect(html).toContain('trung vị 8');
+    expect(html).toContain('10 VND');
+    expect(html).toContain('kill_switch_active:K1');
     expect(html).not.toContain('Threads');
     expect(html).not.toContain('Group');
     expect(html).not.toContain('ACTIVE');
@@ -59,5 +67,19 @@ describe('Content Agent E10 ops-web', () => {
       caps: ['content_insights:view'], posts, ranking, reasons: [], proposals, report, insightsEnabled: true,
     }));
     expect(viewOnly).not.toContain('Xác nhận đề xuất');
+  });
+
+  it('hiện nút huỷ cho CR_PENDING_MANUAL và lỗi thao tác', () => {
+    const html = renderToStaticMarkup(createElement(ContentInsightsPanels, {
+      caps: ['content_insights:view', 'content_boost:propose'],
+      posts, ranking, reasons: [], insightsEnabled: true, report,
+      proposals: [{
+        ...proposals[0], status: 'CR_PENDING_MANUAL', manual_note: 'cần tạo CR nháp thủ công',
+        blocked_reason: 'cần tạo CR nháp thủ công',
+      }],
+      actionError: 'boost_cap_exceeded',
+    }));
+    expect(html).toContain('Huỷ xác nhận');
+    expect(html).toContain('boost_cap_exceeded');
   });
 });

@@ -71,13 +71,16 @@ CREATE TABLE IF NOT EXISTS content_boost_proposals (
     status                   TEXT NOT NULL DEFAULT 'PROPOSED'
                              CHECK (status IN (
                                'PROPOSED', 'CONFIRMED', 'CR_CREATED', 'CR_PENDING_MANUAL',
-                               'REJECTED', 'EXPIRED', 'BLOCKED'
+                               'REJECTED', 'EXPIRED', 'BLOCKED', 'CANCELLED'
                              )),
     blocked_reason           TEXT,
     ad_account_id            TEXT,
     daily_budget             NUMERIC,
     duration_days            INTEGER,
     currency                 TEXT,
+    cancelled_by             TEXT,
+    cancelled_at             TIMESTAMPTZ,
+    cancel_reason            TEXT,
     requires_ca3             BOOLEAN NOT NULL DEFAULT false,
     sac_decision_id          UUID,
     ai_disclosure_required   BOOLEAN NOT NULL DEFAULT false,
@@ -97,6 +100,41 @@ CREATE TABLE IF NOT EXISTS content_boost_proposals (
     CONSTRAINT content_boost_proposals_target_fk
       FOREIGN KEY (tenant_id, target_id) REFERENCES publish_targets (tenant_id, id)
 );
+
+ALTER TABLE content_boost_proposals ADD COLUMN IF NOT EXISTS cancelled_by TEXT;
+ALTER TABLE content_boost_proposals ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ;
+ALTER TABLE content_boost_proposals ADD COLUMN IF NOT EXISTS cancel_reason TEXT;
+
+DO $$
+DECLARE
+  status_check text;
+BEGIN
+  SELECT conname INTO status_check
+    FROM pg_constraint
+   WHERE conrelid = 'public.content_boost_proposals'::regclass
+     AND contype = 'c'
+     AND pg_get_constraintdef(oid) LIKE '%PROPOSED%';
+  IF status_check IS NOT NULL THEN
+    EXECUTE format('ALTER TABLE content_boost_proposals DROP CONSTRAINT %I', status_check);
+  END IF;
+  ALTER TABLE content_boost_proposals
+    ADD CONSTRAINT content_boost_proposals_status_check
+    CHECK (status IN (
+      'PROPOSED', 'CONFIRMED', 'CR_CREATED', 'CR_PENDING_MANUAL',
+      'REJECTED', 'EXPIRED', 'BLOCKED', 'CANCELLED'
+    ));
+  ALTER TABLE content_boost_proposals DROP CONSTRAINT IF EXISTS content_boost_budget_finite;
+  ALTER TABLE content_boost_proposals
+    ADD CONSTRAINT content_boost_budget_finite
+    CHECK (
+      daily_budget IS NULL
+      OR (daily_budget > 0 AND daily_budget = daily_budget AND daily_budget < 'Infinity'::numeric)
+    );
+  ALTER TABLE content_boost_proposals DROP CONSTRAINT IF EXISTS content_boost_duration_positive;
+  ALTER TABLE content_boost_proposals
+    ADD CONSTRAINT content_boost_duration_positive
+    CHECK (duration_days IS NULL OR duration_days > 0);
+END $$;
 
 CREATE UNIQUE INDEX IF NOT EXISTS content_boost_proposals_open_job
   ON content_boost_proposals (tenant_id, job_id)

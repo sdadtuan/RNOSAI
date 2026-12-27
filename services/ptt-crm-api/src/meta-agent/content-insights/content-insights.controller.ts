@@ -55,6 +55,11 @@ export class ContentInsightsController {
     return this.answer(this.insights.reject(staff, id, body ?? {}));
   }
 
+  @Post('boost-proposals/:id/cancel')
+  cancel(@StaffUser() staff: StaffJwtPayload | undefined, @Param('id') id: string, @Body() body: Body_) {
+    return this.answer(this.insights.cancel(staff, id, body ?? {}));
+  }
+
   @Get('report/weekly')
   weekly(@StaffUser() staff: StaffJwtPayload | undefined, @Query() query: Body_) {
     return this.answer(this.insights.weekly(staff, query ?? {}));

@@ -293,6 +293,38 @@ class ContentInsights:
                 self._publish._scope(cur, tenant, client_id)
                 cur.execute(
                     """
+                    SELECT metrics FROM content_insights
+                     WHERE tenant_id = %s::uuid AND scope = %s AND meta_object_id = %s AND date = %s
+                    """,
+                    (tenant, scope, object_id, day),
+                )
+                existing_row = cur.fetchone()
+                existing = existing_row[0] if existing_row else None
+                if isinstance(existing, str):
+                    existing = json.loads(existing)
+                raw = metrics.get("_raw") if isinstance(metrics.get("_raw"), dict) else {}
+                if not raw:
+                    if isinstance(existing, dict):
+                        kept = dict(existing)
+                        kept["_empty_fetch_at"] = _now(self._clock).isoformat()
+                        cur.execute(
+                            """
+                            UPDATE content_insights
+                               SET metrics = %s::jsonb, fetched_at = %s, updated_at = %s
+                             WHERE tenant_id = %s::uuid AND scope = %s AND meta_object_id = %s AND date = %s
+                            """,
+                            (json.dumps(kept), _now(self._clock), _now(self._clock), tenant, scope, object_id, day),
+                        )
+                    conn.commit()
+                    return "kept"
+                if isinstance(existing, dict):
+                    for key, value in list(metrics.items()):
+                        if key.startswith("_"):
+                            continue
+                        if value is None and existing.get(key) is not None:
+                            metrics[key] = existing[key]
+                cur.execute(
+                    """
                     INSERT INTO content_insights (
                         id, tenant_id, client_id, target_id, job_id, scope, channel, meta_object_id,
                         date, metrics, metric_set_version, fetched_at, updated_at

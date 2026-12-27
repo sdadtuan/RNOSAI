@@ -29,6 +29,7 @@ STAFF_ROUTES = (
     ("GET", re.compile(r"^/content-insights/boost-proposals$")),
     ("POST", re.compile(r"^/content-insights/boost-proposals/(?P<proposal_id>[^/]+)/confirm$")),
     ("POST", re.compile(r"^/content-insights/boost-proposals/(?P<proposal_id>[^/]+)/reject$")),
+    ("POST", re.compile(r"^/content-insights/boost-proposals/(?P<proposal_id>[^/]+)/cancel$")),
     ("GET", re.compile(r"^/content-insights/report/weekly$")),
 )
 
@@ -112,6 +113,10 @@ def _staff(insights: ContentInsights, ranking: ContentRanking, boost: ContentBoo
         )}
     if path.endswith("/reject"):
         return 200, {"ok": True, "proposal": boost.reject(
+            tenant, actor, params["proposal_id"], payload, client_scope=scope,
+        )}
+    if path.endswith("/cancel"):
+        return 200, {"ok": True, "proposal": boost.cancel(
             tenant, actor, params["proposal_id"], payload, client_scope=scope,
         )}
     if path == "/content-insights/report/weekly":

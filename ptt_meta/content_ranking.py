@@ -1,6 +1,7 @@
 """Content Agent E10: rank published posts against the same client's median. No LLM."""
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta, timezone
 from statistics import median
 from typing import Any, Mapping
@@ -127,6 +128,7 @@ class ContentRanking:
         for ch, group in by_channel.items():
             samples: dict[str, list[float]] = {"reach": [], "engagement": [], "clicks": []}
             usable = []
+            counted: dict[str, int] = {"reach": 0, "engagement": 0, "clicks": 0}
             for row in group:
                 metrics = row.get("metrics") or {}
                 if metrics.get("_unreadable"):
@@ -134,9 +136,21 @@ class ContentRanking:
                 usable.append(row)
                 for key in samples:
                     value = metrics.get(key)
-                    if isinstance(value, (int, float)):
-                        samples[key].append(float(value))
-            enough = min_posts is not None and len(usable) >= int(min_posts)
+                    if isinstance(value, bool) or not isinstance(value, (int, float)):
+                        continue
+                    if not math.isfinite(float(value)):
+                        continue
+                    samples[key].append(float(value))
+                    counted[key] += 1
+            valid_count = 0
+            for row in usable:
+                metric = OBJECTIVE_METRIC.get(str(row.get("objective") or ""))
+                value = (row.get("metrics") or {}).get(metric) if metric else None
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    continue
+                if math.isfinite(float(value)):
+                    valid_count += 1
+            enough = min_posts is not None and valid_count >= int(min_posts)
             if min_posts is not None and not enough and "insufficient_data" not in reasons:
                 reasons.append("insufficient_data")
             for row in usable:
@@ -156,7 +170,7 @@ class ContentRanking:
                     "rank_value": value if isinstance(value, (int, float)) else None,
                     "client_median": None,
                     "percentile": None,
-                    "sample_size": len(usable),
+                    "sample_size": valid_count,
                     "eligible_for_boost": False,
                     "reason": None,
                 }

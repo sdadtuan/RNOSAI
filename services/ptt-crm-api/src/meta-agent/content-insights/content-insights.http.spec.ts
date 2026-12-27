@@ -144,6 +144,27 @@ describe('content insights HTTP', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('cancel needs propose cap and strips tenant_id', async () => {
+    process.env[INSIGHTS] = '1';
+    process.env[PUBLISH] = '1';
+    await boot(['content_insights:view']);
+    const denied = await request(app.getHttpServer())
+      .post(`${BASE}/boost-proposals/${PROPOSAL}/cancel`)
+      .set('Authorization', 'Bearer good-a')
+      .send({ reason: 'nham', manual_campaign_created: false });
+    expect([denied.status, denied.body.error]).toEqual([403, 'missing_cap']);
+    await app.close();
+    await boot(['content_boost:propose'], { tenantWide: true });
+    const ok = await request(app.getHttpServer())
+      .post(`${BASE}/boost-proposals/${PROPOSAL}/cancel`)
+      .set('Authorization', 'Bearer good-a')
+      .send({ reason: 'nham', manual_campaign_created: false, tenant_id: 'nope' });
+    expect(ok.status).toBe(201);
+    const forwarded = JSON.parse(String((fetchMock.mock.calls[0][1] as { body: string }).body));
+    expect(forwarded.tenant_id).toBeUndefined();
+    expect(String(fetchMock.mock.calls[0][0])).toContain(`/content-insights/boost-proposals/${PROPOSAL}/cancel`);
+  });
+
   it('bad proposal id is refused before the forward', async () => {
     process.env[INSIGHTS] = '1';
     process.env[PUBLISH] = '1';

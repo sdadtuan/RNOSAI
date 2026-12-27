@@ -5,6 +5,7 @@ Application queries use a NOSUPERUSER NOBYPASSRLS role. Graph, clock and token d
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 import threading
@@ -465,6 +466,7 @@ class _Base(unittest.TestCase):
                 "insights_min_posts_for_ranking": 2,
                 "boost_max_daily_budget": 100,
                 "boost_max_monthly_budget": 1000,
+                "boost_budget_currency": "VND",
             },
             "PB-15": {"enabled": True, "max_level": "L1", "top_post_percentile": 50},
         }
@@ -864,6 +866,23 @@ class TestRankingBoostReport(_Base):
             ContentCompliance(
                 self.app_connect, ocr=FakeOcr("Bài giới thiệu."), distortion=FakeDistortion(), landing=FakeLanding(),
             ).check_item(TENANT_A, CLIENT_A, item_id)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE content_approvals a
+                   SET fingerprint = latest.fingerprint
+                  FROM (
+                    SELECT DISTINCT ON (content_item_id)
+                           content_item_id, results->>'fingerprint' AS fingerprint
+                      FROM content_compliance_checks
+                     WHERE tenant_id = %s AND variant_id IS NULL
+                       AND content_item_id = ANY(%s::uuid[])
+                     ORDER BY content_item_id, checked_at DESC
+                  ) latest
+                 WHERE a.tenant_id = %s AND a.content_item_id = latest.content_item_id
+                """,
+                (TENANT_A, [mid["item_id"], top["item_id"]], TENANT_A),
+            )
         ContentBoost(self.insights()).propose_for_client(TENANT_A, CLIENT_A)
         listed = ContentBoost(self.insights()).list_proposals(TENANT_A, "admin-a", {"client_id": CLIENT_A})
         first = next(row for row in listed["proposals"] if row["job_id"] == mid["job_id"])
@@ -1287,6 +1306,266 @@ class TestRequiredGates(_Base):
             conn.rollback()
         finally:
             conn.close()
+
+
+class TestReviewFixes(_Base):
+    def _account(self, account: str = "act_a", currency: str | None = "VND", client: str = CLIENT_A) -> None:
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO client_channel_accounts (id, client_id, tenant_id, channel, external_account_id, status, currency)
+                VALUES (%s, %s, %s, 'meta', %s, 'active', %s)
+                """,
+                (str(uuid.uuid4()), client, TENANT_A, account, currency),
+            )
+
+    def _open_proposal(self) -> dict[str, Any]:
+        self._ready_rank_policy()
+        self.published(reach=10)
+        top = self.published(reach=40)
+        ContentBoost(self.insights()).propose_for_client(TENANT_A, CLIENT_A)
+        listed = ContentBoost(self.insights()).list_proposals(TENANT_A, "admin-a", {"client_id": CLIENT_A})
+        return next(row for row in listed["proposals"] if row["job_id"] == top["job_id"])
+
+    def test_confirm_rejects_non_finite_budget_and_non_integer_duration(self) -> None:
+        proposal = self._open_proposal()
+        self._account()
+        for budget, duration in (
+            (math.nan, 2), (math.inf, 2), (-math.inf, 2), (True, 2), ("abc", 2),
+            (10, 1.5), (10, True), (10, math.inf),
+        ):
+            with self.assertRaises(Exception) as caught:
+                ContentBoost(self.insights()).confirm(
+                    TENANT_A, "admin-a", proposal["id"],
+                    {"ad_account_id": "act_a", "daily_budget": budget, "duration_days": duration},
+                )
+            self.assertGreaterEqual(getattr(caught.exception, "status", 500), 400)
+            self.assertLess(getattr(caught.exception, "status", 500), 500)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "SELECT status, daily_budget, duration_days FROM content_boost_proposals WHERE id = %s",
+                (proposal["id"],),
+            )
+            status, budget, duration = cur.fetchone()
+            self.assertEqual(status, "PROPOSED")
+            self.assertIsNone(budget)
+            self.assertIsNone(duration)
+            with self.assertRaises(Exception):
+                cur.execute(
+                    "UPDATE content_boost_proposals SET daily_budget = 'NaN'::numeric WHERE id = %s",
+                    (proposal["id"],),
+                )
+            self.admin.rollback()
+
+    def test_concurrent_confirms_respect_daily_cap(self) -> None:
+        self._ready_rank_policy()
+        self.published(reach=10)
+        first = self.published(reach=40)
+        second = self.published(reach=50)
+        ContentBoost(self.insights()).propose_for_client(TENANT_A, CLIENT_A)
+        listed = ContentBoost(self.insights()).list_proposals(TENANT_A, "admin-a", {"client_id": CLIENT_A})
+        proposals = [row for row in listed["proposals"] if row["job_id"] in {first["job_id"], second["job_id"]}]
+        self.assertEqual(len(proposals), 2)
+        self._account()
+        results: list[str] = []
+
+        def worker(proposal_id: str) -> None:
+            try:
+                confirmed = ContentBoost(self.insights()).confirm(
+                    TENANT_A, "admin-a", proposal_id,
+                    {"ad_account_id": "act_a", "daily_budget": 60, "duration_days": 1, "targeted_countries": ["VN"]},
+                )
+                results.append(confirmed["status"])
+            except Exception as exc:
+                results.append(getattr(exc, "code", type(exc).__name__))
+
+        threads = [threading.Thread(target=worker, args=(row["id"],)) for row in proposals]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(sorted(results).count("CR_PENDING_MANUAL"), 1)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                SELECT count(*) FROM content_boost_proposals
+                 WHERE tenant_id = %s AND status = 'CR_PENDING_MANUAL'
+                """,
+                (TENANT_A,),
+            )
+            self.assertEqual(cur.fetchone()[0], 1)
+
+    def test_confirm_rechecks_ttl_publish_state_and_pb15(self) -> None:
+        proposal = self._open_proposal()
+        self._account()
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE content_boost_proposals SET proposed_at = %s WHERE id = %s",
+                (CLOCK - timedelta(hours=73), proposal["id"]),
+            )
+        with self.assertRaises(Exception):
+            ContentBoost(self.insights()).confirm(
+                TENANT_A, "admin-a", proposal["id"],
+                {"ad_account_id": "act_a", "daily_budget": 10, "duration_days": 1, "targeted_countries": ["VN"]},
+            )
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT status FROM content_boost_proposals WHERE id = %s", (proposal["id"],))
+            self.assertEqual(cur.fetchone()[0], "EXPIRED")
+
+        self.setUp()
+        proposal = self._open_proposal()
+        self._account()
+        self.policy(CLIENT_A, {
+            "content_compliance": {"restricted_industries": []},
+            "content": {
+                "top_post_percentile": 50, "insights_min_posts_for_ranking": 2,
+                "boost_max_daily_budget": 100, "boost_max_monthly_budget": 1000,
+            },
+            "PB-15": {"enabled": False, "max_level": "L1", "top_post_percentile": 50},
+        })
+        with self.assertRaises(Exception):
+            ContentBoost(self.insights()).confirm(
+                TENANT_A, "admin-a", proposal["id"],
+                {"ad_account_id": "act_a", "daily_budget": 10, "duration_days": 1, "targeted_countries": ["VN"]},
+            )
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT status FROM content_boost_proposals WHERE id = %s", (proposal["id"],))
+            self.assertEqual(cur.fetchone()[0], "PROPOSED")
+
+    def test_ca3_requires_current_valid_approval(self) -> None:
+        self._ready_rank_policy()
+        self.published(reach=10)
+        top = self.published(reach=40)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE meta_client_context SET sac_categories = '[\"HOUSING\"]'::jsonb WHERE client_id = %s",
+                (CLIENT_A,),
+            )
+        ContentCompliance(
+            self.app_connect, ocr=FakeOcr("Bài giới thiệu."), distortion=FakeDistortion(), landing=FakeLanding(),
+        ).check_item(TENANT_A, CLIENT_A, top["item_id"])
+        ContentBoost(self.insights()).propose_for_client(TENANT_A, CLIENT_A)
+        listed = ContentBoost(self.insights()).list_proposals(TENANT_A, "admin-a", {"client_id": CLIENT_A})
+        proposal = next(row for row in listed["proposals"] if row["job_id"] == top["job_id"])
+        self.assertTrue(proposal["requires_ca3"])
+        self._account()
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE content_approvals SET level = 'CA3', approval_expires_at = %s WHERE id = %s",
+                (CLOCK - timedelta(hours=1), top["approval_id"]),
+            )
+        with self.assertRaises(Exception) as caught:
+            ContentBoost(self.insights()).confirm(
+                TENANT_A, "admin-a", proposal["id"],
+                {"ad_account_id": "act_a", "daily_budget": 10, "duration_days": 1, "targeted_countries": ["VN"]},
+            )
+        self.assertEqual(getattr(caught.exception, "code", ""), "ca3_required")
+
+    def test_blocked_and_expired_can_be_proposed_again(self) -> None:
+        proposal = self._open_proposal()
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE content_boost_proposals SET status = 'BLOCKED', blocked_reason = 'kill_switch_active:K1' WHERE id = %s",
+                (proposal["id"],),
+            )
+        created = ContentBoost(self.insights()).propose_for_client(TENANT_A, CLIENT_A)
+        self.assertGreaterEqual(created["created"], 1)
+        listed = ContentBoost(self.insights()).list_proposals(TENANT_A, "admin-a", {"client_id": CLIENT_A})
+        open_rows = [row for row in listed["proposals"] if row["job_id"] == proposal["job_id"] and row["status"] == "PROPOSED"]
+        self.assertEqual(len(open_rows), 1)
+        self.assertNotEqual(open_rows[0]["id"], proposal["id"])
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT count(*) FROM content_boost_proposals WHERE job_id = %s", (proposal["job_id"],))
+            self.assertEqual(cur.fetchone()[0], 2)
+
+    def test_cancel_pending_manual_releases_budget(self) -> None:
+        proposal = self._open_proposal()
+        self._account()
+        confirmed = ContentBoost(self.insights()).confirm(
+            TENANT_A, "admin-a", proposal["id"],
+            {"ad_account_id": "act_a", "daily_budget": 10, "duration_days": 1, "targeted_countries": ["VN"]},
+        )
+        self.assertEqual(confirmed["status"], "CR_PENDING_MANUAL")
+        status, body = dispatch_insights(
+            _Deps(self.app_connect), _Who(), "POST",
+            f"/content-insights/boost-proposals/{proposal['id']}/cancel", {},
+            json.dumps({"reason": "nham", "manual_campaign_created": False}).encode(),
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["proposal"]["status"], "CANCELLED")
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "SELECT action FROM meta_agent_audit_log WHERE object_ref = %s ORDER BY seq DESC LIMIT 1",
+                (proposal["id"],),
+            )
+            row = cur.fetchone()
+        self.assertIsNotNone(row)
+        created = ContentBoost(self.insights()).propose_for_client(TENANT_A, CLIENT_A)
+        self.assertGreaterEqual(created["created"], 1)
+
+    def test_ranking_min_posts_counts_only_valid_rank_metric(self) -> None:
+        self.policy(CLIENT_A, {
+            "content_compliance": {"restricted_industries": []},
+            "content": {"top_post_percentile": 50, "insights_min_posts_for_ranking": 3},
+            "PB-15": {"enabled": True, "max_level": "L1"},
+        })
+        self.published(reach=0)
+        self.published(reach=40)
+        missing = self.published(reach=None)
+        self.store_insight(missing["job_id"], missing["target_id"], missing["object_id"], CLIENT_A, TENANT_A, 0)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE content_insights SET metrics = %s::jsonb WHERE job_id = %s",
+                (json.dumps({"reach": None, "engagement": 1, "clicks": 1}), missing["job_id"]),
+            )
+        ranking = ContentRanking(self.insights()).rank_client(TENANT_A, "admin-a", CLIENT_A)
+        self.assertIn("insufficient_data", ranking["reasons"])
+        zero = next(row for row in ranking["posts"] if row["rank_value"] == 0)
+        self.assertEqual(zero["rank_value"], 0)
+
+    def test_empty_graph_payload_keeps_old_metrics(self) -> None:
+        post = self.published(reach=11)
+        fake = FakeInsightsGraph()
+        fake.metrics = {}
+        with block_outbound_network():
+            self.insights(transport=fake).refresh_tenant(TENANT_A)
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT metrics FROM content_insights WHERE job_id = %s", (post["job_id"],))
+            metrics = cur.fetchone()[0]
+        self.assertEqual(metrics["reach"], 11)
+        fake.metrics = {"post_impressions_unique": 0, "post_engaged_users": 4}
+        with block_outbound_network():
+            self.insights(transport=fake).refresh_tenant(TENANT_A)
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT metrics FROM content_insights WHERE job_id = %s", (post["job_id"],))
+            metrics = cur.fetchone()[0]
+        self.assertEqual(metrics["reach"], 0)
+        self.assertEqual(metrics["engagement"], 4)
+        self.assertEqual(metrics["clicks"], 11)
+
+    def test_list_proposals_includes_post_and_rank_fields(self) -> None:
+        proposal = self._open_proposal()
+        self.assertTrue(proposal.get("caption_excerpt") or proposal.get("caption"))
+        self.assertEqual(proposal.get("channel"), "fb_page")
+        self.assertTrue(proposal.get("permalink"))
+        self.assertIsNotNone(proposal.get("client_median"))
+        self.assertIn("requires_ca3", proposal)
+        self.assertIn("ai_disclosure_required", proposal)
+        self.assertIn("blocked_reason", proposal)
+
+    def test_confirm_requires_matching_currency(self) -> None:
+        proposal = self._open_proposal()
+        self._account(currency=None)
+        with self.assertRaises(Exception):
+            ContentBoost(self.insights()).confirm(
+                TENANT_A, "admin-a", proposal["id"],
+                {"ad_account_id": "act_a", "daily_budget": 10, "duration_days": 1, "targeted_countries": ["VN"]},
+            )
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT status, currency FROM content_boost_proposals WHERE id = %s", (proposal["id"],))
+            status, currency = cur.fetchone()
+        self.assertEqual(status, "PROPOSED")
+        self.assertIsNone(currency)
 
 
 if __name__ == "__main__":

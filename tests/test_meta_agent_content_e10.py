@@ -120,6 +120,7 @@ class TestMetricsAndRanking(unittest.TestCase):
         self.assertIsNone(keys["content.boost_default_daily_budget"])
         self.assertIsNone(keys["content.boost_max_daily_budget"])
         self.assertIsNone(keys["content.boost_max_monthly_budget"])
+        self.assertIsNone(keys["content.boost_budget_currency"])
         self.assertEqual(keys["content.insights_lookback_days"], 28)
         self.assertEqual(keys["PB-15"]["enabled"], False)
         self.assertEqual(policy_param("content.boost_proposal_ttl_hours").value, 72)

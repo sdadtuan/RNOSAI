@@ -6,6 +6,7 @@ so a confirmed proposal stays CR_PENDING_MANUAL. E10 never sets ACTIVE.
 from __future__ import annotations
 
 import json
+import math
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
@@ -35,6 +36,23 @@ def _now(clock: Any) -> datetime:
     return value
 
 
+def _finite_number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        return None
+    return number
+
+
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if value <= 0:
+        return None
+    return value
+
+
 def pb15_enabled(policy: Mapping[str, Any]) -> bool:
     raw = policy.get("PB-15")
     if isinstance(raw, Mapping):
@@ -61,9 +79,12 @@ class ContentBoost:
                     self._insights._publish._scope(cur, tenant, client_id)
                     cur.execute(
                         """
-                        SELECT * FROM content_boost_proposals
-                         WHERE tenant_id = %s::uuid AND client_id = %s::uuid
-                         ORDER BY proposed_at DESC
+                        SELECT p.*, j.channel, j.permalink, left(i.caption, 160) AS caption_excerpt
+                          FROM content_boost_proposals p
+                          JOIN publish_jobs j ON j.tenant_id = p.tenant_id AND j.id = p.job_id
+                          JOIN content_items i ON i.tenant_id = j.tenant_id AND i.id = j.content_item_id
+                         WHERE p.tenant_id = %s::uuid AND p.client_id = %s::uuid
+                         ORDER BY p.proposed_at DESC
                         """,
                         (tenant, client_id),
                     )
@@ -76,9 +97,12 @@ class ContentBoost:
                         self._insights._publish._scope(cur, tenant, None)
                         cur.execute(
                             """
-                            SELECT * FROM content_boost_proposals
-                             WHERE tenant_id = %s::uuid AND client_id = ANY(%s::uuid[])
-                             ORDER BY proposed_at DESC
+                            SELECT p.*, j.channel, j.permalink, left(i.caption, 160) AS caption_excerpt
+                              FROM content_boost_proposals p
+                              JOIN publish_jobs j ON j.tenant_id = p.tenant_id AND j.id = p.job_id
+                              JOIN content_items i ON i.tenant_id = j.tenant_id AND i.id = j.content_item_id
+                             WHERE p.tenant_id = %s::uuid AND p.client_id = ANY(%s::uuid[])
+                             ORDER BY p.proposed_at DESC
                             """,
                             (tenant, allowed),
                         )
@@ -86,9 +110,12 @@ class ContentBoost:
                         self._insights._publish._scope(cur, tenant, None)
                         cur.execute(
                             """
-                            SELECT * FROM content_boost_proposals
-                             WHERE tenant_id = %s::uuid
-                             ORDER BY proposed_at DESC
+                            SELECT p.*, j.channel, j.permalink, left(i.caption, 160) AS caption_excerpt
+                              FROM content_boost_proposals p
+                              JOIN publish_jobs j ON j.tenant_id = p.tenant_id AND j.id = p.job_id
+                              JOIN content_items i ON i.tenant_id = j.tenant_id AND i.id = j.content_item_id
+                             WHERE p.tenant_id = %s::uuid
+                             ORDER BY p.proposed_at DESC
                             """,
                             (tenant,),
                         )
@@ -139,32 +166,19 @@ class ContentBoost:
         account = str(payload.get("ad_account_id") or "").strip()
         budget = payload.get("daily_budget")
         duration = payload.get("duration_days")
-        if not account or budget in (None, "") or duration in (None, ""):
-            raise PublishError("boost_confirm_incomplete", 400)
-        try:
-            budget_n = float(budget)
-            duration_n = int(duration)
-        except (TypeError, ValueError):
-            raise PublishError("boost_confirm_incomplete", 400) from None
-        if budget_n <= 0 or duration_n <= 0:
+        budget_n = _finite_number(budget)
+        duration_n = _positive_int(duration)
+        if not account or budget_n is None or duration_n is None:
             raise PublishError("boost_confirm_incomplete", 400)
         conn = self._insights._connect()
         try:
             with conn.cursor() as cur:
                 self._insights._require_propose(cur, tenant, actor)
                 self._insights._publish._scope(cur, tenant, None)
-                cur.execute(
-                    """
-                    SELECT * FROM content_boost_proposals
-                     WHERE tenant_id = %s::uuid AND id = %s::uuid
-                     FOR UPDATE
-                    """,
-                    (tenant, proposal_id),
-                )
-                row = cur.fetchone()
-                if row is None:
+                located = self._lock_proposal(cur, tenant, proposal_id)
+                if located is None:
                     raise PublishError("not_found", 404)
-                proposal = dict(zip([d[0] for d in cur.description], row))
+                proposal = located
                 client_id = str(proposal["client_id"])
                 if not self._insights._publish._scope_allows(client_scope, client_id):
                     raise PublishError("not_found", 404)
@@ -175,6 +189,10 @@ class ContentBoost:
                     raise PublishError("proposal_not_open", 409)
                 self._insights._publish._scope(cur, tenant, client_id)
                 reason = self._confirm_block_reason(cur, tenant, client_id, proposal, account, budget_n, duration_n)
+                if reason == "proposal_expired":
+                    self._mark_expired(cur, tenant, proposal_id)
+                    conn.commit()
+                    raise PublishError("proposal_expired", 409)
                 if reason:
                     status = "BLOCKED" if reason.startswith("kill_") or reason.startswith("breaker_") or reason == "kill_state_unknown" or reason == "breaker_state_unknown" else proposal["status"]
                     if status == "BLOCKED":
@@ -198,7 +216,7 @@ class ContentBoost:
                 if isinstance(countries, str):
                     countries = [countries]
                 decision_id = self._write_sac(cur, conn, tenant, client_id, proposal_id, actor, list(countries))
-                currency = self._account_currency(cur, tenant, client_id, account)
+                currency = str(self._account_currency(cur, tenant, client_id, account) or "").strip() or None
                 cur.execute(
                     """
                     UPDATE content_boost_proposals
@@ -239,18 +257,10 @@ class ContentBoost:
             with conn.cursor() as cur:
                 self._insights._require_propose(cur, tenant, actor)
                 self._insights._publish._scope(cur, tenant, None)
-                cur.execute(
-                    """
-                    SELECT * FROM content_boost_proposals
-                     WHERE tenant_id = %s::uuid AND id = %s::uuid
-                     FOR UPDATE
-                    """,
-                    (tenant, proposal_id),
-                )
-                row = cur.fetchone()
-                if row is None:
+                located = self._lock_proposal(cur, tenant, proposal_id)
+                if located is None:
                     raise PublishError("not_found", 404)
-                proposal = dict(zip([d[0] for d in cur.description], row))
+                proposal = located
                 if not self._insights._publish._scope_allows(client_scope, str(proposal["client_id"])):
                     raise PublishError("not_found", 404)
                 if proposal["status"] != "PROPOSED":
@@ -270,6 +280,96 @@ class ContentBoost:
             conn.close()
         return self._public_dict(proposal)
 
+    def cancel(
+        self, tenant: str, actor: str, proposal_id: str, payload: Mapping[str, Any], *, client_scope: Any = "*",
+    ) -> dict[str, Any]:
+        require_insights(self._insights._environ)
+        reason = str(payload.get("reason") or "").strip()
+        if not reason:
+            raise PublishError("reason_required", 400)
+        created = payload.get("manual_campaign_created")
+        if created is True or created is None or created == "":
+            raise PublishError("manual_campaign_unknown", 409)
+        if created is not False:
+            raise PublishError("manual_campaign_unknown", 409)
+        conn = self._insights._connect()
+        try:
+            with conn.cursor() as cur:
+                self._insights._require_propose(cur, tenant, actor)
+                self._insights._publish._scope(cur, tenant, None)
+                proposal = self._lock_proposal(cur, tenant, proposal_id)
+                if proposal is None:
+                    raise PublishError("not_found", 404)
+                if not self._insights._publish._scope_allows(client_scope, str(proposal["client_id"])):
+                    raise PublishError("not_found", 404)
+                if proposal.get("cr_id"):
+                    raise PublishError("cr_exists", 409)
+                if proposal["status"] != "CR_PENDING_MANUAL":
+                    raise PublishError("proposal_not_open", 409)
+                now = _now(self._insights._clock)
+                cur.execute(
+                    """
+                    UPDATE content_boost_proposals
+                       SET status = 'CANCELLED', cancelled_by = %s, cancelled_at = %s,
+                           cancel_reason = %s, updated_at = %s
+                     WHERE tenant_id = %s::uuid AND id = %s::uuid
+                    """,
+                    (actor, now, reason, now, tenant, proposal_id),
+                )
+                self._insights._publish._audit(
+                    cur, tenant, actor, "content_boost_cancel", proposal_id,
+                    {"reason": reason, "status": "CANCELLED"},
+                )
+                proposal["status"] = "CANCELLED"
+                proposal["cancelled_by"] = actor
+                proposal["cancelled_at"] = now
+                proposal["cancel_reason"] = reason
+            conn.commit()
+        except PublishError:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return self._public_dict(proposal)
+
+    def _lock_proposal(self, cur: Any, tenant: str, proposal_id: str) -> dict[str, Any] | None:
+        cur.execute(
+            """
+            SELECT client_id::text FROM content_boost_proposals
+             WHERE tenant_id = %s::uuid AND id = %s::uuid
+            """,
+            (tenant, proposal_id),
+        )
+        found = cur.fetchone()
+        if found is None:
+            return None
+        cur.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))",
+            (f"content-boost:{tenant}:{found[0]}",),
+        )
+        cur.execute(
+            """
+            SELECT * FROM content_boost_proposals
+             WHERE tenant_id = %s::uuid AND id = %s::uuid
+             FOR UPDATE
+            """,
+            (tenant, proposal_id),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return None
+        return dict(zip([d[0] for d in cur.description], row))
+
+    def _mark_expired(self, cur: Any, tenant: str, proposal_id: str) -> None:
+        cur.execute(
+            """
+            UPDATE content_boost_proposals
+               SET status = 'EXPIRED', updated_at = %s
+             WHERE tenant_id = %s::uuid AND id = %s::uuid AND status = 'PROPOSED'
+            """,
+            (_now(self._insights._clock), tenant, proposal_id),
+        )
+
     def _try_propose(self, tenant: str, client_id: str, post: Mapping[str, Any]) -> bool:
         conn = self._insights._connect()
         try:
@@ -285,7 +385,7 @@ class ContentBoost:
                     (tenant, post["job_id"]),
                 )
                 ai_row = cur.fetchone()
-                key = f"boost:{post['job_id']}"
+                key = f"boost:{post['job_id']}:{uuid.uuid4()}"
                 cur.execute(
                     """
                     INSERT INTO content_boost_proposals (
@@ -315,7 +415,9 @@ class ContentBoost:
         finally:
             conn.close()
 
-    def _proposal_gate(self, cur: Any, tenant: str, client_id: str, post: Mapping[str, Any]) -> str | None:
+    def _proposal_gate(
+        self, cur: Any, tenant: str, client_id: str, post: Mapping[str, Any], *, exclude_id: str | None = None,
+    ) -> str | None:
         cur.execute(
             """
             SELECT j.state, j.content_item_id::text, j.variant_id::text, t.status
@@ -341,6 +443,20 @@ class ContentBoost:
         )
         if cur.fetchone():
             return "post_deleted"
+        cur.execute(
+            """
+            SELECT metrics FROM content_insights
+             WHERE tenant_id = %s::uuid AND job_id = %s::uuid AND scope = 'post'
+             ORDER BY date DESC LIMIT 1
+            """,
+            (tenant, post["job_id"]),
+        )
+        insight = cur.fetchone()
+        metrics = insight[0] if insight else None
+        if isinstance(metrics, str):
+            metrics = json.loads(metrics)
+        if isinstance(metrics, Mapping) and metrics.get("_unreadable"):
+            return "post_unreadable"
         conn = cur.connection
         gate = content_compliance_gate(
             conn, tenant_id=tenant, client_id=client_id, item_id=row[1], variant_id=row[2],
@@ -369,12 +485,31 @@ class ContentBoost:
             valid_ids = {str(item.get("claim_id")) for item in valid}
             if any(claim_id not in valid_ids for claim_id in used_ids):
                 return "claim_expired"
+        if exclude_id is None:
+            policy = self._insights.policy(cur, tenant, client_id)
+            ttl = int(policy.get("content.boost_proposal_ttl_hours") or 72)
+            cur.execute(
+                """
+                SELECT updated_at FROM content_boost_proposals
+                 WHERE tenant_id = %s::uuid AND job_id = %s::uuid AND status = 'REJECTED'
+                 ORDER BY updated_at DESC LIMIT 1
+                """,
+                (tenant, post["job_id"]),
+            )
+            rejected = cur.fetchone()
+            if rejected and rejected[0] is not None:
+                rejected_at = rejected[0]
+                if rejected_at.tzinfo is None:
+                    rejected_at = rejected_at.replace(tzinfo=timezone.utc)
+                if _now(self._insights._clock) < rejected_at + timedelta(hours=ttl):
+                    return "rejected_cooldown"
         cur.execute(
             """
             SELECT 1 FROM content_boost_proposals
              WHERE tenant_id = %s::uuid AND job_id = %s::uuid AND status = ANY(%s)
+               AND (%s::uuid IS NULL OR id <> %s::uuid)
             """,
-            (tenant, post["job_id"], list(OPEN_STATUSES)),
+            (tenant, post["job_id"], list(OPEN_STATUSES), exclude_id, exclude_id),
         )
         if cur.fetchone():
             return "proposal_open"
@@ -388,18 +523,31 @@ class ContentBoost:
             "job_id": str(proposal["job_id"]),
             "target_id": str(proposal["target_id"]),
         }
-        gate = self._proposal_gate_for_confirm(cur, tenant, client_id, post)
+        policy = self._insights.policy(cur, tenant, client_id)
+        if not pb15_enabled(policy):
+            return "conditions_changed"
+        ttl = int(policy.get("content.boost_proposal_ttl_hours") or 72)
+        proposed_at = proposal.get("proposed_at")
+        if proposed_at is not None:
+            if getattr(proposed_at, "tzinfo", None) is None:
+                proposed_at = proposed_at.replace(tzinfo=timezone.utc)
+            if _now(self._insights._clock) >= proposed_at + timedelta(hours=ttl):
+                return "proposal_expired"
+        gate = self._proposal_gate(cur, tenant, client_id, post, exclude_id=str(proposal["id"]))
         if gate:
             return "conditions_changed"
-        if proposal.get("requires_ca3") and not self._ca3_approved(cur, tenant, str(proposal["job_id"])):
+        requires_ca3 = self._client_has_sac(cur, tenant, client_id)
+        if requires_ca3 and not self._ca3_approved(cur, tenant, client_id, str(proposal["job_id"])):
             return "ca3_required"
         if not self._account_belongs(cur, tenant, client_id, account):
             return "ad_account_not_in_client"
-        policy = self._insights.policy(cur, tenant, client_id)
         daily_cap = policy.get("content.boost_max_daily_budget")
         monthly_cap = policy.get("content.boost_max_monthly_budget")
         if daily_cap is None or monthly_cap is None:
             return "boost_cap_unset"
+        currency_reason = self._currency_block(cur, tenant, client_id, account, policy)
+        if currency_reason:
+            return currency_reason
         planned = budget * duration
         if budget > float(daily_cap) or planned > float(monthly_cap):
             return "boost_cap_exceeded"
@@ -548,19 +696,49 @@ class ContentBoost:
         cats = row[0] if isinstance(row[0], list) else json.loads(row[0] or "[]")
         return bool({str(item).upper() for item in cats} & SAC_VALUES)
 
-    def _ca3_approved(self, cur: Any, tenant: str, job_id: str) -> bool:
+    def _currency_block(
+        self, cur: Any, tenant: str, client_id: str, account: str, policy: Mapping[str, Any],
+    ) -> str | None:
+        account_currency = str(self._account_currency(cur, tenant, client_id, account) or "").strip()
+        cap_currency = str(policy.get("content.boost_budget_currency") or "").strip()
+        if not account_currency or not cap_currency:
+            return "currency_unset"
+        if account_currency != cap_currency:
+            return "currency_mismatch"
         cur.execute(
             """
-            SELECT 1
-              FROM publish_jobs j
-              JOIN content_approvals a ON a.tenant_id = j.tenant_id AND a.content_item_id = j.content_item_id
-             WHERE j.tenant_id = %s::uuid AND j.id = %s::uuid
-               AND a.level = 'CA3' AND a.state = 'APPROVED'
-             LIMIT 1
+            SELECT DISTINCT currency FROM content_boost_proposals
+             WHERE tenant_id = %s::uuid AND client_id = %s::uuid
+               AND status IN ('CONFIRMED', 'CR_CREATED', 'CR_PENDING_MANUAL')
+            """,
+            (tenant, client_id),
+        )
+        for (currency,) in cur.fetchall():
+            if not currency or str(currency) != str(cap_currency):
+                return "currency_mismatch"
+        return None
+
+    def _ca3_approved(self, cur: Any, tenant: str, client_id: str, job_id: str) -> bool:
+        cur.execute(
+            """
+            SELECT content_item_id::text, variant_id::text, target_id::text, planned_at
+              FROM publish_jobs
+             WHERE tenant_id = %s::uuid AND id = %s::uuid
             """,
             (tenant, job_id),
         )
-        return cur.fetchone() is not None
+        row = cur.fetchone()
+        if not row:
+            return False
+        try:
+            checked = self._insights._publish.recheck(
+                cur.connection, cur, tenant, client_id, row[0], row[1], row[2],
+                planned_at=row[3], require_future=False,
+            )
+        except PublishError:
+            return False
+        cycle = checked.get("cycle") or {}
+        return cycle.get("level") == "CA3" and cycle.get("state") == "APPROVED"
 
     def _write_sac(
         self, cur: Any, conn: Any, tenant: str, client_id: str, proposal_id: str, actor: str, countries: list[str],

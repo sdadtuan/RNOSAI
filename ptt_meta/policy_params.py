@@ -365,6 +365,7 @@ CONTENT_POLICY_DEFAULTS: tuple[PolicyParam, ...] = (
     _row("content.boost_max_daily_budget", None, "FR-18.19 (đề xuất)", STATUS_UNSET),
     _row("content.boost_max_monthly_budget", None, "FR-18.19 (đề xuất)", STATUS_UNSET),
     _row("content.boost_proposal_ttl_hours", 72, "PB-15 (đề xuất)", STATUS_MD),
+    _row("content.boost_budget_currency", None, "QC-15 (đề xuất)", STATUS_UNSET),
     _row("PB-15", {"enabled": False, "max_level": "L1", "top_post_percentile": None}, "Phụ lục A", STATUS_DECIDED),
 )
 

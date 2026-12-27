@@ -9,6 +9,7 @@ import { ConsoleApiError } from '@/lib/meta-agent/console';
 import {
   canProposeBoost,
   canViewInsights,
+  cancelBoost,
   confirmBoost,
   listBoostProposals,
   listInsightPosts,
@@ -32,6 +33,8 @@ export function ContentInsightsPanels({
   insightsEnabled,
   onConfirm,
   onReject,
+  onCancel,
+  actionError,
 }: {
   caps: string[];
   posts: InsightPost[];
@@ -42,6 +45,8 @@ export function ContentInsightsPanels({
   insightsEnabled: boolean;
   onConfirm?: (proposalId: string, body: { ad_account_id: string; daily_budget: number; duration_days: number }) => void;
   onReject?: (proposalId: string, reason: string) => void;
+  onCancel?: (proposalId: string, reason: string, manualCampaignCreated: boolean) => void;
+  actionError?: string;
 }) {
   if (!insightsEnabled) return null;
   const propose = canProposeBoost(caps);
@@ -80,11 +85,29 @@ export function ContentInsightsPanels({
           ))}
         </ul>
       </Card>
+      {actionError ? <p>{actionError}</p> : null}
       <Card>
         <h2>Đề xuất boost</h2>
         {proposals.map((row) => (
           <div key={row.id} style={{ borderTop: '1px solid #ddd', padding: '8px 0' }}>
             <p>{row.status}{row.requires_ca3 ? ' · CA3' : ''}{row.ai_disclosure_required ? ' · khai báo AI: cần kiểm' : ''}</p>
+            <p>
+              {row.caption_excerpt || 'Chưa có trích nội dung'}
+              {row.channel ? ` · ${row.channel}` : ''}
+              {row.permalink ? (
+                <>
+                  {' · '}
+                  <a href={row.permalink}>{row.permalink}</a>
+                </>
+              ) : null}
+            </p>
+            <p>
+              {row.rank_metric ?? 'metric'} {row.rank_value ?? '—'} · trung vị {row.client_median ?? '—'} · percentile {row.percentile ?? '—'}
+            </p>
+            <p>
+              {row.daily_budget != null ? `${row.daily_budget}${row.currency ? ` ${row.currency}` : ''}` : 'Chưa có ngân sách'}
+              {row.blocked_reason ? ` · ${row.blocked_reason}` : ''}
+            </p>
             {row.manual_note ? <p>{row.manual_note}</p> : null}
             {row.cr_id ? <p>CR {row.cr_id}</p> : null}
             {propose && row.status === 'PROPOSED' ? (
@@ -116,6 +139,24 @@ export function ContentInsightsPanels({
                 </Button>
               </form>
             ) : null}
+            {propose && row.status === 'CR_PENDING_MANUAL' ? (
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const data = new FormData(event.currentTarget);
+                  const reason = String(data.get('cancel_reason') || '');
+                  const noCampaign = data.get('manual_campaign_created') === 'false';
+                  onCancel?.(row.id, reason, !noCampaign);
+                }}
+              >
+                <Input name="cancel_reason" placeholder="Lý do huỷ" />
+                <label>
+                  <input type="checkbox" name="manual_campaign_created" value="false" />
+                  Chưa tạo chiến dịch thủ công
+                </label>
+                <Button type="submit">Huỷ xác nhận</Button>
+              </form>
+            ) : null}
           </div>
         ))}
       </Card>
@@ -140,6 +181,7 @@ export function ContentInsightsScreen() {
   const [proposals, setProposals] = useState<BoostProposal[]>([]);
   const [report, setReport] = useState<WeeklyReport | null>(null);
   const [insightsEnabled, setInsightsEnabled] = useState(false);
+  const [actionError, setActionError] = useState('');
   useEffect(() => {
     if (!metaAgentContentEnabled()) return;
     const token = getAccessToken();
@@ -186,19 +228,44 @@ export function ContentInsightsScreen() {
         proposals={proposals}
         report={report}
         insightsEnabled={insightsEnabled}
+        actionError={actionError}
         onConfirm={(proposalId, body) => {
           const token = getAccessToken();
           if (!token) return;
-          confirmBoost(token, proposalId, body).then(() =>
-            listBoostProposals(token, clientId).then((next) => setProposals(next.proposals ?? [])),
-          );
+          confirmBoost(token, proposalId, body).then(() => {
+            setActionError('');
+            return listBoostProposals(token, clientId).then((next) => setProposals(next.proposals ?? []));
+          }).catch((error: unknown) => {
+            setActionError(error instanceof Error ? error.message : 'Không xác nhận được');
+          });
         }}
         onReject={(proposalId, rejectReason) => {
           const token = getAccessToken();
           if (!token) return;
-          rejectBoost(token, proposalId, rejectReason).then(() =>
-            listBoostProposals(token, clientId).then((next) => setProposals(next.proposals ?? [])),
-          );
+          rejectBoost(token, proposalId, rejectReason).then(() => {
+            setActionError('');
+            return listBoostProposals(token, clientId).then((next) => setProposals(next.proposals ?? []));
+          }).catch((error: unknown) => {
+            setActionError(error instanceof Error ? error.message : 'Không từ chối được');
+          });
+        }}
+        onCancel={(proposalId, reason, manualCampaignCreated) => {
+          const token = getAccessToken();
+          if (!token) return;
+          if (!reason.trim()) {
+            setActionError('Cần nhập lý do huỷ');
+            return;
+          }
+          if (manualCampaignCreated) {
+            setActionError('Không huỷ vì chưa xác nhận là chưa tạo chiến dịch thủ công');
+            return;
+          }
+          cancelBoost(token, proposalId, reason.trim(), false).then(() => {
+            setActionError('');
+            return listBoostProposals(token, clientId).then((next) => setProposals(next.proposals ?? []));
+          }).catch((error: unknown) => {
+            setActionError(error instanceof Error ? error.message : 'Không huỷ được');
+          });
         }}
       />
       <style>{`

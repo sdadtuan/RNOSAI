@@ -116,6 +116,13 @@ export class ContentInsightsService {
     );
   }
 
+  async cancel(staff: StaffJwtPayload | undefined, id: string, body: Body) {
+    const principal = await this.gate(staff, BOOST_PROPOSE_CAP);
+    return this.forward(
+      principal, 'POST', `/content-insights/boost-proposals/${this.uuidOf(id)}/cancel`, {}, this.stripSecrets(body),
+    );
+  }
+
   async weekly(staff: StaffJwtPayload | undefined, query: Record<string, unknown>) {
     const principal = await this.gate(staff);
     return this.forward(principal, 'GET', '/content-insights/report/weekly', this.queryOf(principal, query), null);
