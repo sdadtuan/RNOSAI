@@ -57,6 +57,7 @@ function SeoContentPipelineContent() {
   const [customerId, setCustomerId] = useState('');
   const [view, setView] = useState<PipelineView>('all');
   const [board, setBoard] = useState<SeoPipelineBoard | null>(null);
+  const highlightId = searchParams.get('highlight');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -160,7 +161,7 @@ function SeoContentPipelineContent() {
   function Card({ item }: { item: SeoContentRow }) {
     const overdue = item.due_date && new Date(item.due_date) < new Date();
     return (
-      <Link href={`/seo/content/${item.id}`} className="card" style={{ display: 'block', marginBottom: '0.5rem' }}>
+      <Link href={`/seo/content/${item.id}`} className="card" style={{ display: 'block', marginBottom: '0.5rem', outline: highlightId === String(item.id) ? '2px solid #2563eb' : undefined }}>
         <strong>{item.title}</strong>
         <div className="muted" style={{ fontSize: '0.85rem' }}>
           #{item.id} · {seoStatusLabelVi(item.workflow_status)}

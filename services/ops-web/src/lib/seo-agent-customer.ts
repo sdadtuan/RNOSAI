@@ -27,10 +27,18 @@ export function seoAgentSiteOptionLabel(site: {
   domain?: string | null;
   customer_id?: string | null;
   customer_name?: string | null;
+  project_name?: string | null;
+  id?: string | null;
 }): string {
   const domain = String(site.domain ?? '').trim();
   const customerId = String(site.customer_id ?? '').trim();
   const customerName = String(site.customer_name ?? '').trim();
-  if (!customerId || !customerName) return domain;
-  return `${domain} · ${customerName} (#${customerId})`;
+  const projectName = String(site.project_name ?? '').trim();
+  const siteId = String(site.id ?? '').trim();
+  const shortId = siteId ? siteId.replace(/-/g, '').slice(0, 8) : '';
+  const parts = [domain];
+  if (projectName) parts.push(projectName);
+  if (shortId) parts.push(`#${shortId}`);
+  if (customerId && customerName) parts.push(`${customerName} (#${customerId})`);
+  return parts.filter(Boolean).join(' · ');
 }

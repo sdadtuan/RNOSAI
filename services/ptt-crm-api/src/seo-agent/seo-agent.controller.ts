@@ -132,6 +132,11 @@ export class SeoAgentController {
     return { data: await this.seo.listSites(scope), errors: [] };
   }
 
+  @Get('sites/:id/store')
+  async siteStore(@Req() req: StaffScopedRequest, @Param('id') id: string) {
+    return { data: await this.seo.siteStore(id, await this.scope(req)), errors: [] };
+  }
+
   @Post('import/preview')
   async preview(@Req() req: StaffScopedRequest, @Body() body: { xlsx_base64?: string }) {
     const buffer = Buffer.from(String(body.xlsx_base64 || ''), 'base64');

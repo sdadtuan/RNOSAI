@@ -206,6 +206,22 @@ export class SeoAgentRepository implements OnModuleDestroy {
     }));
   }
 
+  async listExportHistory(itemIds: string[]): Promise<Array<Record<string, unknown>>> {
+    if (!itemIds.length) return [];
+    const result = await this.db.query(
+      `SELECT e.item_id::text AS item_id, e.action, e.actor, e.note, e.created_at,
+              i.client_id::text AS client_id, i.external_ref, i.title, i.customer_id::text AS customer_id,
+              s.project_name, s.domain
+         FROM seo_agent_item_events e
+         JOIN seo_agent_items i ON i.id = e.item_id
+         LEFT JOIN seo_agent_sites s ON s.id = i.site_id
+        WHERE e.item_id = ANY($1::uuid[])
+        ORDER BY e.created_at ASC, e.id ASC`,
+      [itemIds],
+    );
+    return result.rows;
+  }
+
   async listItems(clientIds: string[] | null, status: string | null): Promise<SeoItemRow[]> {
     const result = await this.db.query(
       `SELECT i.id::text, i.customer_id::text, i.client_id::text, i.project_id::text, i.site_id::text,
@@ -328,7 +344,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
 
   async listSites(clientIds: string[] | null): Promise<Array<Record<string, unknown>>> {
     const result = await this.db.query(
-      `SELECT id::text, customer_id::text, client_id::text, project_id::text, project_name, domain, base_url,
+      `SELECT id::text, customer_id::text, client_id::text, project_id::text, seo_project_id::text, project_name, domain, base_url,
               sitemap_url, gsc_property, industry, url_pattern, owner_authorized, max_urls
          FROM seo_agent_sites
         WHERE active IS TRUE
@@ -771,6 +787,36 @@ export class SeoAgentRepository implements OnModuleDestroy {
                  active = TRUE`,
           [siteId, row.keyword, row.targetUrl, row.locationCode, row.languageCode, row.device, row.depth, row.priority],
         );
+      }
+      const customerInt = Number(bundle.customerId);
+      if (Number.isInteger(customerInt) && customerInt > 0) {
+        for (const row of tracked) {
+          const phrase = String(row.keyword ?? '').normalize('NFC').replace(/\s+/g, ' ').trim().replace(/[.,;:!?…]+$/g, '').trim();
+          if (!phrase) continue;
+          await client.query('SAVEPOINT rank_sync');
+          try {
+            await client.query(
+              `INSERT INTO seo_aeo.seo_rank_tracked_keywords (customer_id, phrase, target_url, locale, status, market, device)
+               VALUES ($1, $2, $3, 'vi-VN', 'active', $4, $5)
+               ON CONFLICT (customer_id, phrase, market, device) DO UPDATE SET status = 'active', target_url = EXCLUDED.target_url`,
+              [customerInt, phrase, row.targetUrl ?? '', bundle.market || 'VN', row.device || 'desktop'],
+            );
+            await client.query('RELEASE SAVEPOINT rank_sync');
+          } catch {
+            await client.query('ROLLBACK TO SAVEPOINT rank_sync');
+            try {
+              await client.query(
+                `INSERT INTO seo_aeo.seo_rank_tracked_keywords (customer_id, phrase, target_url, locale, status)
+                 VALUES ($1, $2, $3, 'vi-VN', 'active')
+                 ON CONFLICT (customer_id, phrase, locale) DO UPDATE SET status = 'active', target_url = EXCLUDED.target_url`,
+                [customerInt, phrase, row.targetUrl ?? ''],
+              );
+              await client.query('RELEASE SAVEPOINT rank_sync');
+            } catch {
+              await client.query('ROLLBACK TO SAVEPOINT rank_sync');
+            }
+          }
+        }
       }
       for (const prompt of bundle.prompts) {
         await client.query(
@@ -1397,7 +1443,11 @@ async function findLiveSeoWorkflow(
         AND COALESCE(definition_json->>'seo_agent', '') IN ('true', 't')
         AND definition_json->>'site_id' = $1
         AND definition_json->>'template_code' = $2
-        AND client_id IS NOT DISTINCT FROM $3::uuid
+        AND (
+          client_id IS NOT DISTINCT FROM $3::uuid
+          OR client_id IS NULL
+          OR $3::uuid IS NULL
+        )
       ORDER BY created_at ASC, id ASC
       LIMIT 1`,
     [input.siteId, input.templateCode, input.clientId],
@@ -1419,6 +1469,7 @@ async function insertDraftWorkflow(
   const siteId = typeof workflow.definition.site_id === 'string' ? workflow.definition.site_id : null;
   const templateCode = typeof workflow.definition.template_code === 'string' ? workflow.definition.template_code : null;
   if (siteId && templateCode) {
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))`, [siteId, templateCode]);
     const existing = await findLiveSeoWorkflow(client, { siteId, templateCode, clientId });
     if (existing) return existing;
   }

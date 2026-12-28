@@ -3,6 +3,7 @@ import { Pool, PoolClient } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { evaluateBudget, BudgetCap, BudgetProvider } from '../automation-engine/budget-guard.util';
 import { alertTitleSearchSql, foldVietnamese, normalizeAlertTitleQuery } from './seo-alert-search';
+import { likeContains } from '../seo-common/seo-uat-consolidated';
 import { severityGroup } from './seo-emit';
 
 type Sql = Pool | PoolClient;
@@ -410,10 +411,10 @@ export class SeoLinkRepository implements OnModuleDestroy {
     if (input.from) add(`i.created_at >= (($?::date)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')`, input.from);
     if (input.to) add(`i.created_at < (($?::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')`, input.to);
     if (input.q) {
-      const normalized = normalizeAlertTitleQuery(input.q).replace(/[%_]/g, '');
-      params.push(`%${normalized}%`);
+      const normalized = normalizeAlertTitleQuery(input.q);
+      params.push(likeContains(normalized));
       const likeIndex = params.length;
-      params.push(`%${foldVietnamese(normalized)}%`);
+      params.push(likeContains(foldVietnamese(normalized)));
       const foldedIndex = params.length;
       where.push(alertTitleSearchSql(likeIndex, foldedIndex));
     }
@@ -519,20 +520,20 @@ export class SeoLinkRepository implements OnModuleDestroy {
   }
 
   async listLinks(itemId: string, limit: number, offset: number, q: string): Promise<{ rows: Array<Record<string, unknown>>; total: number; selectedTotal: number; targetPages: number }> {
-    const like = `%${q.replace(/[%_]/g, '')}%`;
+    const like = likeContains(q);
     const total = await this.db.query(
       `SELECT COUNT(*)::int AS n,
               COUNT(*) FILTER (WHERE status = 'approved')::int AS selected,
               COUNT(DISTINCT target_url)::int AS targets
          FROM seo_agent_internal_link_suggestions
-        WHERE item_id = $1::uuid AND ($2 = '' OR target_url ILIKE $3 OR source_url ILIKE $3 OR COALESCE(anchor_text, '') ILIKE $3)`,
+        WHERE item_id = $1::uuid AND ($2 = '' OR target_url ILIKE $3 ESCAPE '\\' OR source_url ILIKE $3 ESCAPE '\\' OR COALESCE(anchor_text, '') ILIKE $3 ESCAPE '\\')`,
       [itemId, q, like],
     );
     const rows = await this.db.query(
       `SELECT id::text, target_url, source_url, anchor_text, relevance, selected, status,
               COUNT(*) OVER (PARTITION BY target_url) > 1 AS same_target
          FROM seo_agent_internal_link_suggestions
-        WHERE item_id = $1::uuid AND ($2 = '' OR target_url ILIKE $3 OR source_url ILIKE $3 OR COALESCE(anchor_text, '') ILIKE $3)
+        WHERE item_id = $1::uuid AND ($2 = '' OR target_url ILIKE $3 ESCAPE '\\' OR source_url ILIKE $3 ESCAPE '\\' OR COALESCE(anchor_text, '') ILIKE $3 ESCAPE '\\')
         ORDER BY relevance DESC NULLS LAST
         LIMIT $4 OFFSET $5`,
       [itemId, q, like, limit, offset],

@@ -80,6 +80,75 @@ export class SeoReportsRepository implements OnModuleDestroy {
     }));
   }
 
+  private async topGscQueries(customerId: number, days: number) {
+    const result = await this.db.query(
+      `SELECT query, COALESCE(SUM(clicks),0)::int AS clicks, COALESCE(SUM(impressions),0)::int AS impressions,
+              AVG(position) AS position
+         FROM ${SCHEMA}.seo_gsc_daily_stats
+        WHERE customer_id = $1 AND stat_date >= CURRENT_DATE - ($2::int || ' days')::interval
+          AND COALESCE(query, '') <> ''
+        GROUP BY query
+        ORDER BY SUM(clicks) DESC, SUM(impressions) DESC
+        LIMIT 20`,
+      [customerId, days],
+    );
+    return result.rows.map((row) => ({
+      query: String(row.query ?? ''),
+      clicks: Number(row.clicks ?? 0),
+      impressions: Number(row.impressions ?? 0),
+      position: row.position != null ? Math.round(Number(row.position) * 10) / 10 : null,
+    }));
+  }
+
+  private async topGscPages(customerId: number, days: number) {
+    const result = await this.db.query(
+      `SELECT page, COALESCE(SUM(clicks),0)::int AS clicks, COALESCE(SUM(impressions),0)::int AS impressions,
+              AVG(position) AS position
+         FROM ${SCHEMA}.seo_gsc_daily_stats
+        WHERE customer_id = $1 AND stat_date >= CURRENT_DATE - ($2::int || ' days')::interval
+          AND COALESCE(page, '') <> ''
+        GROUP BY page
+        ORDER BY SUM(clicks) DESC, SUM(impressions) DESC
+        LIMIT 20`,
+      [customerId, days],
+    );
+    return result.rows.map((row) => ({
+      page: String(row.page ?? ''),
+      clicks: Number(row.clicks ?? 0),
+      impressions: Number(row.impressions ?? 0),
+      position: row.position != null ? Math.round(Number(row.position) * 10) / 10 : null,
+    }));
+  }
+
+  private async avgGscPosition(customerId: number, days: number): Promise<number | null> {
+    const result = await this.db.query(
+      `SELECT AVG(position) AS position
+         FROM ${SCHEMA}.seo_gsc_daily_stats
+        WHERE customer_id = $1 AND stat_date >= CURRENT_DATE - ($2::int || ' days')::interval
+          AND position IS NOT NULL`,
+      [customerId, days],
+    );
+    return result.rows[0]?.position != null ? Math.round(Number(result.rows[0].position) * 10) / 10 : null;
+  }
+
+  private async gscSummaryWindow(customerId: number, fromDays: number, toDays: number) {
+    const result = await this.db.query(
+      `SELECT COALESCE(SUM(clicks),0) AS clicks, COALESCE(SUM(impressions),0) AS impressions
+         FROM ${SCHEMA}.seo_gsc_daily_stats
+        WHERE customer_id = $1
+          AND stat_date >= CURRENT_DATE - ($2::int || ' days')::interval
+          AND stat_date < CURRENT_DATE - ($3::int || ' days')::interval`,
+      [customerId, fromDays, toDays],
+    );
+    const clicks = Number(result.rows[0]?.clicks ?? 0);
+    const impressions = Number(result.rows[0]?.impressions ?? 0);
+    return {
+      clicks,
+      impressions,
+      avg_ctr: impressions ? Math.round((clicks / impressions) * 10000) / 10000 : 0,
+    };
+  }
+
   private async contentByStatus(customerId: number | null): Promise<Record<string, number>> {
     const values: unknown[] = [];
     let sql = `SELECT workflow_status, COUNT(*) AS c FROM ${SCHEMA}.seo_content WHERE workflow_status != 'archived'`;
@@ -182,6 +251,10 @@ export class SeoReportsRepository implements OnModuleDestroy {
         days: 28,
         gsc: await this.gscSummary(customerId),
         gsc_trend: customerId != null ? await this.gscTrend(customerId) : [],
+        top_queries: customerId != null ? await this.topGscQueries(customerId, 28) : [],
+        top_pages: customerId != null ? await this.topGscPages(customerId, 28) : [],
+        avg_position: customerId != null ? await this.avgGscPosition(customerId, 28) : null,
+        previous_gsc: customerId != null ? await this.gscSummaryWindow(customerId, 56, 28) : {},
       };
     }
     if (type === 'content') {
@@ -225,7 +298,10 @@ export class SeoReportsRepository implements OnModuleDestroy {
       };
     }
     const openAlerts = await this.db.query(
-      `SELECT COUNT(*) AS c FROM ${SCHEMA}.seo_alerts WHERE status = 'open'`,
+      customerId != null
+        ? `SELECT COUNT(*) AS c FROM ${SCHEMA}.seo_alerts WHERE status = 'open' AND customer_id = $1`
+        : `SELECT COUNT(*) AS c FROM ${SCHEMA}.seo_alerts WHERE status = 'open'`,
+      customerId != null ? [customerId] : [],
     );
     return {
       ...base,
@@ -240,7 +316,18 @@ export class SeoReportsRepository implements OnModuleDestroy {
     const gsc = data.gsc ?? {};
     if (gsc.clicks != null) lines.push(`gsc_clicks,${gsc.clicks}`);
     if (gsc.impressions != null) lines.push(`gsc_impressions,${gsc.impressions}`);
+    if (gsc.avg_ctr != null) lines.push(`avg_ctr,${gsc.avg_ctr}`);
     if (data.critical_issues != null) lines.push(`critical_issues,${data.critical_issues}`);
+    if (data.content_by_status) {
+      const total = Object.values(data.content_by_status).reduce((sum, value) => sum + Number(value || 0), 0);
+      lines.push(`content_items,${total}`);
+    }
+    if (data.open_alerts != null) lines.push(`open_alerts,${data.open_alerts}`);
+    else lines.push('open_alerts,0');
+    if (data.customer_id != null) lines.push(`client,${data.customer_id}`);
+    if (data.days != null) lines.push(`period_days,${data.days}`);
+    if (!data.content_by_status) lines.push('content_items,0');
+    if (gsc.avg_ctr == null) lines.push('avg_ctr,0');
     const aeo = data.aeo ?? {};
     if (aeo.coverage_pct != null) lines.push(`aeo_coverage_pct,${aeo.coverage_pct}`);
     for (const [k, v] of Object.entries(data.content_by_status ?? {})) {
@@ -317,11 +404,15 @@ ${data.critical_issues != null ? `<tr><td>Critical issues</td><td>${data.critica
     return created;
   }
 
-  async listAlerts(status = 'open', limit = 50): Promise<SeoAlertRow[]> {
-    const result = await this.db.query(
-      `SELECT * FROM ${SCHEMA}.seo_alerts WHERE status = $1 ORDER BY id DESC LIMIT $2`,
-      [status, limit],
-    );
+  async listAlerts(status = 'open', limit = 50, customerId?: number | null): Promise<SeoAlertRow[]> {
+    const values: unknown[] = [status, limit];
+    let sql = `SELECT * FROM ${SCHEMA}.seo_alerts WHERE status = $1`;
+    if (customerId != null) {
+      values.push(customerId);
+      sql += ` AND customer_id = $3`;
+    }
+    sql += ` ORDER BY id DESC LIMIT $2`;
+    const result = await this.db.query(sql, values);
     return result.rows.map((row) => ({
       id: Number(row.id),
       customer_id: row.customer_id != null ? Number(row.customer_id) : null,

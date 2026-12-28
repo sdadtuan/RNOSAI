@@ -10389,6 +10389,10 @@ html.ops-shell-collapsed .ops-nav-group-links {
   margin: 0;
 }
 
+.seo-workspace-nav.is-collapsed {
+  gap: 0.35rem;
+}
+
 .module-sub-nav {
   display: flex;
   gap: 0.35rem;

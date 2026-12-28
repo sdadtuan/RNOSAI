@@ -311,7 +311,7 @@ function SeoResearchContent() {
       });
       setBriefPreview(null);
       setBriefSource(null);
-      router.push(`/seo/content/${out.content.id}`);
+      router.push(`/seo/content?customer_id=${customerId}&highlight=${out.content.id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không tạo được content');
     } finally {
@@ -342,7 +342,7 @@ function SeoResearchContent() {
       const out = await captureSeoSerpSnapshot(access, Number.parseInt(customerId, 10), {
         phrase: phrase.trim(),
       });
-      setToast(`SERP captured (${String(out.snapshot.source ?? 'stub')})`);
+      setToast(`SERP captured (${String(out.snapshot.source ?? 'Chưa cấu hình nguồn SERP')})`);
       await loadResearch(access, Number.parseInt(customerId, 10), tab);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Capture SERP thất bại');
@@ -476,7 +476,7 @@ function SeoResearchContent() {
         ) : tab === 'serp' ? (
           <div className="data-table-wrap">
             {filteredSerp.length === 0 ? (
-              <p className="muted">Chưa có SERP snapshot — chạy rank capture hoặc SerpAPI sync.</p>
+              <p className="muted">Chưa có SERP snapshot. Nếu chưa cấu hình nguồn SERP, hệ thống không ghi hạng giả.</p>
             ) : (
               <table className="data-table">
                 <thead>
@@ -545,6 +545,8 @@ function SeoResearchContent() {
                   <th>Keyword</th>
                   <th>Vol</th>
                   <th>KD</th>
+                  <th>Nguồn</th>
+                  <th>Ngày</th>
                   <th>Intent</th>
                   <th>Cluster</th>
                   <th>Opp</th>
@@ -555,8 +557,10 @@ function SeoResearchContent() {
                 {filteredKeywords.map((k) => (
                   <tr key={k.id}>
                     <td>{k.phrase}</td>
-                    <td>{k.volume ?? '—'}</td>
-                    <td>{k.difficulty ?? '—'}</td>
+                    <td>{k.volume == null ? 'N/A' : k.volume}</td>
+                    <td>{k.difficulty == null ? 'N/A' : k.difficulty}</td>
+                    <td>N/A</td>
+                    <td>{k.created_at ?? 'N/A'}</td>
                     <td>{k.intent || '—'}</td>
                     <td>{k.cluster_name ?? '—'}</td>
                     <td>{k.opportunity_score ?? '—'}</td>
@@ -668,12 +672,18 @@ function SeoResearchContent() {
                 </tr>
               </thead>
               <tbody>
-                {opportunities.map((k) => (
+                {!opportunities.length ? (
+                  <tr>
+                    <td colSpan={5} className="muted">
+                      Chưa có opportunity. Chạy WF12 (cụm từ khóa) hoặc import keyword có volume/KD rồi tải lại. Lần chạy WF12 gần nhất: chưa ghi nhận trên màn này.
+                    </td>
+                  </tr>
+                ) : opportunities.map((k) => (
                   <tr key={k.id}>
                     <td>{k.phrase}</td>
-                    <td>{k.opportunity_score ?? '—'}</td>
-                    <td>{k.volume ?? '—'}</td>
-                    <td>{k.difficulty ?? '—'}</td>
+                    <td>{k.opportunity_score ?? 'N/A'}</td>
+                    <td>{k.volume == null ? 'N/A' : k.volume}</td>
+                    <td>{k.difficulty == null ? 'N/A' : k.difficulty}</td>
                     <td>
                       <button
                         type="button"
@@ -704,9 +714,14 @@ function SeoResearchContent() {
                 Nguồn: {briefPreview.source}
                 {briefPreview.ai_available ? ' · AI có thể bật (ANTHROPIC_API_KEY)' : ' · Template only'}
               </p>
-              <pre style={{ whiteSpace: 'pre-wrap', fontSize: '0.85rem' }}>
-                {JSON.stringify(briefPreview.brief, null, 2)}
-              </pre>
+              <div className="stack-gap">
+                {Object.entries(briefPreview.brief).filter(([key]) => key !== 'sections' && key !== 'checklist').map(([key, value]) => (
+                  <label key={key}>
+                    {key}
+                    <textarea readOnly rows={key === 'outline' ? 5 : 2} value={Array.isArray(value) ? value.join('\n') : String(value ?? '')} />
+                  </label>
+                ))}
+              </div>
               <div className="page-actions">
                 <button type="button" className="btn btn-secondary" onClick={() => setBriefPreview(null)}>
                   Đóng

@@ -29,6 +29,7 @@ export interface SeoHubAlert {
   message: string;
   link: string;
   link_label: string;
+  customer_id?: number | null;
 }
 
 export interface SeoHubSummaryBlock {

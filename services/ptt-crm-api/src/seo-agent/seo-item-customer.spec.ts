@@ -34,6 +34,13 @@ describe('SEO Agent item customer identity', () => {
       customerId: '22',
       customerName: 'Khach Beta',
     })).toBe('shop.example · Khach Beta (#22)');
+    expect(siteFilterLabel({
+      domain: 'shop.example',
+      customerId: '22',
+      customerName: 'Khach Beta',
+      projectName: 'Du an mau',
+      siteId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+    })).toBe('shop.example · Du an mau · #aaaaaaaa · Khach Beta (#22)');
   });
 
   it('marks a missing site or customer link as unidentified', () => {

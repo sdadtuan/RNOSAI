@@ -201,7 +201,7 @@ export class SeoAdminRepository implements OnModuleDestroy {
 
     const [openAlerts, failedSync, globalCritical, delivery, gscTotals, gscTrend, criticalIssues] =
       await Promise.all([
-      this.openAlertsCount(),
+      this.openAlertsCount(params.customerId),
       this.failedSyncRuns(),
       this.criticalCount(params.customerId ?? null),
       this.contentDelivery(params.customerId),
@@ -243,6 +243,7 @@ export class SeoAdminRepository implements OnModuleDestroy {
         message: `${summary.settings_missing} client SEO chưa cấu hình domain/industry.`,
         link: '/seo/clients',
         link_label: 'Xem client',
+        customer_id: params.customerId ?? null,
       });
     }
     if (globalCritical > 0) {
@@ -255,14 +256,16 @@ export class SeoAdminRepository implements OnModuleDestroy {
             ? `/seo/technical?customer_id=${criticalIssues[0].customer_id}`
             : '/seo/technical',
         link_label: 'Technical Console',
+        customer_id: params.customerId ?? (criticalIssues.length === 1 ? criticalIssues[0].customer_id : null),
       });
     }
     if (openAlerts > 0) {
       alerts.push({
         severity: 'warn',
         message: `${openAlerts} cảnh báo automation đang mở.`,
-        link: '/seo/automations',
+        link: params.customerId ? `/seo/automations?customer_id=${params.customerId}` : '/seo/automations',
         link_label: 'Automations',
+        customer_id: params.customerId ?? null,
       });
     }
     for (const c of clients) {
@@ -272,6 +275,7 @@ export class SeoAdminRepository implements OnModuleDestroy {
           message: `AEO coverage thấp (${c.aeo_coverage_pct}%) — ${c.customer_name}.`,
           link: `/seo/clients/${c.customer_id}`,
           link_label: 'Mở client',
+          customer_id: c.customer_id,
         });
       }
     }
@@ -355,10 +359,14 @@ export class SeoAdminRepository implements OnModuleDestroy {
     return Number(result.rows[0]?.c ?? 0);
   }
 
-  private async openAlertsCount(): Promise<number> {
-    const result = await this.db.query<{ c: string }>(
-      `SELECT COUNT(*) AS c FROM ${SCHEMA}.seo_alerts WHERE status = 'open'`,
-    );
+  private async openAlertsCount(customerId?: number): Promise<number> {
+    const values: unknown[] = [];
+    let sql = `SELECT COUNT(*) AS c FROM ${SCHEMA}.seo_alerts WHERE status = 'open'`;
+    if (customerId != null) {
+      values.push(customerId);
+      sql += ` AND customer_id = $1`;
+    }
+    const result = await this.db.query<{ c: string }>(sql, values);
     return Number(result.rows[0]?.c ?? 0);
   }
 

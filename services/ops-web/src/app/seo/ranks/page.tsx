@@ -8,8 +8,10 @@ import {
   addSeoRankKeyword,
   captureSeoRanks,
   fetchSeoClients,
+  fetchSeoRankHistory,
   fetchSeoRankKeywords,
   importSeoRankCsv,
+  syncSeoRankOnboarding,
   staffMe,
   staffRefresh,
   type SeoHubClientRow,
@@ -25,6 +27,7 @@ import {
 } from '@/lib/auth';
 import { canViewSeoRanks, canWriteSeo } from '@/lib/seo/caps';
 import { downloadSeoRankCsvSample, nextSeoCustomerSearch, pickSeoCustomerId } from '@/lib/seo-uat-batch3';
+import { normalizeRankPhrase } from '@/lib/seo-uat-consolidated';
 import { seoClientOptionLabel } from '@/lib/seo-uat-batch5-5';
 import { useUploadProgress } from '@/components/ui/FileUploadProgress';
 import { pushToast } from '@/lib/toast';
@@ -51,6 +54,7 @@ function SeoRanksContent() {
   const [clients, setClients] = useState<SeoHubClientRow[]>([]);
   const [customerId, setCustomerId] = useState('');
   const [keywords, setKeywords] = useState<Array<Record<string, unknown>>>([]);
+  const [history, setHistory] = useState<Array<Record<string, unknown>>>([]);
   const [sov, setSov] = useState<Record<string, unknown>>({});
   const [phrase, setPhrase] = useState('');
   const [loading, setLoading] = useState(true);
@@ -83,6 +87,8 @@ function SeoRanksContent() {
       const out = await fetchSeoRankKeywords(access, cid);
       setKeywords(out.keywords);
       setSov(out.sov);
+      const hist = await fetchSeoRankHistory(access, cid);
+      setHistory(hist.snapshots ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không tải ranks');
     } finally {
@@ -132,7 +138,7 @@ function SeoRanksContent() {
       onLogout={logout}
       loading={!user}
       title="Rank Tracker + SOV"
-      subtitle="Tracked keywords, SERP capture (stub), share of voice — S-17"
+      subtitle="Tracked keywords, nguồn SERP thật hoặc Chưa cấu hình nguồn SERP, share of voice"
     >
       <div className="page-card stack-gap">
         <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'end' }}>
@@ -154,12 +160,10 @@ function SeoRanksContent() {
               ))}
             </select>
           </label>
-          {sov.sov_pct != null && (
-            <div>
-              <strong>SOV (top {String(sov.top_n ?? 10)}): {String(sov.sov_pct)}%</strong>
-              <span className="muted"> — {String(sov.in_top_n)}/{String(sov.tracked)} keywords</span>
-            </div>
-          )}
+          <div>
+            <strong>SOV (top {String(sov.top_n ?? 10)}): {sov.sov_pct == null ? 'N/A – chưa có lần đo' : `${String(sov.sov_pct)}%`}</strong>
+            <span className="muted"> — {String(sov.formula ?? `${String(sov.in_top_n ?? 0)}/${String(sov.measured ?? sov.tracked ?? 0)} đã đo`)}</span>
+          </div>
           {canWriteSeo(user) && customerId && (
             <>
               <button type="button" disabled={busy} onClick={() => void (async () => {
@@ -168,12 +172,29 @@ function SeoRanksContent() {
                 setBusy(true);
                 try {
                   const out = await captureSeoRanks(access, Number(customerId));
-                  setToast(`Captured ${String((out.result as { captured?: number }).captured ?? 0)} snapshots`);
+                  const result = out.result as { captured?: number; errors?: string[] };
+                  if ((result.captured ?? 0) === 0 && (result.errors ?? []).length) {
+                    setError((result.errors ?? []).join(' · ') || 'Chưa cấu hình nguồn SERP');
+                  } else {
+                    setToast(`Đã đo ${String(result.captured ?? 0)} keyword`);
+                  }
                   await loadData(access, Number(customerId));
                 } catch (err) {
                   setError(err instanceof Error ? err.message : 'Capture failed');
                 } finally { setBusy(false); }
-              })()}>Capture ranks (stub)</button>
+              })()}>Capture ranks</button>
+              <button type="button" disabled={busy} onClick={() => void (async () => {
+                const access = await ensureAuth();
+                if (!access) return;
+                setBusy(true);
+                try {
+                  const out = await syncSeoRankOnboarding(access, Number(customerId));
+                  setToast(`Đã đồng bộ ${out.synced} từ khóa khởi tạo`);
+                  await loadData(access, Number(customerId));
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : 'Đồng bộ từ khóa thất bại');
+                } finally { setBusy(false); }
+              })()}>Đồng bộ từ khóa khởi tạo</button>
               <input ref={fileRef} type="file" accept=".csv" style={{ display: 'none' }} onChange={() => void (async () => {
                 const file = fileRef.current?.files?.[0];
                 if (!file) return;
@@ -212,7 +233,7 @@ function SeoRanksContent() {
             <button type="button" disabled={!phrase.trim() || busy} onClick={() => void (async () => {
               const access = await ensureAuth();
               if (!access) return;
-              await addSeoRankKeyword(access, Number(customerId), { phrase: phrase.trim() });
+              await addSeoRankKeyword(access, Number(customerId), { phrase: normalizeRankPhrase(phrase) });
               setPhrase('');
               await loadData(access, Number(customerId));
             })()}>Track keyword</button>
@@ -269,6 +290,34 @@ function SeoRanksContent() {
             </table>
           </div>
         )}
+
+        {!loading && history.length > 0 ? (
+          <div className="data-table-wrap">
+            <h2 style={{ fontSize: '1rem' }}>Lịch sử thứ hạng</h2>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Ngày</th>
+                  <th>Phrase</th>
+                  <th>Position</th>
+                  <th>Nguồn</th>
+                  <th>URL</th>
+                </tr>
+              </thead>
+              <tbody>
+                {history.map((row) => (
+                  <tr key={String(row.id)}>
+                    <td>{String(row.snapshot_date ?? '—')}</td>
+                    <td>{String(row.phrase ?? '—')}</td>
+                    <td>{row.position != null ? String(row.position) : 'N/A'}</td>
+                    <td>{String(row.source ?? '—')}</td>
+                    <td>{String(row.url_found || '—')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
       </div>
     </SeoPageShell>
   );

@@ -33,6 +33,7 @@ import {
 import { canApproveSeo, canViewSeoContent, canWriteSeo, isSeoAccountManager } from '@/lib/seo/caps';
 import { withSeoCustomerHref } from '@/lib/seo-uat-batch3';
 import { seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
+import { countMarkdownWords, seoBodyChecklist } from '@/lib/seo-uat-consolidated';
 import {
   REAPPROVAL_WARNING,
   detectSeoEscalation,
@@ -85,6 +86,7 @@ export default function SeoContentDetailPage() {
   const [briefForm, setBriefForm] = useState<SeoBriefForm>(emptyBriefForm());
   const [briefExtras, setBriefExtras] = useState<Record<string, unknown>>({});
   const [showBriefJson, setShowBriefJson] = useState(false);
+  const [bodyPreview, setBodyPreview] = useState(false);
   const [selectedVersion, setSelectedVersion] = useState<VersionRow | null>(null);
   const [versionBody, setVersionBody] = useState('');
   const [diffLines, setDiffLines] = useState<Array<{ kind: 'same' | 'add' | 'del'; text: string }>>([]);
@@ -190,8 +192,7 @@ export default function SeoContentDetailPage() {
   const pendingApprovalStage = useMemo(() => {
     if (!content?.approvals) return null;
     if (REVIEW_STAGES.includes(currentStage as (typeof REVIEW_STAGES)[number])) return currentStage;
-    const pending = content.approvals.find((a) => a.status === 'pending');
-    return pending?.stage ?? null;
+    return null;
   }, [content, currentStage]);
 
   async function handleStatusChange(next: string) {
@@ -396,7 +397,7 @@ export default function SeoContentDetailPage() {
         ) : !content ? (
           <p className="error">Không tìm thấy content</p>
         ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 320px', gap: '1rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 2.2fr) minmax(240px, 0.8fr)', gap: '1rem' }}>
             <div className="page-card stack-gap">
               <div className="tabs" style={{ marginBottom: '1rem' }}>
                 {(['brief', 'body', 'versions'] as const).map((p) => (
@@ -505,13 +506,30 @@ export default function SeoContentDetailPage() {
 
               {panel === 'body' && (
                 <>
-                  <textarea
-                    value={bodyDraft}
-                    onChange={(e) => setBodyDraft(e.target.value)}
-                    rows={18}
-                    style={{ width: '100%', fontFamily: 'monospace' }}
-                    disabled={!canWrite}
-                  />
+                  <div className="page-actions">
+                    <button type="button" className="btn btn-secondary btn-sm" disabled={!canWrite} onClick={() => setBodyDraft((value) => `# ${value}`)}>H1</button>
+                    <button type="button" className="btn btn-secondary btn-sm" disabled={!canWrite} onClick={() => setBodyDraft((value) => `## ${value}`)}>H2</button>
+                    <button type="button" className="btn btn-secondary btn-sm" disabled={!canWrite} onClick={() => setBodyDraft((value) => `**${value}**`)}>Đậm</button>
+                    <button type="button" className="btn btn-secondary btn-sm" disabled={!canWrite} onClick={() => setBodyDraft((value) => `${value}\n[liên kết](https://example.test/)`)}>Link</button>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => setBodyPreview((value) => !value)}>{bodyPreview ? 'Sửa' : 'Xem trước'}</button>
+                    <span className="muted">{countMarkdownWords(bodyDraft)} từ</span>
+                  </div>
+                  {bodyPreview ? (
+                    <pre style={{ whiteSpace: 'pre-wrap' }}>{bodyDraft}</pre>
+                  ) : (
+                    <textarea
+                      value={bodyDraft}
+                      onChange={(e) => setBodyDraft(e.target.value)}
+                      rows={18}
+                      style={{ width: '100%', fontFamily: 'monospace' }}
+                      disabled={!canWrite}
+                    />
+                  )}
+                  <ul>
+                    {seoBodyChecklist({ title: content?.title ?? '', body: bodyDraft, keyword: briefForm.primary_keyword, meta: briefForm.notes }).map((item) => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
                   {canWrite && (
                     <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void handleSaveBody()}>
                       Lưu version
@@ -568,7 +586,7 @@ export default function SeoContentDetailPage() {
                 <ul style={{ listStyle: 'none', padding: 0 }}>
                   {(content.approvals ?? []).map((a) => (
                     <li key={a.stage} style={{ marginBottom: '0.5rem' }}>
-                      <strong>{seoStatusLabelVi(a.stage)}</strong>: {seoStatusLabelVi(a.status)}
+                      <strong>{seoStatusLabelVi(a.stage)}</strong>: {a.status === 'superseded' || needsReapproval ? 'Cần duyệt lại' : seoStatusLabelVi(a.status)}
                       {a.version_number != null ? ` · v${a.version_number}` : ''}
                       {` · ${displayStaffName(a.actor_id, a.actor_name)}`}
                       {a.created_at_ict || a.created_at ? ` · ${a.created_at_ict || formatIctDateTime(a.created_at)}` : ''}

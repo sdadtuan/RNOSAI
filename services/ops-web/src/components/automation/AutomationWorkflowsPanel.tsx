@@ -13,6 +13,7 @@ import {
   type AutomationWorkflowRow,
   type SimulateStep,
 } from '@/lib/automation-api';
+import { nextCronRunIct, seoWorkflowTriggerLabel } from '@/lib/seo-uat-consolidated';
 
 const NODE_LABELS: Record<string, string> = {
   trigger: 'Trigger',
@@ -246,7 +247,11 @@ export function AutomationWorkflowsPanel({
             <>
               <h3>{selected.name}</h3>
               <p className="muted">
-                Trigger: {(selected.definition_json.trigger_event as string) || 'lead.created'} · v{selected.version}
+                Trigger: {seoWorkflowTriggerLabel(selected)}
+                {selected.trigger_type === 'schedule' && typeof selected.definition_json.cron === 'string'
+                  ? ` · lần chạy kế tiếp ${nextCronRunIct(String(selected.definition_json.cron)) ?? '—'}`
+                  : ''}
+                {' · '}v{selected.version}
               </p>
               <ol className="automation-node-list">
                 {nodes.map((node) => (

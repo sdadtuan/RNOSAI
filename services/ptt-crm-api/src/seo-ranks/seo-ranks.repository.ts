@@ -5,6 +5,7 @@ import { parseRankCsv } from './seo-rank-csv';
 import { SEO_RANKS_SCHEMA } from './seo-ranks.constants';
 import { SeoRankCaptureResult, SeoRankKeywordRow, SeoRankSovSummary } from './seo-ranks.types';
 import { fetchSerpResults, positionForDomain } from './seo-serp.util';
+import { normalizeRankPhrase, serpUnconfiguredMessage } from '../seo-common/seo-uat-consolidated';
 
 const SCHEMA = SEO_RANKS_SCHEMA;
 
@@ -87,23 +88,45 @@ export class SeoRanksRepository implements OnModuleDestroy {
   }
 
   async addKeyword(customerId: number, body: Record<string, unknown>): Promise<SeoRankKeywordRow> {
-    const phrase = String(body.phrase ?? '').trim();
+    const phrase = normalizeRankPhrase(String(body.phrase ?? ''));
     if (!phrase) throw new BadRequestException({ error: 'missing_phrase' });
     const locale = String(body.locale ?? 'vi-VN');
-    const result = await this.db.query(
-      `INSERT INTO ${SCHEMA}.seo_rank_tracked_keywords (
-         customer_id, keyword_id, phrase, target_url, locale, status
-       ) VALUES ($1, $2, $3, $4, $5, 'active')
-       ON CONFLICT (customer_id, phrase, locale) DO UPDATE SET status = 'active', target_url = EXCLUDED.target_url
-       RETURNING *`,
-      [
-        customerId,
-        body.keyword_id != null ? Number(body.keyword_id) : null,
-        phrase,
-        String(body.target_url ?? ''),
-        locale,
-      ],
-    );
+    const market = String(body.market ?? 'VN');
+    const device = String(body.device ?? 'desktop');
+    let result;
+    try {
+      result = await this.db.query(
+        `INSERT INTO ${SCHEMA}.seo_rank_tracked_keywords (
+           customer_id, keyword_id, phrase, target_url, locale, status, market, device
+         ) VALUES ($1, $2, $3, $4, $5, 'active', $6, $7)
+         ON CONFLICT (customer_id, phrase, market, device) DO UPDATE SET status = 'active', target_url = EXCLUDED.target_url
+         RETURNING *`,
+        [
+          customerId,
+          body.keyword_id != null ? Number(body.keyword_id) : null,
+          phrase,
+          String(body.target_url ?? ''),
+          locale,
+          market,
+          device,
+        ],
+      );
+    } catch {
+      result = await this.db.query(
+        `INSERT INTO ${SCHEMA}.seo_rank_tracked_keywords (
+           customer_id, keyword_id, phrase, target_url, locale, status
+         ) VALUES ($1, $2, $3, $4, $5, 'active')
+         ON CONFLICT (customer_id, phrase, locale) DO UPDATE SET status = 'active', target_url = EXCLUDED.target_url
+         RETURNING *`,
+        [
+          customerId,
+          body.keyword_id != null ? Number(body.keyword_id) : null,
+          phrase,
+          String(body.target_url ?? ''),
+          locale,
+        ],
+      );
+    }
     const row = result.rows[0];
     return {
       id: Number(row.id),
@@ -147,7 +170,7 @@ export class SeoRanksRepository implements OnModuleDestroy {
       const existing = await this.db.query(
         `SELECT id FROM ${SCHEMA}.seo_rank_tracked_keywords
          WHERE customer_id = $1 AND phrase = $2 AND locale = 'vi-VN'`,
-        [customerId, row.phrase],
+        [customerId, normalizeRankPhrase(row.phrase)],
       );
       let tid: number;
       if (existing.rows[0]) {
@@ -179,7 +202,11 @@ export class SeoRanksRepository implements OnModuleDestroy {
       const phrase = kw.phrase.trim();
       if (!phrase) continue;
       try {
-        const { results, source } = await fetchSerpResults(phrase, domainHint);
+        const { results, source, error } = await fetchSerpResults(phrase, domainHint);
+        if (source === 'unconfigured' || source === 'stub') {
+          errors.push(`${phrase}: ${error || serpUnconfiguredMessage()}`);
+          continue;
+        }
         const { position, url } = positionForDomain(results, domainHint);
         await this.recordSnapshot({
           trackedKeywordId: kw.id,
@@ -200,10 +227,14 @@ export class SeoRanksRepository implements OnModuleDestroy {
     const domainHint = await this.domainHint(customerId);
     const keywords = await this.listKeywords(customerId);
     if (!keywords.length) {
-      return { customer_id: customerId, domain_hint: domainHint, tracked: 0, in_top_n: 0, sov_pct: 0, top_n: topN };
+      return { customer_id: customerId, domain_hint: domainHint, tracked: 0, in_top_n: 0, sov_pct: null, measured: 0, top_n: topN, formula: 'N/A – chưa có lần đo' };
+    }
+    const measured = keywords.filter((kw) => kw.latest_position != null);
+    if (!measured.length) {
+      return { customer_id: customerId, domain_hint: domainHint, tracked: keywords.length, in_top_n: 0, sov_pct: null, measured: 0, top_n: topN, formula: 'N/A – chưa có lần đo' };
     }
     let inTop = 0;
-    for (const kw of keywords) {
+    for (const kw of measured) {
       if (kw.latest_position != null && kw.latest_position <= topN) inTop += 1;
     }
     return {
@@ -211,8 +242,65 @@ export class SeoRanksRepository implements OnModuleDestroy {
       domain_hint: domainHint,
       tracked: keywords.length,
       in_top_n: inTop,
-      sov_pct: Math.round((inTop * 10000) / keywords.length) / 100,
+      sov_pct: Math.round((inTop * 10000) / measured.length) / 100,
+      measured: measured.length,
       top_n: topN,
+      formula: `SOV = số keyword trong top ${topN} / số keyword đã đo (${measured.length})`,
     };
+  }
+
+  async listSnapshots(customerId: number, filters?: { from?: string; to?: string; device?: string; market?: string }) {
+    const values: unknown[] = [customerId];
+    let sql = `SELECT s.id, s.tracked_keyword_id, t.phrase, s.snapshot_date::text, s.position, s.url_found, s.source,
+                      s.market, s.device
+                 FROM ${SCHEMA}.seo_rank_snapshots s
+                 JOIN ${SCHEMA}.seo_rank_tracked_keywords t ON t.id = s.tracked_keyword_id
+                WHERE t.customer_id = $1`;
+    if (filters?.from) {
+      values.push(filters.from);
+      sql += ` AND s.snapshot_date >= $${values.length}::date`;
+    }
+    if (filters?.to) {
+      values.push(filters.to);
+      sql += ` AND s.snapshot_date <= $${values.length}::date`;
+    }
+    sql += ' ORDER BY s.snapshot_date DESC, s.id DESC LIMIT 500';
+    try {
+      const result = await this.db.query(sql, values);
+      return result.rows;
+    } catch {
+      const fallback = await this.db.query(
+        `SELECT s.id, s.tracked_keyword_id, t.phrase, s.snapshot_date::text, s.position, s.url_found, s.source
+           FROM ${SCHEMA}.seo_rank_snapshots s
+           JOIN ${SCHEMA}.seo_rank_tracked_keywords t ON t.id = s.tracked_keyword_id
+          WHERE t.customer_id = $1
+          ORDER BY s.snapshot_date DESC, s.id DESC LIMIT 500`,
+        [customerId],
+      );
+      return fallback.rows;
+    }
+  }
+
+  async syncOnboardingKeywords(customerId: number): Promise<{ synced: number }> {
+    const sites = await this.db.query<{ id: string }>(
+      `SELECT id::text FROM seo_agent_sites WHERE customer_id = $1 AND active IS TRUE`,
+      [customerId],
+    );
+    let synced = 0;
+    for (const site of sites.rows) {
+      const rows = await this.db.query(
+        `SELECT keyword, target_url, device FROM seo_agent_rank_keywords WHERE site_id = $1::uuid AND active IS TRUE`,
+        [site.id],
+      );
+      for (const row of rows.rows) {
+        await this.addKeyword(customerId, {
+          phrase: String(row.keyword ?? ''),
+          target_url: String(row.target_url ?? ''),
+          device: String(row.device ?? 'desktop'),
+        });
+        synced += 1;
+      }
+    }
+    return { synced };
   }
 }

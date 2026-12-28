@@ -32,5 +32,12 @@ describe('SEO Agent customer display', () => {
       customer_id: '22',
       customer_name: 'Khach Beta',
     })).toBe('shop.example · Khach Beta (#22)');
+    expect(seoAgentSiteOptionLabel({
+      domain: 'shop.example',
+      customer_id: '22',
+      customer_name: 'Khach Beta',
+      project_name: 'Du an mau',
+      id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+    })).toBe('shop.example · Du an mau · #aaaaaaaa · Khach Beta (#22)');
   });
 });

@@ -1,23 +1,8 @@
 import { pagespeedApiKey } from './seo-cwv-errors';
+import { cwvRating as consolidatedCwvRating } from '../seo-common/seo-uat-consolidated';
 
 export function cwvRating(lcpMs: number | null, cls: number | null, inpMs: number | null): string {
-  if (lcpMs == null && cls == null && inpMs == null) return 'unknown';
-  let fails = 0;
-  let checks = 0;
-  if (lcpMs != null) {
-    checks += 1;
-    if (lcpMs > 2500) fails += 1;
-  }
-  if (cls != null) {
-    checks += 1;
-    if (cls > 0.1) fails += 1;
-  }
-  if (inpMs != null) {
-    checks += 1;
-    if (inpMs > 200) fails += 1;
-  }
-  if (checks === 0) return 'unknown';
-  return fails ? 'fail' : 'pass';
+  return consolidatedCwvRating(lcpMs, cls, inpMs);
 }
 
 export function parsePageSpeedResponse(data: Record<string, unknown>): {

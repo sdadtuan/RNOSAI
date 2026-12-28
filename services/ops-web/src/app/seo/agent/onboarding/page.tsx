@@ -15,14 +15,17 @@ import { onboardingProjectMessage } from './project-required';
 import { countValidTrackedKeywords, mergeGeoPrompts, unknownIndustryPromptNotice } from '@/lib/seo-uat-batch1';
 import { seoScopedHref } from '@/lib/seo-uat-batch3';
 import { seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
+import { sameAsProfileError } from '@/lib/seo-uat-consolidated';
 import {
   createSeoProject,
   deleteSeoPrompt,
   downloadSeoFile,
+  fetchSeoAgentSites,
   fetchSeoAgentTemplates,
   fetchSeoBudgetPreview,
   fetchSeoKeywords,
   fetchSeoProjects,
+  fetchSeoSiteStore,
   fetchSeoPromptCatalog,
   fetchSeoPrompts,
   fetchSeoTestRuns,
@@ -242,6 +245,50 @@ function SeoOnboardingPage() {
       .catch((err: unknown) => { setProjects([]); setProjectsError(err instanceof Error ? err.message : 'Không tải được dự án.'); })
       .finally(() => setProjectsLoading(false));
   }, [token, customerId]);
+
+  useEffect(() => {
+    if (!token || !customerId || imported) return;
+    void fetchSeoAgentSites(token).then(async (out) => {
+      const site = (out.data ?? []).find((row) => String(row.customer_id) === customerId);
+      if (!site?.id) return;
+      const store = await fetchSeoSiteStore(token, String(site.id));
+      const data = store.data ?? {};
+      const siteRow = (data.site && typeof data.site === 'object' ? data.site : site) as Record<string, unknown>;
+      setSiteId(String(siteRow.id ?? site.id));
+      setSavedDomain(String(siteRow.domain ?? ''));
+      if (siteRow.domain) setDomain(String(siteRow.domain));
+      if (siteRow.base_url) setBaseUrl(String(siteRow.base_url));
+      if (siteRow.sitemap_url) setSitemapUrl(String(siteRow.sitemap_url));
+      if (siteRow.gsc_property) setGscProperty(String(siteRow.gsc_property));
+      if (siteRow.industry) setIndustry(String(siteRow.industry));
+      if (siteRow.language_code) setLanguage(String(siteRow.language_code));
+      if (siteRow.market_code) setMarket(String(siteRow.market_code));
+      if (siteRow.project_name) setProjectName(String(siteRow.project_name));
+      if (siteRow.url_pattern) setUrlPattern(String(siteRow.url_pattern));
+      const seeds = Array.isArray(data.seeds) ? data.seeds as Array<{ keyword?: string }> : [];
+      if (seeds.length) setKeywords(seeds.map((row) => row.keyword || '').filter(Boolean).join('\n'));
+      const entity = data.entity && typeof data.entity === 'object' ? data.entity as { same_as?: string[]; legal_name?: string; faq?: Array<{ q?: string; a?: string }> } : null;
+      if (entity?.same_as) setSameAs(entity.same_as);
+      if (entity?.legal_name) setBrand(entity.legal_name);
+      if (entity?.faq) setFaq(entity.faq.map((row) => `${row.q || ''} | ${row.a || ''}`).join('\n'));
+      const trackedRows = Array.isArray(data.rankKeywords) ? data.rankKeywords as Array<{ keyword?: string; target_url?: string; device?: string; depth?: number; priority?: number }> : [];
+      if (trackedRows.length) {
+        setTracked(trackedRows.map((row) => ({
+          rowKey: newRowKey(),
+          keyword: row.keyword || '',
+          targetUrl: row.target_url || '',
+          device: row.device === 'mobile' ? 'mobile' as const : 'desktop' as const,
+          depth: row.depth || 30,
+          priority: row.priority || 2,
+        })));
+      }
+      const promptRows = Array.isArray(data.prompts) ? data.prompts as Array<{ id?: string; prompt_text?: string; industry?: string | null; intent?: string | null; priority?: number }> : [];
+      if (promptRows.length) {
+        setPrompts(promptRows.map((row) => ({ rowKey: newRowKey(), id: row.id, industry: row.industry ?? null, intent: row.intent ?? null, promptText: row.prompt_text || '', priority: row.priority || 1 })));
+      }
+      setMessage('Đã tải cấu hình dự án hiện có.');
+    }).catch(() => undefined);
+  }, [token, customerId, imported]);
 
   const reloadPrompts = async (id: string) => {
     if (!token) return;
@@ -631,18 +678,24 @@ function SeoOnboardingPage() {
             <label className={styles.field}>Thương hiệu & sameAs<input value={brand} onChange={(event) => setBrand(event.target.value)} /></label>
             <div className={styles.chips}>
               {([
-                ['Facebook', 'https://facebook.com/'],
-                ['Zalo OA', 'https://zalo.me/'],
-                ['Google Business', 'https://www.google.com/maps'],
-                ['YouTube', 'https://youtube.com/'],
+                ['Facebook', 'https://facebook.com/ten-trang'],
+                ['Zalo OA', 'https://zalo.me/ten-oa'],
+                ['Google Business', 'https://www.google.com/maps/place/ten-dia-diem'],
+                ['YouTube', 'https://youtube.com/@kenh'],
               ] as const).map(([label, url]) => (
-                <button type="button" key={label} className={styles.chip} onClick={() => setSameAs((current) => current.includes(url) ? current : [...current, url])}>{label}</button>
+                <button type="button" key={label} className={styles.chip} onClick={() => setSameAsInput(url)}>{label}</button>
               ))}
             </div>
             <label className={styles.field}>URL hồ sơ
               <span className={styles.actions}>
                 <input value={sameAsInput} placeholder="https://..." onChange={(event) => setSameAsInput(event.target.value)} />
-                <button type="button" className="btn" onClick={() => { if (sameAsInput.startsWith('http')) { setSameAs((current) => [...current, sameAsInput.trim()]); setSameAsInput(''); } }}>Thêm</button>
+                <button type="button" className="btn" onClick={() => {
+                  const err = sameAsProfileError(sameAsInput);
+                  if (err) { setFormError(err); return; }
+                  setSameAs((current) => current.includes(sameAsInput.trim()) ? current : [...current, sameAsInput.trim()]);
+                  setSameAsInput('');
+                  setFormError('');
+                }}>Thêm</button>
               </span>
               <span className={styles.hint}>Chỉ hồ sơ chính thức. Thiếu URL thì không lưu nhãn.</span>
               {sameAs.length === 0 ? <span className={styles.hint}>Chưa có hồ sơ sameAs.</span> : (

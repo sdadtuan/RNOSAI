@@ -237,7 +237,7 @@ export default function SeoHubPage() {
             </div>
             <div className="summary-card">
               <p className="muted" style={{ margin: 0 }}>
-                Critical issues
+                Critical issues (severity critical, chưa đóng)
               </p>
               <Link href={seoTechnicalHref(customerId)} className="nav-link">
                 <strong>{summary.critical_issues}</strong>
@@ -272,6 +272,7 @@ export default function SeoHubPage() {
         {(hub?.executive?.critical_issues?.length ?? 0) > 0 ? (
           <div className="page-card stack-gap">
             <h2 style={{ marginTop: 0, fontSize: '1.1rem' }}>Critical issues</h2>
+            <p className="muted">Critical issues = lỗi kỹ thuật severity=critical chưa đóng. Open alerts = seo_alerts status=open.</p>
             <ul style={{ margin: 0, paddingLeft: '1.2rem' }}>
               {hub!.executive!.critical_issues!.map((issue) => (
                 <li key={issue.id} style={{ marginBottom: '0.35rem' }}>
@@ -298,7 +299,7 @@ export default function SeoHubPage() {
               {hub.alerts.map((alert) => (
                 <li key={alert.message} style={{ marginBottom: '0.5rem' }}>
                   <span className={alert.severity === 'danger' ? 'error' : 'muted'}>{alert.message}</span>{' '}
-                  <Link href={withSeoCustomerHref(alert.link.replace('/crm/seo', '/seo'), { customerId })} className="nav-link">
+                  <Link href={withSeoCustomerHref(alert.link.replace('/crm/seo', '/seo'), { customerId: String(alert.customer_id ?? customerId) })} className="nav-link">
                     {alert.link_label}
                   </Link>
                 </li>

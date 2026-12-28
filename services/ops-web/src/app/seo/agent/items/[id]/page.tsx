@@ -21,6 +21,7 @@ import { DecisionPanel } from '@/components/seo-agent/DecisionPanel';
 import { JsonLdBlock } from '@/components/seo-agent/JsonLdBlock';
 import { EmptyState, ErrorCard, SeverityBadge, SkeletonRows, WorkflowBadge } from '@/components/seo-agent/bits';
 import { ExportDialog } from '@/components/seo-agent/ExportDialog';
+import { csvIssueUrls } from '@/lib/seo-uat-consolidated';
 
 function asArray<T>(value: unknown): T[] {
   return Array.isArray(value) ? value as T[] : [];
@@ -294,12 +295,24 @@ function LinksBody({
 function GenericBody({ item }: { item: SeoItem }) {
   const type = item.proposal_type;
   if (type === 'technical_fix') {
-    const groups = asArray<{ code?: string; severity?: string; count?: number; sample_urls?: string[]; suggestion?: string }>(item.payload.issue_groups);
+    const groups = asArray<{ code?: string; severity?: string; count?: number; sample_urls?: string[]; urls?: string[]; suggestion?: string }>(item.payload.issue_groups);
+    const allUrls = groups.flatMap((group) => group.urls?.length ? group.urls : (group.sample_urls ?? []));
     return (
       <div className="card2 table-scroll"><div className="ch"><h3>Nhóm lỗi kỹ thuật</h3></div>
-        <table className="sa-table"><thead><tr><th>Mã</th><th>Mức độ</th><th>Số trang</th><th>Gợi ý</th><th>Mẫu URL</th></tr></thead>
-          <tbody>{groups.map((group) => <tr key={group.code}><td>{group.code}</td><td><SeverityBadge severity={group.severity} /></td><td>{group.count ?? '—'}</td><td>{group.suggestion}</td><td>{(group.sample_urls ?? []).join(', ')}</td></tr>)}</tbody>
+        <table className="sa-table"><thead><tr><th>Mã</th><th>Mức độ</th><th>Số trang</th><th>Gợi ý</th><th>URL</th></tr></thead>
+          <tbody>{groups.map((group) => <tr key={group.code}><td>{group.code}</td><td><SeverityBadge severity={group.severity} /></td><td>{group.count ?? '—'}</td><td>{group.suggestion || 'Nguyên nhân / cách sửa / kiểm tra lại chưa có.'}</td><td>{(group.urls?.length ? group.urls : group.sample_urls ?? []).join(', ')}</td></tr>)}</tbody>
         </table>
+        {allUrls.length ? (
+          <button type="button" className="btn btn-secondary sm" onClick={() => {
+            const blob = new Blob([csvIssueUrls(allUrls)], { type: 'text/csv;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = 'seo-issue-urls.csv';
+            link.click();
+            URL.revokeObjectURL(url);
+          }}>Xuất CSV danh sách URL</button>
+        ) : null}
         {groups.length === 0 ? <EmptyState>Chưa có nhóm lỗi.</EmptyState> : null}
       </div>
     );

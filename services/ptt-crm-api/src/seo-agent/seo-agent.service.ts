@@ -705,11 +705,25 @@ export class SeoAgentService {
           ghi_chu_mau: '',
         }));
       }),
-      history: [],
+      history: filter.includeHistory === false || typeof this.repo.listExportHistory !== 'function'
+        ? []
+        : (await this.repo.listExportHistory(rows.map((row) => row.id))).map((event) => ({
+        client_id: String(event.client_id ?? ''),
+        khach_hang: customerName,
+        du_an: String(event.project_name || blank),
+        external_ref: String(event.item_id ?? event.external_ref ?? ''),
+        su_kien: String(event.action ?? ''),
+        nguoi_thuc_hien: String(event.actor ?? ''),
+        thoi_gian: event.created_at != null ? String(event.created_at) : '',
+        ghi_chu_quyet_dinh: String(event.note ?? ''),
+        ghi_chu_mau: '',
+      })),
       weekly: types.includes('weekly') ? await this.weeklyExportRows(scope, filter, customerName) : [],
       summaryMetrics: [
         { label: 'Đề xuất chờ duyệt', value: String(proposals.filter((row) => row.trang_thai === 'Chờ duyệt').length), delta: blank },
         { label: 'Đề xuất đã duyệt', value: String(proposals.filter((row) => row.trang_thai === 'Đã duyệt').length), delta: blank },
+        { label: 'Đề xuất từ chối', value: String(proposals.filter((row) => row.trang_thai === 'Từ chối').length), delta: blank },
+        { label: 'Đề xuất hết hạn', value: String(proposals.filter((row) => row.trang_thai === 'Hết hạn').length), delta: blank },
         { label: 'Cảnh báo', value: String(alerts.length), delta: blank },
         { label: 'Lượt click', value: blank, delta: blank },
       ],
@@ -733,6 +747,13 @@ export class SeoAgentService {
     } catch (err) { this.unavailable(err); }
   }
 
+  async siteStore(siteId: string, scope: ClientScope) {
+    try {
+      await this.requireSite(siteId, scope);
+      return await this.repo.loadStore(siteId);
+    } catch (err) { this.unavailable(err); }
+  }
+
   async listSites(scope: ClientScope) {
     try {
       const rows = await this.repo.listSites(scope.restricted ? scope.allowedClientIds : null);
@@ -748,6 +769,8 @@ export class SeoAgentService {
             domain: String(row.domain ?? ''),
             customerId,
             customerName: customer?.name ?? null,
+            projectName: row.project_name ? String(row.project_name) : null,
+            siteId: row.id ? String(row.id) : null,
           }),
         };
       });

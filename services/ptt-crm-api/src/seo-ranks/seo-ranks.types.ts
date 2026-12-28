@@ -16,7 +16,9 @@ export interface SeoRankSovSummary {
   domain_hint: string;
   tracked: number;
   in_top_n: number;
-  sov_pct: number;
+  sov_pct: number | null;
+  measured?: number;
+  formula?: string;
   top_n: number;
 }
 

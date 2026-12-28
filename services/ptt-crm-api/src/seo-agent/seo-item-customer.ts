@@ -57,12 +57,20 @@ export function siteFilterLabel(input: {
   domain: string;
   customerId?: string | null;
   customerName?: string | null;
+  projectName?: string | null;
+  siteId?: string | null;
 }): string {
   const domain = text(input.domain) ?? '';
   const customerId = text(input.customerId);
   const customerName = text(input.customerName);
-  if (!customerId || !customerName) return domain;
-  return `${domain} · ${customerName} (#${customerId})`;
+  const projectName = text(input.projectName);
+  const siteId = text(input.siteId);
+  const shortId = siteId ? siteId.replace(/-/g, '').slice(0, 8) : '';
+  const parts = [domain];
+  if (projectName) parts.push(projectName);
+  if (shortId) parts.push(`#${shortId}`);
+  if (customerId && customerName) parts.push(`${customerName} (#${customerId})`);
+  return parts.filter(Boolean).join(' · ');
 }
 
 export function attachSeoItemCustomers<T extends Record<string, unknown>>(

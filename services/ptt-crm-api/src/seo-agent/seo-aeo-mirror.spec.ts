@@ -137,7 +137,7 @@ describe('mirror a) page_metrics -> seo_cwv_snapshots', () => {
     expect(rows[0].text).toContain("'pagespeed'");
     expect(rows[0].text).toContain('NOT EXISTS');
     // customer_id, url, lcp_ms, cls, inp_ms, performance_score, cwv_rating, checked_at
-    expect(rows[0].values).toEqual([5, 'https://pttstore.com', 1524, 0.0003, null, 95, 'pass', '2026-12-17T09:10:46.919Z']);
+    expect(rows[0].values).toEqual([5, 'https://pttstore.com', 1524, 0.0003, null, 95, 'incomplete', '2026-12-17T09:10:46.919Z']);
   });
 
   it('rates with cwvRating: slow LCP fails, all-null is unknown', async () => {
@@ -188,7 +188,7 @@ describe('mirror c) technical issues -> seo_technical_issues', () => {
     const rows = db.inserts();
     expect(rows).toHaveLength(2);
     expect(rows[0].text).toContain('seo_aeo.seo_technical_issues');
-    expect(rows[0].text).toContain('ON CONFLICT (customer_id, fingerprint) WHERE fingerprint IS NOT NULL DO NOTHING');
+    expect(rows[0].text).toContain('ON CONFLICT (customer_id, fingerprint) WHERE fingerprint IS NOT NULL DO UPDATE');
     // customer_id, url, issue_type, severity, status, description, impact_notes, discovered_at, fingerprint
     expect(rows[0].values).toEqual([5, 'https://pttstore.com/a', 'NOINDEX_IN_SITEMAP', 'critical', 'detected', 'Trang noindex nam trong sitemap', 'Go noindex hoac bo khoi sitemap', null, mirrorFingerprint('site-1', 'NOINDEX_IN_SITEMAP', 'https://pttstore.com/a')]);
     // category '' counts as technical for a crawl audit, info -> low, null suggestion -> ''

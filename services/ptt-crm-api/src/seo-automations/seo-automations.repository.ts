@@ -66,13 +66,15 @@ export class SeoAutomationsRepository implements OnModuleDestroy {
     }));
   }
 
-  async statusSummary() {
+  async statusSummary(customerId?: number) {
     const [syncFailed, openAlerts, pendingJobs] = await Promise.all([
       this.db.query(
         `SELECT COUNT(*) AS c FROM ${SCHEMA}.seo_sync_runs
          WHERE status IN ('failed', 'error') AND started_at >= NOW() - INTERVAL '7 days'`,
       ),
-      this.db.query(`SELECT COUNT(*) AS c FROM ${SCHEMA}.seo_alerts WHERE status = 'open'`),
+      customerId != null
+        ? this.db.query(`SELECT COUNT(*) AS c FROM ${SCHEMA}.seo_alerts WHERE status = 'open' AND customer_id = $1`, [customerId])
+        : this.db.query(`SELECT COUNT(*) AS c FROM ${SCHEMA}.seo_alerts WHERE status = 'open'`),
       this.db.query(
         `SELECT COUNT(*) AS c FROM job_queue
          WHERE job_type = ANY($1::text[]) AND status = 'pending'`,

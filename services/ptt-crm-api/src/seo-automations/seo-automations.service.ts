@@ -11,10 +11,10 @@ export class SeoAutomationsService {
 
   async status(customerId?: number) {
     const [summary, syncRuns, jobs, alerts] = await Promise.all([
-      this.repo.statusSummary(),
+      this.repo.statusSummary(customerId),
       this.repo.syncRuns(30, customerId),
       this.repo.recentJobs(20),
-      this.reports.listAlerts('open'),
+      this.reports.listAlerts('open', customerId ?? null),
     ]);
     return { ok: true, summary, sync_runs: syncRuns, recent_jobs: jobs, open_alerts: alerts };
   }

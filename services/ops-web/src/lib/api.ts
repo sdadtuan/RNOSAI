@@ -8559,6 +8559,7 @@ export interface SeoHubAlert {
   message: string;
   link: string;
   link_label: string;
+  customer_id?: number | null;
 }
 
 export interface SeoHubResponse {
@@ -9198,6 +9199,7 @@ export interface SeoTechnicalIssueRow {
   impact_notes: string;
   assignee_id: number | null;
   discovered_at: string | null;
+  last_checked_at?: string | null;
   resolved_at: string | null;
 }
 
@@ -9215,6 +9217,10 @@ export interface SeoDashboardData {
   critical_issues?: number;
   aeo?: Record<string, unknown>;
   open_alerts?: number;
+  top_queries?: Array<Record<string, unknown>>;
+  top_pages?: Array<Record<string, unknown>>;
+  avg_position?: number | null;
+  previous_gsc?: Record<string, unknown>;
 }
 
 export async function fetchSeoTechnicalIssues(
@@ -9410,6 +9416,30 @@ export async function captureSeoRanks(
   customerId: number,
 ): Promise<{ ok: boolean; result: Record<string, unknown> }> {
   return agencyMutate(token, `/api/v1/seo/clients/${customerId}/ranks/capture`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function fetchSeoRankHistory(
+  token: string,
+  customerId: number,
+  params?: { from?: string; to?: string; device?: string; market?: string },
+): Promise<{ ok: boolean; snapshots: Array<Record<string, unknown>> }> {
+  const qs = new URLSearchParams();
+  if (params?.from) qs.set('from', params.from);
+  if (params?.to) qs.set('to', params.to);
+  if (params?.device) qs.set('device', params.device);
+  if (params?.market) qs.set('market', params.market);
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return agencyFetch(token, `/api/v1/seo/clients/${customerId}/ranks/history${suffix}`);
+}
+
+export async function syncSeoRankOnboarding(
+  token: string,
+  customerId: number,
+): Promise<{ ok: boolean; synced: number }> {
+  return agencyMutate(token, `/api/v1/seo/clients/${customerId}/ranks/sync-onboarding`, {
     method: 'POST',
     body: JSON.stringify({}),
   });
@@ -9620,8 +9650,11 @@ export async function fetchEmailGateASignoffTemplate(
 export async function fetchSeoAlerts(
   token: string,
   status = 'open',
+  customerId?: number,
 ): Promise<{ ok: boolean; alerts: Array<Record<string, unknown>> }> {
-  return agencyFetch(token, `/api/v1/seo/alerts?status=${encodeURIComponent(status)}`);
+  const qs = new URLSearchParams({ status });
+  if (customerId != null) qs.set('customer_id', String(customerId));
+  return agencyFetch(token, `/api/v1/seo/alerts?${qs.toString()}`);
 }
 
 export async function fetchSeoGovernanceStatus(
