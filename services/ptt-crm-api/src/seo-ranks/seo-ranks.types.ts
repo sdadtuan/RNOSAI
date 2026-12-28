@@ -9,6 +9,8 @@ export interface SeoRankKeywordRow {
   latest_position: number | null;
   latest_date: string | null;
   created_at: string | null;
+  market?: string;
+  device?: string;
 }
 
 export interface SeoRankSovSummary {

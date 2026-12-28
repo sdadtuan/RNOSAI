@@ -6,9 +6,12 @@ import {
   INFO_SEVERITY_TARGET,
   mapIssueSeverity,
   mapIssueStatus,
+  crawlIssueFingerprints,
+  issueUrlHost,
   mirrorFingerprint,
   mirrorPayloadToSeoAeo,
   MirrorSql,
+  normalizeSiteHost,
 } from './seo-aeo-mirror.util';
 import { SeoPersist } from './seo-persist';
 import { executeSeoNode, SeoSiteContext, SeoWorkStore } from './seo-nodes';
@@ -22,7 +25,7 @@ interface Call {
 type Rule = (text: string, values: unknown[]) => { rows: Array<Record<string, unknown>>; rowCount?: number } | undefined;
 
 /** Fake Postgres client: records every statement, plays back rules, and emulates the three target tables' uniqueness. */
-function fakeDb(options: { customerId?: unknown; measuredAt?: Date | null; failOn?: RegExp; failCode?: string; failRollbackTo?: boolean; rules?: Rule[] } = {}) {
+function fakeDb(options: { customerId?: unknown; domain?: unknown; measuredAt?: Date | null; failOn?: RegExp; failCode?: string; failRollbackTo?: boolean; rules?: Rule[] } = {}) {
   const calls: Call[] = [];
   const cwvKeys = new Set<string>();
   const gscKeys = new Set<string>();
@@ -46,6 +49,9 @@ function fakeDb(options: { customerId?: unknown; measuredAt?: Date | null; failO
       if (sql.startsWith('INSERT INTO seo_agent_audits')) return { rows: [{ id: 'audit-1' }], rowCount: 1 };
       if (sql.startsWith('SELECT customer_id FROM seo_agent_sites')) {
         return { rows: customerId === undefined ? [] : [{ customer_id: customerId }] };
+      }
+      if (sql.startsWith('SELECT domain FROM seo_agent_sites')) {
+        return { rows: options.domain === undefined ? [] : [{ domain: options.domain }] };
       }
       if (sql.startsWith('SELECT measured_at FROM seo_agent_page_metrics')) {
         return { rows: measuredAt ? [{ measured_at: measuredAt }] : [] };
@@ -194,6 +200,41 @@ describe('mirror c) technical issues -> seo_technical_issues', () => {
     // category '' counts as technical for a crawl audit, info -> low, null suggestion -> ''
     expect(rows[1].values.slice(0, 7)).toEqual([5, 'https://pttstore.com/b', 'MISSING_TITLE', 'low', 'detected', 'Thieu title', '']);
     expect(db.calls.some((c) => c.values.includes('NO_SAMEAS'))).toBe(false);
+  });
+
+  it('S5-18 / UAT-12 resolves stale crawl issues only for an exact host and still runs on a 0-issue crawl', async () => {
+    expect(normalizeSiteHost('https://www.example.test/path')).toBe('example.test');
+    expect(issueUrlHost('https://shop.example.test/a')).toBe('shop.example.test');
+    expect(issueUrlHost('https://example.test/a')).toBe('example.test');
+    expect(crawlIssueFingerprints('site-1', crawlPayload)).toContain(mirrorFingerprint('site-1', 'NO_SAMEAS', 'https://pttstore.com/c'));
+
+    const emptyDomain = fakeDb({ domain: '' });
+    await mirrorPayloadToSeoAeo(emptyDomain.client, 'site-1', crawlPayload);
+    expect(emptyDomain.calls.some((c) => /UPDATE seo_aeo\.seo_technical_issues/.test(c.text))).toBe(false);
+
+    const onpage = fakeDb({ domain: 'example.test' });
+    const issues = crawlPayload.kind === 'crawl' ? crawlPayload.issues : [];
+    await mirrorPayloadToSeoAeo(onpage.client, 'site-1', { kind: 'onpage', issues: [{ ...issues[0], category: 'technical' }] });
+    expect(onpage.calls.some((c) => /UPDATE seo_aeo\.seo_technical_issues/.test(c.text))).toBe(false);
+
+    const zero = fakeDb({ domain: 'example.test' });
+    const zeroPayload: SeoPersist = { kind: 'crawl', pages: [], score: 100, pagesChecked: 1, summary: {}, issues: [] };
+    expect(await mirrorPayloadToSeoAeo(zero.client, 'site-1', zeroPayload)).toBe(true);
+    const resolve = zero.calls.find((c) => /UPDATE seo_aeo\.seo_technical_issues/.test(c.text));
+    expect(resolve).toBeTruthy();
+    expect(resolve?.text).not.toMatch(/ILIKE/);
+    expect(resolve?.text).toMatch(/=\s*\$3/);
+    expect(resolve?.values[2]).toBe('example.test');
+    expect(resolve?.text).not.toMatch(/category\s*=\s*'technical'/);
+
+    const recrawl = fakeDb({ domain: 'https://www.example.test' });
+    await mirrorPayloadToSeoAeo(recrawl.client, 'site-1', crawlPayload);
+    const recrawlResolve = recrawl.calls.find((c) => /UPDATE seo_aeo\.seo_technical_issues/.test(c.text));
+    expect(recrawlResolve?.values[1]).toEqual(expect.arrayContaining([
+      mirrorFingerprint('site-1', 'NOINDEX_IN_SITEMAP', 'https://pttstore.com/a'),
+      mirrorFingerprint('site-1', 'NO_SAMEAS', 'https://pttstore.com/c'),
+    ]));
+    expect(recrawlResolve?.values[2]).toBe('example.test');
   });
 
   it('geo_onsite and onpage issues are not mirrored unless they say technical', async () => {

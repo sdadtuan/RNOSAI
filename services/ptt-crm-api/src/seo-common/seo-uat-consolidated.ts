@@ -142,17 +142,33 @@ export function sameAsProfileError(raw: string): string | null {
   return null;
 }
 
+const ICT_TZ = 'Asia/Ho_Chi_Minh';
+
+export function ictDateKey(date: Date): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: ICT_TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+function shiftIctDateKey(ymd: string, deltaDays: number): string {
+  const [year, month, day] = ymd.split('-').map(Number);
+  const noonIctAsUtc = Date.UTC(year, month - 1, day, 5, 0, 0);
+  return ictDateKey(new Date(noonIctAsUtc + deltaDays * 86400000));
+}
+
 export function fillGscCalendarDays(
   series: Array<{ stat_date: string; clicks: number; impressions: number }>,
   days: number,
   endDate = new Date(),
 ): Array<{ stat_date: string; clicks: number | null; impressions: number | null; missing: boolean }> {
   const byDate = new Map(series.map((row) => [row.stat_date, row]));
-  const end = new Date(Date.UTC(endDate.getUTCFullYear(), endDate.getUTCMonth(), endDate.getUTCDate()));
+  const endKey = ictDateKey(endDate);
   const out: Array<{ stat_date: string; clicks: number | null; impressions: number | null; missing: boolean }> = [];
   for (let i = days - 1; i >= 0; i -= 1) {
-    const day = new Date(end.getTime() - i * 86400000);
-    const key = day.toISOString().slice(0, 10);
+    const key = shiftIctDateKey(endKey, -i);
     const hit = byDate.get(key);
     if (hit) out.push({ stat_date: key, clicks: hit.clicks, impressions: hit.impressions, missing: false });
     else out.push({ stat_date: key, clicks: null, impressions: null, missing: true });

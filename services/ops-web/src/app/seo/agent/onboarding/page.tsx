@@ -15,7 +15,7 @@ import { onboardingProjectMessage } from './project-required';
 import { countValidTrackedKeywords, mergeGeoPrompts, unknownIndustryPromptNotice } from '@/lib/seo-uat-batch1';
 import { seoScopedHref } from '@/lib/seo-uat-batch3';
 import { seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
-import { sameAsProfileError } from '@/lib/seo-uat-consolidated';
+import { competitorsFormText, pickExistingOnboardingSite, sameAsProfileError } from '@/lib/seo-uat-consolidated';
 import {
   createSeoProject,
   deleteSeoPrompt,
@@ -109,7 +109,7 @@ function SeoOnboardingPage() {
   const [projectMeta, setProjectMeta] = useState<{ available: boolean; projectCount: number; tier: string | null }>({ available: false, projectCount: 0, tier: null });
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [projectsError, setProjectsError] = useState('');
-  const [projectPick, setProjectPick] = useState('');
+  const [projectPick, setProjectPick] = useState(() => searchParams.get('project_id') ?? '');
   const [projectName, setProjectName] = useState('');
   const [newProject, setNewProject] = useState(false);
   const [templates, setTemplates] = useState<Array<{ code: string; name: string; group: string }>>([]);
@@ -155,6 +155,7 @@ function SeoOnboardingPage() {
   const [message, setMessage] = useState('');
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [siteConfigLoading, setSiteConfigLoading] = useState(false);
   const [previewErrors, setPreviewErrors] = useState<Array<{ sheet: string; row: number; message: string }>>([]);
   const [importBundles, setImportBundles] = useState<Array<Record<string, unknown>>>([]);
   const approver = isSeoApprover(user);
@@ -247,11 +248,22 @@ function SeoOnboardingPage() {
   }, [token, customerId]);
 
   useEffect(() => {
-    if (!token || !customerId || imported) return;
+    if (!token || !customerId || imported) {
+      setSiteConfigLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setSiteConfigLoading(true);
+    setSiteId('');
     void fetchSeoAgentSites(token).then(async (out) => {
-      const site = (out.data ?? []).find((row) => String(row.customer_id) === customerId);
+      const site = pickExistingOnboardingSite(out.data ?? [], {
+        customerId,
+        projectId: projectPick || searchParams.get('project_id'),
+        siteId: searchParams.get('site_id'),
+      });
       if (!site?.id) return;
       const store = await fetchSeoSiteStore(token, String(site.id));
+      if (cancelled) return;
       const data = store.data ?? {};
       const siteRow = (data.site && typeof data.site === 'object' ? data.site : site) as Record<string, unknown>;
       setSiteId(String(siteRow.id ?? site.id));
@@ -265,6 +277,7 @@ function SeoOnboardingPage() {
       if (siteRow.market_code) setMarket(String(siteRow.market_code));
       if (siteRow.project_name) setProjectName(String(siteRow.project_name));
       if (siteRow.url_pattern) setUrlPattern(String(siteRow.url_pattern));
+      setCompetitors(competitorsFormText(siteRow.competitors ?? site.competitors));
       const seeds = Array.isArray(data.seeds) ? data.seeds as Array<{ keyword?: string }> : [];
       if (seeds.length) setKeywords(seeds.map((row) => row.keyword || '').filter(Boolean).join('\n'));
       const entity = data.entity && typeof data.entity === 'object' ? data.entity as { same_as?: string[]; legal_name?: string; faq?: Array<{ q?: string; a?: string }> } : null;
@@ -287,8 +300,11 @@ function SeoOnboardingPage() {
         setPrompts(promptRows.map((row) => ({ rowKey: newRowKey(), id: row.id, industry: row.industry ?? null, intent: row.intent ?? null, promptText: row.prompt_text || '', priority: row.priority || 1 })));
       }
       setMessage('Đã tải cấu hình dự án hiện có.');
-    }).catch(() => undefined);
-  }, [token, customerId, imported]);
+    }).catch(() => undefined).finally(() => {
+      if (!cancelled) setSiteConfigLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [token, customerId, imported, projectPick, searchParams]);
 
   const reloadPrompts = async (id: string) => {
     if (!token) return;
@@ -378,6 +394,7 @@ function SeoOnboardingPage() {
   const projectError = onboardingProjectMessage(projectName, projectPick);
 
   const submit = async (instantiateWorkflows: boolean) => {
+    if (siteConfigLoading) return;
     if (projectError) return;
     if (!token) return;
     if (!projectPick && !projectName.trim()) {
@@ -540,8 +557,8 @@ function SeoOnboardingPage() {
           </div>
           <div className={styles.actions}>
             <Link className="btn" href={seoScopedHref('/seo/agent', searchParams.toString())}>← SEO Agent</Link>
-            <button type="button" className="btn" disabled={submitting} onClick={() => void submit(false)}>{submitting ? 'Đang lưu…' : 'Lưu nháp'}</button>
-            <button type="button" className="btn btn-primary" disabled={submitting} onClick={() => void submit(true)}>{submitting ? 'Đang gửi…' : 'Gửi khởi tạo →'}</button>
+            <button type="button" className="btn" disabled={submitting || siteConfigLoading} onClick={() => void submit(false)}>{submitting ? 'Đang lưu…' : siteConfigLoading ? 'Đang tải…' : 'Lưu nháp'}</button>
+            <button type="button" className="btn btn-primary" disabled={submitting || siteConfigLoading} onClick={() => void submit(true)}>{submitting ? 'Đang gửi…' : siteConfigLoading ? 'Đang tải…' : 'Gửi khởi tạo →'}</button>
           </div>
         </div>
         {loading ? <p className={styles.hint}>Đang tải phiên đăng nhập…</p> : null}

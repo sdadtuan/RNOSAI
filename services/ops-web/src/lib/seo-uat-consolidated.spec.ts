@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  competitorsFormText,
   describeSeoCron,
   fillGscCalendarDays,
   ga4MetricLabel,
   metricOrNa,
   normalizeRankPhrase,
+  pickExistingOnboardingSite,
   sameAsProfileError,
   seoBodyChecklist,
   seoWorkflowTriggerLabel,
@@ -30,6 +32,23 @@ describe('SEO UAT consolidated UI helpers', () => {
     expect(rows).toHaveLength(28);
     expect(rows.some((row) => row.missing)).toBe(true);
     expect(rows.find((row) => row.stat_date === '2026-12-27')?.clicks).toBe(4);
+  });
+
+  it('UAT-14 uses the ICT calendar day before 07:00 sáng', () => {
+    const rows = fillGscCalendarDays([], 2, new Date('2026-12-27T18:30:00.000Z'));
+    expect(rows.map((row) => row.stat_date)).toEqual(['2026-12-27', '2026-12-28']);
+  });
+
+  it('UAT-18 loads competitors and picks the matching site only', () => {
+    expect(competitorsFormText([{ domain: 'rival.example.test' }, { name: 'Khách mẫu đối thủ' }])).toBe('rival.example.test\nKhách mẫu đối thủ');
+    const sites = [
+      { id: 'site-a', customer_id: '9', seo_project_id: '11', domain: 'a.example.test' },
+      { id: 'site-b', customer_id: '9', seo_project_id: '22', domain: 'b.example.test' },
+    ];
+    expect(pickExistingOnboardingSite(sites, { customerId: '9', projectId: '22' })?.id).toBe('site-b');
+    expect(pickExistingOnboardingSite(sites, { customerId: '9', siteId: 'site-a' })?.id).toBe('site-a');
+    expect(pickExistingOnboardingSite(sites, { customerId: '9', projectId: '99' })).toBeNull();
+    expect(pickExistingOnboardingSite(sites, { customerId: '9' })).toBeNull();
   });
 
   it('UAT-08 and UAT-15 show N/A instead of blank or fake zero', () => {

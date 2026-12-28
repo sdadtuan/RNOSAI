@@ -53,6 +53,11 @@ describe('SEO UAT consolidated helpers', () => {
     expect(filled.find((row) => row.stat_date === '2026-12-27')?.clicks).toBe(4);
   });
 
+  it('UAT-14 uses the ICT calendar day before 07:00 sáng', () => {
+    const filled = fillGscCalendarDays([], 2, new Date('2026-12-27T18:30:00.000Z'));
+    expect(filled.map((row) => row.stat_date)).toEqual(['2026-12-27', '2026-12-28']);
+  });
+
   it('S5-27b writes different outlines for two keywords', () => {
     const left = generateTopicBrief({ keyword: 'thiet ke website', intent: 'commercial', industry: 'web' });
     const right = generateTopicBrief({ keyword: 'cham soc da', intent: 'informational', industry: 'spa' });

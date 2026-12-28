@@ -952,6 +952,20 @@ export class SeoContentRepository implements OnModuleDestroy {
           `UPDATE ${SCHEMA}.seo_content SET workflow_status = 'in_writing', updated_at = NOW() WHERE id = $1`,
           [params.contentId],
         );
+        try {
+          await client.query(
+            `UPDATE ${SCHEMA}.seo_content SET needs_reapproval = TRUE, updated_at = NOW() WHERE id = $1`,
+            [params.contentId],
+          );
+          await client.query(
+            `UPDATE ${SCHEMA}.seo_content_approvals
+                SET status = 'superseded'
+              WHERE content_id = $1 AND status = 'approved'`,
+            [params.contentId],
+          );
+        } catch {
+          /* approval history columns may be absent before batch 4 */
+        }
       }
       await this.logAudit(client, {
         customerId: existing.customer_id,

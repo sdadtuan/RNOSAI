@@ -84,6 +84,8 @@ export class SeoRanksRepository implements OnModuleDestroy {
       latest_position: row.latest_position != null ? Number(row.latest_position) : null,
       latest_date: row.latest_date != null ? String(row.latest_date) : null,
       created_at: row.created_at != null ? String(row.created_at) : null,
+      market: row.market != null ? String(row.market) : 'VN',
+      device: row.device != null ? String(row.device) : 'desktop',
     }));
   }
 
@@ -139,6 +141,8 @@ export class SeoRanksRepository implements OnModuleDestroy {
       latest_position: null,
       latest_date: null,
       created_at: row.created_at != null ? String(row.created_at) : null,
+      market: row.market != null ? String(row.market) : 'VN',
+      device: row.device != null ? String(row.device) : 'desktop',
     };
   }
 
@@ -148,15 +152,31 @@ export class SeoRanksRepository implements OnModuleDestroy {
     position: number | null;
     urlFound: string;
     source: string;
+    market?: string;
+    device?: string;
   }): Promise<void> {
-    await this.db.query(
-      `INSERT INTO ${SCHEMA}.seo_rank_snapshots (
-         tracked_keyword_id, snapshot_date, position, url_found, source
-       ) VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (tracked_keyword_id, snapshot_date, source)
-       DO UPDATE SET position = EXCLUDED.position, url_found = EXCLUDED.url_found`,
-      [input.trackedKeywordId, input.snapshotDate, input.position, input.urlFound, input.source],
-    );
+    const market = String(input.market ?? 'VN');
+    const device = String(input.device ?? 'desktop');
+    try {
+      await this.db.query(
+        `INSERT INTO ${SCHEMA}.seo_rank_snapshots (
+           tracked_keyword_id, snapshot_date, position, url_found, source, market, device
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (tracked_keyword_id, snapshot_date, source)
+         DO UPDATE SET position = EXCLUDED.position, url_found = EXCLUDED.url_found,
+                       market = EXCLUDED.market, device = EXCLUDED.device`,
+        [input.trackedKeywordId, input.snapshotDate, input.position, input.urlFound, input.source, market, device],
+      );
+    } catch {
+      await this.db.query(
+        `INSERT INTO ${SCHEMA}.seo_rank_snapshots (
+           tracked_keyword_id, snapshot_date, position, url_found, source
+         ) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (tracked_keyword_id, snapshot_date, source)
+         DO UPDATE SET position = EXCLUDED.position, url_found = EXCLUDED.url_found`,
+        [input.trackedKeywordId, input.snapshotDate, input.position, input.urlFound, input.source],
+      );
+    }
   }
 
   async importCsv(
@@ -186,6 +206,8 @@ export class SeoRanksRepository implements OnModuleDestroy {
         position: row.position,
         urlFound: row.url,
         source: row.source,
+        market: 'VN',
+        device: 'desktop',
       });
       snapshots += 1;
     }
@@ -214,6 +236,8 @@ export class SeoRanksRepository implements OnModuleDestroy {
           position,
           urlFound: url,
           source,
+          market: kw.market ?? 'VN',
+          device: kw.device ?? 'desktop',
         });
         captured += 1;
       } catch (err) {
@@ -264,19 +288,34 @@ export class SeoRanksRepository implements OnModuleDestroy {
       values.push(filters.to);
       sql += ` AND s.snapshot_date <= $${values.length}::date`;
     }
+    if (filters?.market) {
+      values.push(filters.market);
+      sql += ` AND COALESCE(NULLIF(s.market, ''), t.market, 'VN') = $${values.length}`;
+    }
+    if (filters?.device) {
+      values.push(filters.device);
+      sql += ` AND COALESCE(NULLIF(s.device, ''), t.device, 'desktop') = $${values.length}`;
+    }
     sql += ' ORDER BY s.snapshot_date DESC, s.id DESC LIMIT 500';
     try {
       const result = await this.db.query(sql, values);
       return result.rows;
     } catch {
-      const fallback = await this.db.query(
-        `SELECT s.id, s.tracked_keyword_id, t.phrase, s.snapshot_date::text, s.position, s.url_found, s.source
+      const fallbackValues: unknown[] = [customerId];
+      let fallbackSql = `SELECT s.id, s.tracked_keyword_id, t.phrase, s.snapshot_date::text, s.position, s.url_found, s.source
            FROM ${SCHEMA}.seo_rank_snapshots s
            JOIN ${SCHEMA}.seo_rank_tracked_keywords t ON t.id = s.tracked_keyword_id
-          WHERE t.customer_id = $1
-          ORDER BY s.snapshot_date DESC, s.id DESC LIMIT 500`,
-        [customerId],
-      );
+          WHERE t.customer_id = $1`;
+      if (filters?.from) {
+        fallbackValues.push(filters.from);
+        fallbackSql += ` AND s.snapshot_date >= $${fallbackValues.length}::date`;
+      }
+      if (filters?.to) {
+        fallbackValues.push(filters.to);
+        fallbackSql += ` AND s.snapshot_date <= $${fallbackValues.length}::date`;
+      }
+      fallbackSql += ' ORDER BY s.snapshot_date DESC, s.id DESC LIMIT 500';
+      const fallback = await this.db.query(fallbackSql, fallbackValues);
       return fallback.rows;
     }
   }

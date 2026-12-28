@@ -63,6 +63,23 @@ export function seoWorkflowTriggerLabel(row: {
   return schedule;
 }
 
+const ICT_TZ = 'Asia/Ho_Chi_Minh';
+
+export function ictDateKey(date: Date): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: ICT_TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+function shiftIctDateKey(ymd: string, deltaDays: number): string {
+  const [year, month, day] = ymd.split('-').map(Number);
+  const noonIctAsUtc = Date.UTC(year, month - 1, day, 5, 0, 0);
+  return ictDateKey(new Date(noonIctAsUtc + deltaDays * 86400000));
+}
+
 export function fillGscCalendarDays(
   series: Array<{ stat_date?: unknown; clicks?: unknown; impressions?: unknown }>,
   days: number,
@@ -71,16 +88,49 @@ export function fillGscCalendarDays(
   const byDate = new Map(
     series.map((row) => [String(row.stat_date ?? ''), { clicks: Number(row.clicks ?? 0), impressions: Number(row.impressions ?? 0) }]),
   );
-  const end = new Date(Date.UTC(endDate.getUTCFullYear(), endDate.getUTCMonth(), endDate.getUTCDate()));
+  const endKey = ictDateKey(endDate);
   const out: Array<{ stat_date: string; clicks: number | null; impressions: number | null; missing: boolean }> = [];
   for (let i = days - 1; i >= 0; i -= 1) {
-    const day = new Date(end.getTime() - i * 86400000);
-    const key = day.toISOString().slice(0, 10);
+    const key = shiftIctDateKey(endKey, -i);
     const hit = byDate.get(key);
     if (hit) out.push({ stat_date: key, clicks: hit.clicks, impressions: hit.impressions, missing: false });
     else out.push({ stat_date: key, clicks: null, impressions: null, missing: true });
   }
   return out;
+}
+
+export function competitorsFormText(raw: unknown): string {
+  if (!Array.isArray(raw)) return '';
+  return raw
+    .map((item) => {
+      if (typeof item === 'string') return item.trim();
+      if (item && typeof item === 'object') {
+        const row = item as { domain?: unknown; name?: unknown };
+        return String(row.domain || row.name || '').trim();
+      }
+      return '';
+    })
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function pickExistingOnboardingSite(
+  sites: Array<Record<string, unknown>>,
+  input: { customerId: string; projectId?: string | null; siteId?: string | null },
+): Record<string, unknown> | null {
+  const customerId = String(input.customerId ?? '').trim();
+  if (!customerId) return null;
+  const mine = sites.filter((row) => String(row.customer_id ?? '') === customerId);
+  const wantedSite = String(input.siteId ?? '').trim();
+  if (wantedSite) return mine.find((row) => String(row.id ?? '') === wantedSite) ?? null;
+  const projectId = String(input.projectId ?? '').trim();
+  if (projectId) {
+    const matched = mine.filter((row) => String(row.seo_project_id ?? '') === projectId);
+    if (matched.length === 1) return matched[0];
+    if (matched.length > 1) return null;
+    return mine.length === 1 ? mine[0] : null;
+  }
+  return mine.length === 1 ? mine[0] : null;
 }
 
 export function metricOrNa(value: unknown): string {
