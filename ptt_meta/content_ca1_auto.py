@@ -21,7 +21,7 @@ from ptt_meta.content_approval import (
 )
 from ptt_meta.content_compliance import RULESET, content_compliance_gate
 from ptt_meta.content_post_requests import ContentPostRequests, _public
-from ptt_meta.content_publish import ContentPublish, PublishError, _now
+from ptt_meta.content_publish import ContentPublish, PublishError, _as_dt, _now
 from ptt_meta.outbox_store import insert_outbox
 from ptt_meta.policy_params import CONTENT_POLICY_DEFAULTS, load_content_policy
 
@@ -481,8 +481,9 @@ class ContentCa1Auto:
                 if job["state"] not in {"QUEUED", "META_SCHEDULED", "ON_HOLD", "CONTAINER_CREATED"}:
                     raise Ca1AutoError("not_cancellable", 409)
                 now = _now(self._clock)
-                if self._publish.unknown_write_pending(cur, job):
-                    raise Ca1AutoError("unknown_write_needs_review", 409)
+                expires = _as_dt(job.get("lease_expires_at"))
+                if job.get("lease_owner") and expires is not None and expires > now:
+                    raise Ca1AutoError("job_in_flight", 409)
                 if job["state"] == "META_SCHEDULED":
                     from ptt_meta.content_kill import safety_enabled
                     from ptt_meta.content_publish_queue import PublishQueue
@@ -503,6 +504,9 @@ class ContentCa1Auto:
                          WHERE tenant_id = %s::uuid AND id = %s::uuid
                         """,
                         (reason or "cancelled", actor, now, now, tenant, job_id),
+                    )
+                    self._publish._audit(
+                        cur, tenant, actor, "content_publish.cancel", job_id, {"state": "CANCELLED"},
                     )
                 stored = self._publish._load_job(cur, tenant, job_id)
             conn.commit()

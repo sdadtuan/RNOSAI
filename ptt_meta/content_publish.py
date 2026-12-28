@@ -1041,8 +1041,6 @@ class ContentPublish:
                 raise PublishError("not_cancellable", 409)
             now = _now(self._clock)
             self._refuse_in_flight(job, now)
-            if self.unknown_write_pending(cur, job):
-                raise PublishError("unknown_write_needs_review", 409)
             cur.execute(
                 """
                 UPDATE publish_jobs

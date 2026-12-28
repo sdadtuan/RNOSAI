@@ -18,7 +18,7 @@ from unittest import mock
 from urllib.parse import urlparse
 
 from ptt_meta.content_approval import ContentApproval, template_hash
-from ptt_meta.content_ca1_auto import ContentCa1Auto
+from ptt_meta.content_ca1_auto import Ca1AutoError, ContentCa1Auto
 from ptt_meta.content_ca1_auto_api import dispatch_ca1_auto
 from ptt_meta.content_compliance import ContentCompliance
 from ptt_meta.content_post_requests import ContentPostRequests
@@ -1764,6 +1764,217 @@ class TestRecheckCancelTakedown(_Base):
             pass
         self.assertEqual(self._unfinished_count(human, human_target), 1)
         self.assertNotEqual(self._job_row(human_job["id"])["state"], "CANCELLED")
+
+    def _mark_unknown_review(self, job_id: str, hold_reason: str) -> None:
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE publish_jobs
+                   SET state = 'ON_HOLD', hold_reason = %s, resume_state = 'QUEUED',
+                       lease_owner = NULL, lease_expires_at = NULL
+                 WHERE id = %s
+                """,
+                (hold_reason, job_id),
+            )
+
+    def _cancel_audit(self, job_id: str) -> tuple[int, str | None]:
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                SELECT count(*), max(after_state->>'state')
+                  FROM meta_agent_audit_log
+                 WHERE action = 'content_publish.cancel' AND object_ref = %s
+                """,
+                (job_id,),
+            )
+            count, state = cur.fetchone()
+        return int(count), state
+
+    def _publish_after_enqueue(self, item_id: str, target_id: str, old_job_id: str) -> dict[str, Any]:
+        created = self.publish().enqueue(TENANT_A, "admin-a", {
+            "client_id": CLIENT_A, "content_item_id": item_id, "target_id": target_id,
+        })
+        self.assertNotEqual(created["id"], old_job_id)
+        self.assertEqual(created["state"], "QUEUED")
+        fake = FakeE9Graph()
+        due = CLOCK + timedelta(hours=2)
+        with block_outbound_network():
+            PublishQueue(self._publish_at(due, transport=fake), transport=fake).process_tenant(TENANT_A)
+        stored = self.publish().get_job(TENANT_A, "admin-a", created["id"], client_id=CLIENT_A)
+        self.assertIn(stored["state"], {"PUBLISHED", "META_SCHEDULED", "CONTAINER_CREATED"})
+        return stored
+
+    def test_unknown_write_auto_flows_still_block_same_target(self) -> None:
+        for human, hold_reason, caption in (
+            (False, "transport_unknown", "Bài tự duyệt timeout chưa rõ."),
+            (True, "unknown_write_needs_review", "Bài người duyệt cần đối soát."),
+        ):
+            item_id = self.item(caption=caption) if human else self.eligible(caption=caption)[0]
+            job, target_id, _fake = self._unknown_write_job(item_id, caption, human=human)
+            self._mark_unknown_review(job["id"], hold_reason)
+            try:
+                self.publish().retry(TENANT_A, "admin-a", job["id"])
+            except PublishError:
+                pass
+            stored = self._job_row(job["id"])
+            self.assertNotEqual(stored["state"], "CANCELLED")
+            same = self.publish().enqueue(TENANT_A, "admin-a", {
+                "client_id": CLIENT_A, "content_item_id": item_id, "target_id": target_id,
+            })
+            self.assertEqual(same["id"], job["id"])
+            self.assertEqual(self._unfinished_count(item_id, target_id), 1)
+            self._reapprove_edited(item_id, caption + " đã sửa.", human=human)
+            with self.assertRaises(PublishError) as blocked:
+                self.publish().enqueue(TENANT_A, "admin-a", {
+                    "client_id": CLIENT_A, "content_item_id": item_id, "target_id": target_id,
+                })
+            self.assertEqual((blocked.exception.status, blocked.exception.code), (409, "job_in_flight"))
+            self.assertEqual(self._unfinished_count(item_id, target_id), 1)
+            self.assertNotEqual(self._job_row(job["id"])["state"], "CANCELLED")
+
+        item_id, _ = self.eligible(caption="Bài tự duyệt thu hồi khi chưa rõ kết quả.")
+        job, target_id, _fake = self._unknown_write_job(
+            item_id, "Bài tự duyệt thu hồi khi chưa rõ kết quả.", human=False,
+        )
+        self._mark_unknown_review(job["id"], "unknown_write_needs_review")
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE content_items SET caption = 'Nội dung mới khi chưa rõ kết quả.' WHERE id = %s",
+                (item_id,),
+            )
+        with self.assertRaises(PublishError):
+            self.publish().retry(TENANT_A, "admin-a", job["id"])
+        self.assertNotEqual(self._job_row(job["id"])["state"], "CANCELLED")
+        with self.assertRaises(PublishError) as blocked:
+            self.publish().enqueue(TENANT_A, "admin-a", {
+                "client_id": CLIENT_A, "content_item_id": item_id, "target_id": target_id,
+            })
+        self.assertIn(blocked.exception.code, {"job_in_flight", "not_approved"})
+        self.assertEqual(blocked.exception.status, 409)
+        self.assertEqual(self._unfinished_count(item_id, target_id), 1)
+        ContentCompliance(
+            self.app_connect, ocr=FakeOcr("Nội dung mới khi chưa rõ kết quả."),
+            distortion=FakeDistortion(), landing=FakeLanding(),
+        ).check_item(TENANT_A, CLIENT_A, item_id)
+        cycle = self.approval().submit(TENANT_A, CLIENT_A, "editor-a", item_id)
+        if cycle["state"] == "PENDING_INTERNAL":
+            self.approval().decide(
+                TENANT_A, CLIENT_A, "editor-a", cycle["id"],
+                decision="approved", cycle_id=cycle["id"], fingerprint=cycle["fingerprint"],
+            )
+        with self.assertRaises(PublishError) as blocked_ready:
+            self.publish().enqueue(TENANT_A, "admin-a", {
+                "client_id": CLIENT_A, "content_item_id": item_id, "target_id": target_id,
+            })
+        self.assertEqual((blocked_ready.exception.status, blocked_ready.exception.code), (409, "job_in_flight"))
+        self.assertEqual(self._unfinished_count(item_id, target_id), 1)
+        self.assertNotEqual(self._job_row(job["id"])["state"], "CANCELLED")
+
+    def test_manual_cancel_unknown_write_reopens_same_target(self) -> None:
+        for human, hold_reason, caption in (
+            (False, "transport_unknown", "Bài tự duyệt huỷ sau đối soát."),
+            (True, "unknown_write_needs_review", "Bài người duyệt huỷ sau đối soát."),
+        ):
+            item_id = self.item(caption=caption) if human else self.eligible(caption=caption)[0]
+            job, target_id, _fake = self._unknown_write_job(item_id, caption, human=human)
+            self._mark_unknown_review(job["id"], hold_reason)
+            cancelled = self.publish().cancel(
+                TENANT_A, "admin-a", job["id"], reason="đã đối soát Meta chưa đăng",
+            )
+            self.assertEqual(cancelled["state"], "CANCELLED")
+            stored = self._job_row(job["id"])
+            self.assertEqual(stored["cancel_reason"], "đã đối soát Meta chưa đăng")
+            audits, audit_state = self._cancel_audit(job["id"])
+            self.assertGreaterEqual(audits, 1)
+            self.assertEqual(audit_state, "CANCELLED")
+            self._publish_after_enqueue(item_id, target_id, job["id"])
+
+            edited_caption = caption + " bản sửa riêng."
+            caption = caption + " lần hai."
+            item_id = self.item(caption=caption) if human else self.eligible(caption=caption)[0]
+            job, target_id, _fake = self._unknown_write_job(item_id, caption, human=human)
+            self._mark_unknown_review(job["id"], hold_reason)
+            cancelled = self.publish().cancel(
+                TENANT_A, "admin-a", job["id"], reason="đã đối soát Meta chưa đăng",
+            )
+            self.assertEqual(cancelled["state"], "CANCELLED")
+            self._reapprove_edited(item_id, edited_caption, human=human)
+            self._publish_after_enqueue(item_id, target_id, job["id"])
+
+        item_id, _ = self.eligible(caption="Bài tự duyệt editor huỷ sau đối soát.")
+        job, target_id, _fake = self._unknown_write_job(
+            item_id, "Bài tự duyệt editor huỷ sau đối soát.", human=False,
+        )
+        self._mark_unknown_review(job["id"], "unknown_write_needs_review")
+        cancelled = self.auto().cancel_job(
+            TENANT_A, "editor-a", job["id"], reason="đã đối soát Meta chưa đăng",
+        )
+        self.assertEqual(cancelled["state"], "CANCELLED")
+        self.assertEqual(self._job_row(job["id"])["cancel_reason"], "đã đối soát Meta chưa đăng")
+        audits, audit_state = self._cancel_audit(job["id"])
+        self.assertGreaterEqual(audits, 1)
+        self.assertEqual(audit_state, "CANCELLED")
+        self._publish_after_enqueue(item_id, target_id, job["id"])
+
+    def test_manual_cancel_unknown_write_still_refuses_scope_cap_and_lease(self) -> None:
+        item_id = self.item(caption="Bài người duyệt từ chối huỷ sai quyền.")
+        job, _target_id, _fake = self._unknown_write_job(
+            item_id, "Bài người duyệt từ chối huỷ sai quyền.", human=True,
+        )
+        self._mark_unknown_review(job["id"], "unknown_write_needs_review")
+        with self.assertRaises(PublishError) as forbidden:
+            self.publish().cancel(TENANT_A, "editor-a", job["id"], reason="không đủ quyền")
+        self.assertEqual((forbidden.exception.status, forbidden.exception.code), (403, "forbidden"))
+        with self.assertRaises(PublishError) as scoped:
+            self.publish().cancel(
+                TENANT_A, "admin-a", job["id"], reason="sai phạm vi", client_scope=[CLIENT_A2],
+            )
+        self.assertEqual(scoped.exception.status, 404)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE publish_jobs
+                   SET lease_owner = 'e11-worker', lease_expires_at = %s
+                 WHERE id = %s
+                """,
+                (CLOCK + timedelta(minutes=5), job["id"]),
+            )
+        with self.assertRaises(PublishError) as leased:
+            self.publish().cancel(TENANT_A, "admin-a", job["id"], reason="còn lease")
+        self.assertEqual((leased.exception.status, leased.exception.code), (409, "job_in_flight"))
+        self.assertEqual(self._job_row(job["id"])["state"], "ON_HOLD")
+
+        auto_item, _ = self.eligible(caption="Bài tự duyệt từ chối huỷ sai phạm vi.")
+        auto_job, _auto_target, _ = self._unknown_write_job(
+            auto_item, "Bài tự duyệt từ chối huỷ sai phạm vi.", human=False,
+        )
+        self._mark_unknown_review(auto_job["id"], "transport_unknown")
+        with self.assertRaises(Ca1AutoError) as auto_scoped:
+            self.auto().cancel_job(
+                TENANT_A, "editor-a", auto_job["id"], reason="sai phạm vi", client_scope=[CLIENT_A2],
+            )
+        self.assertEqual(auto_scoped.exception.status, 404)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE publish_jobs
+                   SET lease_owner = 'e11-worker', lease_expires_at = %s
+                 WHERE id = %s
+                """,
+                (CLOCK + timedelta(minutes=5), auto_job["id"]),
+            )
+        with self.assertRaises((PublishError, Ca1AutoError)) as auto_leased:
+            self.auto().cancel_job(TENANT_A, "editor-a", auto_job["id"], reason="còn lease")
+        self.assertEqual((auto_leased.exception.status, auto_leased.exception.code), (409, "job_in_flight"))
+        self.assertEqual(self._job_row(auto_job["id"])["state"], "ON_HOLD")
+
+        published_item, _ = self.eligible(caption="Bài đã đăng không huỷ.")
+        self.approval().submit(TENANT_A, CLIENT_A, "editor-a", published_item)
+        published, _fake, _published_target = self.publish_auto(published_item)
+        self.assertEqual(published["state"], "PUBLISHED")
+        with self.assertRaises(PublishError) as already:
+            self.publish().cancel(TENANT_A, "admin-a", published["id"], reason="đã đăng")
+        self.assertEqual((already.exception.status, already.exception.code), (409, "already_published"))
 
 
 class TestApiAndRls(_Base):
