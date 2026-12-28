@@ -503,9 +503,13 @@ def resolve_content_publish_transport_optional_target(
     return session
 
 
-def channel_k0_db_blocks(cur: Any) -> bool:
+def channel_k0_db_blocks(cur: Any) -> bool | None:
+    """True if K0 active, False if not; None if the DB check could not run (permissions, etc.)."""
     from ptt_meta.kill_switches import K0_ACTIVE_SQL
 
-    cur.execute(K0_ACTIVE_SQL)
-    row = cur.fetchone()
+    try:
+        cur.execute(K0_ACTIVE_SQL)
+        row = cur.fetchone()
+    except Exception:
+        return None
     return bool(row and row[0])

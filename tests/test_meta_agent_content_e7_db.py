@@ -106,6 +106,9 @@ def setUpModule() -> None:
                 )
                 if cur.fetchone():
                     cur.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO {APP}")
+            cur.execute("SELECT to_regprocedure('ptt_meta_k0_active()')")
+            if cur.fetchone()[0] is not None:
+                cur.execute(f"GRANT EXECUTE ON FUNCTION ptt_meta_k0_active() TO {APP}")
     finally:
         admin.close()
 

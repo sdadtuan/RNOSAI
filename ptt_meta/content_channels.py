@@ -200,7 +200,10 @@ class ContentChannels:
         reason = content_real_gate_ok(self._environ, "channel")
         if reason:
             return reason
-        if channel_k0_db_blocks(cur):
+        k0_state = channel_k0_db_blocks(cur)
+        if k0_state is None:
+            return "kill_switch_check_failed"
+        if k0_state:
             return "kill_switch_active:K0"
         return None
 

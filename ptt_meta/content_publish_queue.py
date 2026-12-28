@@ -345,7 +345,8 @@ class PublishQueue:
                 if uncertain:
                     graph = self.graph(job, target=checked.get("target") if checked else None)
                     if graph.available:
-                        self._recover_unknown(conn, cur, job, graph, checked)
+                        if self._recover_unknown(conn, cur, job, graph, checked):
+                            return
                     else:
                         self._hold(cur, job, "unknown_write_needs_review")
                     return
@@ -403,8 +404,8 @@ class PublishQueue:
                 return
 
         if self._unknown_write(cur, job) and not self._retryable_media_unknown(cur, job):
-            self._recover_unknown(conn, cur, job, graph, checked)
-            return
+            if self._recover_unknown(conn, cur, job, graph, checked):
+                return
 
         try:
             if not self._still_owned(cur, job):
@@ -419,7 +420,13 @@ class PublishQueue:
             else:
                 self._process_fb_scheduled(conn, cur, job, checked, graph, policy, now)
         except PublishGraphError as exc:
-            if exc.code in {"transport_unknown", "lease_lost"}:
+            if exc.code == "lease_lost":
+                return
+            if exc.code == "transport_unknown":
+                note_publish_failure(
+                    cur, conn, job, reason="transport_unknown", immediate=False,
+                    clock_now=_now(self.service._clock), environ=self.service._environ,
+                )
                 return
             self._handle_graph_error(conn, cur, job, policy, exc)
         finally:
@@ -621,14 +628,15 @@ class PublishQueue:
                 return
 
     def _recover_unknown(self, conn: Any, cur: Any, job: dict[str, Any], graph: PublishGraphClient,
-                         checked: Mapping[str, Any]) -> None:
+                         checked: Mapping[str, Any]) -> bool:
+        """Return True when recover finished (hold or published); False to retry the publish path."""
         tenant = str(job["tenant_id"])
         client = str(job["client_id"])
         try:
             if not job.get("meta_object_id") and not (
                 job.get("channel") == "ig" and job.get("container_id") and not self._unknown_publish(cur, job)
             ):
-                found = self._lookup_written_object(cur, graph, job, checked)
+                found, feed_empty = self._lookup_written_object(cur, graph, job, checked)
                 if found:
                     self._register_session_object(graph, found)
                     if job.get("channel") == "ig" and self._last_unknown_step(cur, job)[0] == "ig_container":
@@ -647,26 +655,35 @@ class PublishQueue:
                             ),
                         )
                         if cur.rowcount != 1:
-                            return
+                            return True
+                elif feed_empty:
+                    return False
                 else:
                     self._hold(cur, job, "unknown_write_needs_review")
                     self._notify(conn, job, f"Job đăng {job['id']} ghi Meta không rõ kết quả, cần người đối chiếu.")
-                    return
+                    return True
             if job.get("channel") == "ig" and job.get("container_id") and not job.get("meta_object_id"):
-                return
+                return True
             self._readback_published(cur, job, graph, checked)
+            return True
         except PublishGraphError as exc:
+            if exc.code in {"graph_error", "transport_unknown"}:
+                note_publish_failure(
+                    cur, conn, job, reason=exc.code, immediate=False,
+                    clock_now=_now(self.service._clock), environ=self.service._environ,
+                )
+                self._hold(cur, job, "unknown_write_needs_review")
+                self._notify(conn, job, f"Job đăng {job['id']} đối soát Meta lỗi tạm thời, cần người xem lại.")
+                return True
             step, _ = self._last_unknown_step(cur, job)
             self._attempt(
                 cur, job, step or "recover_unknown", "failed",
                 method="GET", http_status=exc.http_status, error_code=exc.code,
                 meta_code=exc.meta_code, meta_subcode=exc.meta_subcode,
             )
-            if exc.code in {"graph_error", "transport_unknown"}:
-                policy = publishing_policy(load_content_policy(cur, tenant, client))
-                self._handle_graph_error(conn, cur, job, policy, exc)
-                return
             self._hold(cur, job, "unknown_write_needs_review")
+            return True
+        return True
 
     def _unknown_publish(self, cur: Any, job: Mapping[str, Any]) -> bool:
         step, _started = self._last_unknown_step(cur, job)
@@ -691,10 +708,10 @@ class PublishQueue:
         return parsed is not None and parsed >= started
 
     def _lookup_written_object(self, cur: Any, graph: PublishGraphClient, job: Mapping[str, Any],
-                               checked: Mapping[str, Any]) -> str | None:
+                               checked: Mapping[str, Any]) -> tuple[str | None, bool]:
         token = self._token_for(checked)
         if not token:
-            return None
+            return None, False
         _step, started = self._last_unknown_step(cur, job)
         caption = str(checked.get("caption") or "")
         planned = _as_dt(job.get("planned_at"))
@@ -703,7 +720,7 @@ class PublishQueue:
         if job["channel"] == "ig":
             ig_user_id = str(checked["target"].get("ig_user_id") or "")
             if not ig_user_id:
-                return None
+                return None, False
             payload = self._call(
                 graph, "GET", f"/{ig_user_id}/media", token,
                 query={"fields": "id,caption,timestamp"},
@@ -711,7 +728,7 @@ class PublishQueue:
         else:
             page_id = str(checked["target"].get("page_id") or "")
             if not page_id:
-                return None
+                return None, False
             payload = self._call(
                 graph, "GET", f"/{page_id}/feed", token,
                 query={"fields": "id,message,scheduled_publish_time,created_time"},
@@ -739,9 +756,9 @@ class PublishQueue:
                 if not self._created_after(created, started):
                     continue
             matches.append(object_id)
-        if len(matches) != 1:
-            return None
-        return matches[0]
+        if len(matches) == 1:
+            return matches[0], False
+        return None, len(rows) == 0
 
     def _apply_fb_disclosure(self, conn: Any, cur: Any, job: dict[str, Any], graph: PublishGraphClient,
                              token: str, post_id: str) -> bool:

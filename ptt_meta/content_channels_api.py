@@ -85,10 +85,12 @@ def dispatch_channels(deps: Any, who: Any, method: str, path: str, query: Mappin
             conn_k0 = deps.connect()
             try:
                 with conn_k0.cursor() as cur:
-                    k0_db = channel_k0_db_blocks(cur)
+                    k0_state = channel_k0_db_blocks(cur)
             finally:
                 conn_k0.close()
-            if k0_db:
+            if k0_state is None:
+                return 503, {"error": "kill_switch_check_failed"}
+            if k0_state:
                 return 503, {"error": "kill_switch_active:K0"}
         injected_transport = resolve_content_channel_transport(environ, k0_db_active=k0_db)
     service = ContentChannels(
