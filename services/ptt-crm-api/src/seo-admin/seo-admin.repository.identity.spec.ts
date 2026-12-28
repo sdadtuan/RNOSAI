@@ -285,6 +285,70 @@ CREATE TABLE seo_aeo.seo_gsc_daily_stats (
     expect(sites.rows[0].n).toBe(2);
   });
 
+  it('saving notes does not rewrite the Agent website', async () => {
+    await execSql(`
+      INSERT INTO crm_customers (id, name) VALUES (11, 'Khach Alpha');
+      INSERT INTO seo_agent_sites (id, customer_id, project_name, domain, base_url, industry)
+        VALUES ('11111111-1111-4111-8111-111111111111', 11, 'Site Alpha', 'www.shop.example', 'https://www.shop.example/san-pham', 'Retail');
+      INSERT INTO seo_aeo.seo_client_settings (customer_id, domains_json, industry, notes)
+        VALUES (11, '["www.shop.example"]'::jsonb, 'Retail', '');
+    `);
+    await repo.upsertSettings(11, { notes: 'Ghi chu moi', markets: ['VN'], contract_tier: 'premium' });
+    const site = await query(
+      `SELECT project_name, domain, base_url, industry FROM seo_agent_sites WHERE id = $1::uuid`,
+      ['11111111-1111-4111-8111-111111111111'],
+    );
+    expect(site.rows[0]).toMatchObject({
+      project_name: 'Site Alpha',
+      domain: 'www.shop.example',
+      base_url: 'https://www.shop.example/san-pham',
+      industry: 'Retail',
+    });
+    const settings = await query(`SELECT notes FROM seo_aeo.seo_client_settings WHERE customer_id = 11`);
+    expect(settings.rows[0].notes).toBe('Ghi chu moi');
+  });
+
+  it('renaming a project keeps the stored www domain and base_url', async () => {
+    await execSql(`
+      INSERT INTO crm_customers (id, name) VALUES (11, 'Khach Alpha');
+      INSERT INTO seo_agent_sites (id, customer_id, project_name, domain, base_url, industry)
+        VALUES ('11111111-1111-4111-8111-111111111111', 11, 'Site Alpha', 'www.shop.example', 'https://www.shop.example/san-pham', 'Retail');
+    `);
+    await repo.updateClientSiteIdentity(11, '11111111-1111-4111-8111-111111111111', {
+      project_name: 'Site Alpha sua',
+      domain: 'www.shop.example',
+      industry: 'Retail',
+    });
+    const site = await query(
+      `SELECT project_name, domain, base_url FROM seo_agent_sites WHERE id = $1::uuid`,
+      ['11111111-1111-4111-8111-111111111111'],
+    );
+    expect(site.rows[0]).toMatchObject({
+      project_name: 'Site Alpha sua',
+      domain: 'www.shop.example',
+      base_url: 'https://www.shop.example/san-pham',
+    });
+  });
+
+  it('rejects an empty project name and leaves the website unchanged', async () => {
+    await execSql(`
+      INSERT INTO crm_customers (id, name) VALUES (11, 'Khach Alpha');
+      INSERT INTO seo_agent_sites (id, customer_id, project_name, domain, base_url, industry)
+        VALUES ('11111111-1111-4111-8111-111111111111', 11, 'Site Alpha', 'www.shop.example', 'https://www.shop.example/san-pham', 'Retail');
+    `);
+    await expect(
+      repo.updateClientSiteIdentity(11, '11111111-1111-4111-8111-111111111111', {
+        project_name: '   ',
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    const site = await query(`SELECT project_name, domain, base_url FROM seo_agent_sites WHERE customer_id = 11`);
+    expect(site.rows[0]).toMatchObject({
+      project_name: 'Site Alpha',
+      domain: 'www.shop.example',
+      base_url: 'https://www.shop.example/san-pham',
+    });
+  });
+
   it('warns before a domain change that would affect a GSC or GA4 connection', async () => {
     await execSql(`
       INSERT INTO crm_customers (id, name) VALUES (11, 'Khach Alpha');

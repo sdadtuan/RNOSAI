@@ -1,3 +1,27 @@
+export type SeoClientSiteDraft = {
+  id: string;
+  project_name: string;
+  domain: string;
+  industry: string;
+};
+
+export function changedSeoClientSiteFields(
+  original: SeoClientSiteDraft | undefined,
+  draft: SeoClientSiteDraft,
+): { project_name?: string; domain?: string; industry?: string } | null {
+  const next = {
+    project_name: draft.project_name.trim(),
+    domain: draft.domain.trim(),
+    industry: draft.industry.trim(),
+  };
+  if (!original) return next;
+  const patch: { project_name?: string; domain?: string; industry?: string } = {};
+  if (next.project_name !== original.project_name.trim()) patch.project_name = next.project_name;
+  if (next.domain !== original.domain.trim()) patch.domain = next.domain;
+  if (next.industry !== original.industry.trim()) patch.industry = next.industry;
+  return Object.keys(patch).length > 0 ? patch : null;
+}
+
 export function seoDomainChangeWarning(input: {
   domainChanged: boolean;
   gscConnected: boolean;

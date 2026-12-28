@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, NotFoundException, OnModuleDestroy } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, OnModuleDestroy } from '@nestjs/common';
 import { normalizeSiteDomain } from '../seo-agent/seo-onboarding.util';
 import { Pool } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
@@ -772,10 +772,11 @@ export class SeoAdminRepository implements OnModuleDestroy {
         id: string;
         project_name: string;
         domain: string;
+        base_url: string | null;
         industry: string | null;
         gsc_property: string | null;
       }>(
-        `SELECT id::text AS id, project_name, domain, industry, gsc_property
+        `SELECT id::text AS id, project_name, domain, base_url, industry, gsc_property
          FROM seo_agent_sites
          WHERE id = $1::uuid AND customer_id = $2
          FOR UPDATE`,
@@ -785,10 +786,18 @@ export class SeoAdminRepository implements OnModuleDestroy {
       if (!site) {
         throw new NotFoundException({ error: 'seo_site_not_found', customer_id: customerId, site_id: siteId });
       }
-      const nextDomain = body.domain == null ? site.domain : normalizeSiteDomain(body.domain);
+      const storedDomain = String(site.domain ?? '');
+      const domainUnchanged =
+        body.domain == null ||
+        String(body.domain).trim() === storedDomain.trim() ||
+        normalizeSiteDomain(body.domain) === normalizeSiteDomain(storedDomain);
+      const nextDomain = domainUnchanged ? storedDomain : normalizeSiteDomain(body.domain as string);
       const nextName = body.project_name == null ? site.project_name : String(body.project_name).trim();
       const nextIndustry = body.industry == null ? site.industry ?? '' : String(body.industry).trim();
-      if (nextDomain !== site.domain) {
+      if (!nextName) {
+        throw new BadRequestException({ error: 'project_name_required', message: 'Tên dự án không được để trống.' });
+      }
+      if (!domainUnchanged) {
         const settings = await db.query<{ integrations_json: unknown }>(
           `SELECT integrations_json FROM ${SCHEMA}.seo_client_settings WHERE customer_id = $1`,
           [customerId],
@@ -805,12 +814,21 @@ export class SeoAdminRepository implements OnModuleDestroy {
         }
       }
       try {
-        await db.query(
-          `UPDATE seo_agent_sites
-           SET project_name = $3, domain = $4, industry = $5, base_url = $6
-           WHERE id = $1::uuid AND customer_id = $2`,
-          [siteId, customerId, nextName, nextDomain, nextIndustry, `https://${nextDomain}`],
-        );
+        if (domainUnchanged) {
+          await db.query(
+            `UPDATE seo_agent_sites
+             SET project_name = $3, industry = $4
+             WHERE id = $1::uuid AND customer_id = $2`,
+            [siteId, customerId, nextName, nextIndustry],
+          );
+        } else {
+          await db.query(
+            `UPDATE seo_agent_sites
+             SET project_name = $3, domain = $4, industry = $5, base_url = $6
+             WHERE id = $1::uuid AND customer_id = $2`,
+            [siteId, customerId, nextName, nextDomain, nextIndustry, `https://${nextDomain}`],
+          );
+        }
       } catch (err) {
         const code = (err as { code?: string }).code;
         if (code === '23505') {

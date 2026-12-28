@@ -19,7 +19,7 @@ import {
   type SeoClientTasksResponse,
   type SeoClientWorkspaceResponse,
 } from '@/lib/api';
-import { seoDomainChangeWarning } from '@/lib/seo-client-site-edit';
+import { changedSeoClientSiteFields, seoDomainChangeWarning } from '@/lib/seo-client-site-edit';
 import {
   clearSession,
   getAccessToken,
@@ -179,25 +179,24 @@ export default function SeoClientWorkspacePage() {
         .map((s) => s.trim())
         .filter(Boolean);
       if (siteDrafts.length > 0) {
-        const pending = siteDrafts.map((draft) => {
+        const pending = siteDrafts.flatMap((draft) => {
           const original = workspace?.sites.find((site) => site.id === draft.id);
-          const domainChanged = Boolean(original && original.domain !== draft.domain.trim());
+          const patch = changedSeoClientSiteFields(original, draft);
+          if (!patch) return [];
           const warning = seoDomainChangeWarning({
-            domainChanged,
+            domainChanged: patch.domain != null,
             gscConnected: Boolean(workspace?.integrations.gsc.connected),
             ga4Connected: Boolean(workspace?.integrations.ga4.connected),
           });
-          return { draft, warning };
+          return [{ draft, patch, warning }];
         });
         if (pending.some((row) => row.warning && !window.confirm(row.warning))) {
           setSaving(false);
           return;
         }
-        for (const { draft, warning } of pending) {
+        for (const { draft, patch, warning } of pending) {
           await updateSeoClientSite(access, customerId, draft.id, {
-            project_name: draft.project_name.trim(),
-            domain: draft.domain.trim(),
-            industry: draft.industry.trim(),
+            ...patch,
             confirm_domain_change: Boolean(warning),
           });
         }
