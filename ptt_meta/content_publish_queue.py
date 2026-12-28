@@ -419,7 +419,7 @@ class PublishQueue:
             else:
                 self._process_fb_scheduled(conn, cur, job, checked, graph, policy, now)
         except PublishGraphError as exc:
-            if exc.code == "lease_lost":
+            if exc.code in {"transport_unknown", "lease_lost"}:
                 return
             self._handle_graph_error(conn, cur, job, policy, exc)
         finally:

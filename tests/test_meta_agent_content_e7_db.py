@@ -533,9 +533,9 @@ class TestChannelFlow(_Base):
             cur.execute(
                 """
                 INSERT INTO meta_kill_switches (id, tenant_id, level, scope_id, active, reason, actor, activated_at)
-                VALUES (%s, NULL, 'K0', NULL, true, 'e7-test', 'admin-a', %s)
+                VALUES (%s, %s::uuid, 'K0', NULL, true, 'e7-test', 'admin-a', %s)
                 """,
-                (str(uuid.uuid4()), CLOCK),
+                (str(uuid.uuid4()), TENANT_A, CLOCK),
             )
         real_flags = dict(FLAGS)
         real_flags["PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED"] = "1"

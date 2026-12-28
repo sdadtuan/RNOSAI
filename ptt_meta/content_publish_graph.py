@@ -118,7 +118,10 @@ class PublishGraphClient:
             )
         object_id = str(data.get("post_id") or data.get("id") or data.get("video_id") or "")
         if object_id and hasattr(self.transport, "register_object"):
-            self.transport.register_object(object_id)
+            try:
+                self.transport.register_object(object_id)
+            except ValueError:
+                raise PublishGraphError("transport_unknown") from None
         return data
 
     def _assert_path(self, path: str, method: str) -> None:
