@@ -300,6 +300,13 @@ class ContentPostRequests:
         return done
 
     def _execute_row(self, conn: Any, cur: Any, row: dict[str, Any], actor: str) -> dict[str, Any]:
+        result = self._execute_row_body(conn, cur, row, actor)
+        from ptt_meta.content_ca1_auto import disable_after_quick_takedown
+
+        disable_after_quick_takedown(self.service, conn, cur, row, result)
+        return result
+
+    def _execute_row_body(self, conn: Any, cur: Any, row: dict[str, Any], actor: str) -> dict[str, Any]:
         tenant = str(row["tenant_id"])
         self.service._scope(cur, tenant, str(row["client_id"]))
         kill = evaluate_publish_kill(

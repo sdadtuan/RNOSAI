@@ -42,14 +42,26 @@ class ContentReport:
                     """,
                     (tenant, client_id, start, end),
                 )
-                published = [
-                    {
+                published = []
+                for row in cur.fetchall():
+                    auto = False
+                    cur.execute(
+                        """
+                        SELECT 1 FROM content_approvals a
+                          JOIN publish_jobs j ON j.tenant_id = a.tenant_id AND j.approval_id = a.id
+                         WHERE j.tenant_id = %s::uuid AND j.id = %s::uuid
+                           AND a.approver_role = 'system_ca1_auto'
+                        """,
+                        (tenant, row[0]),
+                    )
+                    auto = cur.fetchone() is not None
+                    published.append({
                         "job_id": row[0], "channel": row[1], "meta_object_id": row[2],
                         "permalink": row[3],
                         "published_at": row[4].isoformat() if row[4] else None,
-                    }
-                    for row in cur.fetchall()
-                ]
+                        "auto_approved": auto,
+                        "label": "tự duyệt" if auto else None,
+                    })
             conn.commit()
         finally:
             conn.close()
@@ -78,6 +90,7 @@ class ContentReport:
         sentences = [
             f"Tuần {start.date().isoformat()} đến {(end - timedelta(days=1)).date().isoformat()} (Asia/Ho_Chi_Minh).",
             f"Đã đăng {len(published)} bài.",
+            f"Trong đó {sum(1 for row in published if row.get('auto_approved'))} bài tự duyệt.",
             f"Có insights cho {len(insights.get('posts') or [])} dòng.",
             f"Có {len(proposals.get('proposals') or [])} đề xuất boost.",
         ]

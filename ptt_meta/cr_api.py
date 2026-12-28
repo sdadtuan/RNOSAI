@@ -1221,6 +1221,10 @@ def dispatch(deps: Deps, who: Identity, method: str, path: str, query: Mapping[s
         from ptt_meta.content_insights_api import dispatch_insights
 
         return dispatch_insights(deps, who, method, path, query, body)
+    if path.startswith("/content-ca1-auto"):
+        from ptt_meta.content_ca1_auto_api import dispatch_ca1_auto
+
+        return dispatch_ca1_auto(deps, who, method, path, query, body)
     route, params, known = _match(method.upper(), path)
     if route is None:
         return (405 if known else 404), {"error": "method_not_allowed" if known else "not_found"}

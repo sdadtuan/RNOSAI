@@ -61,6 +61,7 @@ export type Slot = {
   approved_by: string | null;
   approved_at: string | null;
   seasonality?: string[];
+  auto_approved?: boolean;
 };
 export type Template = {
   id: string;
