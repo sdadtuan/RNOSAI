@@ -220,6 +220,15 @@ export class SeoTechnicalRepository implements OnModuleDestroy {
         domains = [];
       }
     }
+    if (domains.length === 0) {
+      const sites = await this.db.query<{ domain: string }>(
+        `SELECT domain FROM seo_agent_sites
+         WHERE customer_id = $1 AND COALESCE(domain, '') <> ''
+         ORDER BY domain ASC`,
+        [customerId],
+      );
+      domains = sites.rows.map((row) => String(row.domain ?? '')).filter(Boolean);
+    }
     return domains.slice(0, limit).map((d) => {
       let url = d.trim();
       if (!url.startsWith('http')) url = `https://${url}`;

@@ -65,7 +65,7 @@ export function SeoScopeBar({ token, value, onChange, compact = true, projectCou
   useEffect(() => {
     if (!token || !value.customerId) { setProjects([]); return; }
     void fetchSeoProjects(token, value.customerId)
-      .then((out) => setProjects(out.data.projects))
+      .then((out) => setProjects(out.data?.projects ?? []))
       .catch(() => setProjects([]));
   }, [token, value.customerId]);
 

@@ -30,6 +30,9 @@
 table.sa-table { width: 100%; border-collapse: collapse; background: var(--paper); }
 table.sa-table thead th { background: var(--surface-column); text-align: left; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.02em; padding: 0.6rem 0.7rem; border-bottom: 1px solid var(--border); color: var(--text); white-space: nowrap; }
 table.sa-table tbody td { padding: 0.58rem 0.7rem; border-bottom: 1px solid #e6e0d4; font-size: 0.83rem; vertical-align: middle; }
+table.sa-table td.customer { min-width: 9.5rem; max-width: 14rem; }
+table.sa-table td.customer a, table.sa-table td.customer span { display: block; overflow-wrap: anywhere; }
+table.sa-table td.customer small { display: block; margin-top: 0.15rem; }
 table.sa-table tbody tr:hover { background: var(--mist); }
 .sev { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.12rem 0.5rem; border-radius: 999px; font-size: 0.7rem; font-weight: 700; white-space: nowrap; }
 .sev i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; display: inline-block; }

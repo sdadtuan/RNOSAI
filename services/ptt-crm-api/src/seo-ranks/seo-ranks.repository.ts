@@ -40,8 +40,18 @@ export class SeoRanksRepository implements OnModuleDestroy {
         domains = [];
       }
     }
-    const first = domains[0] ?? '';
-    return first.replace(/^https?:\/\//, '').split('/')[0] ?? '';
+    const first = (domains[0] ?? '').replace(/^https?:\/\//, '').split('/')[0] ?? '';
+    if (first) return first;
+    const sites = await this.db.query<{ domain: string }>(
+      `SELECT domain FROM seo_agent_sites
+       WHERE customer_id = $1 AND COALESCE(domain, '') <> ''
+       ORDER BY domain ASC
+       LIMIT 1`,
+      [customerId],
+    );
+    return String(sites.rows[0]?.domain ?? '')
+      .replace(/^https?:\/\//, '')
+      .split('/')[0] ?? '';
   }
 
   async listKeywords(customerId: number): Promise<SeoRankKeywordRow[]> {

@@ -426,7 +426,7 @@ export class SeoLinkRepository implements OnModuleDestroy {
     params.push(input.limit, input.offset);
     const rows = await this.db.query(
       `SELECT i.id::text, i.external_ref, i.kind, i.customer_id::text, i.client_id::text, i.project_id::text, i.site_id::text,
-              s.domain, s.project_name, s.seo_project_id::text AS seo_project_id,
+              s.customer_id::text AS site_customer_id, s.domain, s.project_name, s.seo_project_id::text AS seo_project_id,
               i.proposal_type, i.workflow_code, i.severity, i.title, i.summary, i.status,
               CASE WHEN i.severity = 'critical' THEN 'critical' WHEN i.severity IN ('high', 'medium') THEN 'warning' ELSE 'info' END AS severity_group,
               i.payload_json, i.evidence_json, i.approval_id::text, i.parent_item_id::text, i.expires_at, i.decided_by,
@@ -768,6 +768,7 @@ export function presentItem(row: Record<string, unknown>): Record<string, unknow
     client_id: row.client_id ? String(row.client_id) : null,
     project_id: row.project_id ? String(row.project_id) : null,
     seo_project_id: row.seo_project_id ? String(row.seo_project_id) : null,
+    site_customer_id: row.site_customer_id ? String(row.site_customer_id) : null,
     created_at: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at ?? ''),
     expires_at: expires ? expires.toISOString() : null,
     seconds_to_expiry: seconds,

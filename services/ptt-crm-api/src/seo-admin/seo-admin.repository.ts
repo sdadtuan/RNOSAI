@@ -19,6 +19,13 @@ import {
   SeoSyncRunRow,
   SEO_AEO_SERVICE_SLUGS,
 } from './seo-admin.types';
+import {
+  collectSeoCustomerIds,
+  resolveSeoClientIdentity,
+  type SeoAgentSiteIdentity,
+  type SeoProjectIdentity,
+  type SeoSettingsIdentity,
+} from './seo-client-identity';
 
 const SCHEMA = 'seo_aeo';
 
@@ -93,17 +100,32 @@ function computeHealthScore(params: {
   return Math.max(0, Math.min(100, score));
 }
 
+type SeoAdminQuery = {
+  query: <T = Record<string, unknown>>(
+    text: string,
+    values?: unknown[],
+  ) => Promise<{ rows: T[] }>;
+};
+
 @Injectable()
 export class SeoAdminRepository implements OnModuleDestroy {
   private pool: Pool | null = null;
+  private executor: SeoAdminQuery | null = null;
 
   constructor(private readonly config: AppConfigService) {}
 
-  private get db(): Pool {
+  useQueryExecutor(executor: {
+    query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }>;
+  }): void {
+    this.executor = executor as SeoAdminQuery;
+  }
+
+  private get db(): SeoAdminQuery {
+    if (this.executor) return this.executor;
     if (!this.pool) {
       this.pool = new Pool({ connectionString: this.config.databaseUrl });
     }
-    return this.pool;
+    return this.pool as unknown as SeoAdminQuery;
   }
 
   onModuleDestroy(): void {
@@ -116,48 +138,30 @@ export class SeoAdminRepository implements OnModuleDestroy {
     days: number;
     market?: string;
   }): Promise<SeoHubResponse> {
-    const settingsRows = await this.db.query<{
-      customer_id: number;
-      domains_json: unknown;
-      markets_json: unknown;
-      industry: string;
-      contract_tier: string;
-    }>(
-      `SELECT customer_id, domains_json, markets_json, industry, contract_tier
-       FROM ${SCHEMA}.seo_client_settings
-       ORDER BY customer_id ASC`,
-    );
-
-    let baseClients = settingsRows.rows;
-    if (baseClients.length === 0) {
-      const fallback = await this.db.query<{ customer_id: number }>(
-        `SELECT DISTINCT customer_id FROM ${SCHEMA}.seo_projects ORDER BY customer_id`,
-      );
-      baseClients = fallback.rows.map((row) => ({
-        customer_id: row.customer_id,
-        domains_json: [],
-        markets_json: [],
-        industry: '',
-        contract_tier: 'standard',
-      }));
-    }
+    const sources = await this.loadSeoIdentitySources();
+    const customerIds = collectSeoCustomerIds(sources);
 
     const clients: SeoHubClientRow[] = [];
-    for (const row of baseClients) {
-      if (params.customerId != null && row.customer_id !== params.customerId) continue;
-      const domains = parseJsonArray(row.domains_json);
-      const markets = parseJsonArray(row.markets_json);
+    for (const customerId of customerIds) {
+      if (params.customerId != null && customerId !== params.customerId) continue;
+      const identity = resolveSeoClientIdentity({
+        customerId,
+        settings: sources.settings.find((row) => row.customer_id === customerId) ?? null,
+        sites: sources.sites,
+        projects: sources.projects,
+        crmName: sources.crmNames.get(customerId) ?? '',
+      });
       if (params.market) {
         const m = params.market.toUpperCase();
-        if (!markets.some((x) => x.toUpperCase() === m)) continue;
+        if (!identity.markets.some((x) => x.toUpperCase() === m)) continue;
       }
-      const settingsOk = domains.length > 0 || Boolean((row.industry ?? '').trim());
+      const settingsOk = identity.settings_ok;
       const [aeo, critical, overdue, projects, initiatives] = await Promise.all([
-        this.aeoTotals(row.customer_id),
-        this.criticalCount(row.customer_id),
-        this.contentOverdue(row.customer_id),
-        this.activeProjects(row.customer_id),
-        this.activeInitiatives(row.customer_id),
+        this.aeoTotals(customerId),
+        this.criticalCount(customerId),
+        this.contentOverdue(customerId),
+        this.activeProjects(customerId),
+        this.activeInitiatives(customerId),
       ]);
       const coverage =
         aeo.total > 0 ? Math.round((1000 * aeo.visible) / aeo.total) / 10 : 0;
@@ -169,13 +173,13 @@ export class SeoAdminRepository implements OnModuleDestroy {
         contentOverdue: overdue,
       });
       clients.push({
-        customer_id: row.customer_id,
-        customer_name: domains[0] ? `SEO #${row.customer_id} · ${domains[0]}` : `SEO Client #${row.customer_id}`,
-        customer_company: (row.industry ?? '').trim() || '—',
+        customer_id: customerId,
+        customer_name: identity.customer_name,
+        customer_company: identity.industry || '—',
         settings_ok: settingsOk,
-        domains,
-        markets,
-        contract_tier: row.contract_tier ?? 'standard',
+        domains: identity.domains,
+        markets: identity.markets,
+        contract_tier: identity.contract_tier,
         active_projects: projects,
         active_initiatives: initiatives,
         aeo_queries: aeo.total,
@@ -484,7 +488,7 @@ export class SeoAdminRepository implements OnModuleDestroy {
     customerId: number,
     patch: Record<string, Record<string, unknown>>,
   ): Promise<SeoClientSettings> {
-    const existing = await this.getSettings(customerId);
+    const existing = await this.getStoredSettings(customerId);
     const integrations = { ...existing.integrations };
     for (const [key, value] of Object.entries(patch)) {
       integrations[key] = { ...(parseJsonObject(integrations[key]) as object), ...value };
@@ -550,6 +554,10 @@ export class SeoAdminRepository implements OnModuleDestroy {
   }
 
   async getSettings(customerId: number): Promise<SeoClientSettings> {
+    return this.withAgentIdentity(await this.getStoredSettings(customerId));
+  }
+
+  private async getStoredSettings(customerId: number): Promise<SeoClientSettings> {
     const result = await this.db.query<{
       customer_id: number;
       domains_json: unknown;
@@ -587,6 +595,7 @@ export class SeoAdminRepository implements OnModuleDestroy {
         updated_at: null,
       };
     }
+    const updatedAt = row.updated_at;
     return {
       customer_id: row.customer_id,
       domains: parseJsonArray(row.domains_json),
@@ -601,12 +610,104 @@ export class SeoAdminRepository implements OnModuleDestroy {
       contract_tier: row.contract_tier ?? 'standard',
       notes: row.notes ?? '',
       integrations: parseJsonObject(row.integrations_json),
-      updated_at: row.updated_at ? row.updated_at.toISOString() : null,
+      updated_at: updatedAt
+        ? updatedAt instanceof Date
+          ? updatedAt.toISOString()
+          : String(updatedAt)
+        : null,
+    };
+  }
+
+  private async loadSeoIdentitySources(): Promise<{
+    settings: SeoSettingsIdentity[];
+    sites: SeoAgentSiteIdentity[];
+    projects: SeoProjectIdentity[];
+    crmNames: Map<number, string>;
+  }> {
+    const [settingsRows, siteRows, projectRows, crmRows] = await Promise.all([
+      this.db.query<{
+        customer_id: number;
+        domains_json: unknown;
+        markets_json: unknown;
+        industry: string;
+        contract_tier: string;
+      }>(
+        `SELECT customer_id, domains_json, markets_json, industry, contract_tier
+         FROM ${SCHEMA}.seo_client_settings
+         ORDER BY customer_id ASC`,
+      ),
+      this.db.query<{
+        customer_id: number;
+        project_id: string | null;
+        seo_project_id: number | null;
+        project_name: string;
+        domain: string;
+        industry: string | null;
+        market_code: string | null;
+        active: boolean;
+      }>(
+        `SELECT customer_id, project_id::text AS project_id, seo_project_id, project_name,
+                domain, industry, market_code, active
+         FROM seo_agent_sites
+         ORDER BY customer_id ASC, domain ASC`,
+      ),
+      this.db.query<{ id: number; customer_id: number; name: string }>(
+        `SELECT id, customer_id, name FROM ${SCHEMA}.seo_projects ORDER BY customer_id ASC, id ASC`,
+      ),
+      this.db.query<{ id: number; name: string }>(`SELECT id, name FROM crm_customers`),
+    ]);
+    return {
+      settings: settingsRows.rows.map((row) => ({
+        customer_id: Number(row.customer_id),
+        domains: parseJsonArray(row.domains_json),
+        markets: parseJsonArray(row.markets_json),
+        industry: row.industry ?? '',
+        contract_tier: row.contract_tier ?? 'standard',
+      })),
+      sites: siteRows.rows.map((row) => ({
+        customer_id: Number(row.customer_id),
+        project_id: row.project_id,
+        seo_project_id: row.seo_project_id == null ? null : Number(row.seo_project_id),
+        project_name: row.project_name ?? '',
+        domain: row.domain ?? '',
+        industry: row.industry ?? '',
+        market_code: row.market_code ?? '',
+        active: row.active !== false,
+      })),
+      projects: projectRows.rows.map((row) => ({
+        id: Number(row.id),
+        customer_id: Number(row.customer_id),
+        name: row.name ?? '',
+      })),
+      crmNames: new Map(crmRows.rows.map((row) => [Number(row.id), String(row.name ?? '')])),
+    };
+  }
+
+  private async withAgentIdentity(settings: SeoClientSettings): Promise<SeoClientSettings> {
+    const sources = await this.loadSeoIdentitySources();
+    const identity = resolveSeoClientIdentity({
+      customerId: settings.customer_id,
+      settings: {
+        customer_id: settings.customer_id,
+        domains: settings.domains,
+        markets: settings.markets,
+        industry: settings.industry,
+        contract_tier: settings.contract_tier,
+      },
+      sites: sources.sites,
+      projects: sources.projects,
+      crmName: sources.crmNames.get(settings.customer_id) ?? '',
+    });
+    return {
+      ...settings,
+      domains: settings.domains.length > 0 ? settings.domains : identity.domains,
+      markets: settings.markets.length > 0 ? settings.markets : identity.markets,
+      industry: settings.industry.trim() ? settings.industry : identity.industry,
     };
   }
 
   async upsertSettings(customerId: number, body: SeoSettingsUpdateBody): Promise<SeoClientSettings> {
-    const existing = await this.getSettings(customerId);
+    const existing = await this.getStoredSettings(customerId);
     const merged: SeoClientSettings = {
       ...existing,
       domains: body.domains ?? existing.domains,

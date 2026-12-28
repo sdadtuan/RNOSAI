@@ -22,7 +22,10 @@ export interface SeoItemRow {
   customer_id: string;
   client_id: string | null;
   project_id: string | null;
-  site_id: string | null;
+    site_id: string | null;
+  site_customer_id?: string | null;
+  seo_project_id?: string | null;
+  project_name?: string | null;
   domain: string | null;
   proposal_type: string;
   workflow_code: string | null;
@@ -83,6 +86,51 @@ export class SeoAgentRepository implements OnModuleDestroy {
     return name == null || String(name).trim() === '' ? null : String(name);
   }
 
+  async customersByIds(ids: string[]): Promise<Array<{ id: string; name: string; code: string | null }>> {
+    const clean = [...new Set(ids.filter((id) => /^[1-9]\d*$/.test(id)))];
+    if (!clean.length) return [];
+    const result = await this.db.query(
+      `SELECT id::text, name, NULL::text AS code FROM crm_customers WHERE id = ANY($1::bigint[])`,
+      [clean],
+    );
+    return result.rows.map((row) => ({
+      id: String(row.id),
+      name: String(row.name ?? ''),
+      code: row.code == null || String(row.code).trim() === '' ? null : String(row.code),
+    }));
+  }
+
+  async projectsByIds(ids: string[]): Promise<Array<{ id: string; customer_id: string; name: string }>> {
+    const clean = [...new Set(ids.filter((id) => /^[1-9]\d*$/.test(id)))];
+    if (!clean.length) return [];
+    const result = await this.db.query(
+      `SELECT id::text, customer_id::text, name FROM seo_aeo.seo_projects WHERE id = ANY($1::bigint[])`,
+      [clean],
+    );
+    return result.rows.map((row) => ({
+      id: String(row.id),
+      customer_id: String(row.customer_id),
+      name: String(row.name ?? ''),
+    }));
+  }
+
+  async sitesByIds(ids: string[]): Promise<Array<{ id: string; customer_id: string | null; seo_project_id: string | null; project_name: string | null }>> {
+    const clean = [...new Set(ids.filter((id) => id.trim()))];
+    if (!clean.length) return [];
+    const result = await this.db.query(
+      `SELECT id::text, customer_id::text, seo_project_id::text, project_name
+         FROM seo_agent_sites
+        WHERE id = ANY($1::uuid[])`,
+      [clean],
+    );
+    return result.rows.map((row) => ({
+      id: String(row.id),
+      customer_id: row.customer_id == null ? null : String(row.customer_id),
+      seo_project_id: row.seo_project_id == null ? null : String(row.seo_project_id),
+      project_name: row.project_name == null ? null : String(row.project_name),
+    }));
+  }
+
   async listItemsForExport(clientIds: string[] | null, filter: {
     customerId: string | null;
     siteId: string | null;
@@ -96,7 +144,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
     const to = filter.to ? nextSaigonDay(filter.to) : null;
     const result = await this.db.query(
       `SELECT i.id::text, i.customer_id::text, i.client_id::text, i.project_id::text, i.site_id::text,
-              s.domain, s.project_name, s.seo_project_id::text, i.proposal_type, i.workflow_code, i.severity, i.title, i.status,
+              s.customer_id::text AS site_customer_id, s.domain, s.project_name, s.seo_project_id::text, i.proposal_type, i.workflow_code, i.severity, i.title, i.status,
               i.payload_json, i.evidence_json, i.approval_id::text, i.expires_at, i.decided_by,
               i.decided_at, i.decision_note, i.created_at, i.kind
          FROM seo_agent_items i
@@ -154,6 +202,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
       ...mapItem(row),
       project_name: row.project_name == null ? null : String(row.project_name),
       seo_project_id: row.seo_project_id == null ? null : String(row.seo_project_id),
+      site_customer_id: row.site_customer_id == null ? null : String(row.site_customer_id),
     }));
   }
 
@@ -178,7 +227,8 @@ export class SeoAgentRepository implements OnModuleDestroy {
   async getItem(id: string): Promise<SeoItemRow | null> {
     const result = await this.db.query(
       `SELECT i.id::text, i.customer_id::text, i.client_id::text, i.project_id::text, i.site_id::text,
-              s.domain, i.proposal_type, i.workflow_code, i.severity, i.title, i.summary, i.status,
+              s.customer_id::text AS site_customer_id, s.domain, s.project_name, s.seo_project_id::text AS seo_project_id,
+              i.proposal_type, i.workflow_code, i.severity, i.title, i.summary, i.status,
               CASE WHEN i.severity = 'critical' THEN 'critical' WHEN i.severity IN ('high', 'medium') THEN 'warning' ELSE 'info' END AS severity_group,
               i.payload_json, i.evidence_json, i.approval_id::text, i.expires_at, i.decided_by,
               i.decided_at, i.decision_note, i.created_at, i.kind, i.external_ref, i.parent_item_id::text
@@ -1355,6 +1405,9 @@ function mapItem(row: Record<string, unknown>): SeoItemRow {
     client_id: row.client_id ? String(row.client_id) : null,
     project_id: row.project_id ? String(row.project_id) : null,
     site_id: row.site_id ? String(row.site_id) : null,
+    site_customer_id: row.site_customer_id == null ? null : String(row.site_customer_id),
+    seo_project_id: row.seo_project_id == null ? null : String(row.seo_project_id),
+    project_name: row.project_name == null ? null : String(row.project_name),
     domain: row.domain ? String(row.domain) : null,
     proposal_type: String(row.proposal_type),
     workflow_code: row.workflow_code ? String(row.workflow_code) : null,
