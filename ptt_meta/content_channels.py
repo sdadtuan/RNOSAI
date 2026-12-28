@@ -185,7 +185,12 @@ class ContentChannels:
         self._audit_writer = audit_writer
 
     def reader(self) -> ChannelGraphReader:
-        return ChannelGraphReader(transport=self._transport, environ=self._environ)
+        transport = self._transport
+        if transport is None:
+            from ptt_meta.content_graph_http import resolve_content_channel_transport
+
+            transport = resolve_content_channel_transport(self._environ)
+        return ChannelGraphReader(transport=transport, environ=self._environ)
 
     def _scope(self, cur: Any, tenant: str, client: str | None) -> None:
         cur.execute(
@@ -819,6 +824,11 @@ class ContentChannels:
     def _verify_page(self, reader: ChannelGraphReader, token: str, page_id: str,
                      granted: list[str], now: datetime) -> dict[str, Any]:
         pages = reader.pages(token)
+        from ptt_meta.content_graph_http import content_real_channel_active, pilot_target_ids
+
+        if content_real_channel_active(self._environ):
+            pilot = pilot_target_ids(self._environ)
+            pages = [item for item in pages if str(item.get("id") or "") in pilot]
         match = next((item for item in pages if str(item.get("id")) == page_id), None)
         page_token = (match or {}).get("access_token")
         if match is None or not page_token:

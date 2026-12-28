@@ -71,11 +71,16 @@ def dispatch_channels(deps: Any, who: Any, method: str, path: str, query: Mappin
         if not isinstance(payload, dict):
             return 400, {"error": "body_invalid"}
         payload.pop("tenant_id", None)
+    injected_transport = getattr(deps, "content_channel_transport", None)
+    if injected_transport is None:
+        from ptt_meta.content_graph_http import resolve_content_channel_transport
+
+        injected_transport = resolve_content_channel_transport(getattr(deps, "environ", None))
     service = ContentChannels(
         deps.connect,
         clock=getattr(deps, "clock", None),
         environ=getattr(deps, "environ", None),
-        transport=getattr(deps, "content_channel_transport", None),
+        transport=injected_transport,
         decrypt=getattr(deps, "content_channel_decrypt", None),
     )
     try:

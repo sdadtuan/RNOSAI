@@ -44,8 +44,18 @@ class PublishQueue:
         self._gate_job: dict[str, Any] | None = None
         self._gate_mode = "publish"
 
-    def graph(self) -> PublishGraphClient:
-        return PublishGraphClient(transport=self.transport, environ=self.service._environ)
+    def graph(
+        self,
+        job: Mapping[str, Any] | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> PublishGraphClient:
+        transport = self.transport
+        if transport is None and job is not None and target is not None:
+            from ptt_meta.content_graph_http import resolve_content_publish_transport
+
+            transport = resolve_content_publish_transport(self.service._environ, job, target)
+        return PublishGraphClient(transport=transport, environ=self.service._environ)
 
     def _attempt(self, cur: Any, job: Mapping[str, Any], step: str, outcome: str, *,
                  method: str | None = None, path: str | None = None, http_status: int | None = None,
@@ -333,7 +343,7 @@ class PublishQueue:
             if str(job.get("approval_fingerprint") or "") != str(checked.get("fingerprint") or ""):
                 self._attempt(cur, job, "recheck", "held", error_code="fingerprint_mismatch")
                 if uncertain:
-                    graph = self.graph()
+                    graph = self.graph(job, target=checked.get("target") if checked else None)
                     if graph.available:
                         self._recover_unknown(conn, cur, job, graph, checked)
                     else:
@@ -363,7 +373,7 @@ class PublishQueue:
                 self._notify(conn, job, f"Job đăng {job['id']} quá giờ, cần người quyết.")
                 return
 
-        graph = self.graph()
+        graph = self.graph(job, target=checked.get("target"))
         if not graph.available:
             self._hold(cur, job, "transport_missing")
             return
@@ -1257,7 +1267,12 @@ class PublishQueue:
                     error_code="reels_cancel_unsupported", now=now,
                 )
             return "reels_cancel_unsupported"
-        graph = self.graph()
+        cur.execute(
+            "SELECT * FROM publish_targets WHERE tenant_id = %s::uuid AND id = %s::uuid",
+            (str(job["tenant_id"]), str(job["target_id"])),
+        )
+        cancel_target = self.service._row(cur) or {}
+        graph = self.graph(job, target=cancel_target)
         if not graph.available:
             if kill is not None:
                 record_kill_action(

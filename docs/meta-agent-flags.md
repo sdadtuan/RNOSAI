@@ -103,6 +103,7 @@ Các cờ này nằm ở `CONTENT_CATALOG` (Python) / `META_AGENT_CONTENT_FLAG_C
 | `PTT_META_AGENT_CONTENT_CHANNEL_CONNECT_ENABLED` | OFF | TC.7 | Kết nối kênh FB Page/IG, quyền, PPA |
 | `PTT_META_AGENT_CONTENT_PUBLISH_ENABLED` | OFF | TC.8 | Hàng đợi đăng bài (chưa gọi Meta thật) |
 | `PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED` | OFF | TC.8 | Đăng thật lên Meta. Chỉ có tác dụng khi cờ đăng ở trên cũng bật |
+| `PTT_META_CONTENT_PILOT_TARGET_IDS` | *(rỗng)* | Đợt 2A | Danh sách Page ID và IG user ID thử (phân tách dấu phẩy). Rỗng = từ chối mọi HTTP Graph thật kể cả khi `PUBLISH_REAL` bật. Không phải cờ ON/OFF |
 | `PTT_META_AGENT_CONTENT_KILL_K6_ENABLED` | OFF | TC.9 | Công tắc K6 dừng đăng bài, huỷ bài đã hẹn trên Meta |
 | `PTT_META_AGENT_CONTENT_INSIGHTS_ENABLED` | OFF | TC.10 | Insights organic, xếp hạng bài |
 | `PTT_META_AGENT_CONTENT_CA1_AUTO_ENABLED` | OFF | TC.14 | Tự duyệt CA1 có điều kiện (FR-17.37–17.43). Vẫn cần tenant bật `content_approval.ca1_auto_approve` |

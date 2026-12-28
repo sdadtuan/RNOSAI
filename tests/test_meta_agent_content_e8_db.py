@@ -605,7 +605,8 @@ class TestWorkerFlows(_Base):
         stored = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
         self.assertEqual(stored["hold_reason"], "transport_missing")
 
-    def test_real_flag_still_has_no_network_path(self) -> None:
+    def test_real_flag_without_pilot_allowlist_has_no_network_path(self) -> None:
+        """REAL on but empty PTT_META_CONTENT_PILOT_TARGET_IDS → no HTTP transport, job stays transport_missing."""
         item_id, target_id, _cycle = self.ready()
         job = self.enqueue(item_id, target_id)
         env = dict(FLAGS)

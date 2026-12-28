@@ -51,8 +51,18 @@ class ContentPostRequests:
         self.service = service
         self.transport = transport if transport is not None else getattr(service, "_transport", None)
 
-    def graph(self) -> PublishGraphClient:
-        return PublishGraphClient(transport=self.transport, environ=self.service._environ)
+    def graph(
+        self,
+        job: Mapping[str, Any] | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> PublishGraphClient:
+        transport = self.transport
+        if transport is None and job is not None and target is not None:
+            from ptt_meta.content_graph_http import resolve_content_publish_transport
+
+            transport = resolve_content_publish_transport(self.service._environ, job, target)
+        return PublishGraphClient(transport=transport, environ=self.service._environ)
 
     def _row(self, cur: Any) -> dict[str, Any] | None:
         raw = cur.fetchone()
@@ -335,7 +345,7 @@ class ContentPostRequests:
                 (now, now, tenant, str(row["id"])),
             )
             return _public(self._load(cur, tenant, str(row["id"])))
-        graph = self.graph()
+        graph = self.graph(job, target=target)
         if not graph.available:
             raise PublishError("transport_missing", 409)
         token = self.service.decrypt_blob(target.get("page_token_encrypted"))

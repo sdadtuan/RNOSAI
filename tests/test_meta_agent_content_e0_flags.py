@@ -165,6 +165,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "ptt_meta/content_compliance.py",
             "ptt_meta/content_compliance_api.py",
             "ptt_meta/content_generation.py",
+            "ptt_meta/content_graph_http.py",
             "ptt_meta/content_insights.py",
             "ptt_meta/content_kill.py",
             "ptt_meta/content_planning.py",
