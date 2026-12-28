@@ -15,9 +15,11 @@ import {
   staffRefresh,
   triggerSeoClientSync,
   updateSeoClientSettings,
+  updateSeoClientSite,
   type SeoClientTasksResponse,
   type SeoClientWorkspaceResponse,
 } from '@/lib/api';
+import { seoDomainChangeWarning } from '@/lib/seo-client-site-edit';
 import {
   clearSession,
   getAccessToken,
@@ -54,6 +56,7 @@ export default function SeoClientWorkspacePage() {
   const [syncing, setSyncing] = useState<'gsc' | 'ga4' | null>(null);
 
   const [domainsText, setDomainsText] = useState('');
+  const [siteDrafts, setSiteDrafts] = useState<Array<{ id: string; project_name: string; domain: string; industry: string }>>([]);
   const [marketsText, setMarketsText] = useState('');
   const [industry, setIndustry] = useState('');
   const [contractTier, setContractTier] = useState('standard');
@@ -108,6 +111,12 @@ export default function SeoClientWorkspacePage() {
         const data = await fetchSeoClientWorkspace(access, customerId);
         setWorkspace(data);
         setDomainsText((data.settings.domains ?? []).join('\n'));
+        setSiteDrafts((data.sites ?? []).map((site) => ({
+          id: site.id,
+          project_name: site.project_name ?? '',
+          domain: site.domain ?? '',
+          industry: site.industry ?? '',
+        })));
         setMarketsText((data.settings.markets ?? []).join(', '));
         setIndustry(data.settings.industry ?? '');
         setContractTier(data.settings.contract_tier ?? 'standard');
@@ -165,21 +174,48 @@ export default function SeoClientWorkspacePage() {
     setMessage('');
     setError('');
     try {
-      const domains = domainsText
-        .split(/[\n,]/)
-        .map((s) => s.trim())
-        .filter(Boolean);
       const markets = marketsText
         .split(/[,;\n]/)
         .map((s) => s.trim())
         .filter(Boolean);
+      if (siteDrafts.length > 0) {
+        const pending = siteDrafts.map((draft) => {
+          const original = workspace?.sites.find((site) => site.id === draft.id);
+          const domainChanged = Boolean(original && original.domain !== draft.domain.trim());
+          const warning = seoDomainChangeWarning({
+            domainChanged,
+            gscConnected: Boolean(workspace?.integrations.gsc.connected),
+            ga4Connected: Boolean(workspace?.integrations.ga4.connected),
+          });
+          return { draft, warning };
+        });
+        if (pending.some((row) => row.warning && !window.confirm(row.warning))) {
+          setSaving(false);
+          return;
+        }
+        for (const { draft, warning } of pending) {
+          await updateSeoClientSite(access, customerId, draft.id, {
+            project_name: draft.project_name.trim(),
+            domain: draft.domain.trim(),
+            industry: draft.industry.trim(),
+            confirm_domain_change: Boolean(warning),
+          });
+        }
+      }
+      const domains = siteDrafts.length > 0
+        ? siteDrafts.map((draft) => draft.domain.trim()).filter(Boolean)
+        : domainsText
+            .split(/[\n,]/)
+            .map((s) => s.trim())
+            .filter(Boolean);
       const out = await updateSeoClientSettings(access, customerId, {
-        domains,
+        domains: siteDrafts.length > 0 ? undefined : domains,
         markets,
-        industry: industry.trim(),
+        industry: siteDrafts.length > 0 ? undefined : industry.trim(),
         contract_tier: contractTier,
         notes: notes.trim(),
       });
+      await loadWorkspace(access);
       setWorkspace((prev) => (prev ? { ...prev, settings: out.settings } : prev));
       setMessage('Đã lưu cấu hình client.');
     } catch (err) {
@@ -390,6 +426,40 @@ export default function SeoClientWorkspacePage() {
           {!canConfigure ? (
             <p className="muted">Bạn chỉ có quyền xem — cần cap crm_seo_aeo_settings.</p>
           ) : null}
+          {siteDrafts.length > 0 ? (
+            siteDrafts.map((draft, index) => (
+              <div key={draft.id} className="page-card" style={{ marginBottom: '0.75rem' }}>
+                <p className="muted" style={{ marginTop: 0 }}>Website {index + 1}</p>
+                <label className="muted" style={{ display: 'block', marginBottom: '0.75rem' }}>
+                  Tên dự án
+                  <input
+                    value={draft.project_name}
+                    onChange={(e) => setSiteDrafts((rows) => rows.map((row) => row.id === draft.id ? { ...row, project_name: e.target.value } : row))}
+                    style={{ display: 'block', width: '100%', marginTop: '0.35rem' }}
+                    disabled={!canConfigure}
+                  />
+                </label>
+                <label className="muted" style={{ display: 'block', marginBottom: '0.75rem' }}>
+                  Domain
+                  <input
+                    value={draft.domain}
+                    onChange={(e) => setSiteDrafts((rows) => rows.map((row) => row.id === draft.id ? { ...row, domain: e.target.value } : row))}
+                    style={{ display: 'block', width: '100%', marginTop: '0.35rem' }}
+                    disabled={!canConfigure}
+                  />
+                </label>
+                <label className="muted" style={{ display: 'block', marginBottom: '0.75rem' }}>
+                  Ngành
+                  <input
+                    value={draft.industry}
+                    onChange={(e) => setSiteDrafts((rows) => rows.map((row) => row.id === draft.id ? { ...row, industry: e.target.value } : row))}
+                    style={{ display: 'block', width: '100%', marginTop: '0.35rem' }}
+                    disabled={!canConfigure}
+                  />
+                </label>
+              </div>
+            ))
+          ) : (
           <label className="muted" style={{ display: 'block', marginBottom: '0.75rem' }}>
             Domains (mỗi dòng hoặc dấu phẩy)
             <textarea
@@ -400,6 +470,7 @@ export default function SeoClientWorkspacePage() {
               disabled={!canConfigure}
             />
           </label>
+          )}
           <label className="muted" style={{ display: 'block', marginBottom: '0.75rem' }}>
             Markets
             <input
@@ -409,6 +480,7 @@ export default function SeoClientWorkspacePage() {
               disabled={!canConfigure}
             />
           </label>
+          {siteDrafts.length === 0 ? (
           <label className="muted" style={{ display: 'block', marginBottom: '0.75rem' }}>
             Industry
             <input
@@ -418,6 +490,7 @@ export default function SeoClientWorkspacePage() {
               disabled={!canConfigure}
             />
           </label>
+          ) : null}
           <label className="muted" style={{ display: 'block', marginBottom: '0.75rem' }}>
             Contract tier
             <select

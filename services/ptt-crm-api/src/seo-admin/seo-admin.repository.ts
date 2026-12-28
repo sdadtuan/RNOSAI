@@ -1,4 +1,5 @@
-import { Injectable, NotFoundException, OnModuleDestroy } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException, OnModuleDestroy } from '@nestjs/common';
+import { normalizeSiteDomain } from '../seo-agent/seo-onboarding.util';
 import { Pool } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { OPEN_CRITICAL_SQL } from '../seo-common/seo-open-critical';
@@ -7,6 +8,8 @@ import {
   SeoClientTaskServiceRow,
   SeoClientTaskTechnicalRow,
   SeoClientTasksResponse,
+  SeoClientSiteIdentity,
+  SeoClientSiteUpdateBody,
   SeoClientWorkspaceResponse,
   SeoCriticalIssueRow,
   SeoGscTrendPoint,
@@ -530,11 +533,12 @@ export class SeoAdminRepository implements OnModuleDestroy {
     if (!client) {
       throw new NotFoundException({ error: 'seo_client_not_found', customer_id: customerId });
     }
-    const [settings, syncRuns, delivery, gscTotals] = await Promise.all([
+    const [settings, syncRuns, delivery, gscTotals, sources] = await Promise.all([
       this.getSettings(customerId),
       this.listSyncRuns(customerId, 8),
       this.contentDelivery(customerId),
       this.gscTotals(customerId, 28),
+      this.loadSeoIdentitySources(),
     ]);
     const integrations = settings.integrations;
     const gsc = parseJsonObject(integrations.gsc);
@@ -543,6 +547,7 @@ export class SeoAdminRepository implements OnModuleDestroy {
       ok: true,
       client,
       settings,
+      sites: this.sitesForWorkspace(sources.sites, customerId),
       integrations: {
         gsc: integrationPublic(gsc),
         ga4: integrationPublic(ga4),
@@ -637,6 +642,7 @@ export class SeoAdminRepository implements OnModuleDestroy {
          ORDER BY customer_id ASC`,
       ),
       this.db.query<{
+        id: string;
         customer_id: number;
         project_id: string | null;
         seo_project_id: number | null;
@@ -646,7 +652,7 @@ export class SeoAdminRepository implements OnModuleDestroy {
         market_code: string | null;
         active: boolean;
       }>(
-        `SELECT customer_id, project_id::text AS project_id, seo_project_id, project_name,
+        `SELECT id::text AS id, customer_id, project_id::text AS project_id, seo_project_id, project_name,
                 domain, industry, market_code, active
          FROM seo_agent_sites
          ORDER BY customer_id ASC, domain ASC`,
@@ -665,6 +671,7 @@ export class SeoAdminRepository implements OnModuleDestroy {
         contract_tier: row.contract_tier ?? 'standard',
       })),
       sites: siteRows.rows.map((row) => ({
+        id: row.id,
         customer_id: Number(row.customer_id),
         project_id: row.project_id,
         seo_project_id: row.seo_project_id == null ? null : Number(row.seo_project_id),
@@ -698,12 +705,136 @@ export class SeoAdminRepository implements OnModuleDestroy {
       projects: sources.projects,
       crmName: sources.crmNames.get(settings.customer_id) ?? '',
     });
+    const ownSites = sources.sites.filter(
+      (site) => Number(site.customer_id) === settings.customer_id && String(site.domain ?? '').trim(),
+    );
     return {
       ...settings,
-      domains: settings.domains.length > 0 ? settings.domains : identity.domains,
+      domains: ownSites.length > 0 ? identity.domains : settings.domains.length > 0 ? settings.domains : identity.domains,
       markets: settings.markets.length > 0 ? settings.markets : identity.markets,
-      industry: settings.industry.trim() ? settings.industry : identity.industry,
+      industry: ownSites.length > 0 ? identity.industry : settings.industry.trim() ? settings.industry : identity.industry,
     };
+  }
+
+  private sitesForWorkspace(sites: SeoAgentSiteIdentity[], customerId: number): SeoClientSiteIdentity[] {
+    return sites
+      .filter((site) => Number(site.customer_id) === customerId && String(site.id ?? '').trim())
+      .map((site) => ({
+        id: String(site.id),
+        project_name: site.project_name ?? '',
+        domain: site.domain ?? '',
+        industry: site.industry ?? '',
+      }));
+  }
+
+  private connectionNeedsDomainWarning(integrations: Record<string, unknown>, gscProperty: string): boolean {
+    const gsc = parseJsonObject(integrations.gsc);
+    const ga4 = parseJsonObject(integrations.ga4);
+    const gscConnected = Boolean(gsc.refresh_token_encrypted || gsc.site_url || gscProperty.trim());
+    const ga4Connected = Boolean(ga4.refresh_token_encrypted || ga4.property_id);
+    return gscConnected || ga4Connected;
+  }
+
+  private async withTransaction<T>(fn: (db: SeoAdminQuery) => Promise<T>): Promise<T> {
+    if (this.executor) {
+      await this.executor.query('BEGIN');
+      try {
+        const result = await fn(this.executor);
+        await this.executor.query('COMMIT');
+        return result;
+      } catch (err) {
+        await this.executor.query('ROLLBACK');
+        throw err;
+      }
+    }
+    if (!this.pool) this.pool = new Pool({ connectionString: this.config.databaseUrl });
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await fn(client as unknown as SeoAdminQuery);
+      await client.query('COMMIT');
+      return result;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async updateClientSiteIdentity(
+    customerId: number,
+    siteId: string,
+    body: SeoClientSiteUpdateBody,
+  ): Promise<SeoClientSiteIdentity> {
+    return this.withTransaction(async (db) => {
+      const current = await db.query<{
+        id: string;
+        project_name: string;
+        domain: string;
+        industry: string | null;
+        gsc_property: string | null;
+      }>(
+        `SELECT id::text AS id, project_name, domain, industry, gsc_property
+         FROM seo_agent_sites
+         WHERE id = $1::uuid AND customer_id = $2
+         FOR UPDATE`,
+        [siteId, customerId],
+      );
+      const site = current.rows[0];
+      if (!site) {
+        throw new NotFoundException({ error: 'seo_site_not_found', customer_id: customerId, site_id: siteId });
+      }
+      const nextDomain = body.domain == null ? site.domain : normalizeSiteDomain(body.domain);
+      const nextName = body.project_name == null ? site.project_name : String(body.project_name).trim();
+      const nextIndustry = body.industry == null ? site.industry ?? '' : String(body.industry).trim();
+      if (nextDomain !== site.domain) {
+        const settings = await db.query<{ integrations_json: unknown }>(
+          `SELECT integrations_json FROM ${SCHEMA}.seo_client_settings WHERE customer_id = $1`,
+          [customerId],
+        );
+        const integrations = parseJsonObject(settings.rows[0]?.integrations_json);
+        if (
+          this.connectionNeedsDomainWarning(integrations, String(site.gsc_property ?? '')) &&
+          body.confirm_domain_change !== true
+        ) {
+          throw new ConflictException({
+            error: 'domain_change_affects_connection',
+            message: 'Đổi domain có thể ảnh hưởng kết nối GSC/GA4. Xác nhận trước khi lưu.',
+          });
+        }
+      }
+      try {
+        await db.query(
+          `UPDATE seo_agent_sites
+           SET project_name = $3, domain = $4, industry = $5, base_url = $6
+           WHERE id = $1::uuid AND customer_id = $2`,
+          [siteId, customerId, nextName, nextDomain, nextIndustry, `https://${nextDomain}`],
+        );
+      } catch (err) {
+        const code = (err as { code?: string }).code;
+        if (code === '23505') {
+          throw new ConflictException({ error: 'site_domain_taken', message: 'Domain này đã gắn với website khác.' });
+        }
+        throw err;
+      }
+      const domains = await db.query<{ domain: string }>(
+        `SELECT domain FROM seo_agent_sites
+         WHERE customer_id = $1 AND COALESCE(domain, '') <> ''
+         ORDER BY domain ASC`,
+        [customerId],
+      );
+      await db.query(
+        `INSERT INTO ${SCHEMA}.seo_client_settings (customer_id, domains_json, industry, updated_at)
+         VALUES ($1, $2::jsonb, $3, NOW())
+         ON CONFLICT (customer_id) DO UPDATE SET
+           domains_json = EXCLUDED.domains_json,
+           industry = CASE WHEN EXCLUDED.industry <> '' THEN EXCLUDED.industry ELSE ${SCHEMA}.seo_client_settings.industry END,
+           updated_at = NOW()`,
+        [customerId, JSON.stringify(domains.rows.map((row) => row.domain)), nextIndustry],
+      );
+      return { id: site.id, project_name: nextName, domain: nextDomain, industry: nextIndustry };
+    });
   }
 
   async upsertSettings(customerId: number, body: SeoSettingsUpdateBody): Promise<SeoClientSettings> {

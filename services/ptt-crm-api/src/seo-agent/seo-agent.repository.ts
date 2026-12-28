@@ -637,7 +637,69 @@ export class SeoAgentRepository implements OnModuleDestroy {
         }
         if (!projectName) projectName = String(owned.rows[0].name ?? '').trim();
       }
-      const inserted = await client.query(
+      const existingSiteId = bundle.siteId?.trim() || null;
+      let inserted: { rows: Array<Record<string, unknown>> };
+      if (existingSiteId) {
+        const owned = await client.query(
+          `SELECT id::text AS id, domain, gsc_property, project_id::text AS project_id
+           FROM seo_agent_sites
+           WHERE id = $1::uuid AND customer_id = $2::bigint
+           FOR UPDATE`,
+          [existingSiteId, bundle.customerId],
+        );
+        if (!owned.rows[0]) {
+          throw new BadRequestException({ error: 'seo_site_customer_mismatch', message: 'Website không thuộc khách hàng này.' });
+        }
+        const previousDomain = String(owned.rows[0].domain ?? '');
+        if (previousDomain && previousDomain !== domain && bundle.confirmDomainChange !== true) {
+          let connected = Boolean(String(owned.rows[0].gsc_property ?? '').trim());
+          try {
+            const settings = await client.query(
+              `SELECT integrations_json FROM seo_aeo.seo_client_settings WHERE customer_id = $1::bigint`,
+              [bundle.customerId],
+            );
+            const raw = settings.rows[0]?.integrations_json;
+            const integrations = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+            const gsc = integrations.gsc && typeof integrations.gsc === 'object' ? integrations.gsc as Record<string, unknown> : {};
+            const ga4 = integrations.ga4 && typeof integrations.ga4 === 'object' ? integrations.ga4 as Record<string, unknown> : {};
+            connected = connected || Boolean(gsc.refresh_token_encrypted || gsc.site_url || ga4.refresh_token_encrypted || ga4.property_id);
+          } catch (err) {
+            const code = (err as { code?: string }).code;
+            if (code !== '42P01' && code !== '3F000') throw err;
+          }
+          if (connected) {
+            throw new ConflictException({
+              error: 'domain_change_affects_connection',
+              message: 'Đổi domain có thể ảnh hưởng kết nối GSC/GA4. Xác nhận trước khi lưu.',
+            });
+          }
+        }
+        inserted = await client.query(
+          `UPDATE seo_agent_sites
+           SET project_name = $3,
+               domain = $4,
+               base_url = $5,
+               sitemap_url = $6,
+               gsc_property = COALESCE($7, gsc_property),
+               industry = $8,
+               language_code = $9,
+               market_code = $10,
+               brand_names = $11,
+               brand_domains = $12,
+               competitors = $13::jsonb,
+               url_pattern = COALESCE($14, url_pattern),
+               receive_channel = COALESCE($15, receive_channel),
+               seo_project_id = COALESCE($16::bigint, seo_project_id)
+           WHERE id = $1::uuid AND customer_id = $2::bigint
+           RETURNING id::text, project_id::text`,
+          [
+            existingSiteId, bundle.customerId, projectName, domain, bundle.baseUrl, bundle.sitemapUrl,
+            bundle.gscProperty, bundle.industry, bundle.language, bundle.market, bundle.brandNames, [domain],
+            JSON.stringify(bundle.competitors), pattern, channel, seoProjectId,
+          ],
+        );
+      } else {
+      inserted = await client.query(
         `INSERT INTO seo_agent_sites (
            customer_id, client_id, project_id, project_name, domain, base_url, sitemap_url, gsc_property,
            industry, language_code, market_code, brand_names, brand_domains, competitors, owner_authorized,
@@ -671,6 +733,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
           JSON.stringify(bundle.competitors), pattern, channel, seoProjectId,
         ],
       );
+      }
       const siteId = String(inserted.rows[0].id);
       if (!inserted.rows[0].project_id) {
         await client.query(`UPDATE seo_agent_sites SET project_id = id WHERE id = $1::uuid AND project_id IS NULL`, [siteId]);

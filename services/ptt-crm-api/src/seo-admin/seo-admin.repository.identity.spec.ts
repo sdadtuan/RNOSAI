@@ -12,6 +12,8 @@ CREATE TABLE seo_agent_sites (
   project_id UUID,
   project_name TEXT NOT NULL DEFAULT '',
   domain TEXT NOT NULL,
+  base_url TEXT,
+  gsc_property TEXT,
   industry TEXT,
   market_code TEXT NOT NULL DEFAULT 'VN',
   active BOOLEAN NOT NULL DEFAULT TRUE,
@@ -89,7 +91,18 @@ CREATE TABLE seo_aeo.seo_gsc_daily_stats (
 `;
 
 (pgliteReady ? describe : describe.skip)('SEO clients identity from Agent sites', () => {
-  let repo: SeoAdminRepository;
+  let repo: SeoAdminRepository & {
+    updateClientSiteIdentity: (
+      customerId: number,
+      siteId: string,
+      body: {
+        project_name?: string;
+        domain?: string;
+        industry?: string;
+        confirm_domain_change?: boolean;
+      },
+    ) => Promise<unknown>;
+  };
   let query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }>;
   let execSql: (sql: string) => Promise<unknown>;
 
@@ -102,7 +115,7 @@ CREATE TABLE seo_aeo.seo_gsc_daily_stats (
       return { rows: result.rows };
     };
     execSql = (sql) => pg.exec(sql);
-    repo = new SeoAdminRepository({ databaseUrl: 'postgres://unused' } as AppConfigService);
+    repo = new SeoAdminRepository({ databaseUrl: 'postgres://unused' } as AppConfigService) as typeof repo;
     repo.useQueryExecutor({ query });
   }, 60_000);
 
@@ -173,7 +186,23 @@ CREATE TABLE seo_aeo.seo_gsc_daily_stats (
     const beta = hub.clients.find((row) => row.customer_id === 22);
     expect(alpha?.domains.slice().sort()).toEqual(['blog.shop.example', 'shop.example']);
     expect(alpha?.domains).not.toContain('other.example');
+    expect(alpha?.customer_name).toContain('Site Alpha');
+    expect(alpha?.customer_name).toContain('Blog Alpha');
     expect(beta?.domains).toEqual(['other.example']);
+  });
+
+  it('uses seo_projects and settings when the customer has no Agent website', async () => {
+    await execSql(`
+      INSERT INTO crm_customers (id, name) VALUES (22, 'Khach Beta');
+      INSERT INTO seo_aeo.seo_projects (id, customer_id, name, status) VALUES (8, 22, 'Du an Beta', 'active');
+      INSERT INTO seo_aeo.seo_client_settings (customer_id, domains_json, industry)
+        VALUES (22, '["blog.shop.example"]'::jsonb, 'Spa');
+    `);
+    const hub = await repo.hubSummary({ days: 28 });
+    expect(hub.clients).toHaveLength(1);
+    expect(hub.clients[0].customer_name).toBe('Du an Beta');
+    expect(hub.clients[0].domains).toEqual(['blog.shop.example']);
+    expect(hub.clients[0].customer_company).toBe('Spa');
   });
 
   it('includes a newly created Agent website that has no settings or seo_projects row', async () => {
@@ -196,17 +225,81 @@ CREATE TABLE seo_aeo.seo_gsc_daily_stats (
     expect(workspace.settings.industry).toBe('Spa');
   });
 
-  it('shows an edited settings domain on the hub and workspace', async () => {
+  it('keeps the Agent website domain on the hub when settings still store an older domain', async () => {
     await seedSharedDomainShape();
     await repo.upsertSettings(11, { domains: ['www.shop.example'], industry: 'Retail' });
     const hub = await repo.hubSummary({ customerId: 11, days: 28 });
     expect(hub.clients).toHaveLength(1);
-    expect(hub.clients[0].domains).toEqual(['www.shop.example']);
-    expect(hub.clients[0].customer_company).toBe('Retail');
+    expect(hub.clients[0].domains).toEqual(['shop.example']);
     expect(hub.clients[0].customer_name).toBe('Site Alpha');
     const settings = await repo.getSettings(11);
-    expect(settings.domains).toEqual(['www.shop.example']);
-    expect(settings.industry).toBe('Retail');
+    expect(settings.domains).toEqual(['shop.example']);
+  });
+
+  it('shows an Agent website edit on SEO clients and writes only that customer site', async () => {
+    await execSql(`
+      INSERT INTO crm_customers (id, name) VALUES (11, 'Khach Alpha'), (22, 'Khach Beta');
+      INSERT INTO seo_agent_sites (id, customer_id, project_name, domain, industry) VALUES
+        ('11111111-1111-4111-8111-111111111111', 11, 'Site Alpha', 'shop.example', 'Retail'),
+        ('22222222-2222-4222-8222-222222222222', 22, 'Site Alpha', 'shop.example', 'Spa');
+      INSERT INTO seo_aeo.seo_client_settings (customer_id, domains_json, industry, integrations_json)
+        VALUES (11, '["shop.example"]'::jsonb, 'Retail', '{"gsc":{"refresh_token_encrypted":"tok-keep","site_url":"https://shop.example/"}}'::jsonb);
+    `);
+    await query(
+      `UPDATE seo_agent_sites SET project_name = $1, domain = $2, industry = $3 WHERE id = $4::uuid`,
+      ['Site Alpha moi', 'edited.shop.example', 'Spa', '11111111-1111-4111-8111-111111111111'],
+    );
+    const afterAgent = await repo.getClientWorkspace(11);
+    expect(afterAgent.client.customer_name).toBe('Site Alpha moi');
+    expect(afterAgent.settings.domains).toEqual(['edited.shop.example']);
+    expect(afterAgent.settings.industry).toBe('Spa');
+
+    const site = (afterAgent as typeof afterAgent & { sites: Array<{ id: string; domain: string }> }).sites.find(
+      (row) => row.domain === 'edited.shop.example',
+    );
+    expect(site?.id).toBe('11111111-1111-4111-8111-111111111111');
+    await expect(
+      repo.updateClientSiteIdentity(22, '11111111-1111-4111-8111-111111111111', {
+        project_name: 'Khong duoc sua',
+        domain: 'other.example',
+        industry: 'Spa',
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+
+    await repo.updateClientSiteIdentity(11, '11111111-1111-4111-8111-111111111111', {
+      project_name: 'Site Alpha sua',
+      domain: 'https://www.shop.example/',
+      industry: 'Retail',
+      confirm_domain_change: true,
+    });
+    const afterClient = await repo.getClientWorkspace(11);
+    expect(afterClient.client.customer_name).toBe('Site Alpha sua');
+    expect(afterClient.settings.domains).toEqual(['shop.example']);
+    expect(afterClient.settings.industry).toBe('Retail');
+    const other = await repo.getClientWorkspace(22);
+    expect(other.settings.domains).toEqual(['shop.example']);
+    expect(other.settings.industry).toBe('Spa');
+    const kept = await query(`SELECT integrations_json FROM seo_aeo.seo_client_settings WHERE customer_id = 11`);
+    expect(JSON.stringify(kept.rows[0].integrations_json)).toContain('tok-keep');
+    const sites = await query(`SELECT COUNT(*)::int AS n FROM seo_agent_sites`);
+    expect(sites.rows[0].n).toBe(2);
+  });
+
+  it('warns before a domain change that would affect a GSC or GA4 connection', async () => {
+    await execSql(`
+      INSERT INTO crm_customers (id, name) VALUES (11, 'Khach Alpha');
+      INSERT INTO seo_agent_sites (id, customer_id, project_name, domain, industry)
+        VALUES ('11111111-1111-4111-8111-111111111111', 11, 'Site Alpha', 'shop.example', 'Retail');
+      INSERT INTO seo_aeo.seo_client_settings (customer_id, domains_json, integrations_json)
+        VALUES (11, '["shop.example"]'::jsonb, '{"ga4":{"refresh_token_encrypted":"ga4-keep","property_id":"123"}}'::jsonb);
+    `);
+    await expect(
+      repo.updateClientSiteIdentity(11, '11111111-1111-4111-8111-111111111111', {
+        domain: 'edited.shop.example',
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    const unchanged = await query(`SELECT domain FROM seo_agent_sites WHERE customer_id = 11`);
+    expect(unchanged.rows[0].domain).toBe('shop.example');
   });
 
   it('uses the CRM customer name when Agent and project names are blank', async () => {

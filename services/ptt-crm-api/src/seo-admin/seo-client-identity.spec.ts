@@ -106,6 +106,27 @@ describe('SEO client identity', () => {
     });
     expect(identity.domains.slice().sort()).toEqual(['blog.shop.example', 'shop.example']);
     expect(identity.domains).not.toContain('other.example');
+    expect(identity.customer_name).toContain('Site Alpha');
+    expect(identity.customer_name).toContain('Blog Alpha');
+  });
+
+  it('uses seo_projects and settings when the customer has no Agent website', () => {
+    const identity = resolveSeoClientIdentity({
+      customerId: 22,
+      settings: {
+        customer_id: 22,
+        domains: ['blog.shop.example'],
+        markets: ['VN'],
+        industry: 'Spa',
+        contract_tier: 'standard',
+      },
+      sites: [site({ customer_id: 11, domain: 'shop.example', project_name: 'Site Alpha' })],
+      projects: [{ id: 8, customer_id: 22, name: 'Du an Beta' }],
+      crmName: 'Khach Beta',
+    });
+    expect(identity.customer_name).toBe('Du an Beta');
+    expect(identity.domains).toEqual(['blog.shop.example']);
+    expect(identity.industry).toBe('Spa');
   });
 
   it('includes Agent customers that have a website and no settings row', () => {
@@ -120,7 +141,7 @@ describe('SEO client identity', () => {
     expect(ids).toEqual([11, 33]);
   });
 
-  it('prefers an edited settings domain over the Agent domain for the same customer', () => {
+  it('uses the Agent website domain and industry when settings already have older values', () => {
     const identity = resolveSeoClientIdentity({
       customerId: 11,
       settings: {
@@ -130,12 +151,12 @@ describe('SEO client identity', () => {
         industry: 'Retail',
         contract_tier: 'standard',
       },
-      sites: [site({ customer_id: 11, domain: 'shop.example', project_name: 'Site Alpha' })],
+      sites: [site({ customer_id: 11, domain: 'shop.example', project_name: 'Site Alpha', industry: 'Spa' })],
       projects: [],
       crmName: 'Khach Alpha',
     });
-    expect(identity.domains).toEqual(['edited.shop.example']);
-    expect(identity.industry).toBe('Retail');
+    expect(identity.domains).toEqual(['shop.example']);
+    expect(identity.industry).toBe('Spa');
     expect(identity.customer_name).toBe('Site Alpha');
   });
 });

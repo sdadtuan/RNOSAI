@@ -25,6 +25,17 @@ export class SeoRanksRepository implements OnModuleDestroy {
   }
 
   async domainHint(customerId: number): Promise<string> {
+    const sites = await this.db.query<{ domain: string }>(
+      `SELECT domain FROM seo_agent_sites
+       WHERE customer_id = $1 AND COALESCE(domain, '') <> ''
+       ORDER BY domain ASC
+       LIMIT 1`,
+      [customerId],
+    );
+    const siteDomain = String(sites.rows[0]?.domain ?? '')
+      .replace(/^https?:\/\//, '')
+      .split('/')[0] ?? '';
+    if (siteDomain) return siteDomain;
     const result = await this.db.query(
       `SELECT domains_json FROM ${SCHEMA}.seo_client_settings WHERE customer_id = $1`,
       [customerId],
@@ -40,18 +51,7 @@ export class SeoRanksRepository implements OnModuleDestroy {
         domains = [];
       }
     }
-    const first = (domains[0] ?? '').replace(/^https?:\/\//, '').split('/')[0] ?? '';
-    if (first) return first;
-    const sites = await this.db.query<{ domain: string }>(
-      `SELECT domain FROM seo_agent_sites
-       WHERE customer_id = $1 AND COALESCE(domain, '') <> ''
-       ORDER BY domain ASC
-       LIMIT 1`,
-      [customerId],
-    );
-    return String(sites.rows[0]?.domain ?? '')
-      .replace(/^https?:\/\//, '')
-      .split('/')[0] ?? '';
+    return (domains[0] ?? '').replace(/^https?:\/\//, '').split('/')[0] ?? '';
   }
 
   async listKeywords(customerId: number): Promise<SeoRankKeywordRow[]> {

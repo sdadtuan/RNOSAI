@@ -205,6 +205,20 @@ export class SeoTechnicalRepository implements OnModuleDestroy {
     );
     const urls = pages.rows.map((r) => r.url).filter(Boolean);
     if (urls.length) return urls;
+    const sites = await this.db.query<{ domain: string }>(
+      `SELECT domain FROM seo_agent_sites
+       WHERE customer_id = $1 AND COALESCE(domain, '') <> ''
+       ORDER BY domain ASC`,
+      [customerId],
+    );
+    const siteDomains = sites.rows.map((row) => String(row.domain ?? '')).filter(Boolean);
+    if (siteDomains.length) {
+      return siteDomains.slice(0, limit).map((d) => {
+        let url = d.trim();
+        if (!url.startsWith('http')) url = `https://${url}`;
+        return `${url.replace(/\/$/, '')}/`;
+      });
+    }
     const settings = await this.db.query<{ domains_json: unknown }>(
       `SELECT domains_json FROM ${SCHEMA}.seo_client_settings WHERE customer_id = $1`,
       [customerId],
@@ -219,15 +233,6 @@ export class SeoTechnicalRepository implements OnModuleDestroy {
       } catch {
         domains = [];
       }
-    }
-    if (domains.length === 0) {
-      const sites = await this.db.query<{ domain: string }>(
-        `SELECT domain FROM seo_agent_sites
-         WHERE customer_id = $1 AND COALESCE(domain, '') <> ''
-         ORDER BY domain ASC`,
-        [customerId],
-      );
-      domains = sites.rows.map((row) => String(row.domain ?? '')).filter(Boolean);
     }
     return domains.slice(0, limit).map((d) => {
       let url = d.trim();

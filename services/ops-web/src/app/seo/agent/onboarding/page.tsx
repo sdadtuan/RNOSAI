@@ -145,6 +145,7 @@ function SeoOnboardingPage() {
   const [warning, setWarning] = useState('');
   const [channel] = useState<'crm' | 'pdf'>('crm');
   const [siteId, setSiteId] = useState('');
+  const [savedDomain, setSavedDomain] = useState('');
   const [testCode, setTestCode] = useState('');
   const [runs, setRuns] = useState<SeoTestRun[]>([]);
   const [imported, setImported] = useState(false);
@@ -288,6 +289,8 @@ function SeoOnboardingPage() {
 
   const body = (instantiateWorkflows: boolean) => ({
     customerId,
+    siteId: siteId || null,
+    confirmDomainChange: false,
     customerName: customerLabel,
     clientId: clientId || clientQuery.trim() || null,
     projectId: null,
@@ -341,8 +344,18 @@ function SeoOnboardingPage() {
     setSubmitting(true);
     setFormError('');
     try {
-      const out = await saveSeoOnboarding(token, body(instantiateWorkflows));
+      const payload = body(instantiateWorkflows);
+      if (siteId && savedDomain && domain.trim() && domain.trim() !== savedDomain) {
+        const warning = 'Đổi domain trên SEO Agent có thể ảnh hưởng kết nối GSC/GA4. Kết nối hiện tại được giữ nguyên. Tiếp tục lưu?';
+        if (!window.confirm(warning)) {
+          setSubmitting(false);
+          return;
+        }
+        payload.confirmDomainChange = true;
+      }
+      const out = await saveSeoOnboarding(token, payload);
       setSiteId(out.data.siteId);
+      setSavedDomain(domain.trim());
       const notes: string[] = [];
       try { await reloadPrompts(out.data.siteId); } catch { notes.push('Không tải lại được prompt.'); }
       try {

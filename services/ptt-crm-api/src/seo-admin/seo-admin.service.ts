@@ -17,6 +17,7 @@ import {
   SeoClientsListResponse,
   SeoHubResponse,
   SeoOAuthStartResponse,
+  SeoClientSiteUpdateBody,
   SeoSettingsUpdateBody,
   SeoSyncTriggerResponse,
 } from './seo-admin.types';
@@ -72,6 +73,16 @@ export class SeoAdminService {
   ): Promise<{ ok: boolean; settings: SeoClientSettings }> {
     const settings = await this.repo.upsertSettings(customerId, body);
     return { ok: true, settings };
+  }
+
+  async updateClientSite(
+    customerId: number,
+    siteId: string,
+    body: SeoClientSiteUpdateBody,
+  ) {
+    const site = await this.repo.updateClientSiteIdentity(customerId, siteId, body);
+    const settings = await this.repo.getSettings(customerId);
+    return { ok: true, site, settings };
   }
 
   async listTasks(customerId: number): Promise<SeoClientTasksResponse> {

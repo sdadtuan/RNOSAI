@@ -7,6 +7,7 @@ export type SeoSettingsIdentity = {
 };
 
 export type SeoAgentSiteIdentity = {
+  id?: string;
   customer_id: number;
   project_id: string | null;
   seo_project_id: number | null;
@@ -66,8 +67,7 @@ function projectNameForCustomer(params: {
 }): string {
   const ownSites = sitesForCustomer(params.sites, params.customerId);
   const siteNames = uniquePreserve(ownSites.map((site) => site.project_name));
-  if (siteNames.length === 1) return siteNames[0];
-  if (siteNames.length > 1) return siteNames[0];
+  if (siteNames.length > 0) return siteNames.join(', ');
 
   const ownProjects = projectsForCustomer(params.projects, params.customerId);
   const linkedIds = new Set(
@@ -103,13 +103,14 @@ export function resolveSeoClientIdentity(params: {
   crmName: string;
 }): SeoClientIdentity {
   const customerId = Number(params.customerId);
-  const ownSites = sitesForCustomer(params.sites, customerId);
+  const ownSites = sitesForCustomer(params.sites, customerId).filter((site) => trimText(site.domain));
   const settingsDomains = uniquePreserve(params.settings?.domains ?? []);
   const siteDomains = uniquePreserve(ownSites.map((site) => site.domain));
-  const domains = settingsDomains.length > 0 ? settingsDomains : siteDomains;
+  const hasAgentWebsite = ownSites.length > 0;
+  const domains = hasAgentWebsite ? siteDomains : settingsDomains;
   const settingsIndustry = trimText(params.settings?.industry);
   const siteIndustry = uniquePreserve(ownSites.map((site) => site.industry))[0] ?? '';
-  const industry = settingsIndustry || siteIndustry;
+  const industry = hasAgentWebsite ? siteIndustry || settingsIndustry : settingsIndustry;
   const settingsMarkets = uniquePreserve(params.settings?.markets ?? []);
   const siteMarkets = uniquePreserve(ownSites.map((site) => site.market_code));
   const markets = settingsMarkets.length > 0 ? settingsMarkets : siteMarkets;

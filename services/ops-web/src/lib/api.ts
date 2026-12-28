@@ -8637,6 +8637,7 @@ export interface SeoClientWorkspaceResponse {
   ok: boolean;
   client: SeoHubClientRow;
   settings: SeoClientSettings;
+  sites: Array<{ id: string; project_name: string; domain: string; industry: string }>;
   integrations: {
     gsc: { connected: boolean; site_url?: string; status: string; last_sync_at?: string | null };
     ga4: { connected: boolean; property_id?: string; status: string; last_sync_at?: string | null };
@@ -8690,6 +8691,23 @@ export async function fetchSeoClientTasks(
   customerId: number,
 ): Promise<SeoClientTasksResponse> {
   return agencyFetch(token, `/api/v1/seo/clients/${customerId}/tasks`);
+}
+
+export async function updateSeoClientSite(
+  token: string,
+  customerId: number,
+  siteId: string,
+  body: {
+    project_name?: string;
+    domain?: string;
+    industry?: string;
+    confirm_domain_change?: boolean;
+  },
+): Promise<{ ok: boolean; site: { id: string; project_name: string; domain: string; industry: string }; settings: SeoClientSettings }> {
+  return agencyMutate(token, `/api/v1/seo/clients/${customerId}/sites/${encodeURIComponent(siteId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+  });
 }
 
 export async function updateSeoClientSettings(

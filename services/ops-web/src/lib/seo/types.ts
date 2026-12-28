@@ -48,10 +48,18 @@ export interface SeoSyncRunRow {
   error_message: string;
 }
 
+export interface SeoClientSiteIdentity {
+  id: string;
+  project_name: string;
+  domain: string;
+  industry: string;
+}
+
 export interface SeoClientWorkspaceResponse {
   ok: boolean;
   client: import('@/lib/api').SeoHubClientRow;
   settings: SeoClientSettings;
+  sites: SeoClientSiteIdentity[];
   integrations: {
     gsc: SeoIntegrationPublicStatus;
     ga4: SeoIntegrationPublicStatus;
