@@ -20,6 +20,7 @@ from ptt_meta.content_graph_http import (
     E_REAL_OFF,
     E_REDIRECT,
     E_RESPONSE,
+    E_SESSION_OBJECT,
 )
 from ptt_meta.graph_reader import OBJECT_ID
 from ptt_meta.graph_version import GRAPH_VERSION_UNSET, graph_api_version
@@ -138,8 +139,10 @@ def _publish_graph_from_value(exc: ValueError, method: str) -> PublishGraphError
     write = method in {"POST", "DELETE"}
     if msg == E_PILOT_DENIED:
         return PublishGraphError("content_pilot_target_denied")
-    if msg == E_BODY_TOKEN:
-        return PublishGraphError("graph_body_token_forbidden")
+    if msg in {E_BODY_TOKEN, E_SESSION_OBJECT}:
+        return PublishGraphError(
+            "graph_body_token_forbidden" if msg == E_BODY_TOKEN else "object_id_invalid",
+        )
     if msg in {E_HOST, E_METHOD, E_PATH}:
         return PublishGraphError("graph_host_invalid" if msg == E_HOST else "object_id_invalid")
     if msg in {E_REDIRECT, E_RESPONSE} or (write and msg in {E_HOST, E_METHOD, E_PATH}):

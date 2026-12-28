@@ -419,7 +419,7 @@ class PublishQueue:
             else:
                 self._process_fb_scheduled(conn, cur, job, checked, graph, policy, now)
         except PublishGraphError as exc:
-            if exc.code in {"transport_unknown", "lease_lost"}:
+            if exc.code == "lease_lost":
                 return
             self._handle_graph_error(conn, cur, job, policy, exc)
         finally:
@@ -612,35 +612,61 @@ class PublishQueue:
                 job["ai_disclosure_verified"] = True
             self._mark_published(cur, job, payload, _as_dt(job["planned_at"]) or _now(self.service._clock))
 
+    def _register_session_object(self, graph: PublishGraphClient, object_id: str) -> None:
+        transport = graph.transport
+        if transport is not None and hasattr(transport, "register_object"):
+            try:
+                transport.register_object(object_id)
+            except ValueError:
+                return
+
     def _recover_unknown(self, conn: Any, cur: Any, job: dict[str, Any], graph: PublishGraphClient,
                          checked: Mapping[str, Any]) -> None:
-        if not job.get("meta_object_id") and not (job.get("channel") == "ig" and job.get("container_id") and not self._unknown_publish(cur, job)):
-            found = self._lookup_written_object(cur, graph, job, checked)
-            if found:
-                if job.get("channel") == "ig" and self._last_unknown_step(cur, job)[0] == "ig_container":
-                    self._remember_container(cur, job, found)
+        tenant = str(job["tenant_id"])
+        client = str(job["client_id"])
+        try:
+            if not job.get("meta_object_id") and not (
+                job.get("channel") == "ig" and job.get("container_id") and not self._unknown_publish(cur, job)
+            ):
+                found = self._lookup_written_object(cur, graph, job, checked)
+                if found:
+                    self._register_session_object(graph, found)
+                    if job.get("channel") == "ig" and self._last_unknown_step(cur, job)[0] == "ig_container":
+                        self._remember_container(cur, job, found)
+                    else:
+                        job["meta_object_id"] = found
+                        cur.execute(
+                            """
+                            UPDATE publish_jobs SET meta_object_id = %s, updated_at = %s
+                             WHERE tenant_id = %s::uuid AND id = %s::uuid
+                               AND lease_owner = %s AND state = %s AND planned_at = %s
+                            """,
+                            (
+                                found, _now(self.service._clock), tenant, str(job["id"]),
+                                job.get("lease_owner"), job.get("state"), job.get("planned_at"),
+                            ),
+                        )
+                        if cur.rowcount != 1:
+                            return
                 else:
-                    job["meta_object_id"] = found
-                    cur.execute(
-                        """
-                        UPDATE publish_jobs SET meta_object_id = %s, updated_at = %s
-                         WHERE tenant_id = %s::uuid AND id = %s::uuid
-                           AND lease_owner = %s AND state = %s AND planned_at = %s
-                        """,
-                        (
-                            found, _now(self.service._clock), str(job["tenant_id"]), str(job["id"]),
-                            job.get("lease_owner"), job.get("state"), job.get("planned_at"),
-                        ),
-                    )
-                    if cur.rowcount != 1:
-                        return
-            else:
-                self._hold(cur, job, "unknown_write_needs_review")
-                self._notify(conn, job, f"Job đăng {job['id']} ghi Meta không rõ kết quả, cần người đối chiếu.")
+                    self._hold(cur, job, "unknown_write_needs_review")
+                    self._notify(conn, job, f"Job đăng {job['id']} ghi Meta không rõ kết quả, cần người đối chiếu.")
+                    return
+            if job.get("channel") == "ig" and job.get("container_id") and not job.get("meta_object_id"):
                 return
-        if job.get("channel") == "ig" and job.get("container_id") and not job.get("meta_object_id"):
-            return
-        self._readback_published(cur, job, graph, checked)
+            self._readback_published(cur, job, graph, checked)
+        except PublishGraphError as exc:
+            step, _ = self._last_unknown_step(cur, job)
+            self._attempt(
+                cur, job, step or "recover_unknown", "failed",
+                method="GET", http_status=exc.http_status, error_code=exc.code,
+                meta_code=exc.meta_code, meta_subcode=exc.meta_subcode,
+            )
+            if exc.code in {"graph_error", "transport_unknown"}:
+                policy = publishing_policy(load_content_policy(cur, tenant, client))
+                self._handle_graph_error(conn, cur, job, policy, exc)
+                return
+            self._hold(cur, job, "unknown_write_needs_review")
 
     def _unknown_publish(self, cur: Any, job: Mapping[str, Any]) -> bool:
         step, _started = self._last_unknown_step(cur, job)

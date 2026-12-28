@@ -72,10 +72,25 @@ def dispatch_channels(deps: Any, who: Any, method: str, path: str, query: Mappin
             return 400, {"error": "body_invalid"}
         payload.pop("tenant_id", None)
     injected_transport = getattr(deps, "content_channel_transport", None)
+    environ = getattr(deps, "environ", None)
     if injected_transport is None:
-        from ptt_meta.content_graph_http import resolve_content_channel_transport
+        from ptt_meta.content_graph_http import (
+            channel_k0_db_blocks,
+            content_real_gate_ok,
+            resolve_content_channel_transport,
+        )
 
-        injected_transport = resolve_content_channel_transport(getattr(deps, "environ", None))
+        k0_db = False
+        if deps.connect is not None and content_real_gate_ok(environ, "channel") is None:
+            conn_k0 = deps.connect()
+            try:
+                with conn_k0.cursor() as cur:
+                    k0_db = channel_k0_db_blocks(cur)
+            finally:
+                conn_k0.close()
+            if k0_db:
+                return 503, {"error": "kill_switch_active:K0"}
+        injected_transport = resolve_content_channel_transport(environ, k0_db_active=k0_db)
     service = ContentChannels(
         deps.connect,
         clock=getattr(deps, "clock", None),

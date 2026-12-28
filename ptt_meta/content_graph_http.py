@@ -32,6 +32,7 @@ E_REDIRECT = "content_graph_redirect"
 E_METHOD = "content_graph_method_invalid"
 E_RESPONSE = "content_graph_response_invalid"
 E_PATH = "content_graph_path_invalid"
+E_SESSION_OBJECT = "content_graph_session_object_invalid"
 
 PublishTransport = Callable[
     [str, str, Mapping[str, str], Optional[Mapping[str, Any]]],
@@ -87,6 +88,49 @@ def content_real_gate_ok(
     if not str(env.get("PTT_TOKEN_VAULT_KEY") or "").strip():
         return "vault_not_configured"
     return None
+
+
+def stored_job_graph_object_ids(job: Mapping[str, Any] | None) -> frozenset[str]:
+    if not job:
+        return frozenset()
+    found: set[str] = set()
+    for key in ("meta_object_id", "container_id", "creation_id"):
+        value = str(job.get(key) or "").strip()
+        if value:
+            found.add(value)
+    extra = job.get("extra_object_ids")
+    if isinstance(extra, (list, tuple, frozenset, set)):
+        for value in extra:
+            text = str(value or "").strip()
+            if text:
+                found.add(text)
+    elif isinstance(extra, str) and extra.strip():
+        found.add(extra.strip())
+    return frozenset(found)
+
+
+def _session_object_allowed(object_id: str, *, page_id: str, ig_user_id: str) -> None:
+    oid = str(object_id or "").strip()
+    if not oid:
+        raise ValueError(E_SESSION_OBJECT)
+    if any(ch in oid for ch in "/ \t\n\r?#") or ".." in oid:
+        raise ValueError(E_SESSION_OBJECT)
+    roots = {item for item in (page_id, ig_user_id) if item}
+    if "_" in oid:
+        prefix = oid.split("_", 1)[0]
+        if roots and prefix not in roots:
+            raise ValueError(E_SESSION_OBJECT)
+
+
+def preload_session_objects(
+    session: "SessionPublishTransport",
+    job: Mapping[str, Any] | None,
+) -> None:
+    for oid in stored_job_graph_object_ids(job):
+        try:
+            session.register_object(oid)
+        except ValueError:
+            logger.warning("content graph skip invalid stored object id")
 
 
 def target_in_pilot_allowlist(
@@ -174,8 +218,8 @@ class SessionPublishTransport:
 
     def register_object(self, object_id: str) -> None:
         oid = str(object_id or "").strip()
-        if oid:
-            self._session_ids.add(oid)
+        _session_object_allowed(oid, page_id=self._page_id, ig_user_id=self._ig_user_id)
+        self._session_ids.add(oid)
 
     def __call__(
         self,
@@ -215,10 +259,22 @@ class ContentGraphHttp:
     def _environ_live(self) -> Mapping[str, str]:
         return _resolve_environ(self._environ)
 
+    @staticmethod
+    def _effective_port(parsed: urllib.parse.ParseResult) -> int:
+        if parsed.port is not None:
+            return int(parsed.port)
+        if parsed.scheme == "https":
+            return 443
+        if parsed.scheme == "http":
+            return 80
+        return 0
+
     def _assert_runtime_host(self, url: str) -> None:
         parsed = urllib.parse.urlparse(url)
         base = urllib.parse.urlparse(self.base_url)
         if parsed.scheme != base.scheme or parsed.hostname != base.hostname:
+            raise ValueError(E_HOST)
+        if self._effective_port(parsed) != self._effective_port(base):
             raise ValueError(E_HOST)
 
     def _send(
@@ -289,13 +345,13 @@ class ContentGraphHttp:
     ) -> bool:
         path = _safe_path_only(url)
         segment = _first_object_segment(url)
-        roots = {item for item in (page_id, ig_user_id) if item}
+        roots = {item for item in (page_id, ig_user_id) if item and item in allowed}
         if path in _ME_PATHS or segment == "me":
-            return me_ok and bool(allowed & roots)
-        if segment in allowed:
+            return me_ok and bool(roots)
+        if segment in roots:
             return True
         if segment in extra:
-            return bool(roots & allowed)
+            return bool(roots)
         return False
 
     def _publish_call(
@@ -387,10 +443,11 @@ def resolve_content_channel_transport(
     injected: ChannelTransport | None = None,
     base_url: str = GRAPH_BASE,
     me_allowed: bool = True,
+    k0_db_active: bool | None = None,
 ) -> ChannelTransport | None:
     if injected is not None:
         return injected
-    if content_real_gate_ok(environ, "channel") is not None:
+    if content_real_gate_ok(environ, "channel", k0_db_active=k0_db_active) is not None:
         return None
     allowed = pilot_target_ids(environ)
     return _http_client(environ, base_url=base_url).channel_transport(allowed, me_allowed=me_allowed)
@@ -414,9 +471,11 @@ def resolve_content_publish_transport(
     allowed = pilot_target_ids(environ)
     page_id = str(target.get("page_id") or "")
     ig_user_id = str(target.get("ig_user_id") or "")
-    return _http_client(environ, base_url=base_url).session_publish_transport(
+    session = _http_client(environ, base_url=base_url).session_publish_transport(
         allowed, page_id=page_id, ig_user_id=ig_user_id, flow=flow,
     )
+    preload_session_objects(session, job)
+    return session
 
 
 def resolve_content_publish_transport_optional_target(
@@ -437,9 +496,11 @@ def resolve_content_publish_transport_optional_target(
     allowed = pilot_target_ids(environ)
     page_id = str((target or {}).get("page_id") or "")
     ig_user_id = str((target or {}).get("ig_user_id") or "")
-    return _http_client(environ, base_url=base_url).session_publish_transport(
+    session = _http_client(environ, base_url=base_url).session_publish_transport(
         allowed, page_id=page_id, ig_user_id=ig_user_id, flow=flow,
     )
+    preload_session_objects(session, job)
+    return session
 
 
 def channel_k0_db_blocks(cur: Any) -> bool:

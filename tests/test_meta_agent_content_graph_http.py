@@ -16,6 +16,7 @@ from ptt_meta.content_graph_http import (
     E_PILOT_EMPTY,
     E_REAL_OFF,
     E_RESPONSE,
+    E_SESSION_OBJECT,
     PILOT_TARGETS_ENV,
     ContentGraphHttp,
     content_real_gate_ok,
@@ -23,6 +24,7 @@ from ptt_meta.content_graph_http import (
     resolve_content_channel_transport,
     resolve_content_publish_transport,
 )
+from ptt_meta.content_channels_graph import ChannelGraphError, ChannelGraphReader
 from ptt_meta.content_publish import PUBLISH_FLAG, REAL_FLAG
 from ptt_meta.content_publish_graph import PublishGraphClient, PublishGraphError
 
@@ -241,6 +243,75 @@ class TestContentGraphHttp(unittest.TestCase):
         transport = client.publish_transport(frozenset({"111"}), page_id="111")
         with self.assertRaises(ValueError):
             transport("GET", f"{base}/v21.0/111", {"Authorization": "OAuth x"}, None)
+
+    def test_resolver_preloads_stored_meta_object_for_pilot(self) -> None:
+        self._server, base = _start_server()
+        job = {"meta_object_id": "111_post", "container_id": "111_ctr"}
+        transport = resolve_content_publish_transport(
+            BASE_ENV, job, {"page_id": "111"}, base_url=base,
+        )
+        self.assertIsNotNone(transport)
+        status, _ = transport("GET", f"{base}/v21.0/111_post", {"Authorization": "OAuth x"}, None)
+        self.assertEqual(status, 200)
+        transport("DELETE", f"{base}/v21.0/111_post", {"Authorization": "OAuth x"}, None)
+        self.assertTrue(any("/111_post" in c["path"] for c in _Handler.calls))
+
+    def test_non_pilot_with_stored_ids_gets_no_transport(self) -> None:
+        self._server, base = _start_server()
+        client = ContentGraphHttp(environ=BASE_ENV, base_url=base)
+        job = {"meta_object_id": "999_post"}
+        transport = resolve_content_publish_transport(BASE_ENV, job, {"page_id": "999"})
+        self.assertIsNone(transport)
+        self.assertEqual(_Handler.calls, [])
+
+    def test_session_denies_other_pilot_root_on_same_allowlist(self) -> None:
+        self._server, base = _start_server()
+        client = ContentGraphHttp(environ=BASE_ENV, base_url=base)
+        transport = client.publish_transport(frozenset({"111", "222"}), page_id="111")
+        with self.assertRaises(ValueError) as ctx:
+            transport("GET", f"{base}/v21.0/222/feed", {"Authorization": "OAuth x"}, None)
+        self.assertEqual(str(ctx.exception), E_PILOT_DENIED)
+        self.assertEqual(_Handler.calls, [])
+
+    def test_register_object_rejects_foreign_prefix(self) -> None:
+        client = ContentGraphHttp(environ=BASE_ENV, base_url="http://127.0.0.1:1")
+        session = client.session_publish_transport(frozenset({"111"}), page_id="111")
+        with self.assertRaises(ValueError) as ctx:
+            session.register_object("999_foreign_post")
+        self.assertEqual(str(ctx.exception), E_SESSION_OBJECT)
+
+    def test_runtime_refuses_wrong_port(self) -> None:
+        self._server, base = _start_server()
+        client = ContentGraphHttp(environ=BASE_ENV, base_url=base)
+        transport = client.publish_transport(frozenset({"111"}), page_id="111")
+        host = base.rsplit(":", 1)[0]
+        with self.assertRaises(ValueError):
+            transport("GET", f"{host}:8443/v21.0/111", {"Authorization": "OAuth x"}, None)
+
+
+class TestChannelReaderLocalTransport(unittest.TestCase):
+    def tearDown(self) -> None:
+        if hasattr(self, "_server"):
+            self._server.shutdown()
+
+    def test_redirect_and_bad_json_map_to_transport_errors(self) -> None:
+        self._server, base = _start_server()
+        http = ContentGraphHttp(environ=BASE_ENV, base_url=base)
+        channel = http.channel_transport(frozenset({"111"}))
+
+        def _wrapped(url: str, headers: Any) -> tuple[int, dict[str, Any]]:
+            parsed = url.replace("https://graph.facebook.com", base)
+            return channel(parsed, headers)
+
+        reader = ChannelGraphReader(transport=_wrapped, environ=dict(BASE_ENV))
+        _Handler.scenario = "redirect"
+        with self.assertRaises(ChannelGraphError) as caught:
+            reader.get("/111", "tok", "id")
+        self.assertEqual(caught.exception.code, "transport_unknown")
+        _Handler.scenario = "bad_json"
+        with self.assertRaises(ChannelGraphError) as caught2:
+            reader.get("/111", "tok", "id")
+        self.assertEqual(caught2.exception.code, "transport_unknown")
 
 
 class TestPublishGraphTransportMapping(unittest.TestCase):
