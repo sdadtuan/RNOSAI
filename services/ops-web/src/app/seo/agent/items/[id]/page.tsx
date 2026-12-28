@@ -22,6 +22,7 @@ import { JsonLdBlock } from '@/components/seo-agent/JsonLdBlock';
 import { EmptyState, ErrorCard, SeverityBadge, SkeletonRows, WorkflowBadge } from '@/components/seo-agent/bits';
 import { ExportDialog } from '@/components/seo-agent/ExportDialog';
 import { csvIssueUrls } from '@/lib/seo-uat-consolidated';
+import { seoIssueLabel, seoIssueSuggestion } from '@/lib/seo-issue-labels';
 
 function asArray<T>(value: unknown): T[] {
   return Array.isArray(value) ? value as T[] : [];
@@ -299,8 +300,25 @@ function GenericBody({ item }: { item: SeoItem }) {
     const allUrls = groups.flatMap((group) => group.urls?.length ? group.urls : (group.sample_urls ?? []));
     return (
       <div className="card2 table-scroll"><div className="ch"><h3>Nhóm lỗi kỹ thuật</h3></div>
-        <table className="sa-table"><thead><tr><th>Mã</th><th>Mức độ</th><th>Số trang</th><th>Gợi ý</th><th>URL</th></tr></thead>
-          <tbody>{groups.map((group) => <tr key={group.code}><td>{group.code}</td><td><SeverityBadge severity={group.severity} /></td><td>{group.count ?? '—'}</td><td>{group.suggestion || 'Nguyên nhân / cách sửa / kiểm tra lại chưa có.'}</td><td>{(group.urls?.length ? group.urls : group.sample_urls ?? []).join(', ')}</td></tr>)}</tbody>
+        <table className="sa-table"><thead><tr><th>Mã</th><th>Diễn giải</th><th>Mức độ</th><th>Số trang</th><th>Gợi ý</th><th>URL</th></tr></thead>
+          <tbody>{groups.map((group) => {
+            const shownUrls = group.urls?.length ? group.urls : (group.sample_urls ?? []);
+            const sampleCount = group.sample_urls?.length ?? 0;
+            const incomplete = (group.count ?? 0) > shownUrls.length || ((group.count ?? 0) > sampleCount && !(group.urls?.length));
+            return (
+              <tr key={group.code}>
+                <td>{group.code}</td>
+                <td>{seoIssueLabel(group.code).labelVi}</td>
+                <td><SeverityBadge severity={group.severity} /></td>
+                <td>{group.count ?? '—'}</td>
+                <td>{seoIssueSuggestion(group.code, group.suggestion)}</td>
+                <td>
+                  {shownUrls.join(', ')}
+                  {incomplete ? <div className="muted">(hiển thị {shownUrls.length}/{group.count} URL mẫu — chạy lại WF01 để xem đầy đủ)</div> : null}
+                </td>
+              </tr>
+            );
+          })}</tbody>
         </table>
         {allUrls.length ? (
           <button type="button" className="btn btn-secondary sm" onClick={() => {

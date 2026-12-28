@@ -30,6 +30,7 @@ import {
 import { canViewSeoTechnical, canWriteSeoTechnical } from '@/lib/seo/caps';
 import { cwvCaptureMessage, nextSeoCustomerSearch, pickSeoCustomerId } from '@/lib/seo-uat-batch3';
 import { seoClientOptionLabel, seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
+import { seoIssueLabel } from '@/lib/seo-issue-labels';
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const;
 
@@ -448,6 +449,7 @@ function SeoTechnicalContent() {
                   <tr>
                     <th>URL</th>
                     <th>Loại</th>
+                    <th>Diễn giải</th>
                     <th>Severity</th>
                     <th>Status</th>
                     <th>Mô tả</th>
@@ -463,6 +465,7 @@ function SeoTechnicalContent() {
                         {issue.url}
                       </td>
                       <td>{issue.issue_type}</td>
+                      <td>{seoIssueLabel(issue.issue_type).labelVi}</td>
                       <td>
                         <span className={severityClass(issue.severity)}>{issue.severity}</span>
                       </td>
