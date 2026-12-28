@@ -519,6 +519,10 @@ class PublishQueue:
             self._remember_object(cur, job, object_id, state=remember_state, scheduled=scheduled)
         elif remember == "container" and object_id:
             self._remember_container(cur, job, object_id)
+        if object_id:
+            transport = graph.transport
+            if transport is not None and hasattr(transport, "register_object"):
+                transport.register_object(object_id)
         self._commit_scope(conn, cur, job)
         return created
 

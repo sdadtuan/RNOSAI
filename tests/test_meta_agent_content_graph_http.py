@@ -6,7 +6,7 @@ import logging
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Any
+from typing import Any, ClassVar
 from unittest import mock
 
 from ptt_meta.content_graph_http import (
@@ -14,6 +14,8 @@ from ptt_meta.content_graph_http import (
     E_HOST,
     E_PILOT_DENIED,
     E_PILOT_EMPTY,
+    E_REAL_OFF,
+    E_RESPONSE,
     PILOT_TARGETS_ENV,
     ContentGraphHttp,
     content_real_gate_ok,
@@ -22,7 +24,7 @@ from ptt_meta.content_graph_http import (
     resolve_content_publish_transport,
 )
 from ptt_meta.content_publish import PUBLISH_FLAG, REAL_FLAG
-from tests.meta_agent_net_guard import block_outbound_network
+from ptt_meta.content_publish_graph import PublishGraphClient, PublishGraphError
 
 BASE_ENV = {
     "PTT_META_GRAPH_VERSION": "v21.0",
@@ -35,25 +37,54 @@ BASE_ENV = {
 
 
 class _Handler(BaseHTTPRequestHandler):
-    calls: list[dict[str, Any]] = []
+    calls: ClassVar[list[dict[str, Any]]] = []
+    scenario: ClassVar[str] = "ok"
 
     def log_message(self, format: str, *args: Any) -> None:
         return
 
     def do_GET(self) -> None:
         self._record("GET")
+        if _Handler.scenario == "redirect":
+            self.send_response(302)
+            self.send_header("Location", "/elsewhere")
+            self.end_headers()
+            return
+        if _Handler.scenario == "big_error":
+            self.send_response(404)
+            self.end_headers()
+            self.wfile.write(b"x" * (2 * 1024 * 1024 + 1))
+            return
+        if _Handler.scenario == "bad_json":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{not-json")
+            return
+        if _Handler.scenario == "error_190":
+            self.send_response(400)
+            self.end_headers()
+            self.wfile.write(json.dumps({"error": {"code": 190, "message": "token bad secret-token"}}).encode())
+            return
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
-        self.wfile.write(json.dumps({"data": [{"id": "111"}]}).encode())
+        oid = "post-followup"
+        if "/post-followup" in self.path:
+            oid = "post-followup"
+        self.wfile.write(json.dumps({"data": [{"id": "111"}], "id": oid}).encode())
 
     def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(length).decode() if length else ""
         self._record("POST", body)
+        if _Handler.scenario == "server_error":
+            self.send_response(503)
+            self.end_headers()
+            self.wfile.write(json.dumps({"error": {"message": "unavailable"}}).encode())
+            return
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(json.dumps({"id": "post-1"}).encode())
+        self.wfile.write(json.dumps({"id": "post-followup"}).encode())
 
     def do_DELETE(self) -> None:
         self._record("DELETE")
@@ -82,6 +113,9 @@ def _start_server() -> tuple[HTTPServer, str]:
 
 
 class TestContentGraphHttp(unittest.TestCase):
+    def setUp(self) -> None:
+        _Handler.scenario = "ok"
+
     def tearDown(self) -> None:
         if hasattr(self, "_server"):
             self._server.shutdown()
@@ -105,12 +139,24 @@ class TestContentGraphHttp(unittest.TestCase):
         with self.assertRaises(ValueError):
             transport("POST", url, {"Authorization": "OAuth x"}, {"access_token": "nope"})
 
-    def test_runtime_refuses_non_graph_host(self) -> None:
-        client = ContentGraphHttp(environ=BASE_ENV)
+    def test_rejects_empty_access_token_query(self) -> None:
+        self._server, base = _start_server()
+        client = ContentGraphHttp(environ=BASE_ENV, base_url=base)
+        transport = client.publish_transport(frozenset({"111"}), page_id="111")
+        url = f"{base}/v21.0/111/feed?access_token="
+        with self.assertRaises(ValueError) as ctx:
+            transport("GET", url, {"Authorization": "OAuth x"}, None)
+        self.assertEqual(str(ctx.exception), E_BODY_TOKEN)
+        self.assertEqual(_Handler.calls, [])
+
+    def test_runtime_refuses_wrong_host(self) -> None:
+        client = ContentGraphHttp(environ=BASE_ENV, base_url="http://127.0.0.1:9")
         transport = client.publish_transport(frozenset({"111"}), page_id="111")
         with self.assertRaises(ValueError) as ctx:
             transport("GET", "https://evil.example/v21.0/111", {"Authorization": "OAuth x"}, None)
         self.assertEqual(str(ctx.exception), E_HOST)
+        with self.assertRaises(ValueError):
+            transport("GET", "https://graph.facebook.com/v21.0/111", {"Authorization": "OAuth x"}, None)
 
     def test_allowlist_denies_unknown_page(self) -> None:
         self._server, base = _start_server()
@@ -122,15 +168,156 @@ class TestContentGraphHttp(unittest.TestCase):
         self.assertEqual(str(ctx.exception), E_PILOT_DENIED)
         self.assertEqual(_Handler.calls, [])
 
+    def test_path_traversal_denied(self) -> None:
+        self._server, base = _start_server()
+        client = ContentGraphHttp(environ=BASE_ENV, base_url=base)
+        transport = client.publish_transport(frozenset({"111"}), page_id="111")
+        for path in ("/v21.0/111/../999/feed", "/v21.0/%2e%2e/999/feed"):
+            with self.subTest(path=path):
+                with self.assertRaises(ValueError):
+                    transport("GET", f"{base}{path}", {"Authorization": "OAuth x"}, None)
+        self.assertEqual(_Handler.calls, [])
+
     def test_gate_empty_allowlist_returns_none_transport(self) -> None:
         env = dict(BASE_ENV)
         env[PILOT_TARGETS_ENV] = ""
         self.assertIsNone(resolve_content_publish_transport(env, {}, {"page_id": "111"}))
 
+    def test_resolver_ignores_job_meta_object_without_pilot_target(self) -> None:
+        env = dict(BASE_ENV)
+        job = {"meta_object_id": "oldpost", "container_id": "ctr1"}
+        target = {"page_id": "999"}
+        self.assertIsNone(resolve_content_publish_transport(env, job, target))
+
     def test_gate_real_off(self) -> None:
         env = dict(BASE_ENV)
         env[REAL_FLAG] = "0"
-        self.assertEqual(content_real_gate_ok(env, "publish"), "content_real_transport_off")
+        self.assertEqual(content_real_gate_ok(env, "publish"), E_REAL_OFF)
+
+    def test_environ_none_reads_live_os_environ(self) -> None:
+        self._server, base = _start_server()
+        with mock.patch.dict("os.environ", {**BASE_ENV}, clear=False):
+            client = ContentGraphHttp(environ=None, base_url=base)
+            transport = client.publish_transport(frozenset({"111"}), page_id="111")
+            transport("GET", f"{base}/v21.0/111", {"Authorization": "OAuth x"}, None)
+            client2 = ContentGraphHttp(environ=None, base_url=base)
+            with mock.patch.dict("os.environ", {REAL_FLAG: "0"}, clear=False):
+                with self.assertRaises(ConnectionError):
+                    client2.publish_transport(frozenset({"111"}), page_id="111")(
+                        "GET", f"{base}/v21.0/111", {"Authorization": "OAuth x"}, None,
+                    )
+
+    def test_session_allows_followup_object_after_post(self) -> None:
+        self._server, base = _start_server()
+        client = ContentGraphHttp(environ=BASE_ENV, base_url=base)
+        session = client.session_publish_transport(frozenset({"111"}), page_id="111")
+        session("POST", f"{base}/v21.0/111/feed", {"Authorization": "OAuth x"}, {"message": "hi"})
+        session.register_object("post-followup")
+        status, _ = session("GET", f"{base}/v21.0/post-followup", {"Authorization": "OAuth x"}, None)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(_Handler.calls), 2)
+
+    def test_redirect_blocked(self) -> None:
+        self._server, base = _start_server()
+        _Handler.scenario = "redirect"
+        client = ContentGraphHttp(environ=BASE_ENV, base_url=base)
+        transport = client.publish_transport(frozenset({"111"}), page_id="111")
+        with self.assertRaises(ValueError):
+            transport("GET", f"{base}/v21.0/111", {"Authorization": "OAuth x"}, None)
+
+    def test_oversized_http_error_body(self) -> None:
+        self._server, base = _start_server()
+        _Handler.scenario = "big_error"
+        client = ContentGraphHttp(environ=BASE_ENV, base_url=base)
+        transport = client.publish_transport(frozenset({"111"}), page_id="111")
+        with self.assertRaises(ValueError) as ctx:
+            transport("GET", f"{base}/v21.0/111/insights", {"Authorization": "OAuth x"}, None)
+        self.assertEqual(str(ctx.exception), E_RESPONSE)
+
+    def test_bad_json_response(self) -> None:
+        self._server, base = _start_server()
+        _Handler.scenario = "bad_json"
+        client = ContentGraphHttp(environ=BASE_ENV, base_url=base)
+        transport = client.publish_transport(frozenset({"111"}), page_id="111")
+        with self.assertRaises(ValueError):
+            transport("GET", f"{base}/v21.0/111", {"Authorization": "OAuth x"}, None)
+
+
+class TestPublishGraphTransportMapping(unittest.TestCase):
+    def setUp(self) -> None:
+        _Handler.scenario = "ok"
+
+    def tearDown(self) -> None:
+        if hasattr(self, "_server"):
+            self._server.shutdown()
+
+    def _client_with_local(self) -> tuple[ContentGraphHttp, PublishGraphClient, str]:
+        self._server, base = _start_server()
+        http = ContentGraphHttp(environ=BASE_ENV, base_url=base)
+        transport = http.session_publish_transport(frozenset({"111"}), page_id="111")
+        graph = PublishGraphClient(transport=_local_transport(transport, base), environ=BASE_ENV)
+        return http, graph, base
+
+    def test_post_5xx_maps_transport_unknown_single_request(self) -> None:
+        _Handler.scenario = "server_error"
+        http, graph, _base = self._client_with_local()
+        with self.assertRaises(PublishGraphError) as ctx:
+            graph.request("POST", "/111/feed", "tok", {"message": "x"})
+        self.assertEqual(ctx.exception.code, "transport_unknown")
+        self.assertEqual(http.request_count, 1)
+
+    def test_timeout_maps_transport_unknown(self) -> None:
+        self._server, base = _start_server()
+
+        def boom(*_a: Any, **_k: Any) -> None:
+            raise TimeoutError("slow")
+
+        http = ContentGraphHttp(environ=BASE_ENV, base_url=base, opener=boom)
+        transport = http.publish_transport(frozenset({"111"}), page_id="111")
+        graph = PublishGraphClient(transport=_local_transport(transport, base), environ=BASE_ENV)
+        with self.assertRaises(PublishGraphError) as ctx:
+            graph.request("POST", "/111/feed", "tok", {"message": "x"})
+        self.assertEqual(ctx.exception.code, "transport_unknown")
+        self.assertEqual(http.request_count, 1)
+
+    def test_token_190_maps_token_invalid(self) -> None:
+        _Handler.scenario = "error_190"
+        http, graph, _base = self._client_with_local()
+        with self.assertRaises(PublishGraphError) as ctx:
+            graph.request("GET", "/111/insights", "tok")
+        self.assertEqual(ctx.exception.code, "token_invalid")
+
+    def test_delete_denied_for_non_pilot_target(self) -> None:
+        self._server, base = _start_server()
+        http = ContentGraphHttp(environ=BASE_ENV, base_url=base)
+        transport = http.publish_transport(frozenset({"111"}), page_id="999")
+        graph = PublishGraphClient(transport=_local_transport(transport, base), environ=BASE_ENV)
+        with self.assertRaises(PublishGraphError) as ctx:
+            graph.request("DELETE", "/999", "tok")
+        self.assertEqual(ctx.exception.code, "content_pilot_target_denied")
+        self.assertEqual(_Handler.calls, [])
+
+    def test_error_message_masks_token_in_logs(self) -> None:
+        _Handler.scenario = "error_190"
+        http, graph, _base = self._client_with_local()
+        with self.assertLogs("ptt_meta.content_graph_http", level=logging.WARNING) as captured:
+            with self.assertRaises(PublishGraphError):
+                graph.request("GET", "/111/insights", "secret-token")
+        blob = "\n".join(record.getMessage() for record in captured.records)
+        self.assertNotIn("secret-token", blob)
+
+
+def _local_transport(transport: Any, base: str) -> Any:
+    """Route PublishGraphClient graph.facebook.com URLs to the local fake server."""
+
+    def _wrapped(method: str, url: str, headers: Any, body: Any = None) -> tuple[int, dict[str, Any]]:
+        parsed = url.replace("https://graph.facebook.com", base)
+        return transport(method, parsed, headers, body)
+
+    if hasattr(transport, "register_object"):
+        _wrapped.register_object = transport.register_object  # type: ignore[attr-defined]
+    return _wrapped
+
 
 class TestFailClosedResolver(unittest.TestCase):
     def test_allowlist_empty_code(self) -> None:

@@ -1,28 +1,25 @@
-"""Content Agent Đợt 2A: HTTP transport tới Graph (urllib, không retry, không redirect).
-
-Chỉ dùng khi cổng fail-closed đạt. Token chỉ trong header Authorization. Runtime mặc định
-https://graph.facebook.com; tests có thể tiêm base_url localhost.
-"""
+"""Content Agent Đợt 2A: HTTP transport tới Graph (urllib, không retry, không redirect)."""
 from __future__ import annotations
 
 import json
 import logging
+import os
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Mapping, MutableMapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from ptt_meta.agent_flags import content_flag_enabled
 from ptt_meta.content_publish import PUBLISH_FLAG, REAL_FLAG
-
-CHANNEL_FLAG = "PTT_META_AGENT_CONTENT_CHANNEL_CONNECT_ENABLED"
-INSIGHTS_FLAG = "PTT_META_AGENT_CONTENT_INSIGHTS_ENABLED"
 from ptt_meta.graph_reader import GRAPH_BASE, TIMEOUT_SECONDS
 from ptt_meta.graph_version import GRAPH_VERSION_UNSET, graph_api_version
 from ptt_meta.kill_switches import k0_env_engaged
 from ptt_meta.log_mask import mask_text
 
 logger = logging.getLogger(__name__)
+
+CHANNEL_FLAG = "PTT_META_AGENT_CONTENT_CHANNEL_CONNECT_ENABLED"
+INSIGHTS_FLAG = "PTT_META_AGENT_CONTENT_INSIGHTS_ENABLED"
 
 PILOT_TARGETS_ENV = "PTT_META_CONTENT_PILOT_TARGET_IDS"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -34,6 +31,7 @@ E_HOST = "content_graph_host_invalid"
 E_REDIRECT = "content_graph_redirect"
 E_METHOD = "content_graph_method_invalid"
 E_RESPONSE = "content_graph_response_invalid"
+E_PATH = "content_graph_path_invalid"
 
 PublishTransport = Callable[
     [str, str, Mapping[str, str], Optional[Mapping[str, Any]]],
@@ -44,21 +42,29 @@ ChannelTransport = Callable[[str, Mapping[str, str]], tuple[int, dict[str, Any]]
 _ME_PATHS = frozenset({"/me", "/me/accounts", "/me/permissions", "/me/assigned_instagram_accounts"})
 
 
+def _resolve_environ(environ: Mapping[str, str] | None) -> Mapping[str, str]:
+    return os.environ if environ is None else environ
+
+
 def pilot_target_ids(environ: Mapping[str, str] | None) -> frozenset[str]:
-    raw = (environ or {}).get(PILOT_TARGETS_ENV, "") if environ is not None else ""
+    env = _resolve_environ(environ)
+    raw = env.get(PILOT_TARGETS_ENV, "")
     if not isinstance(raw, str):
         return frozenset()
-    parts = [item.strip() for item in raw.split(",") if item.strip()]
-    return frozenset(parts)
+    return frozenset(item.strip() for item in raw.split(",") if item.strip())
 
 
 def content_real_channel_active(environ: Mapping[str, str] | None) -> bool:
     return content_real_gate_ok(environ, "channel") is None
 
 
-def content_real_gate_ok(environ: Mapping[str, str] | None, flow: str) -> str | None:
-    """None when every check passes; otherwise an internal refusal code."""
-    env = environ or {}
+def content_real_gate_ok(
+    environ: Mapping[str, str] | None,
+    flow: str,
+    *,
+    k0_db_active: bool | None = None,
+) -> str | None:
+    env = _resolve_environ(environ)
     if not content_flag_enabled(REAL_FLAG, env):
         return E_REAL_OFF
     if flow == "channel":
@@ -74,12 +80,23 @@ def content_real_gate_ok(environ: Mapping[str, str] | None, flow: str) -> str | 
         return E_PILOT_EMPTY
     if k0_env_engaged(env):
         return "kill_switch_active:K0"
+    if k0_db_active is True:
+        return "kill_switch_active:K0"
     if not graph_api_version(env):
         return GRAPH_VERSION_UNSET
-    vault_key = str(env.get("PTT_TOKEN_VAULT_KEY") or "").strip()
-    if not vault_key:
+    if not str(env.get("PTT_TOKEN_VAULT_KEY") or "").strip():
         return "vault_not_configured"
     return None
+
+
+def target_in_pilot_allowlist(
+    environ: Mapping[str, str] | None,
+    target: Mapping[str, Any] | None,
+) -> bool:
+    allowed = pilot_target_ids(environ)
+    page_id = str((target or {}).get("page_id") or "")
+    ig_user_id = str((target or {}).get("ig_user_id") or "")
+    return (page_id in allowed) or (ig_user_id in allowed)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -87,20 +104,29 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
 
 
+def _safe_path_only(url: str) -> str:
+    parsed = urllib.parse.urlparse(url)
+    raw_path = parsed.path or "/"
+    if "%2e" in raw_path.lower() or "%2E" in raw_path:
+        raise ValueError(E_PATH)
+    parts = raw_path.strip("/").split("/")
+    if parts and parts[0].startswith("v"):
+        parts = parts[1:]
+    normalized: list[str] = []
+    for part in parts:
+        segment = urllib.parse.unquote(part)
+        if segment in ("", "."):
+            continue
+        if segment == ".." or "/" in segment:
+            raise ValueError(E_PATH)
+        normalized.append(segment)
+    return "/" + "/".join(normalized) if normalized else "/"
+
+
 def _first_object_segment(url: str) -> str:
-    parsed = urllib.parse.urlparse(url)
-    parts = parsed.path.strip("/").split("/")
-    if parts and parts[0].startswith("v"):
-        parts = parts[1:]
-    return parts[0] if parts else ""
-
-
-def _path_only(url: str) -> str:
-    parsed = urllib.parse.urlparse(url)
-    parts = parsed.path.strip("/").split("/")
-    if parts and parts[0].startswith("v"):
-        parts = parts[1:]
-    return "/" + "/".join(parts) if parts else "/"
+    path = _safe_path_only(url)
+    body = path.strip("/")
+    return body.split("/", 1)[0] if body else ""
 
 
 def _reject_token_in_mapping(values: Mapping[str, Any] | None) -> None:
@@ -113,149 +139,242 @@ def _reject_token_in_mapping(values: Mapping[str, Any] | None) -> None:
             raise ValueError(E_BODY_TOKEN)
 
 
-class ContentGraphHttp:
-  def __init__(
-    self,
-    *,
-    environ: Mapping[str, str] | None = None,
-    base_url: str = GRAPH_BASE,
-    timeout: float = TIMEOUT_SECONDS,
-    opener: Callable[..., Any] | None = None,
-  ) -> None:
-    self.environ = dict(environ) if environ is not None else {}
-    self.base_url = base_url.rstrip("/")
-    self.timeout = timeout
-    self._opener = opener or urllib.request.build_opener(_NoRedirect()).open
-    self.request_count = 0
-
-  def _assert_runtime_host(self, url: str) -> None:
-    parsed = urllib.parse.urlparse(url)
-    if self.base_url != GRAPH_BASE:
-      if parsed.scheme not in {"http", "https"}:
-        raise ValueError(E_HOST)
-      return
-    if parsed.scheme != "https":
-      raise ValueError(E_HOST)
-    if parsed.hostname != "graph.facebook.com":
-      raise ValueError(E_HOST)
-
-  def _send(
-    self,
-    method: str,
-    url: str,
-    headers: Mapping[str, str],
-    body: bytes | None,
-  ) -> tuple[int, dict[str, Any]]:
-    self.request_count += 1
-    self._assert_runtime_host(url)
-    parsed = urllib.parse.urlparse(url)
-    _reject_token_in_mapping(dict(urllib.parse.parse_qsl(parsed.query)))
-    req = urllib.request.Request(url, data=body, method=method.upper())
-    for key, value in headers.items():
-      req.add_header(key, value)
-    try:
-      with self._opener(req, timeout=self.timeout) as resp:
-        if 300 <= int(getattr(resp, "status", resp.getcode())) < 400:
-          raise urllib.error.HTTPError(url, int(resp.status), "redirect", resp.headers, resp)
-        chunks: list[bytes] = []
-        total = 0
-        while True:
-          piece = resp.read(65536)
-          if not piece:
+def _read_limited(stream: Any, *, limit: int = MAX_RESPONSE_BYTES) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        piece = stream.read(65536)
+        if not piece:
             break
-          total += len(piece)
-          if total > MAX_RESPONSE_BYTES:
+        total += len(piece)
+        if total > limit:
             raise ValueError(E_RESPONSE)
-          chunks.append(piece)
-        raw = b"".join(chunks).decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
-      if 300 <= exc.code < 400:
-        raise ValueError(E_REDIRECT) from exc
-      try:
-        payload = json.loads(exc.read().decode("utf-8", errors="replace"))
-      except Exception:
-        payload = {}
-      if not isinstance(payload, dict):
-        payload = {}
-      logger.warning("content graph http %s %s", exc.code, mask_text(str(payload.get("error", {}).get("code", ""))))
-      return exc.code, payload
-    except (TimeoutError, urllib.error.URLError, ConnectionResetError, ConnectionError, OSError) as exc:
-      logger.warning("content graph transport error: %s", mask_text(type(exc).__name__))
-      raise
-    try:
-      payload = json.loads(raw)
-    except json.JSONDecodeError as exc:
-      raise ValueError(E_RESPONSE) from exc
-    if not isinstance(payload, dict):
-      raise ValueError(E_RESPONSE)
-    status = int(getattr(resp, "status", resp.getcode()))
-    if status >= 500:
-      logger.warning("content graph 5xx: %s", status)
-    return status, payload
+        chunks.append(piece)
+    return b"".join(chunks)
 
-  def publish_transport(
-    self,
-    allowed_targets: frozenset[str],
-    *,
-    page_id: str = "",
-    ig_user_id: str = "",
-    extra_object_ids: frozenset[str] | None = None,
-    flow: str = "publish",
-  ) -> PublishTransport:
-    extra = extra_object_ids or frozenset()
-    roots = {item for item in (page_id, ig_user_id) if item}
 
-    def _allowed(url: str) -> bool:
-      segment = _first_object_segment(url)
-      path = _path_only(url)
-      if path in _ME_PATHS or segment == "me":
-        return bool(allowed_targets & roots) or bool(allowed_targets & extra)
-      if segment in allowed_targets:
-        return True
-      if segment in extra:
-        return True
-      if segment in roots and segment in allowed_targets:
-        return True
-      return False
+class SessionPublishTransport:
+    """Scoped publish transport; session object ids are allowed only after allowlisted root."""
 
-    def _transport(
-      method: str,
-      url: str,
-      headers: Mapping[str, str],
-      body: Mapping[str, Any] | None = None,
+    def __init__(
+        self,
+        http: "ContentGraphHttp",
+        allowed_targets: frozenset[str],
+        *,
+        page_id: str = "",
+        ig_user_id: str = "",
+        flow: str = "publish",
+    ) -> None:
+        self._http = http
+        self._allowed = allowed_targets
+        self._page_id = page_id
+        self._ig_user_id = ig_user_id
+        self._flow = flow
+        self._session_ids: set[str] = set()
+
+    def register_object(self, object_id: str) -> None:
+        oid = str(object_id or "").strip()
+        if oid:
+            self._session_ids.add(oid)
+
+    def __call__(
+        self,
+        method: str,
+        url: str,
+        headers: Mapping[str, str],
+        body: Mapping[str, Any] | None = None,
     ) -> tuple[int, dict[str, Any]]:
-      refusal = content_real_gate_ok(self.environ, flow)
-      if refusal is not None:
-        raise ConnectionError(refusal)
-      if not _allowed(url):
-        raise ValueError(E_PILOT_DENIED)
-      _reject_token_in_mapping(body)
-      upper = method.upper()
-      if upper not in {"GET", "POST", "DELETE"}:
-        raise ValueError(E_METHOD)
-      data: bytes | None = None
-      if upper == "POST" and body:
-        data = urllib.parse.urlencode({k: "" if v is None else str(v) for k, v in body.items()}).encode("utf-8")
-      return self._send(upper, url, headers, data)
+        return self._http._publish_call(
+            method,
+            url,
+            headers,
+            body,
+            allowed=self._allowed,
+            page_id=self._page_id,
+            ig_user_id=self._ig_user_id,
+            extra=frozenset(self._session_ids),
+            flow=self._flow,
+        )
 
-    return _transport
 
-  def channel_transport(self, allowed_targets: frozenset[str]) -> ChannelTransport:
-    def _transport(url: str, headers: Mapping[str, str]) -> tuple[int, dict[str, Any]]:
-      refusal = content_real_gate_ok(self.environ, "channel")
-      if refusal is not None:
-        raise ConnectionError(refusal)
-      path = _path_only(url)
-      if path in _ME_PATHS or path == "/me":
-        if not allowed_targets:
-          raise ValueError(E_PILOT_EMPTY)
-      else:
+class ContentGraphHttp:
+    def __init__(
+        self,
+        *,
+        environ: Mapping[str, str] | None = None,
+        base_url: str = GRAPH_BASE,
+        timeout: float = TIMEOUT_SECONDS,
+        opener: Callable[..., Any] | None = None,
+    ) -> None:
+        self._environ = environ
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self._opener = opener or urllib.request.build_opener(_NoRedirect()).open
+        self.request_count = 0
+
+    def _environ_live(self) -> Mapping[str, str]:
+        return _resolve_environ(self._environ)
+
+    def _assert_runtime_host(self, url: str) -> None:
+        parsed = urllib.parse.urlparse(url)
+        base = urllib.parse.urlparse(self.base_url)
+        if parsed.scheme != base.scheme or parsed.hostname != base.hostname:
+            raise ValueError(E_HOST)
+
+    def _send(
+        self,
+        method: str,
+        url: str,
+        headers: Mapping[str, str],
+        body: bytes | None,
+    ) -> tuple[int, dict[str, Any]]:
+        self.request_count += 1
+        self._assert_runtime_host(url)
+        parsed = urllib.parse.urlparse(url)
+        _safe_path_only(url)
+        _reject_token_in_mapping(dict(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)))
+        req = urllib.request.Request(url, data=body, method=method.upper())
+        for key, value in headers.items():
+            req.add_header(key, value)
+        try:
+            with self._opener(req, timeout=self.timeout) as resp:
+                status = int(getattr(resp, "status", resp.getcode()))
+                if 300 <= status < 400:
+                    raise ValueError(E_REDIRECT)
+                raw = _read_limited(resp)
+        except urllib.error.HTTPError as exc:
+            if 300 <= exc.code < 400:
+                raise ValueError(E_REDIRECT) from exc
+            fp = exc.fp
+            try:
+                raw = _read_limited(fp) if fp is not None else b""
+            except ValueError:
+                raise
+            except Exception as exc2:
+                raise ValueError(E_RESPONSE) from exc2
+            try:
+                payload = json.loads(raw.decode("utf-8", errors="replace"))
+            except Exception:
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            logger.warning(
+                "content graph http %s %s",
+                exc.code,
+                mask_text(str((payload.get("error") or {}).get("code", ""))),
+            )
+            return exc.code, payload
+        except (TimeoutError, urllib.error.URLError, ConnectionResetError, ConnectionError, OSError) as exc:
+            logger.warning("content graph transport error: %s", mask_text(type(exc).__name__))
+            raise
+        try:
+            payload = json.loads(raw.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(E_RESPONSE) from exc
+        if not isinstance(payload, dict):
+            raise ValueError(E_RESPONSE)
+        if status >= 500:
+            logger.warning("content graph 5xx: %s", status)
+        return status, payload
+
+    def _allowed_path(
+        self,
+        url: str,
+        *,
+        allowed: frozenset[str],
+        page_id: str,
+        ig_user_id: str,
+        extra: frozenset[str],
+        me_ok: bool,
+    ) -> bool:
+        path = _safe_path_only(url)
         segment = _first_object_segment(url)
-        if segment not in allowed_targets:
-          raise ValueError(E_PILOT_DENIED)
-      return self._send("GET", url, headers, None)
+        roots = {item for item in (page_id, ig_user_id) if item}
+        if path in _ME_PATHS or segment == "me":
+            return me_ok and bool(allowed & roots)
+        if segment in allowed:
+            return True
+        if segment in extra:
+            return bool(roots & allowed)
+        return False
 
-    return _transport
+    def _publish_call(
+        self,
+        method: str,
+        url: str,
+        headers: Mapping[str, str],
+        body: Mapping[str, Any] | None,
+        *,
+        allowed: frozenset[str],
+        page_id: str,
+        ig_user_id: str,
+        extra: frozenset[str],
+        flow: str,
+    ) -> tuple[int, dict[str, Any]]:
+        refusal = content_real_gate_ok(self._environ_live(), flow)
+        if refusal is not None:
+            raise ConnectionError(refusal)
+        roots_ok = (page_id and page_id in allowed) or (ig_user_id and ig_user_id in allowed)
+        if not roots_ok:
+            raise ValueError(E_PILOT_DENIED)
+        if not self._allowed_path(
+            url, allowed=allowed, page_id=page_id, ig_user_id=ig_user_id, extra=extra, me_ok=True,
+        ):
+            raise ValueError(E_PILOT_DENIED)
+        _reject_token_in_mapping(body)
+        upper = method.upper()
+        if upper not in {"GET", "POST", "DELETE"}:
+            raise ValueError(E_METHOD)
+        data: bytes | None = None
+        if upper == "POST" and body:
+            data = urllib.parse.urlencode({k: "" if v is None else str(v) for k, v in body.items()}).encode("utf-8")
+        return self._send(upper, url, headers, data)
+
+    def session_publish_transport(
+        self,
+        allowed_targets: frozenset[str],
+        *,
+        page_id: str = "",
+        ig_user_id: str = "",
+        flow: str = "publish",
+    ) -> SessionPublishTransport:
+        return SessionPublishTransport(
+            self, allowed_targets, page_id=page_id, ig_user_id=ig_user_id, flow=flow,
+        )
+
+    def publish_transport(
+        self,
+        allowed_targets: frozenset[str],
+        *,
+        page_id: str = "",
+        ig_user_id: str = "",
+        flow: str = "publish",
+    ) -> SessionPublishTransport:
+        return self.session_publish_transport(
+            allowed_targets, page_id=page_id, ig_user_id=ig_user_id, flow=flow,
+        )
+
+    def channel_transport(
+        self,
+        allowed_targets: frozenset[str],
+        *,
+        me_allowed: bool = True,
+    ) -> ChannelTransport:
+        def _transport(url: str, headers: Mapping[str, str]) -> tuple[int, dict[str, Any]]:
+            refusal = content_real_gate_ok(self._environ_live(), "channel")
+            if refusal is not None:
+                raise ConnectionError(refusal)
+            path = _safe_path_only(url)
+            if path in _ME_PATHS or path == "/me":
+                if not allowed_targets or not me_allowed:
+                    raise ValueError(E_PILOT_EMPTY if not allowed_targets else E_PILOT_DENIED)
+            else:
+                segment = _first_object_segment(url)
+                if segment not in allowed_targets:
+                    raise ValueError(E_PILOT_DENIED)
+            return self._send("GET", url, headers, None)
+
+        return _transport
 
 
 def _http_client(environ: Mapping[str, str] | None, *, base_url: str = GRAPH_BASE) -> ContentGraphHttp:
@@ -267,13 +386,14 @@ def resolve_content_channel_transport(
     *,
     injected: ChannelTransport | None = None,
     base_url: str = GRAPH_BASE,
+    me_allowed: bool = True,
 ) -> ChannelTransport | None:
     if injected is not None:
         return injected
     if content_real_gate_ok(environ, "channel") is not None:
         return None
     allowed = pilot_target_ids(environ)
-    return _http_client(environ, base_url=base_url).channel_transport(allowed)
+    return _http_client(environ, base_url=base_url).channel_transport(allowed, me_allowed=me_allowed)
 
 
 def resolve_content_publish_transport(
@@ -289,23 +409,13 @@ def resolve_content_publish_transport(
         return injected
     if content_real_gate_ok(environ, flow) is not None:
         return None
+    if not target_in_pilot_allowlist(environ, target):
+        return None
     allowed = pilot_target_ids(environ)
     page_id = str(target.get("page_id") or "")
     ig_user_id = str(target.get("ig_user_id") or "")
-    extra: set[str] = set()
-    for key in ("meta_object_id", "container_id", "creation_id"):
-        value = job.get(key)
-        if value:
-            extra.add(str(value))
-    roots_ok = (page_id and page_id in allowed) or (ig_user_id and ig_user_id in allowed)
-    if not roots_ok and not extra:
-        return None
-    return _http_client(environ, base_url=base_url).publish_transport(
-        allowed,
-        page_id=page_id,
-        ig_user_id=ig_user_id,
-        extra_object_ids=frozenset(extra),
-        flow=flow,
+    return _http_client(environ, base_url=base_url).session_publish_transport(
+        allowed, page_id=page_id, ig_user_id=ig_user_id, flow=flow,
     )
 
 
@@ -322,18 +432,19 @@ def resolve_content_publish_transport_optional_target(
         return injected
     if content_real_gate_ok(environ, flow) is not None:
         return None
+    if not target_in_pilot_allowlist(environ, target):
+        return None
     allowed = pilot_target_ids(environ)
     page_id = str((target or {}).get("page_id") or "")
     ig_user_id = str((target or {}).get("ig_user_id") or "")
-    extra: set[str] = set()
-    for key in ("meta_object_id", "container_id", "creation_id"):
-        value = (job or {}).get(key)
-        if value:
-            extra.add(str(value))
-    return _http_client(environ, base_url=base_url).publish_transport(
-        allowed,
-        page_id=page_id,
-        ig_user_id=ig_user_id,
-        extra_object_ids=frozenset(extra),
-        flow=flow,
+    return _http_client(environ, base_url=base_url).session_publish_transport(
+        allowed, page_id=page_id, ig_user_id=ig_user_id, flow=flow,
     )
+
+
+def channel_k0_db_blocks(cur: Any) -> bool:
+    from ptt_meta.kill_switches import K0_ACTIVE_SQL
+
+    cur.execute(K0_ACTIVE_SQL)
+    row = cur.fetchone()
+    return bool(row and row[0])

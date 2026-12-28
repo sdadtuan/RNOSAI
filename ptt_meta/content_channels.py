@@ -192,6 +192,28 @@ class ContentChannels:
             transport = resolve_content_channel_transport(self._environ)
         return ChannelGraphReader(transport=transport, environ=self._environ)
 
+    def _real_channel_graph_blocked(self, cur: Any) -> str | None:
+        if self._transport is not None:
+            return None
+        from ptt_meta.content_graph_http import channel_k0_db_blocks, content_real_gate_ok
+
+        reason = content_real_gate_ok(self._environ, "channel")
+        if reason:
+            return reason
+        if channel_k0_db_blocks(cur):
+            return "kill_switch_active:K0"
+        return None
+
+    def _pilot_allows_channel_target(self, channel: str, payload: Mapping[str, Any]) -> bool:
+        from ptt_meta.content_graph_http import content_real_channel_active, pilot_target_ids
+
+        if not content_real_channel_active(self._environ):
+            return True
+        pilot = pilot_target_ids(self._environ)
+        if channel == "fb_page":
+            return str(payload.get("page_id") or "") in pilot
+        return str(payload.get("ig_user_id") or "") in pilot
+
     def _scope(self, cur: Any, tenant: str, client: str | None) -> None:
         cur.execute(
             """
@@ -590,7 +612,7 @@ class ContentChannels:
                 if channel == "ig" and login_type != "unified":
                     raise ChannelError("login_type_mismatch", 400)
                 token = self._token_of(connection)
-                verified = self._verify_new_target(channel, payload, token, connection)
+                verified = self._verify_new_target(channel, payload, token, connection, cur=cur)
                 try:
                     cur.execute(
                         """
@@ -678,7 +700,7 @@ class ContentChannels:
                 if str(connection.get("status") or "") == "disconnected" or not connection.get("token_encrypted"):
                     raise ChannelError("connection_disconnected", 409)
                 token = self._token_of(connection)
-                verified = self._verify_existing(row, token, connection)
+                verified = self._verify_existing(row, token, connection, cur=cur)
                 cur.execute(
                     """
                     UPDATE publish_targets
@@ -766,9 +788,32 @@ class ContentChannels:
         return _decrypt(blob, self._environ)
 
     def _verify_new_target(self, channel: str, payload: Mapping[str, Any], token: str | None,
-                           connection: Mapping[str, Any]) -> dict[str, Any]:
+                           connection: Mapping[str, Any], *, cur: Any = None) -> dict[str, Any]:
         now = _now(self._clock)
-        if self._transport is None or not token:
+        from ptt_meta.content_graph_http import content_real_channel_active
+
+        uses_real = self._transport is not None or content_real_channel_active(self._environ)
+        if not uses_real or not token:
+            return {
+                "page_id": payload.get("page_id") if channel == "fb_page" else None,
+                "ig_user_id": payload.get("ig_user_id") if channel == "ig" else None,
+                "status": "unverified",
+                "last_error_code": "not_verified",
+                "last_checked_at": None,
+                "ppa_status": "unknown",
+            }
+        if cur is not None:
+            blocked = self._real_channel_graph_blocked(cur)
+            if blocked:
+                return {
+                    "page_id": payload.get("page_id") if channel == "fb_page" else None,
+                    "ig_user_id": payload.get("ig_user_id") if channel == "ig" else None,
+                    "status": "unverified",
+                    "last_error_code": blocked,
+                    "last_checked_at": None,
+                    "ppa_status": "unknown",
+                }
+        if not self._pilot_allows_channel_target(channel, payload):
             return {
                 "page_id": payload.get("page_id") if channel == "fb_page" else None,
                 "ig_user_id": payload.get("ig_user_id") if channel == "ig" else None,
@@ -800,9 +845,20 @@ class ContentChannels:
             }
 
     def _verify_existing(self, row: Mapping[str, Any], token: str | None,
-                         connection: Mapping[str, Any]) -> dict[str, Any]:
+                         connection: Mapping[str, Any], *, cur: Any = None) -> dict[str, Any]:
         now = _now(self._clock)
-        if self._transport is None or not token:
+        from ptt_meta.content_graph_http import content_real_channel_active
+
+        uses_real = self._transport is not None or content_real_channel_active(self._environ)
+        if not uses_real or not token:
+            return {"status": "unverified", "last_error_code": "not_verified", "last_checked_at": now,
+                    "account_type": row.get("account_type"), "ppa_status": row.get("ppa_status")}
+        if cur is not None:
+            blocked = self._real_channel_graph_blocked(cur)
+            if blocked:
+                return {"status": "unverified", "last_error_code": blocked, "last_checked_at": now,
+                        "account_type": row.get("account_type"), "ppa_status": row.get("ppa_status")}
+        if not self._pilot_allows_channel_target(str(row["channel"]), row):
             return {"status": "unverified", "last_error_code": "not_verified", "last_checked_at": now,
                     "account_type": row.get("account_type"), "ppa_status": row.get("ppa_status")}
         reader = self.reader()
@@ -854,7 +910,12 @@ class ContentChannels:
 
     def _verify_ig(self, reader: ChannelGraphReader, token: str, ig_user_id: str,
                    granted: list[str], now: datetime, *, refresh: bool = False) -> dict[str, Any]:
+        from ptt_meta.content_graph_http import content_real_channel_active, pilot_target_ids
+
         assigned = reader.assigned_instagram_ids(token)
+        if content_real_channel_active(self._environ):
+            pilot = pilot_target_ids(self._environ)
+            assigned = [item for item in assigned if item in pilot]
         me_id = reader.me_id(token)
         if not ig_user_id or ig_user_id == me_id or ig_user_id not in assigned:
             raise ChannelGraphError("ig_user_id_invalid")
