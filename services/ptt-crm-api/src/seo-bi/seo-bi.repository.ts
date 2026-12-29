@@ -233,12 +233,31 @@ export class SeoBiRepository implements OnModuleDestroy {
       [customerId, safeDays],
     );
     const row = result.rows[0] ?? {};
+    const any = await this.db.query(
+      `SELECT 1 FROM ${SCHEMA}.seo_ga4_daily_stats WHERE customer_id = $1 LIMIT 1`,
+      [customerId],
+    );
+    if (!any.rows[0]) {
+      return {
+        customer_id: customerId,
+        days: safeDays,
+        synced: false,
+        sessions: null,
+        users: null,
+        conversions: null,
+        revenue: null,
+        landing_pages: null,
+        revenue_per_session: null,
+        conversion_rate: null,
+      };
+    }
     const sessions = Number(row.sessions ?? 0);
     const revenue = Number(row.revenue ?? 0);
     const conversions = Number(row.conversions ?? 0);
     return {
       customer_id: customerId,
       days: safeDays,
+      synced: true,
       sessions,
       users: Number(row.users ?? 0),
       conversions: Math.round(conversions * 100) / 100,

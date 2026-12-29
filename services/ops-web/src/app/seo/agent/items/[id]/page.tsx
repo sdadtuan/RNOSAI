@@ -16,10 +16,13 @@ import { SeoScopeBar } from '@/components/seo-agent/SeoScopeBar';
 import { useSeoScope } from '@/components/seo-agent/useSeoScope';
 import { seoScopedHref } from '@/lib/seo-uat-batch3';
 import { displaySeoAlertTitle } from '@/lib/seo-uat-batch5';
+import { seoAgentCustomerHref, seoAgentCustomerPrimary, seoAgentCustomerSecondary } from '@/lib/seo-agent-customer';
 import { DecisionPanel } from '@/components/seo-agent/DecisionPanel';
 import { JsonLdBlock } from '@/components/seo-agent/JsonLdBlock';
 import { EmptyState, ErrorCard, SeverityBadge, SkeletonRows, WorkflowBadge } from '@/components/seo-agent/bits';
 import { ExportDialog } from '@/components/seo-agent/ExportDialog';
+import { csvIssueUrls } from '@/lib/seo-uat-consolidated';
+import { seoIssueLabel, seoIssueSuggestion } from '@/lib/seo-issue-labels';
 
 function asArray<T>(value: unknown): T[] {
   return Array.isArray(value) ? value as T[] : [];
@@ -33,6 +36,8 @@ function InfoCard({ item, extra }: { item: SeoItem; extra?: Array<[string, strin
         <dl className="kv">
           <dt>Mã tham chiếu</dt><dd>{item.external_ref ? <span className="ref" style={{ display: 'inline' }}>{item.external_ref}</span> : '—'}</dd>
           <dt>Loại</dt><dd>{item.kind === 'alert' || item.proposal_type === 'alert' ? 'Cảnh báo' : `Đề xuất · ${typeLabel(item.proposal_type)}`}</dd>
+          <dt>Khách hàng</dt><dd>{seoAgentCustomerHref(item) ? <Link href={seoAgentCustomerHref(item) as string}>{seoAgentCustomerPrimary(item)}</Link> : seoAgentCustomerPrimary(item)}</dd>
+          <dt>Dự án SEO</dt><dd>{seoAgentCustomerSecondary(item) || '—'}</dd>
           <dt>Site</dt><dd>{item.site?.domain || item.domain || '—'}</dd>
           <dt>Workflow</dt><dd>{workflowName(item.workflow_code)}</dd>
           <dt>Mức độ</dt><dd><SeverityBadge severity={item.severity} group={item.severity_group} /></dd>
@@ -291,12 +296,41 @@ function LinksBody({
 function GenericBody({ item }: { item: SeoItem }) {
   const type = item.proposal_type;
   if (type === 'technical_fix') {
-    const groups = asArray<{ code?: string; severity?: string; count?: number; sample_urls?: string[]; suggestion?: string }>(item.payload.issue_groups);
+    const groups = asArray<{ code?: string; severity?: string; count?: number; sample_urls?: string[]; urls?: string[]; suggestion?: string }>(item.payload.issue_groups);
+    const allUrls = groups.flatMap((group) => group.urls?.length ? group.urls : (group.sample_urls ?? []));
     return (
       <div className="card2 table-scroll"><div className="ch"><h3>Nhóm lỗi kỹ thuật</h3></div>
-        <table className="sa-table"><thead><tr><th>Mã</th><th>Mức độ</th><th>Số trang</th><th>Gợi ý</th><th>Mẫu URL</th></tr></thead>
-          <tbody>{groups.map((group) => <tr key={group.code}><td>{group.code}</td><td><SeverityBadge severity={group.severity} /></td><td>{group.count ?? '—'}</td><td>{group.suggestion}</td><td>{(group.sample_urls ?? []).join(', ')}</td></tr>)}</tbody>
+        <table className="sa-table"><thead><tr><th>Mã</th><th>Diễn giải</th><th>Mức độ</th><th>Số trang</th><th>Gợi ý</th><th>URL</th></tr></thead>
+          <tbody>{groups.map((group) => {
+            const shownUrls = group.urls?.length ? group.urls : (group.sample_urls ?? []);
+            const sampleCount = group.sample_urls?.length ?? 0;
+            const incomplete = (group.count ?? 0) > shownUrls.length || ((group.count ?? 0) > sampleCount && !(group.urls?.length));
+            return (
+              <tr key={group.code}>
+                <td>{group.code}</td>
+                <td>{seoIssueLabel(group.code).labelVi}</td>
+                <td><SeverityBadge severity={group.severity} /></td>
+                <td>{group.count ?? '—'}</td>
+                <td>{seoIssueSuggestion(group.code, group.suggestion)}</td>
+                <td>
+                  {shownUrls.join(', ')}
+                  {incomplete ? <div className="muted">(hiển thị {shownUrls.length}/{group.count} URL mẫu — chạy lại WF01 để xem đầy đủ)</div> : null}
+                </td>
+              </tr>
+            );
+          })}</tbody>
         </table>
+        {allUrls.length ? (
+          <button type="button" className="btn btn-secondary sm" onClick={() => {
+            const blob = new Blob([csvIssueUrls(allUrls)], { type: 'text/csv;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = 'seo-issue-urls.csv';
+            link.click();
+            URL.revokeObjectURL(url);
+          }}>Xuất CSV danh sách URL</button>
+        ) : null}
         {groups.length === 0 ? <EmptyState>Chưa có nhóm lỗi.</EmptyState> : null}
       </div>
     );
@@ -476,7 +510,7 @@ function ItemInner() {
             <div className="sa-head">
               <div>
                 <h1 data-sa="title">{displaySeoAlertTitle(item.title)}</h1>
-                <p className="sub" data-sa="subtitle">{item.kind === 'alert' || item.proposal_type === 'alert' ? 'Cảnh báo' : 'Đề xuất'} · {typeLabel(item.proposal_type)} · {item.site?.domain || item.domain || '—'} · <WorkflowBadge code={item.workflow_code} /> · <SeverityBadge severity={item.severity} group={item.severity_group} /></p>
+                <p className="sub" data-sa="subtitle">{seoAgentCustomerPrimary(item)}{seoAgentCustomerSecondary(item) ? ` · ${seoAgentCustomerSecondary(item)}` : ''} · {item.kind === 'alert' || item.proposal_type === 'alert' ? 'Cảnh báo' : 'Đề xuất'} · {typeLabel(item.proposal_type)} · {item.site?.domain || item.domain || '—'} · <WorkflowBadge code={item.workflow_code} /> · <SeverityBadge severity={item.severity} group={item.severity_group} /></p>
               </div>
               <div className="sa-actions"><Link className="btn btn-secondary sm" href={seoScopedHref('/seo/agent', searchParams.toString())}>← Danh sách</Link></div>
             </div>

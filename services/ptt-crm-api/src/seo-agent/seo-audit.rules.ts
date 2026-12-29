@@ -189,7 +189,8 @@ export function scoreTechnical(pages: ParsedPage[], baseUrl: string, robotsTxt: 
   });
   for (const page of pages) {
     const url = page.url;
-    if (page.status >= 500 || page.status === 0) add(url, 'technical', 'HTTP_5XX', 'critical', `Lỗi máy chủ / không phản hồi: ${page.status}`, 'Kiểm tra log server, timeout.');
+    if (page.status === 0) add(url, 'technical', 'HTTP_NO_RESPONSE', 'critical', 'URL không phản hồi (timeout, DNS hoặc lỗi kết nối). HTTP status = 0.', 'Kiểm tra DNS, TLS, timeout và firewall. Đo lại sau khi origin phản hồi.');
+    else if (page.status >= 500) add(url, 'technical', 'HTTP_5XX', 'critical', `Lỗi máy chủ HTTP ${page.status}`, 'Kiểm tra log server và khôi phục origin. Crawl lại sau khi URL trả 200.');
     else if (page.status >= 400) add(url, 'technical', 'HTTP_4XX', 'high', `URL trong sitemap trả mã ${page.status}`, 'Gỡ khỏi sitemap hoặc khôi phục trang.');
     else if (page.status >= 300) add(url, 'technical', 'REDIRECT_IN_SITEMAP', 'medium', `URL trong sitemap chuyển hướng tới ${page.location}`, 'Đưa URL đích vào sitemap.');
     if (page.status !== 200) continue;

@@ -7,6 +7,7 @@ import { summariseGeo } from './seo-geo.util';
 import { roundMs, toDecimalOrNull, toIntOrNull, toIntOrZero } from './seo-number.util';
 import { sanitizeRankAbsolute } from './seo-rank-write';
 import { mirrorPayloadToSeoAeo } from './seo-aeo-mirror.util';
+import { likeContains } from '../seo-common/seo-uat-consolidated';
 
 type Sql = Pool | PoolClient;
 
@@ -125,10 +126,10 @@ export class SeoResultsRepository implements OnModuleDestroy {
 
   async listPages(siteId: string, input: { limit: number; offset: number; q: string; orphan: boolean; key: boolean }): Promise<{ rows: Array<Record<string, unknown>>; total: number }> {
     const where = `site_id = $1::uuid
-      AND ($2 = '' OR url ILIKE $3 OR COALESCE(title, '') ILIKE $3)
+      AND ($2 = '' OR url ILIKE $3 ESCAPE '\\' OR COALESCE(title, '') ILIKE $3 ESCAPE '\\')
       AND ($4::boolean IS FALSE OR is_orphan IS TRUE)
       AND ($5::boolean IS FALSE OR is_key IS TRUE)`;
-    const like = `%${input.q.replace(/[%_]/g, '')}%`;
+    const like = likeContains(input.q);
     const params = [siteId, input.q, like, input.orphan, input.key];
     const total = await this.db.query(`SELECT COUNT(*)::int AS n FROM seo_agent_pages WHERE ${where}`, params);
     const rows = await this.db.query(
@@ -526,6 +527,34 @@ export class SeoResultsRepository implements OnModuleDestroy {
         [auditId, input.siteId, issue.url, issue.category || auditType, issue.code, severity, issue.message, issue.suggestion, issue.source || 'rule', issue.status || 'open', fp, isNew],
       );
     }
+    const currentFingerprints = audit.issues
+      .filter((issue) => issue.code && issue.message)
+      .map((issue) => fingerprint(issue.code, issue.url));
+    await client.query(
+      `UPDATE seo_agent_issues
+          SET status = 'resolved',
+              resolved_at = NOW(),
+              last_checked_at = NOW()
+        WHERE site_id = $1::uuid
+          AND status = 'open'
+          AND COALESCE(category, '') = $3
+          AND ($2::text[] IS NULL OR fingerprint IS NULL OR NOT (fingerprint = ANY($2::text[])))`,
+      [input.siteId, currentFingerprints.length ? currentFingerprints : null, auditType],
+    ).catch(async () => {
+      await client.query(
+        `UPDATE seo_agent_issues
+            SET status = 'resolved'
+          WHERE site_id = $1::uuid
+            AND status = 'open'
+            AND COALESCE(category, '') = $3
+            AND ($2::text[] IS NULL OR fingerprint IS NULL OR NOT (fingerprint = ANY($2::text[])))`,
+        [input.siteId, currentFingerprints.length ? currentFingerprints : null, auditType],
+      );
+    });
+    await client.query(
+      `UPDATE seo_agent_issues SET last_checked_at = NOW() WHERE site_id = $1::uuid AND status = 'open' AND COALESCE(category, '') = $2`,
+      [input.siteId, auditType],
+    ).catch(() => undefined);
   }
 
   private async writeCosts(client: Sql, input: PersistInput): Promise<void> {

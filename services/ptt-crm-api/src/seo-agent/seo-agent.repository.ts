@@ -22,7 +22,10 @@ export interface SeoItemRow {
   customer_id: string;
   client_id: string | null;
   project_id: string | null;
-  site_id: string | null;
+    site_id: string | null;
+  site_customer_id?: string | null;
+  seo_project_id?: string | null;
+  project_name?: string | null;
   domain: string | null;
   proposal_type: string;
   workflow_code: string | null;
@@ -83,6 +86,51 @@ export class SeoAgentRepository implements OnModuleDestroy {
     return name == null || String(name).trim() === '' ? null : String(name);
   }
 
+  async customersByIds(ids: string[]): Promise<Array<{ id: string; name: string; code: string | null }>> {
+    const clean = [...new Set(ids.filter((id) => /^[1-9]\d*$/.test(id)))];
+    if (!clean.length) return [];
+    const result = await this.db.query(
+      `SELECT id::text, name, NULL::text AS code FROM crm_customers WHERE id = ANY($1::bigint[])`,
+      [clean],
+    );
+    return result.rows.map((row) => ({
+      id: String(row.id),
+      name: String(row.name ?? ''),
+      code: row.code == null || String(row.code).trim() === '' ? null : String(row.code),
+    }));
+  }
+
+  async projectsByIds(ids: string[]): Promise<Array<{ id: string; customer_id: string; name: string }>> {
+    const clean = [...new Set(ids.filter((id) => /^[1-9]\d*$/.test(id)))];
+    if (!clean.length) return [];
+    const result = await this.db.query(
+      `SELECT id::text, customer_id::text, name FROM seo_aeo.seo_projects WHERE id = ANY($1::bigint[])`,
+      [clean],
+    );
+    return result.rows.map((row) => ({
+      id: String(row.id),
+      customer_id: String(row.customer_id),
+      name: String(row.name ?? ''),
+    }));
+  }
+
+  async sitesByIds(ids: string[]): Promise<Array<{ id: string; customer_id: string | null; seo_project_id: string | null; project_name: string | null }>> {
+    const clean = [...new Set(ids.filter((id) => id.trim()))];
+    if (!clean.length) return [];
+    const result = await this.db.query(
+      `SELECT id::text, customer_id::text, seo_project_id::text, project_name
+         FROM seo_agent_sites
+        WHERE id = ANY($1::uuid[])`,
+      [clean],
+    );
+    return result.rows.map((row) => ({
+      id: String(row.id),
+      customer_id: row.customer_id == null ? null : String(row.customer_id),
+      seo_project_id: row.seo_project_id == null ? null : String(row.seo_project_id),
+      project_name: row.project_name == null ? null : String(row.project_name),
+    }));
+  }
+
   async listItemsForExport(clientIds: string[] | null, filter: {
     customerId: string | null;
     siteId: string | null;
@@ -96,7 +144,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
     const to = filter.to ? nextSaigonDay(filter.to) : null;
     const result = await this.db.query(
       `SELECT i.id::text, i.customer_id::text, i.client_id::text, i.project_id::text, i.site_id::text,
-              s.domain, s.project_name, s.seo_project_id::text, i.proposal_type, i.workflow_code, i.severity, i.title, i.status,
+              s.customer_id::text AS site_customer_id, s.domain, s.project_name, s.seo_project_id::text, i.proposal_type, i.workflow_code, i.severity, i.title, i.status,
               i.payload_json, i.evidence_json, i.approval_id::text, i.expires_at, i.decided_by,
               i.decided_at, i.decision_note, i.created_at, i.kind
          FROM seo_agent_items i
@@ -154,7 +202,24 @@ export class SeoAgentRepository implements OnModuleDestroy {
       ...mapItem(row),
       project_name: row.project_name == null ? null : String(row.project_name),
       seo_project_id: row.seo_project_id == null ? null : String(row.seo_project_id),
+      site_customer_id: row.site_customer_id == null ? null : String(row.site_customer_id),
     }));
+  }
+
+  async listExportHistory(itemIds: string[]): Promise<Array<Record<string, unknown>>> {
+    if (!itemIds.length) return [];
+    const result = await this.db.query(
+      `SELECT e.item_id::text AS item_id, e.action, e.actor, e.note, e.created_at,
+              i.client_id::text AS client_id, i.external_ref, i.title, i.customer_id::text AS customer_id,
+              s.project_name, s.domain
+         FROM seo_agent_item_events e
+         JOIN seo_agent_items i ON i.id = e.item_id
+         LEFT JOIN seo_agent_sites s ON s.id = i.site_id
+        WHERE e.item_id = ANY($1::uuid[])
+        ORDER BY e.created_at ASC, e.id ASC`,
+      [itemIds],
+    );
+    return result.rows;
   }
 
   async listItems(clientIds: string[] | null, status: string | null): Promise<SeoItemRow[]> {
@@ -178,7 +243,8 @@ export class SeoAgentRepository implements OnModuleDestroy {
   async getItem(id: string): Promise<SeoItemRow | null> {
     const result = await this.db.query(
       `SELECT i.id::text, i.customer_id::text, i.client_id::text, i.project_id::text, i.site_id::text,
-              s.domain, i.proposal_type, i.workflow_code, i.severity, i.title, i.summary, i.status,
+              s.customer_id::text AS site_customer_id, s.domain, s.project_name, s.seo_project_id::text AS seo_project_id,
+              i.proposal_type, i.workflow_code, i.severity, i.title, i.summary, i.status,
               CASE WHEN i.severity = 'critical' THEN 'critical' WHEN i.severity IN ('high', 'medium') THEN 'warning' ELSE 'info' END AS severity_group,
               i.payload_json, i.evidence_json, i.approval_id::text, i.expires_at, i.decided_by,
               i.decided_at, i.decision_note, i.created_at, i.kind, i.external_ref, i.parent_item_id::text
@@ -278,7 +344,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
 
   async listSites(clientIds: string[] | null): Promise<Array<Record<string, unknown>>> {
     const result = await this.db.query(
-      `SELECT id::text, customer_id::text, client_id::text, project_id::text, project_name, domain, base_url,
+      `SELECT id::text, customer_id::text, client_id::text, project_id::text, seo_project_id::text, project_name, domain, base_url,
               sitemap_url, gsc_property, industry, url_pattern, owner_authorized, max_urls
          FROM seo_agent_sites
         WHERE active IS TRUE
@@ -587,7 +653,69 @@ export class SeoAgentRepository implements OnModuleDestroy {
         }
         if (!projectName) projectName = String(owned.rows[0].name ?? '').trim();
       }
-      const inserted = await client.query(
+      const existingSiteId = bundle.siteId?.trim() || null;
+      let inserted: { rows: Array<Record<string, unknown>> };
+      if (existingSiteId) {
+        const owned = await client.query(
+          `SELECT id::text AS id, domain, gsc_property, project_id::text AS project_id
+           FROM seo_agent_sites
+           WHERE id = $1::uuid AND customer_id = $2::bigint
+           FOR UPDATE`,
+          [existingSiteId, bundle.customerId],
+        );
+        if (!owned.rows[0]) {
+          throw new BadRequestException({ error: 'seo_site_customer_mismatch', message: 'Website không thuộc khách hàng này.' });
+        }
+        const previousDomain = String(owned.rows[0].domain ?? '');
+        if (previousDomain && previousDomain !== domain && bundle.confirmDomainChange !== true) {
+          let connected = Boolean(String(owned.rows[0].gsc_property ?? '').trim());
+          try {
+            const settings = await client.query(
+              `SELECT integrations_json FROM seo_aeo.seo_client_settings WHERE customer_id = $1::bigint`,
+              [bundle.customerId],
+            );
+            const raw = settings.rows[0]?.integrations_json;
+            const integrations = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+            const gsc = integrations.gsc && typeof integrations.gsc === 'object' ? integrations.gsc as Record<string, unknown> : {};
+            const ga4 = integrations.ga4 && typeof integrations.ga4 === 'object' ? integrations.ga4 as Record<string, unknown> : {};
+            connected = connected || Boolean(gsc.refresh_token_encrypted || gsc.site_url || ga4.refresh_token_encrypted || ga4.property_id);
+          } catch (err) {
+            const code = (err as { code?: string }).code;
+            if (code !== '42P01' && code !== '3F000') throw err;
+          }
+          if (connected) {
+            throw new ConflictException({
+              error: 'domain_change_affects_connection',
+              message: 'Đổi domain có thể ảnh hưởng kết nối GSC/GA4. Xác nhận trước khi lưu.',
+            });
+          }
+        }
+        inserted = await client.query(
+          `UPDATE seo_agent_sites
+           SET project_name = $3,
+               domain = $4,
+               base_url = $5,
+               sitemap_url = $6,
+               gsc_property = COALESCE($7, gsc_property),
+               industry = $8,
+               language_code = $9,
+               market_code = $10,
+               brand_names = $11,
+               brand_domains = $12,
+               competitors = $13::jsonb,
+               url_pattern = COALESCE($14, url_pattern),
+               receive_channel = COALESCE($15, receive_channel),
+               seo_project_id = COALESCE($16::bigint, seo_project_id)
+           WHERE id = $1::uuid AND customer_id = $2::bigint
+           RETURNING id::text, project_id::text`,
+          [
+            existingSiteId, bundle.customerId, projectName, domain, bundle.baseUrl, bundle.sitemapUrl,
+            bundle.gscProperty, bundle.industry, bundle.language, bundle.market, bundle.brandNames, [domain],
+            JSON.stringify(bundle.competitors), pattern, channel, seoProjectId,
+          ],
+        );
+      } else {
+      inserted = await client.query(
         `INSERT INTO seo_agent_sites (
            customer_id, client_id, project_id, project_name, domain, base_url, sitemap_url, gsc_property,
            industry, language_code, market_code, brand_names, brand_domains, competitors, owner_authorized,
@@ -621,6 +749,7 @@ export class SeoAgentRepository implements OnModuleDestroy {
           JSON.stringify(bundle.competitors), pattern, channel, seoProjectId,
         ],
       );
+      }
       const siteId = String(inserted.rows[0].id);
       if (!inserted.rows[0].project_id) {
         await client.query(`UPDATE seo_agent_sites SET project_id = id WHERE id = $1::uuid AND project_id IS NULL`, [siteId]);
@@ -658,6 +787,36 @@ export class SeoAgentRepository implements OnModuleDestroy {
                  active = TRUE`,
           [siteId, row.keyword, row.targetUrl, row.locationCode, row.languageCode, row.device, row.depth, row.priority],
         );
+      }
+      const customerInt = Number(bundle.customerId);
+      if (Number.isInteger(customerInt) && customerInt > 0) {
+        for (const row of tracked) {
+          const phrase = String(row.keyword ?? '').normalize('NFC').replace(/\s+/g, ' ').trim().replace(/[.,;:!?…]+$/g, '').trim();
+          if (!phrase) continue;
+          await client.query('SAVEPOINT rank_sync');
+          try {
+            await client.query(
+              `INSERT INTO seo_aeo.seo_rank_tracked_keywords (customer_id, phrase, target_url, locale, status, market, device)
+               VALUES ($1, $2, $3, 'vi-VN', 'active', $4, $5)
+               ON CONFLICT (customer_id, phrase, market, device) DO UPDATE SET status = 'active', target_url = EXCLUDED.target_url`,
+              [customerInt, phrase, row.targetUrl ?? '', bundle.market || 'VN', row.device || 'desktop'],
+            );
+            await client.query('RELEASE SAVEPOINT rank_sync');
+          } catch {
+            await client.query('ROLLBACK TO SAVEPOINT rank_sync');
+            try {
+              await client.query(
+                `INSERT INTO seo_aeo.seo_rank_tracked_keywords (customer_id, phrase, target_url, locale, status)
+                 VALUES ($1, $2, $3, 'vi-VN', 'active')
+                 ON CONFLICT (customer_id, phrase, locale) DO UPDATE SET status = 'active', target_url = EXCLUDED.target_url`,
+                [customerInt, phrase, row.targetUrl ?? ''],
+              );
+              await client.query('RELEASE SAVEPOINT rank_sync');
+            } catch {
+              await client.query('ROLLBACK TO SAVEPOINT rank_sync');
+            }
+          }
+        }
       }
       for (const prompt of bundle.prompts) {
         await client.query(
@@ -1284,7 +1443,11 @@ async function findLiveSeoWorkflow(
         AND COALESCE(definition_json->>'seo_agent', '') IN ('true', 't')
         AND definition_json->>'site_id' = $1
         AND definition_json->>'template_code' = $2
-        AND client_id IS NOT DISTINCT FROM $3::uuid
+        AND (
+          client_id IS NOT DISTINCT FROM $3::uuid
+          OR client_id IS NULL
+          OR $3::uuid IS NULL
+        )
       ORDER BY created_at ASC, id ASC
       LIMIT 1`,
     [input.siteId, input.templateCode, input.clientId],
@@ -1306,6 +1469,7 @@ async function insertDraftWorkflow(
   const siteId = typeof workflow.definition.site_id === 'string' ? workflow.definition.site_id : null;
   const templateCode = typeof workflow.definition.template_code === 'string' ? workflow.definition.template_code : null;
   if (siteId && templateCode) {
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))`, [siteId, templateCode]);
     const existing = await findLiveSeoWorkflow(client, { siteId, templateCode, clientId });
     if (existing) return existing;
   }
@@ -1355,6 +1519,9 @@ function mapItem(row: Record<string, unknown>): SeoItemRow {
     client_id: row.client_id ? String(row.client_id) : null,
     project_id: row.project_id ? String(row.project_id) : null,
     site_id: row.site_id ? String(row.site_id) : null,
+    site_customer_id: row.site_customer_id == null ? null : String(row.site_customer_id),
+    seo_project_id: row.seo_project_id == null ? null : String(row.seo_project_id),
+    project_name: row.project_name == null ? null : String(row.project_name),
     domain: row.domain ? String(row.domain) : null,
     proposal_type: String(row.proposal_type),
     workflow_code: row.workflow_code ? String(row.workflow_code) : null,

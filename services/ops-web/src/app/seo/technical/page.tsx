@@ -30,6 +30,7 @@ import {
 import { canViewSeoTechnical, canWriteSeoTechnical } from '@/lib/seo/caps';
 import { cwvCaptureMessage, nextSeoCustomerSearch, pickSeoCustomerId } from '@/lib/seo-uat-batch3';
 import { seoClientOptionLabel, seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
+import { seoIssueLabel } from '@/lib/seo-issue-labels';
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const;
 
@@ -328,12 +329,16 @@ function SeoTechnicalContent() {
                 )}
               </div>
               <div style={{ display: 'flex', gap: '1.5rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
-                {Object.entries(cwvSummary).map(([key, val]) => (
-                  <span key={key}>
-                    <span className="muted">{key}: </span>
-                    <strong>{String(val ?? '—')}</strong>
-                  </span>
-                ))}
+                <span><span className="muted">Tỷ lệ đạt: </span><strong>{cwvSummary.pass_rate_pct == null ? 'N/A' : `${String(cwvSummary.pass_rate_pct)}%`}</strong></span>
+                <span><span className="muted">Mẫu số: </span><strong>{String(cwvSummary.pass_count ?? 0)}/{String(Math.max(0, Number(cwvSummary.snapshot_count ?? 0) - Number(cwvSummary.incomplete_count ?? 0)))}</strong></span>
+                <span><span className="muted">URL: </span><strong>{String(cwvSummary.url_count ?? cwvSummary.snapshot_count ?? 0)}</strong></span>
+                <span><span className="muted">Thiết bị: </span><strong>{String(cwvSummary.device ?? 'mobile')}</strong></span>
+                <span><span className="muted">Nguồn: </span><strong>{String(cwvSummary.source ?? 'Lab PageSpeed')}</strong></span>
+                <span><span className="muted">LCP TB: </span><strong>{cwvSummary.avg_lcp_ms != null ? `${String(cwvSummary.avg_lcp_ms)} ms` : 'N/A'}</strong></span>
+                <span><span className="muted">INP TB: </span><strong>{cwvSummary.avg_inp_ms != null ? `${String(cwvSummary.avg_inp_ms)} ms` : 'N/A – thiếu INP'}</strong></span>
+                <span><span className="muted">CLS TB: </span><strong>{cwvSummary.avg_cls != null ? String(cwvSummary.avg_cls) : 'N/A'}</strong></span>
+                <span><span className="muted">Đo lúc: </span><strong>{String(cwvSummary.checked_at ?? '—')}</strong></span>
+                <span className="muted">{String(cwvSummary.formula ?? '')}</span>
                 {!Object.keys(cwvSummary).length && <span className="muted">Chưa có snapshot CWV.</span>}
               </div>
               {cwvSnapshots.length > 0 && (
@@ -356,7 +361,7 @@ function SeoTechnicalContent() {
                             {String(row.url ?? '—')}
                           </td>
                           <td>{String(row.lcp_ms ?? row.lcp ?? '—')}</td>
-                          <td>{String(row.inp_ms ?? row.inp ?? '—')}</td>
+                          <td>{row.inp_ms == null && row.inp == null ? 'N/A' : String(row.inp_ms ?? row.inp)}</td>
                           <td>{String(row.cls ?? '—')}</td>
                           <td>{String(row.cwv_rating ?? row.rating ?? '—')}</td>
                           <td>{String(row.checked_at ?? '—')}</td>
@@ -444,10 +449,12 @@ function SeoTechnicalContent() {
                   <tr>
                     <th>URL</th>
                     <th>Loại</th>
+                    <th>Diễn giải</th>
                     <th>Severity</th>
                     <th>Status</th>
                     <th>Mô tả</th>
-                    <th>Phát hiện</th>
+                    <th>Lần đầu</th>
+                    <th>Lần kiểm tra cuối</th>
                     {canWrite && <th />}
                   </tr>
                 </thead>
@@ -458,12 +465,14 @@ function SeoTechnicalContent() {
                         {issue.url}
                       </td>
                       <td>{issue.issue_type}</td>
+                      <td>{seoIssueLabel(issue.issue_type).labelVi}</td>
                       <td>
                         <span className={severityClass(issue.severity)}>{issue.severity}</span>
                       </td>
                       <td>{seoStatusLabelVi(issue.status)}</td>
                       <td>{issue.description || '—'}</td>
                       <td>{issue.discovered_at ?? '—'}</td>
+                      <td>{issue.last_checked_at ?? issue.discovered_at ?? '—'}</td>
                       {canWrite && (
                         <td>
                           {issue.status === 'open' && (

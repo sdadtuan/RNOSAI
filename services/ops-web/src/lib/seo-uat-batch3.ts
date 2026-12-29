@@ -180,6 +180,9 @@ export function translateCwvError(raw: string): string {
   if (text.includes('no_urls')) {
     return 'Client chưa có URL trang hoặc domain để đo CWV.';
   }
+  if (/seo_cwv_snapshots|seo_schema_not_ready|42P01|42703/i.test(text)) {
+    return 'Chưa sẵn sàng schema CWV. Cần bảng seo_aeo.seo_cwv_snapshots (deploy/sql/seo_aeo_gate_d.sql). Không tự áp dụng SQL lên production.';
+  }
   return text || 'Capture CWV thất bại.';
 }
 

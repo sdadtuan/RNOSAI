@@ -41,8 +41,8 @@ export class SeoReportsService {
     return this.repo.createSchedule(customerId, payload);
   }
 
-  listAlerts(status?: string): Promise<SeoAlertRow[]> {
-    return this.repo.listAlerts(status ?? 'open');
+  listAlerts(status?: string, customerId?: number | null): Promise<SeoAlertRow[]> {
+    return this.repo.listAlerts(status ?? 'open', 50, customerId);
   }
 
   resolveAlert(alertId: number): Promise<{ ok: boolean }> {

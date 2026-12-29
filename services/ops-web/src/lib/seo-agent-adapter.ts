@@ -86,6 +86,11 @@ export function adaptLegacyItem(row: Record<string, unknown>): SeoItem {
     payload_json: asRecord(row.payload_json ?? payload),
     evidence_json: asRecord(row.evidence_json),
     domain,
+    customer_name: row.customer_name == null ? null : String(row.customer_name),
+    customer_code: row.customer_code == null ? null : String(row.customer_code),
+    customer_label: row.customer_label == null ? null : String(row.customer_label),
+    customer_project_name: row.customer_project_name == null ? null : String(row.customer_project_name),
+    customer_link_status: row.customer_link_status == null ? null : String(row.customer_link_status),
     escalation_required: Boolean(row.escalation_required),
     escalation_reason: row.escalation_reason == null ? '' : String(row.escalation_reason),
   };

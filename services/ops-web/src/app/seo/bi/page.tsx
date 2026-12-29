@@ -25,6 +25,7 @@ import {
 } from '@/lib/auth';
 import { canViewSeoBi } from '@/lib/seo/caps';
 import { seoClientOptionLabel } from '@/lib/seo-uat-batch5-5';
+import { fillGscCalendarDays, ga4MetricLabel } from '@/lib/seo-uat-consolidated';
 
 export default function SeoBiPage() {
   return (
@@ -111,7 +112,7 @@ function SeoBiContent() {
   }, [ensureAuth, load, searchParams]);
 
   const gscSeries = useMemo(
-    () => (dashboard.gsc_series as Array<Record<string, unknown>>) ?? [],
+    () => fillGscCalendarDays((dashboard.gsc_series as Array<Record<string, unknown>>) ?? [], 28),
     [dashboard.gsc_series],
   );
 
@@ -192,14 +193,14 @@ function SeoBiContent() {
             </div>
 
             <div className="page-card stack-gap">
-              <h2>GSC trend (28 ngày)</h2>
+              <h2>GSC trend (28 ngày) · nguồn Google Search Console</h2>
               <p>
-                Clicks: <strong>{Number((dashboard.totals as Record<string, number>)?.clicks ?? 0)}</strong>
+                Clicks: <strong>{dashboard.totals ? Number((dashboard.totals as Record<string, number>)?.clicks ?? 0) : 'N/A'}</strong>
                 {' · '}
                 Impressions:{' '}
-                <strong>{Number((dashboard.totals as Record<string, number>)?.impressions ?? 0)}</strong>
+                <strong>{dashboard.totals ? Number((dashboard.totals as Record<string, number>)?.impressions ?? 0) : 'N/A'}</strong>
               </p>
-              {gscSeries.length ? (
+              {gscSeries.some((row) => !row.missing) ? (
                 <div className="data-table-wrap">
                   <table className="data-table">
                     <thead>
@@ -210,18 +211,18 @@ function SeoBiContent() {
                       </tr>
                     </thead>
                     <tbody>
-                      {gscSeries.slice(-14).map((row) => (
+                      {gscSeries.map((row) => (
                         <tr key={String(row.stat_date)}>
                           <td>{String(row.stat_date)}</td>
-                          <td>{Number(row.clicks)}</td>
-                          <td>{Number(row.impressions)}</td>
+                          <td>{row.missing ? 'N/A' : Number(row.clicks)}</td>
+                          <td>{row.missing ? 'N/A' : Number(row.impressions)}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
               ) : (
-                <p className="muted">Chưa có GSC daily stats — chạy sync GSC trước.</p>
+                <p className="muted">Chưa có GSC daily stats — chạy sync GSC trước. Ngày thiếu hiện N/A, không điền 0.</p>
               )}
             </div>
 
@@ -235,10 +236,14 @@ function SeoBiContent() {
 
             {customerId ? (
               <div className="page-card stack-gap">
-                <h2>Organic attribution — {seoClientOptionLabel(clients.find((c) => String(c.customer_id) === customerId) ?? { customer_id: customerId, customer_name: '', domains: [] }, clients)}</h2>
-                <pre style={{ fontSize: '0.85rem', overflow: 'auto' }}>
-                  {JSON.stringify(attribution.summary ?? {}, null, 2)}
-                </pre>
+                <h2>Organic attribution — {seoClientOptionLabel(clients.find((c) => String(c.customer_id) === customerId) ?? { customer_id: customerId, customer_name: '', domains: [] }, clients)} · nguồn GA4</h2>
+                {((attribution.summary as Record<string, unknown> | undefined)?.synced === false) ? <p className="muted">GA4 chưa đồng bộ.</p> : null}
+                <ul>
+                  <li>Sessions: {ga4MetricLabel((attribution.summary as Record<string, unknown> | undefined)?.synced !== false, (attribution.summary as Record<string, unknown> | undefined)?.sessions)}</li>
+                  <li>Users: {ga4MetricLabel((attribution.summary as Record<string, unknown> | undefined)?.synced !== false, (attribution.summary as Record<string, unknown> | undefined)?.users)}</li>
+                  <li>Conversions: {ga4MetricLabel((attribution.summary as Record<string, unknown> | undefined)?.synced !== false, (attribution.summary as Record<string, unknown> | undefined)?.conversions)}</li>
+                  <li>Revenue: {ga4MetricLabel((attribution.summary as Record<string, unknown> | undefined)?.synced !== false, (attribution.summary as Record<string, unknown> | undefined)?.revenue)}</li>
+                </ul>
               </div>
             ) : null}
           </>

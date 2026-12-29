@@ -38,13 +38,14 @@ export interface SeoBiStatusResponse {
 export interface SeoAttributionSummary {
   customer_id: number;
   days: number;
-  sessions: number;
-  users: number;
-  conversions: number;
-  revenue: number;
-  landing_pages: number;
-  revenue_per_session: number;
-  conversion_rate: number;
+  synced?: boolean;
+  sessions: number | null;
+  users: number | null;
+  conversions: number | null;
+  revenue: number | null;
+  landing_pages: number | null;
+  revenue_per_session: number | null;
+  conversion_rate: number | null;
 }
 
 export interface SeoAttributionLandingPage {

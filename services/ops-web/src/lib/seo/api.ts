@@ -57,6 +57,7 @@ export {
   syncSeoAeoScan,
   triggerSeoClientSync,
   updateSeoClientSettings,
+  updateSeoClientSite,
   updateSeoContentStatus,
   fetchSeoBiStatus,
   fetchSeoBiDashboard,

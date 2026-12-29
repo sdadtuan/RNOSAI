@@ -1,4 +1,5 @@
-import { Injectable, NotFoundException, OnModuleDestroy } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, OnModuleDestroy } from '@nestjs/common';
+import { normalizeSiteDomain } from '../seo-agent/seo-onboarding.util';
 import { Pool } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { OPEN_CRITICAL_SQL } from '../seo-common/seo-open-critical';
@@ -7,6 +8,8 @@ import {
   SeoClientTaskServiceRow,
   SeoClientTaskTechnicalRow,
   SeoClientTasksResponse,
+  SeoClientSiteIdentity,
+  SeoClientSiteUpdateBody,
   SeoClientWorkspaceResponse,
   SeoCriticalIssueRow,
   SeoGscTrendPoint,
@@ -19,6 +22,13 @@ import {
   SeoSyncRunRow,
   SEO_AEO_SERVICE_SLUGS,
 } from './seo-admin.types';
+import {
+  collectSeoCustomerIds,
+  resolveSeoClientIdentity,
+  type SeoAgentSiteIdentity,
+  type SeoProjectIdentity,
+  type SeoSettingsIdentity,
+} from './seo-client-identity';
 
 const SCHEMA = 'seo_aeo';
 
@@ -93,17 +103,32 @@ function computeHealthScore(params: {
   return Math.max(0, Math.min(100, score));
 }
 
+type SeoAdminQuery = {
+  query: <T = Record<string, unknown>>(
+    text: string,
+    values?: unknown[],
+  ) => Promise<{ rows: T[] }>;
+};
+
 @Injectable()
 export class SeoAdminRepository implements OnModuleDestroy {
   private pool: Pool | null = null;
+  private executor: SeoAdminQuery | null = null;
 
   constructor(private readonly config: AppConfigService) {}
 
-  private get db(): Pool {
+  useQueryExecutor(executor: {
+    query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }>;
+  }): void {
+    this.executor = executor as SeoAdminQuery;
+  }
+
+  private get db(): SeoAdminQuery {
+    if (this.executor) return this.executor;
     if (!this.pool) {
       this.pool = new Pool({ connectionString: this.config.databaseUrl });
     }
-    return this.pool;
+    return this.pool as unknown as SeoAdminQuery;
   }
 
   onModuleDestroy(): void {
@@ -116,48 +141,30 @@ export class SeoAdminRepository implements OnModuleDestroy {
     days: number;
     market?: string;
   }): Promise<SeoHubResponse> {
-    const settingsRows = await this.db.query<{
-      customer_id: number;
-      domains_json: unknown;
-      markets_json: unknown;
-      industry: string;
-      contract_tier: string;
-    }>(
-      `SELECT customer_id, domains_json, markets_json, industry, contract_tier
-       FROM ${SCHEMA}.seo_client_settings
-       ORDER BY customer_id ASC`,
-    );
-
-    let baseClients = settingsRows.rows;
-    if (baseClients.length === 0) {
-      const fallback = await this.db.query<{ customer_id: number }>(
-        `SELECT DISTINCT customer_id FROM ${SCHEMA}.seo_projects ORDER BY customer_id`,
-      );
-      baseClients = fallback.rows.map((row) => ({
-        customer_id: row.customer_id,
-        domains_json: [],
-        markets_json: [],
-        industry: '',
-        contract_tier: 'standard',
-      }));
-    }
+    const sources = await this.loadSeoIdentitySources();
+    const customerIds = collectSeoCustomerIds(sources);
 
     const clients: SeoHubClientRow[] = [];
-    for (const row of baseClients) {
-      if (params.customerId != null && row.customer_id !== params.customerId) continue;
-      const domains = parseJsonArray(row.domains_json);
-      const markets = parseJsonArray(row.markets_json);
+    for (const customerId of customerIds) {
+      if (params.customerId != null && customerId !== params.customerId) continue;
+      const identity = resolveSeoClientIdentity({
+        customerId,
+        settings: sources.settings.find((row) => row.customer_id === customerId) ?? null,
+        sites: sources.sites,
+        projects: sources.projects,
+        crmName: sources.crmNames.get(customerId) ?? '',
+      });
       if (params.market) {
         const m = params.market.toUpperCase();
-        if (!markets.some((x) => x.toUpperCase() === m)) continue;
+        if (!identity.markets.some((x) => x.toUpperCase() === m)) continue;
       }
-      const settingsOk = domains.length > 0 || Boolean((row.industry ?? '').trim());
+      const settingsOk = identity.settings_ok;
       const [aeo, critical, overdue, projects, initiatives] = await Promise.all([
-        this.aeoTotals(row.customer_id),
-        this.criticalCount(row.customer_id),
-        this.contentOverdue(row.customer_id),
-        this.activeProjects(row.customer_id),
-        this.activeInitiatives(row.customer_id),
+        this.aeoTotals(customerId),
+        this.criticalCount(customerId),
+        this.contentOverdue(customerId),
+        this.activeProjects(customerId),
+        this.activeInitiatives(customerId),
       ]);
       const coverage =
         aeo.total > 0 ? Math.round((1000 * aeo.visible) / aeo.total) / 10 : 0;
@@ -169,13 +176,13 @@ export class SeoAdminRepository implements OnModuleDestroy {
         contentOverdue: overdue,
       });
       clients.push({
-        customer_id: row.customer_id,
-        customer_name: domains[0] ? `SEO #${row.customer_id} · ${domains[0]}` : `SEO Client #${row.customer_id}`,
-        customer_company: (row.industry ?? '').trim() || '—',
+        customer_id: customerId,
+        customer_name: identity.customer_name,
+        customer_company: identity.industry || '—',
         settings_ok: settingsOk,
-        domains,
-        markets,
-        contract_tier: row.contract_tier ?? 'standard',
+        domains: identity.domains,
+        markets: identity.markets,
+        contract_tier: identity.contract_tier,
         active_projects: projects,
         active_initiatives: initiatives,
         aeo_queries: aeo.total,
@@ -194,7 +201,7 @@ export class SeoAdminRepository implements OnModuleDestroy {
 
     const [openAlerts, failedSync, globalCritical, delivery, gscTotals, gscTrend, criticalIssues] =
       await Promise.all([
-      this.openAlertsCount(),
+      this.openAlertsCount(params.customerId),
       this.failedSyncRuns(),
       this.criticalCount(params.customerId ?? null),
       this.contentDelivery(params.customerId),
@@ -236,6 +243,7 @@ export class SeoAdminRepository implements OnModuleDestroy {
         message: `${summary.settings_missing} client SEO chưa cấu hình domain/industry.`,
         link: '/seo/clients',
         link_label: 'Xem client',
+        customer_id: params.customerId ?? null,
       });
     }
     if (globalCritical > 0) {
@@ -248,14 +256,16 @@ export class SeoAdminRepository implements OnModuleDestroy {
             ? `/seo/technical?customer_id=${criticalIssues[0].customer_id}`
             : '/seo/technical',
         link_label: 'Technical Console',
+        customer_id: params.customerId ?? (criticalIssues.length === 1 ? criticalIssues[0].customer_id : null),
       });
     }
     if (openAlerts > 0) {
       alerts.push({
         severity: 'warn',
         message: `${openAlerts} cảnh báo automation đang mở.`,
-        link: '/seo/automations',
+        link: params.customerId ? `/seo/automations?customer_id=${params.customerId}` : '/seo/automations',
         link_label: 'Automations',
+        customer_id: params.customerId ?? null,
       });
     }
     for (const c of clients) {
@@ -265,6 +275,7 @@ export class SeoAdminRepository implements OnModuleDestroy {
           message: `AEO coverage thấp (${c.aeo_coverage_pct}%) — ${c.customer_name}.`,
           link: `/seo/clients/${c.customer_id}`,
           link_label: 'Mở client',
+          customer_id: c.customer_id,
         });
       }
     }
@@ -348,10 +359,14 @@ export class SeoAdminRepository implements OnModuleDestroy {
     return Number(result.rows[0]?.c ?? 0);
   }
 
-  private async openAlertsCount(): Promise<number> {
-    const result = await this.db.query<{ c: string }>(
-      `SELECT COUNT(*) AS c FROM ${SCHEMA}.seo_alerts WHERE status = 'open'`,
-    );
+  private async openAlertsCount(customerId?: number): Promise<number> {
+    const values: unknown[] = [];
+    let sql = `SELECT COUNT(*) AS c FROM ${SCHEMA}.seo_alerts WHERE status = 'open'`;
+    if (customerId != null) {
+      values.push(customerId);
+      sql += ` AND customer_id = $1`;
+    }
+    const result = await this.db.query<{ c: string }>(sql, values);
     return Number(result.rows[0]?.c ?? 0);
   }
 
@@ -484,7 +499,7 @@ export class SeoAdminRepository implements OnModuleDestroy {
     customerId: number,
     patch: Record<string, Record<string, unknown>>,
   ): Promise<SeoClientSettings> {
-    const existing = await this.getSettings(customerId);
+    const existing = await this.getStoredSettings(customerId);
     const integrations = { ...existing.integrations };
     for (const [key, value] of Object.entries(patch)) {
       integrations[key] = { ...(parseJsonObject(integrations[key]) as object), ...value };
@@ -526,11 +541,12 @@ export class SeoAdminRepository implements OnModuleDestroy {
     if (!client) {
       throw new NotFoundException({ error: 'seo_client_not_found', customer_id: customerId });
     }
-    const [settings, syncRuns, delivery, gscTotals] = await Promise.all([
+    const [settings, syncRuns, delivery, gscTotals, sources] = await Promise.all([
       this.getSettings(customerId),
       this.listSyncRuns(customerId, 8),
       this.contentDelivery(customerId),
       this.gscTotals(customerId, 28),
+      this.loadSeoIdentitySources(),
     ]);
     const integrations = settings.integrations;
     const gsc = parseJsonObject(integrations.gsc);
@@ -539,6 +555,7 @@ export class SeoAdminRepository implements OnModuleDestroy {
       ok: true,
       client,
       settings,
+      sites: this.sitesForWorkspace(sources.sites, customerId),
       integrations: {
         gsc: integrationPublic(gsc),
         ga4: integrationPublic(ga4),
@@ -550,6 +567,10 @@ export class SeoAdminRepository implements OnModuleDestroy {
   }
 
   async getSettings(customerId: number): Promise<SeoClientSettings> {
+    return this.withAgentIdentity(await this.getStoredSettings(customerId));
+  }
+
+  private async getStoredSettings(customerId: number): Promise<SeoClientSettings> {
     const result = await this.db.query<{
       customer_id: number;
       domains_json: unknown;
@@ -587,6 +608,7 @@ export class SeoAdminRepository implements OnModuleDestroy {
         updated_at: null,
       };
     }
+    const updatedAt = row.updated_at;
     return {
       customer_id: row.customer_id,
       domains: parseJsonArray(row.domains_json),
@@ -601,12 +623,248 @@ export class SeoAdminRepository implements OnModuleDestroy {
       contract_tier: row.contract_tier ?? 'standard',
       notes: row.notes ?? '',
       integrations: parseJsonObject(row.integrations_json),
-      updated_at: row.updated_at ? row.updated_at.toISOString() : null,
+      updated_at: updatedAt
+        ? updatedAt instanceof Date
+          ? updatedAt.toISOString()
+          : String(updatedAt)
+        : null,
     };
   }
 
+  private async loadSeoIdentitySources(): Promise<{
+    settings: SeoSettingsIdentity[];
+    sites: SeoAgentSiteIdentity[];
+    projects: SeoProjectIdentity[];
+    crmNames: Map<number, string>;
+  }> {
+    const [settingsRows, siteRows, projectRows, crmRows] = await Promise.all([
+      this.db.query<{
+        customer_id: number;
+        domains_json: unknown;
+        markets_json: unknown;
+        industry: string;
+        contract_tier: string;
+      }>(
+        `SELECT customer_id, domains_json, markets_json, industry, contract_tier
+         FROM ${SCHEMA}.seo_client_settings
+         ORDER BY customer_id ASC`,
+      ),
+      this.db.query<{
+        id: string;
+        customer_id: number;
+        project_id: string | null;
+        seo_project_id: number | null;
+        project_name: string;
+        domain: string;
+        industry: string | null;
+        market_code: string | null;
+        active: boolean;
+      }>(
+        `SELECT id::text AS id, customer_id, project_id::text AS project_id, seo_project_id, project_name,
+                domain, industry, market_code, active
+         FROM seo_agent_sites
+         ORDER BY customer_id ASC, domain ASC`,
+      ),
+      this.db.query<{ id: number; customer_id: number; name: string }>(
+        `SELECT id, customer_id, name FROM ${SCHEMA}.seo_projects ORDER BY customer_id ASC, id ASC`,
+      ),
+      this.db.query<{ id: number; name: string }>(`SELECT id, name FROM crm_customers`),
+    ]);
+    return {
+      settings: settingsRows.rows.map((row) => ({
+        customer_id: Number(row.customer_id),
+        domains: parseJsonArray(row.domains_json),
+        markets: parseJsonArray(row.markets_json),
+        industry: row.industry ?? '',
+        contract_tier: row.contract_tier ?? 'standard',
+      })),
+      sites: siteRows.rows.map((row) => ({
+        id: row.id,
+        customer_id: Number(row.customer_id),
+        project_id: row.project_id,
+        seo_project_id: row.seo_project_id == null ? null : Number(row.seo_project_id),
+        project_name: row.project_name ?? '',
+        domain: row.domain ?? '',
+        industry: row.industry ?? '',
+        market_code: row.market_code ?? '',
+        active: row.active !== false,
+      })),
+      projects: projectRows.rows.map((row) => ({
+        id: Number(row.id),
+        customer_id: Number(row.customer_id),
+        name: row.name ?? '',
+      })),
+      crmNames: new Map(crmRows.rows.map((row) => [Number(row.id), String(row.name ?? '')])),
+    };
+  }
+
+  private async withAgentIdentity(settings: SeoClientSettings): Promise<SeoClientSettings> {
+    const sources = await this.loadSeoIdentitySources();
+    const identity = resolveSeoClientIdentity({
+      customerId: settings.customer_id,
+      settings: {
+        customer_id: settings.customer_id,
+        domains: settings.domains,
+        markets: settings.markets,
+        industry: settings.industry,
+        contract_tier: settings.contract_tier,
+      },
+      sites: sources.sites,
+      projects: sources.projects,
+      crmName: sources.crmNames.get(settings.customer_id) ?? '',
+    });
+    const ownSites = sources.sites.filter(
+      (site) => Number(site.customer_id) === settings.customer_id && String(site.domain ?? '').trim(),
+    );
+    return {
+      ...settings,
+      domains: ownSites.length > 0 ? identity.domains : settings.domains.length > 0 ? settings.domains : identity.domains,
+      markets: settings.markets.length > 0 ? settings.markets : identity.markets,
+      industry: ownSites.length > 0 ? identity.industry : settings.industry.trim() ? settings.industry : identity.industry,
+    };
+  }
+
+  private sitesForWorkspace(sites: SeoAgentSiteIdentity[], customerId: number): SeoClientSiteIdentity[] {
+    return sites
+      .filter((site) => Number(site.customer_id) === customerId && String(site.id ?? '').trim())
+      .map((site) => ({
+        id: String(site.id),
+        project_name: site.project_name ?? '',
+        domain: site.domain ?? '',
+        industry: site.industry ?? '',
+      }));
+  }
+
+  private connectionNeedsDomainWarning(integrations: Record<string, unknown>, gscProperty: string): boolean {
+    const gsc = parseJsonObject(integrations.gsc);
+    const ga4 = parseJsonObject(integrations.ga4);
+    const gscConnected = Boolean(gsc.refresh_token_encrypted || gsc.site_url || gscProperty.trim());
+    const ga4Connected = Boolean(ga4.refresh_token_encrypted || ga4.property_id);
+    return gscConnected || ga4Connected;
+  }
+
+  private async withTransaction<T>(fn: (db: SeoAdminQuery) => Promise<T>): Promise<T> {
+    if (this.executor) {
+      await this.executor.query('BEGIN');
+      try {
+        const result = await fn(this.executor);
+        await this.executor.query('COMMIT');
+        return result;
+      } catch (err) {
+        await this.executor.query('ROLLBACK');
+        throw err;
+      }
+    }
+    if (!this.pool) this.pool = new Pool({ connectionString: this.config.databaseUrl });
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await fn(client as unknown as SeoAdminQuery);
+      await client.query('COMMIT');
+      return result;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async updateClientSiteIdentity(
+    customerId: number,
+    siteId: string,
+    body: SeoClientSiteUpdateBody,
+  ): Promise<SeoClientSiteIdentity> {
+    return this.withTransaction(async (db) => {
+      const current = await db.query<{
+        id: string;
+        project_name: string;
+        domain: string;
+        base_url: string | null;
+        industry: string | null;
+        gsc_property: string | null;
+      }>(
+        `SELECT id::text AS id, project_name, domain, base_url, industry, gsc_property
+         FROM seo_agent_sites
+         WHERE id = $1::uuid AND customer_id = $2
+         FOR UPDATE`,
+        [siteId, customerId],
+      );
+      const site = current.rows[0];
+      if (!site) {
+        throw new NotFoundException({ error: 'seo_site_not_found', customer_id: customerId, site_id: siteId });
+      }
+      const storedDomain = String(site.domain ?? '');
+      const domainUnchanged =
+        body.domain == null ||
+        String(body.domain).trim() === storedDomain.trim() ||
+        normalizeSiteDomain(body.domain) === normalizeSiteDomain(storedDomain);
+      const nextDomain = domainUnchanged ? storedDomain : normalizeSiteDomain(body.domain as string);
+      const nextName = body.project_name == null ? site.project_name : String(body.project_name).trim();
+      const nextIndustry = body.industry == null ? site.industry ?? '' : String(body.industry).trim();
+      if (!nextName) {
+        throw new BadRequestException({ error: 'project_name_required', message: 'Tên dự án không được để trống.' });
+      }
+      if (!domainUnchanged) {
+        const settings = await db.query<{ integrations_json: unknown }>(
+          `SELECT integrations_json FROM ${SCHEMA}.seo_client_settings WHERE customer_id = $1`,
+          [customerId],
+        );
+        const integrations = parseJsonObject(settings.rows[0]?.integrations_json);
+        if (
+          this.connectionNeedsDomainWarning(integrations, String(site.gsc_property ?? '')) &&
+          body.confirm_domain_change !== true
+        ) {
+          throw new ConflictException({
+            error: 'domain_change_affects_connection',
+            message: 'Đổi domain có thể ảnh hưởng kết nối GSC/GA4. Xác nhận trước khi lưu.',
+          });
+        }
+      }
+      try {
+        if (domainUnchanged) {
+          await db.query(
+            `UPDATE seo_agent_sites
+             SET project_name = $3, industry = $4
+             WHERE id = $1::uuid AND customer_id = $2`,
+            [siteId, customerId, nextName, nextIndustry],
+          );
+        } else {
+          await db.query(
+            `UPDATE seo_agent_sites
+             SET project_name = $3, domain = $4, industry = $5, base_url = $6
+             WHERE id = $1::uuid AND customer_id = $2`,
+            [siteId, customerId, nextName, nextDomain, nextIndustry, `https://${nextDomain}`],
+          );
+        }
+      } catch (err) {
+        const code = (err as { code?: string }).code;
+        if (code === '23505') {
+          throw new ConflictException({ error: 'site_domain_taken', message: 'Domain này đã gắn với website khác.' });
+        }
+        throw err;
+      }
+      const domains = await db.query<{ domain: string }>(
+        `SELECT domain FROM seo_agent_sites
+         WHERE customer_id = $1 AND COALESCE(domain, '') <> ''
+         ORDER BY domain ASC`,
+        [customerId],
+      );
+      await db.query(
+        `INSERT INTO ${SCHEMA}.seo_client_settings (customer_id, domains_json, industry, updated_at)
+         VALUES ($1, $2::jsonb, $3, NOW())
+         ON CONFLICT (customer_id) DO UPDATE SET
+           domains_json = EXCLUDED.domains_json,
+           industry = CASE WHEN EXCLUDED.industry <> '' THEN EXCLUDED.industry ELSE ${SCHEMA}.seo_client_settings.industry END,
+           updated_at = NOW()`,
+        [customerId, JSON.stringify(domains.rows.map((row) => row.domain)), nextIndustry],
+      );
+      return { id: site.id, project_name: nextName, domain: nextDomain, industry: nextIndustry };
+    });
+  }
+
   async upsertSettings(customerId: number, body: SeoSettingsUpdateBody): Promise<SeoClientSettings> {
-    const existing = await this.getSettings(customerId);
+    const existing = await this.getStoredSettings(customerId);
     const merged: SeoClientSettings = {
       ...existing,
       domains: body.domains ?? existing.domains,

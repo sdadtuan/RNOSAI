@@ -9,6 +9,9 @@ export function translateCwvError(raw: string): string {
   if (/timeout|AbortError|aborted/i.test(text)) {
     return 'PageSpeed hết thời gian chờ. Thử lại sau.';
   }
+  if (/seo_cwv_snapshots|42P01|42703|seo_schema_not_ready/i.test(text)) {
+    return 'Chưa sẵn sàng schema CWV. Cần bảng seo_aeo.seo_cwv_snapshots (deploy/sql/seo_aeo_gate_d.sql) và liên kết client. Không tự áp dụng SQL lên production.';
+  }
   return text;
 }
 

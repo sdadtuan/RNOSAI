@@ -15,6 +15,13 @@ import { useSeoScope } from '@/components/seo-agent/useSeoScope';
 import { EmptyState, ErrorCard, SeverityBadge, SkeletonRows, StatusChip, WorkflowBadge } from '@/components/seo-agent/bits';
 import { ExportDialog } from '@/components/seo-agent/ExportDialog';
 import { seoAgentListFilters } from '@/lib/seo-uat-batch1';
+import { searchSeoCustomers } from '@/lib/seo-agent-api';
+import {
+  seoAgentCustomerHref,
+  seoAgentCustomerPrimary,
+  seoAgentCustomerSecondary,
+  seoAgentSiteOptionLabel,
+} from '@/lib/seo-agent-customer';
 import { normalizeAlertTitleQuery, seoScopedHref } from '@/lib/seo-uat-batch3';
 import { displaySeoAlertTitle } from '@/lib/seo-uat-batch5';
 
@@ -58,7 +65,8 @@ function ListInner() {
   const [total, setTotal] = useState(0);
   const [counts, setCounts] = useState<ItemCounts | null>(null);
   const [countsMissing, setCountsMissing] = useState('');
-  const [sites, setSites] = useState<Array<{ id: string; domain: string }>>([]);
+  const [sites, setSites] = useState<Array<{ id: string; domain: string; customer_id?: string | null; customer_name?: string | null }>>([]);
+  const [customers, setCustomers] = useState<Array<{ id: string; name: string; code?: string | null }>>([]);
   const [message, setMessage] = useState('');
   const [pending, setPending] = useState(true);
   const [exportOpen, setExportOpen] = useState(false);
@@ -103,9 +111,21 @@ function ListInner() {
       setCounts(out);
       setCountsMissing('');
     }).catch(() => setCountsMissing('Không tải được số liệu.'));
-    void seoFetch<{ data: Array<{ id: string; domain: string }> }>(token, '/api/v1/seo-agent/sites')
-      .then((out) => setSites(out.data ?? []))
-      .catch(() => setSites([]));
+    void Promise.all([
+      seoFetch<{ data: Array<{ id: string; domain: string; customer_id?: string | null; customer_name?: string | null }> }>(token, '/api/v1/seo-agent/sites').catch(() => ({ data: [] })),
+      searchSeoCustomers(token, '').catch(() => ({ data: [] })),
+    ]).then(([siteOut, customerOut]) => {
+      const siteRows = siteOut.data ?? [];
+      setSites(siteRows);
+      const merged = new Map<string, { id: string; name: string; code?: string | null }>();
+      (customerOut.data ?? []).forEach((row) => merged.set(row.id, row));
+      siteRows.forEach((site) => {
+        const id = String(site.customer_id ?? '').trim();
+        if (!id || merged.has(id)) return;
+        merged.set(id, { id, name: String(site.customer_name ?? '').trim() || `Khách #${id}`, code: null });
+      });
+      setCustomers([...merged.values()]);
+    });
   };
 
   useEffect(() => { load(); }, [token, params.toString()]);
@@ -163,9 +183,32 @@ function ListInner() {
           </div>
           <div className="filters" data-sa="filters">
             <span className="lbl">Lọc:</span>
+            <select
+              aria-label="Khách hàng"
+              value={scope.customerId}
+              onChange={(event) => {
+                const customerId = event.target.value;
+                const hit = customers.find((row) => row.id === customerId);
+                setScope({
+                  customerId,
+                  customerName: hit?.name ?? '',
+                  customerCode: hit?.code ?? null,
+                  projectId: '',
+                  projectName: '',
+                });
+              }}
+            >
+              <option value="">Khách hàng: Tất cả</option>
+              {scope.customerId && !customers.some((row) => row.id === scope.customerId) ? (
+                <option value={scope.customerId}>{scope.customerName || `Khách #${scope.customerId}`} (#{scope.customerId})</option>
+              ) : null}
+              {customers.map((customer) => (
+                <option key={customer.id} value={customer.id}>{customer.name} (#{customer.id})</option>
+              ))}
+            </select>
             <select aria-label="Site" value={filters.site_id} onChange={(event) => replace({ site_id: event.target.value })}>
               <option value="">Site: Tất cả</option>
-              {sites.map((site) => <option key={site.id} value={site.id}>{site.domain}</option>)}
+              {sites.map((site) => <option key={site.id} value={site.id}>{seoAgentSiteOptionLabel(site)}</option>)}
             </select>
             <select aria-label="Loại" value={filters.proposal_type} onChange={(event) => replace({ proposal_type: event.target.value })}>
               <option value="">Loại: Tất cả</option>
@@ -201,7 +244,13 @@ function ListInner() {
                 <article key={row.id} className="list-card">
                   <SeverityBadge severity={row.severity} group={row.severity_group} />
                   <Link href={href}><b>{displaySeoAlertTitle(row.title)}</b></Link>
-                  <span className="hint">{typeLabel(row.proposal_type)} · {row.site?.domain || row.domain || '—'} · {formatListTime(row.created_at)}</span>
+                  <span className="hint">
+                    {seoAgentCustomerHref(row) ? (
+                      <Link href={seoAgentCustomerHref(row) as string} onClick={(event) => event.stopPropagation()}>{seoAgentCustomerPrimary(row)}</Link>
+                    ) : seoAgentCustomerPrimary(row)}
+                    {seoAgentCustomerSecondary(row) ? ` · ${seoAgentCustomerSecondary(row)}` : ''}
+                    {` · ${typeLabel(row.proposal_type)} · ${row.site?.domain || row.domain || '—'} · ${formatListTime(row.created_at)}`}
+                  </span>
                   <StatusChip status={row.status} />
                 </article>
               );
@@ -213,7 +262,7 @@ function ListInner() {
             <table className="sa-table" data-sa="table">
               <thead>
                 <tr>
-                  <th data-sa="th">Mức độ</th><th>Tiêu đề</th><th>Loại</th><th>Site</th><th>Workflow</th><th>Tạo lúc</th><th>Hết hạn</th><th>Trạng thái</th><th></th>
+                  <th data-sa="th">Mức độ</th><th>Tiêu đề</th><th>Loại</th><th>Khách hàng</th><th>Site</th><th>Workflow</th><th>Tạo lúc</th><th>Hết hạn</th><th>Trạng thái</th><th></th>
                 </tr>
               </thead>
               <tbody>
@@ -229,6 +278,12 @@ function ListInner() {
                       <td data-sa="td"><SeverityBadge severity={row.severity} group={row.severity_group} /></td>
                       <td><div className="ttl"><Link href={href} onClick={(event) => event.stopPropagation()}>{displaySeoAlertTitle(row.title)}</Link></div>{row.external_ref ? <span className="ref">{row.external_ref}</span> : null}</td>
                       <td className="cat">{typeLabel(row.proposal_type)}</td>
+                      <td className="customer">
+                        {seoAgentCustomerHref(row) ? (
+                          <Link href={seoAgentCustomerHref(row) as string} onClick={(event) => event.stopPropagation()}>{seoAgentCustomerPrimary(row)}</Link>
+                        ) : <span>{seoAgentCustomerPrimary(row)}</span>}
+                        {seoAgentCustomerSecondary(row) ? <small className="hint">{seoAgentCustomerSecondary(row)}</small> : null}
+                      </td>
                       <td className="site">{row.site?.domain || row.domain || '—'}</td>
                       <td><WorkflowBadge code={row.workflow_code} /></td>
                       <td>{formatListTime(row.created_at)}</td>

@@ -28,4 +28,12 @@ export class SeoRanksService {
   shareOfVoice(customerId: number, topN?: number): Promise<SeoRankSovSummary> {
     return this.repo.shareOfVoice(customerId, topN ?? 10);
   }
+
+  listSnapshots(customerId: number, filters?: { from?: string; to?: string; device?: string; market?: string }) {
+    return this.repo.listSnapshots(customerId, filters).then((snapshots) => ({ ok: true, snapshots }));
+  }
+
+  syncOnboardingKeywords(customerId: number) {
+    return this.repo.syncOnboardingKeywords(customerId).then((out) => ({ ok: true, ...out }));
+  }
 }

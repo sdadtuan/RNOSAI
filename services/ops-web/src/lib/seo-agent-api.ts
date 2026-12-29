@@ -114,6 +114,14 @@ export function fetchSeoBudgetPreview(token: string) {
   );
 }
 
+export function fetchSeoAgentSites(token: string) {
+  return seoFetch<{ data: Array<Record<string, unknown>> }>(token, '/api/v1/seo-agent/sites');
+}
+
+export function fetchSeoSiteStore(token: string, siteId: string) {
+  return seoFetch<{ data: Record<string, unknown> }>(token, `/api/v1/seo-agent/sites/${siteId}/store`);
+}
+
 export function fetchSeoKeywords(token: string, siteId: string) {
   return seoFetch<{ data: Array<{ id: string; keyword: string; target_url: string | null; device: string; depth: number; priority: number }> }>(
     token,

@@ -121,13 +121,17 @@ export async function mirrorGscDay(client: MirrorSql, customerId: number, day: M
   return result.rowCount ?? 0;
 }
 
-/** Inserts a technical issue once per (customer_id, fingerprint). Existing rows, including their workflow status, are left alone. */
+/** Inserts a technical issue once per (customer_id, fingerprint). Recrawl refreshes last check and reopens a previously resolved row if the issue returned. */
 export async function mirrorTechnicalIssue(client: MirrorSql, customerId: number, siteId: string, issue: MirrorIssue): Promise<number> {
   const result = await client.query(
     `INSERT INTO ${SCHEMA}.seo_technical_issues
        (customer_id, url, issue_type, severity, status, description, impact_notes, discovered_at, fingerprint)
      VALUES ($1::int, $2, $3, $4, $5, $6, $7, COALESCE($8::timestamptz, NOW()), $9)
-     ON CONFLICT (customer_id, fingerprint) WHERE fingerprint IS NOT NULL DO NOTHING`,
+     ON CONFLICT (customer_id, fingerprint) WHERE fingerprint IS NOT NULL DO UPDATE
+       SET description = EXCLUDED.description,
+           impact_notes = EXCLUDED.impact_notes,
+           severity = EXCLUDED.severity,
+           status = CASE WHEN ${SCHEMA}.seo_technical_issues.status IN ('closed', 'verified', 'resolved') THEN 'open' ELSE ${SCHEMA}.seo_technical_issues.status END`,
     [
       customerId,
       issue.url ?? '',
@@ -174,9 +178,35 @@ export function technicalIssuesOf(payload: SeoPersist): PersistIssue[] {
   return [];
 }
 
+/** Crawl fingerprints that still belong to this site, including non-technical groups. */
+export function crawlIssueFingerprints(siteId: string, payload: SeoPersist): string[] {
+  if (payload.kind !== 'crawl') return [];
+  return payload.issues
+    .filter((issue) => issue.code)
+    .map((issue) => mirrorFingerprint(siteId, issue.code, issue.url));
+}
+
+export function normalizeSiteHost(domain: unknown): string {
+  const raw = String(domain ?? '').trim().toLowerCase();
+  if (!raw) return '';
+  try {
+    const withProto = raw.includes('://') ? raw : `https://${raw}`;
+    return new URL(withProto).hostname.replace(/^www\./, '');
+  } catch {
+    return raw.replace(/^https?:\/\//, '').split('/')[0]?.replace(/^www\./, '') ?? '';
+  }
+}
+
+export function issueUrlHost(url: unknown): string {
+  return normalizeSiteHost(url);
+}
+
+const ISSUE_HOST_SQL = `lower(regexp_replace(split_part(regexp_replace(COALESCE(url, ''), '^https?://', '', 'i'), '/', 1), '^www\\.', '', 'i'))`;
+
 function wantsMirror(payload: SeoPersist): boolean {
   if (payload.kind === 'page_metrics') return payload.rows.some((row) => (row.strategy || 'mobile') === 'mobile');
   if (payload.kind === 'gsc') return payload.daily.length > 0;
+  if (payload.kind === 'crawl') return true;
   return technicalIssuesOf(payload).length > 0;
 }
 
@@ -209,10 +239,40 @@ export async function mirrorPayloadToSeoAeo(client: MirrorSql, siteId: string, p
         mirrored = true;
       }
     } else {
+      const seen: string[] = payload.kind === 'crawl' ? crawlIssueFingerprints(siteId, payload) : [];
       for (const issue of technicalIssuesOf(payload)) {
         if (!issue.code || !issue.message) continue;
         await mirrorTechnicalIssue(client, customerId, siteId, { ...issue, discoveredAt: null });
+        if (payload.kind !== 'crawl') seen.push(mirrorFingerprint(siteId, issue.code, issue.url));
         mirrored = true;
+      }
+      if (payload.kind === 'crawl') {
+        const siteRow = await client.query(`SELECT domain FROM seo_agent_sites WHERE id = $1::uuid`, [siteId]);
+        const domain = normalizeSiteHost(siteRow.rows[0]?.domain);
+        if (domain) {
+          await client.query(
+            `UPDATE ${SCHEMA}.seo_technical_issues
+                SET status = 'resolved', resolved_at = NOW(), last_checked_at = NOW()
+              WHERE customer_id = $1
+                AND status NOT IN ('closed', 'verified', 'resolved')
+                AND fingerprint IS NOT NULL
+                AND ($2::text[] IS NULL OR NOT (fingerprint = ANY($2::text[])))
+                AND ${ISSUE_HOST_SQL} = $3`,
+            [customerId, seen.length ? seen : null, domain],
+          ).catch(async () => {
+            await client.query(
+              `UPDATE ${SCHEMA}.seo_technical_issues
+                  SET status = 'resolved', resolved_at = NOW()
+                WHERE customer_id = $1
+                  AND status NOT IN ('closed', 'verified', 'resolved')
+                  AND fingerprint IS NOT NULL
+                  AND ($2::text[] IS NULL OR NOT (fingerprint = ANY($2::text[])))
+                  AND ${ISSUE_HOST_SQL} = $3`,
+              [customerId, seen.length ? seen : null, domain],
+            ).catch(() => undefined);
+          });
+          mirrored = true;
+        }
       }
     }
   });

@@ -15,14 +15,17 @@ import { onboardingProjectMessage } from './project-required';
 import { countValidTrackedKeywords, mergeGeoPrompts, unknownIndustryPromptNotice } from '@/lib/seo-uat-batch1';
 import { seoScopedHref } from '@/lib/seo-uat-batch3';
 import { seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
+import { competitorsFormText, pickExistingOnboardingSite, sameAsProfileError } from '@/lib/seo-uat-consolidated';
 import {
   createSeoProject,
   deleteSeoPrompt,
   downloadSeoFile,
+  fetchSeoAgentSites,
   fetchSeoAgentTemplates,
   fetchSeoBudgetPreview,
   fetchSeoKeywords,
   fetchSeoProjects,
+  fetchSeoSiteStore,
   fetchSeoPromptCatalog,
   fetchSeoPrompts,
   fetchSeoTestRuns,
@@ -106,7 +109,7 @@ function SeoOnboardingPage() {
   const [projectMeta, setProjectMeta] = useState<{ available: boolean; projectCount: number; tier: string | null }>({ available: false, projectCount: 0, tier: null });
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [projectsError, setProjectsError] = useState('');
-  const [projectPick, setProjectPick] = useState('');
+  const [projectPick, setProjectPick] = useState(() => searchParams.get('project_id') ?? '');
   const [projectName, setProjectName] = useState('');
   const [newProject, setNewProject] = useState(false);
   const [templates, setTemplates] = useState<Array<{ code: string; name: string; group: string }>>([]);
@@ -145,12 +148,14 @@ function SeoOnboardingPage() {
   const [warning, setWarning] = useState('');
   const [channel] = useState<'crm' | 'pdf'>('crm');
   const [siteId, setSiteId] = useState('');
+  const [savedDomain, setSavedDomain] = useState('');
   const [testCode, setTestCode] = useState('');
   const [runs, setRuns] = useState<SeoTestRun[]>([]);
   const [imported, setImported] = useState(false);
   const [message, setMessage] = useState('');
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [siteConfigLoading, setSiteConfigLoading] = useState(false);
   const [previewErrors, setPreviewErrors] = useState<Array<{ sheet: string; row: number; message: string }>>([]);
   const [importBundles, setImportBundles] = useState<Array<Record<string, unknown>>>([]);
   const approver = isSeoApprover(user);
@@ -242,6 +247,65 @@ function SeoOnboardingPage() {
       .finally(() => setProjectsLoading(false));
   }, [token, customerId]);
 
+  useEffect(() => {
+    if (!token || !customerId || imported) {
+      setSiteConfigLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setSiteConfigLoading(true);
+    setSiteId('');
+    void fetchSeoAgentSites(token).then(async (out) => {
+      const site = pickExistingOnboardingSite(out.data ?? [], {
+        customerId,
+        projectId: projectPick || searchParams.get('project_id'),
+        siteId: searchParams.get('site_id'),
+      });
+      if (!site?.id) return;
+      const store = await fetchSeoSiteStore(token, String(site.id));
+      if (cancelled) return;
+      const data = store.data ?? {};
+      const siteRow = (data.site && typeof data.site === 'object' ? data.site : site) as Record<string, unknown>;
+      setSiteId(String(siteRow.id ?? site.id));
+      setSavedDomain(String(siteRow.domain ?? ''));
+      if (siteRow.domain) setDomain(String(siteRow.domain));
+      if (siteRow.base_url) setBaseUrl(String(siteRow.base_url));
+      if (siteRow.sitemap_url) setSitemapUrl(String(siteRow.sitemap_url));
+      if (siteRow.gsc_property) setGscProperty(String(siteRow.gsc_property));
+      if (siteRow.industry) setIndustry(String(siteRow.industry));
+      if (siteRow.language_code) setLanguage(String(siteRow.language_code));
+      if (siteRow.market_code) setMarket(String(siteRow.market_code));
+      if (siteRow.project_name) setProjectName(String(siteRow.project_name));
+      if (siteRow.url_pattern) setUrlPattern(String(siteRow.url_pattern));
+      setCompetitors(competitorsFormText(siteRow.competitors ?? site.competitors));
+      const seeds = Array.isArray(data.seeds) ? data.seeds as Array<{ keyword?: string }> : [];
+      if (seeds.length) setKeywords(seeds.map((row) => row.keyword || '').filter(Boolean).join('\n'));
+      const entity = data.entity && typeof data.entity === 'object' ? data.entity as { same_as?: string[]; legal_name?: string; faq?: Array<{ q?: string; a?: string }> } : null;
+      if (entity?.same_as) setSameAs(entity.same_as);
+      if (entity?.legal_name) setBrand(entity.legal_name);
+      if (entity?.faq) setFaq(entity.faq.map((row) => `${row.q || ''} | ${row.a || ''}`).join('\n'));
+      const trackedRows = Array.isArray(data.rankKeywords) ? data.rankKeywords as Array<{ keyword?: string; target_url?: string; device?: string; depth?: number; priority?: number }> : [];
+      if (trackedRows.length) {
+        setTracked(trackedRows.map((row) => ({
+          rowKey: newRowKey(),
+          keyword: row.keyword || '',
+          targetUrl: row.target_url || '',
+          device: row.device === 'mobile' ? 'mobile' as const : 'desktop' as const,
+          depth: row.depth || 30,
+          priority: row.priority || 2,
+        })));
+      }
+      const promptRows = Array.isArray(data.prompts) ? data.prompts as Array<{ id?: string; prompt_text?: string; industry?: string | null; intent?: string | null; priority?: number }> : [];
+      if (promptRows.length) {
+        setPrompts(promptRows.map((row) => ({ rowKey: newRowKey(), id: row.id, industry: row.industry ?? null, intent: row.intent ?? null, promptText: row.prompt_text || '', priority: row.priority || 1 })));
+      }
+      setMessage('Đã tải cấu hình dự án hiện có.');
+    }).catch(() => undefined).finally(() => {
+      if (!cancelled) setSiteConfigLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [token, customerId, imported, projectPick, searchParams]);
+
   const reloadPrompts = async (id: string) => {
     if (!token) return;
     const out = await fetchSeoPrompts(token, id);
@@ -288,6 +352,8 @@ function SeoOnboardingPage() {
 
   const body = (instantiateWorkflows: boolean) => ({
     customerId,
+    siteId: siteId || null,
+    confirmDomainChange: false,
     customerName: customerLabel,
     clientId: clientId || clientQuery.trim() || null,
     projectId: null,
@@ -328,6 +394,7 @@ function SeoOnboardingPage() {
   const projectError = onboardingProjectMessage(projectName, projectPick);
 
   const submit = async (instantiateWorkflows: boolean) => {
+    if (siteConfigLoading) return;
     if (projectError) return;
     if (!token) return;
     if (!projectPick && !projectName.trim()) {
@@ -341,8 +408,18 @@ function SeoOnboardingPage() {
     setSubmitting(true);
     setFormError('');
     try {
-      const out = await saveSeoOnboarding(token, body(instantiateWorkflows));
+      const payload = body(instantiateWorkflows);
+      if (siteId && savedDomain && domain.trim() && domain.trim() !== savedDomain) {
+        const warning = 'Đổi domain trên SEO Agent có thể ảnh hưởng kết nối GSC/GA4. Kết nối hiện tại được giữ nguyên. Tiếp tục lưu?';
+        if (!window.confirm(warning)) {
+          setSubmitting(false);
+          return;
+        }
+        payload.confirmDomainChange = true;
+      }
+      const out = await saveSeoOnboarding(token, payload);
       setSiteId(out.data.siteId);
+      setSavedDomain(domain.trim());
       const notes: string[] = [];
       try { await reloadPrompts(out.data.siteId); } catch { notes.push('Không tải lại được prompt.'); }
       try {
@@ -480,8 +557,8 @@ function SeoOnboardingPage() {
           </div>
           <div className={styles.actions}>
             <Link className="btn" href={seoScopedHref('/seo/agent', searchParams.toString())}>← SEO Agent</Link>
-            <button type="button" className="btn" disabled={submitting} onClick={() => void submit(false)}>{submitting ? 'Đang lưu…' : 'Lưu nháp'}</button>
-            <button type="button" className="btn btn-primary" disabled={submitting} onClick={() => void submit(true)}>{submitting ? 'Đang gửi…' : 'Gửi khởi tạo →'}</button>
+            <button type="button" className="btn" disabled={submitting || siteConfigLoading} onClick={() => void submit(false)}>{submitting ? 'Đang lưu…' : siteConfigLoading ? 'Đang tải…' : 'Lưu nháp'}</button>
+            <button type="button" className="btn btn-primary" disabled={submitting || siteConfigLoading} onClick={() => void submit(true)}>{submitting ? 'Đang gửi…' : siteConfigLoading ? 'Đang tải…' : 'Gửi khởi tạo →'}</button>
           </div>
         </div>
         {loading ? <p className={styles.hint}>Đang tải phiên đăng nhập…</p> : null}
@@ -618,18 +695,24 @@ function SeoOnboardingPage() {
             <label className={styles.field}>Thương hiệu & sameAs<input value={brand} onChange={(event) => setBrand(event.target.value)} /></label>
             <div className={styles.chips}>
               {([
-                ['Facebook', 'https://facebook.com/'],
-                ['Zalo OA', 'https://zalo.me/'],
-                ['Google Business', 'https://www.google.com/maps'],
-                ['YouTube', 'https://youtube.com/'],
+                ['Facebook', 'https://facebook.com/ten-trang'],
+                ['Zalo OA', 'https://zalo.me/ten-oa'],
+                ['Google Business', 'https://www.google.com/maps/place/ten-dia-diem'],
+                ['YouTube', 'https://youtube.com/@kenh'],
               ] as const).map(([label, url]) => (
-                <button type="button" key={label} className={styles.chip} onClick={() => setSameAs((current) => current.includes(url) ? current : [...current, url])}>{label}</button>
+                <button type="button" key={label} className={styles.chip} onClick={() => setSameAsInput(url)}>{label}</button>
               ))}
             </div>
             <label className={styles.field}>URL hồ sơ
               <span className={styles.actions}>
                 <input value={sameAsInput} placeholder="https://..." onChange={(event) => setSameAsInput(event.target.value)} />
-                <button type="button" className="btn" onClick={() => { if (sameAsInput.startsWith('http')) { setSameAs((current) => [...current, sameAsInput.trim()]); setSameAsInput(''); } }}>Thêm</button>
+                <button type="button" className="btn" onClick={() => {
+                  const err = sameAsProfileError(sameAsInput);
+                  if (err) { setFormError(err); return; }
+                  setSameAs((current) => current.includes(sameAsInput.trim()) ? current : [...current, sameAsInput.trim()]);
+                  setSameAsInput('');
+                  setFormError('');
+                }}>Thêm</button>
               </span>
               <span className={styles.hint}>Chỉ hồ sơ chính thức. Thiếu URL thì không lưu nhãn.</span>
               {sameAs.length === 0 ? <span className={styles.hint}>Chưa có hồ sơ sameAs.</span> : (

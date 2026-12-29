@@ -10,6 +10,7 @@ export interface SeoTechnicalIssueRow {
   impact_notes: string;
   assignee_id: number | null;
   discovered_at: string | null;
+  last_checked_at: string | null;
   resolved_at: string | null;
   crm_task_id: number | null;
   lifecycle_id: number | null;
@@ -36,11 +37,19 @@ export interface SeoCwvSnapshotRow {
 }
 
 export interface SeoCwvSummary {
-  pass_rate_pct: number;
+  pass_rate_pct: number | null;
   avg_lcp_ms: number | null;
   avg_cls: number | null;
+  avg_inp_ms: number | null;
   avg_performance_score: number | null;
   snapshot_count: number;
+  pass_count: number;
+  incomplete_count: number;
+  url_count: number;
+  device: string;
+  source: string;
+  checked_at: string | null;
+  formula: string;
 }
 
 export interface SeoCwvCaptureResult {
