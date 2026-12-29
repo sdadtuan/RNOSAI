@@ -161,7 +161,7 @@ class TestContentGraphHttp(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             transport("GET", "https://evil.example/v21.0/111", {"Authorization": "OAuth x"}, None)
         self.assertEqual(str(ctx.exception), E_HOST)
-        with self.assertRaises(ValueError):
+        with self.assertRaises(OSError):
             transport("GET", "https://graph.facebook.com/v21.0/111", {"Authorization": "OAuth x"}, None)
 
     def test_allowlist_denies_unknown_page(self) -> None:
@@ -283,6 +283,15 @@ class TestContentGraphHttp(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             session.register_object("999_foreign_post")
         self.assertEqual(str(ctx.exception), E_SESSION_OBJECT)
+
+    def test_preload_stored_rejects_foreign_prefix_for_page_111(self) -> None:
+        client = ContentGraphHttp(environ=BASE_ENV, base_url="http://127.0.0.1:1")
+        session = client.session_publish_transport(frozenset({"111"}), page_id="111")
+        with self.assertRaises(ValueError) as ctx:
+            session.preload_stored_object("999_12345")
+        self.assertEqual(str(ctx.exception), E_SESSION_OBJECT)
+        session.preload_stored_object("111_12345")
+        session.preload_stored_object("991122")
 
     def test_register_object_rejects_bare_numeric_id(self) -> None:
         client = ContentGraphHttp(environ=BASE_ENV, base_url="http://127.0.0.1:1")

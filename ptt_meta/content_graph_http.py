@@ -245,6 +245,7 @@ class SessionPublishTransport:
         oid = str(object_id or "").strip()
         if not _session_object_format_valid(oid):
             raise ValueError(E_SESSION_OBJECT)
+        _session_root_prefix_allowed(oid, page_id=self._page_id, ig_user_id=self._ig_user_id)
         self._session_ids.add(oid)
 
     def register_object(self, object_id: str, *, from_response: bool = False) -> None:
@@ -310,6 +311,19 @@ class ContentGraphHttp:
         if self._effective_port(parsed) != self._effective_port(base):
             raise ValueError(E_HOST)
 
+    def _remap_graph_url(self, url: str) -> str:
+        parsed = urllib.parse.urlparse(url)
+        base = urllib.parse.urlparse(self.base_url)
+        if base.hostname in {None, "graph.facebook.com"}:
+            return url
+        if parsed.hostname not in {"graph.facebook.com", "graph.instagram.com"}:
+            return url
+        port = f":{base.port}" if base.port else ""
+        netloc = f"{base.hostname}{port}"
+        return urllib.parse.urlunparse((
+            base.scheme, netloc, parsed.path, parsed.params, parsed.query, parsed.fragment,
+        ))
+
     def _send(
         self,
         method: str,
@@ -318,6 +332,7 @@ class ContentGraphHttp:
         body: bytes | None,
     ) -> tuple[int, dict[str, Any]]:
         self.request_count += 1
+        url = self._remap_graph_url(url)
         self._assert_runtime_host(url)
         parsed = urllib.parse.urlparse(url)
         _safe_path_only(url)

@@ -660,11 +660,33 @@ class PublishQueue:
                 job["ai_disclosure_verified"] = True
             self._mark_published(cur, job, payload, _as_dt(job["planned_at"]) or _now(self.service._clock))
 
-    def _register_session_object(self, graph: PublishGraphClient, object_id: str) -> None:
+    def _lookup_id_acceptable(self, object_id: str, job: Mapping[str, Any], checked: Mapping[str, Any]) -> bool:
+        target = checked.get("target") if isinstance(checked.get("target"), Mapping) else {}
+        page_id = str((target or {}).get("page_id") or "")
+        ig_user_id = str((target or {}).get("ig_user_id") or "")
+        oid = str(object_id or "").strip()
+        if "_" in oid:
+            prefix = oid.split("_", 1)[0]
+            roots = {item for item in (page_id, ig_user_id) if item}
+            return not roots or prefix in roots
+        if oid.isdigit():
+            return str(job.get("channel") or "") == "ig" and bool(ig_user_id)
+        return False
+
+    def _register_lookup_object(self, graph: PublishGraphClient, object_id: str) -> None:
         transport = graph.transport
-        if transport is not None and hasattr(transport, "register_object"):
+        if transport is None:
+            return
+        oid = str(object_id or "").strip()
+        if oid.isdigit() and hasattr(transport, "preload_stored_object"):
             try:
-                transport.register_object(object_id, from_response=False)
+                transport.preload_stored_object(oid)
+            except ValueError:
+                return
+            return
+        if hasattr(transport, "register_object"):
+            try:
+                transport.register_object(oid, from_response=False)
             except ValueError:
                 return
 
@@ -677,8 +699,17 @@ class PublishQueue:
             ):
                 found = self._lookup_written_object(cur, graph, job, checked)
                 if found:
-                    self._register_session_object(graph, found)
-                    if job.get("channel") == "ig" and self._last_unknown_step(cur, job)[0] == "ig_container":
+                    if not self._lookup_id_acceptable(found, job, checked):
+                        self._hold_unknown_needs_review(
+                            conn, cur, job, detail="Lookup trả ID không khớp target.",
+                        )
+                        return
+                    self._register_lookup_object(graph, found)
+                    if (
+                        job.get("channel") == "ig"
+                        and self._last_unknown_step(cur, job)[0] == "ig_container"
+                        and not str(found).strip().isdigit()
+                    ):
                         self._remember_container(cur, job, found)
                     else:
                         job["meta_object_id"] = found
