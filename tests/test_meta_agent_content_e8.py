@@ -65,6 +65,11 @@ class FakePublishGraph:
         self.raise_before_create: BaseException | None = None
         self.raise_on_get: BaseException | None = None
         self.raise_on_photo_n: int | None = None
+        self.feed_lookup_payload: dict[str, Any] | None = None
+        self.feed_lookup_fail: tuple[int, dict[str, Any]] | None = None
+        self.container_status_queues: dict[str, list[str]] = {}
+        self.ig_status_sequence: list[str] = []
+        self.force_container_status_once: str | None = None
         self._photo_posts = 0
 
     def __call__(
@@ -93,6 +98,10 @@ class FakePublishGraph:
         if method == "GET" and clean.endswith("/content_publishing_limit"):
             return 200, {"data": [{"quota_usage": self.quota_usage, "config": {"quota_total": self.quota_total}}]}
         if method == "GET" and (clean.endswith("/feed") or clean.endswith("/media")):
+            if self.feed_lookup_fail is not None:
+                return self.feed_lookup_fail
+            if self.feed_lookup_payload is not None:
+                return 200, dict(self.feed_lookup_payload)
             rows = []
             for key, value in self.created.items():
                 row = {"id": key, **value}
@@ -105,13 +114,35 @@ class FakePublishGraph:
                 exc = self.raise_on_get
                 self.raise_on_get = None
                 raise exc
-            stored = self.created.get(clean.lstrip("/"), {})
+            object_key = clean.lstrip("/")
+            stored = self.created.get(object_key, {})
+            queue = self.container_status_queues.get(object_key)
+            if queue is not None and queue:
+                status_code = queue.pop(0)
+                return 200, {
+                    "id": object_key,
+                    "status_code": status_code,
+                    "permalink": "https://example.invalid/p/1",
+                    "created_time": "2026-12-28T04:00:00+0000",
+                }
+            status_code = stored.get("status_code", "FINISHED")
+            if self.force_container_status_once and object_key in self.created:
+                status_code = self.force_container_status_once
+                self.force_container_status_once = None
+            elif (
+                self.ig_status_sequence
+                and object_key in self.created
+                and "/feed" not in clean
+                and not clean.endswith("/media")
+                and "content_publishing_limit" not in clean
+            ):
+                status_code = self.ig_status_sequence.pop(0)
             return 200, {
-                "id": clean.lstrip("/"),
+                "id": object_key,
                 "permalink": "https://example.invalid/p/1",
                 "is_published": stored.get("is_published", False),
                 "scheduled_publish_time": stored.get("scheduled_publish_time"),
-                "status_code": stored.get("status_code", "FINISHED"),
+                "status_code": status_code,
                 "is_ai_generated": stored.get("is_ai_generated"),
                 "created_time": "2026-12-28T04:00:00+0000",
             }

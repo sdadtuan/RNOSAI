@@ -12,16 +12,24 @@ import threading
 import unittest
 import uuid
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from unittest import mock
 from urllib.parse import urlparse
 
 from ptt_meta.content_approval import ContentApproval
+from ptt_meta.content_graph_http import (
+    PILOT_TARGETS_ENV,
+    TEST_BASE_URL_ENV,
+    TEST_TRANSPORT_FLAG,
+    resolve_content_publish_transport,
+)
+from ptt_meta.content_publish import PUBLISH_FLAG, REAL_FLAG, _as_dt
 from ptt_meta.content_compliance import ContentCompliance
 from ptt_meta.content_publish import ContentPublish, PublishError
 from ptt_meta.content_publish_api import dispatch_publish
-from ptt_meta.content_publish_queue import PublishQueue
+from ptt_meta.content_publish_queue import MEDIA_UNKNOWN_RETRY_LIMIT, PublishQueue
 from ptt_meta.content_publish_worker import LOCK_KEY, run_once
 from tests.meta_agent_net_guard import block_outbound_network
 from tests.test_meta_agent_content_e4_db import FakeDistortion, FakeLanding, FakeOcr
@@ -62,6 +70,194 @@ PAGE_PERMS = [
     "pages_read_user_engagement", "pages_show_list",
 ]
 IG_PERMS = ["instagram_basic", "instagram_content_publish"]
+
+class _E8IgGraphHandler(BaseHTTPRequestHandler):
+    calls: ClassVar[list[dict[str, Any]]] = []
+    next_container: ClassVar[int] = 1
+    status_polls: ClassVar[dict[str, int]] = {}
+    published_media_id: ClassVar[str] = "9123456789012"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def do_GET(self) -> None:
+        self._record("GET")
+        parsed = urlparse(self.path)
+        parts = parsed.path.strip("/").split("/")
+        if parts and parts[0].startswith("v"):
+            parts = parts[1:]
+        tail = parts[-1] if parts else ""
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        if tail == "content_publishing_limit":
+            payload = {"data": [{"quota_usage": 2, "config": {"quota_total": 37}}]}
+        elif len(parts) >= 2 and parts[-1] == "media":
+            payload = {"data": []}
+        elif tail == _E8IgGraphHandler.published_media_id:
+            payload = {
+                "id": tail,
+                "permalink": "https://example.invalid/p/ig",
+                "timestamp": "2026-12-28T06:00:05+0000",
+            }
+        else:
+            polls = _E8IgGraphHandler.status_polls.get(tail, 0)
+            _E8IgGraphHandler.status_polls[tail] = polls + 1
+            status = "IN_PROGRESS" if polls == 0 else "FINISHED"
+            payload = {"id": tail, "status_code": status}
+        self.wfile.write(json.dumps(payload).encode())
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length).decode() if length else ""
+        self._record("POST", body)
+        parsed = urlparse(self.path)
+        parts = parsed.path.strip("/").split("/")
+        if parts and parts[0].startswith("v"):
+            parts = parts[1:]
+        self.send_response(200)
+        self.end_headers()
+        if parts and parts[-1] == "media_publish":
+            oid = _E8IgGraphHandler.published_media_id
+            self.wfile.write(json.dumps({"id": oid}).encode())
+            return
+        oid = str(900000 + _E8IgGraphHandler.next_container)
+        _E8IgGraphHandler.next_container += 1
+        self.wfile.write(json.dumps({"id": oid}).encode())
+
+    def _record(self, method: str, body: str = "") -> None:
+        host = self.headers.get("Host", "127.0.0.1")
+        _E8IgGraphHandler.calls.append({
+            "method": method,
+            "path": self.path,
+            "url": f"http://{host}{self.path}",
+            "host": host.split(":")[0],
+            "body": body,
+        })
+
+
+def _start_e8_ig_graph_server() -> tuple[HTTPServer, str]:
+    _E8IgGraphHandler.calls = []
+    _E8IgGraphHandler.next_container = 1
+    _E8IgGraphHandler.status_polls = {}
+    server = HTTPServer(("127.0.0.1", 0), _E8IgGraphHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    host, port = server.server_address
+    return server, f"http://{host}:{port}"
+
+
+def _http_publish_env(*, page_id: str = "", ig_user_id: str = "") -> dict[str, str]:
+    env = dict(FLAGS)
+    env[REAL_FLAG] = "1"
+    env[PUBLISH_FLAG] = "1"
+    env[TEST_TRANSPORT_FLAG] = "1"
+    pilot = ig_user_id or page_id
+    env[PILOT_TARGETS_ENV] = pilot
+    return env
+
+
+def _with_test_base_url(env: dict[str, str], base_url: str) -> dict[str, str]:
+    merged = dict(env)
+    merged[TEST_BASE_URL_ENV] = base_url
+    return merged
+
+
+class _E8RecoverHttpHandler(BaseHTTPRequestHandler):
+    calls: ClassVar[list[dict[str, Any]]] = []
+    fail_feed_posts: ClassVar[int] = 0
+    fail_ig_media_posts: ClassVar[int] = 0
+    feed_lookup_payload: ClassVar[dict[str, Any] | None] = None
+    ig_media_lookup_payload: ClassVar[dict[str, Any] | None] = None
+    readback: ClassVar[dict[str, dict[str, Any]]] = {}
+    next_container: ClassVar[int] = 900001
+    published_ig_media_id: ClassVar[str] = "9123456789012"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def do_GET(self) -> None:
+        self._record("GET")
+        parsed = urlparse(self.path)
+        parts = parsed.path.strip("/").split("/")
+        if parts and parts[0].startswith("v"):
+            parts = parts[1:]
+        tail = parts[-1] if parts else ""
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        if tail == "content_publishing_limit":
+            payload: dict[str, Any] = {"data": [{"quota_usage": 0, "config": {"quota_total": 37}}]}
+        elif len(parts) >= 2 and parts[-1] == "media":
+            payload = dict(_E8RecoverHttpHandler.ig_media_lookup_payload or {"data": []})
+        elif len(parts) >= 2 and parts[-1] == "feed":
+            payload = dict(_E8RecoverHttpHandler.feed_lookup_payload or {"data": []})
+        elif tail in _E8RecoverHttpHandler.readback:
+            payload = dict(_E8RecoverHttpHandler.readback[tail])
+        else:
+            payload = {"id": tail, "status_code": "FINISHED"}
+        self.wfile.write(json.dumps(payload).encode())
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length).decode() if length else ""
+        parsed = urlparse(self.path)
+        parts = parsed.path.strip("/").split("/")
+        if parts and parts[0].startswith("v"):
+            parts = parts[1:]
+        if parts and parts[-1] == "feed" and _E8RecoverHttpHandler.fail_feed_posts > 0:
+            _E8RecoverHttpHandler.fail_feed_posts -= 1
+            self._record("POST", body)
+            self.connection.close()
+            return
+        if parts and parts[-1] == "media" and _E8RecoverHttpHandler.fail_ig_media_posts > 0:
+            _E8RecoverHttpHandler.fail_ig_media_posts -= 1
+            self._record("POST", body)
+            self.connection.close()
+            return
+        self._record("POST", body)
+        self.send_response(200)
+        self.end_headers()
+        if parts and parts[-1] == "media_publish":
+            oid = _E8RecoverHttpHandler.published_ig_media_id
+        elif parts and parts[-1] == "media":
+            oid = str(_E8RecoverHttpHandler.next_container)
+            _E8RecoverHttpHandler.next_container += 1
+        else:
+            root = parts[0] if parts else "111"
+            oid = f"{root}_{_E8RecoverHttpHandler.next_container}"
+            _E8RecoverHttpHandler.next_container += 1
+        self.wfile.write(json.dumps({"id": oid, "post_id": oid}).encode())
+
+    def do_DELETE(self) -> None:
+        self._record("DELETE")
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps({"success": True}).encode())
+
+    def _record(self, method: str, body: str = "") -> None:
+        host = self.headers.get("Host", "127.0.0.1")
+        _E8RecoverHttpHandler.calls.append({
+            "method": method,
+            "path": self.path,
+            "url": f"http://{host}{self.path}",
+            "host": host.split(":")[0],
+            "body": body,
+        })
+
+
+def _start_e8_recover_graph_server() -> tuple[HTTPServer, str]:
+    _E8RecoverHttpHandler.calls = []
+    _E8RecoverHttpHandler.fail_feed_posts = 0
+    _E8RecoverHttpHandler.fail_ig_media_posts = 0
+    _E8RecoverHttpHandler.feed_lookup_payload = None
+    _E8RecoverHttpHandler.ig_media_lookup_payload = None
+    _E8RecoverHttpHandler.readback = {}
+    _E8RecoverHttpHandler.next_container = 900001
+    server = HTTPServer(("127.0.0.1", 0), _E8RecoverHttpHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    host, port = server.server_address
+    return server, f"http://{host}:{port}"
+
 
 TABLES = (
     "publish_jobs", "publish_attempts", "publish_targets", "meta_connections",
@@ -368,6 +564,47 @@ class _Base(unittest.TestCase):
             {"client_id": kwargs.get("client", CLIENT_A), "content_item_id": item_id, "target_id": target_id},
         )
 
+    def _target_map(self, target_id: str) -> dict[str, Any]:
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "SELECT page_id, ig_user_id FROM publish_targets WHERE id = %s::uuid",
+                (target_id,),
+            )
+            row = cur.fetchone()
+        self.assertIsNotNone(row)
+        return {"page_id": row[0], "ig_user_id": row[1]}
+
+    def _run_http_publish_queue(
+        self,
+        service: ContentPublish,
+        job_id: str,
+        target_id: str,
+        base_url: str,
+        env: dict[str, str],
+    ) -> None:
+        del job_id, target_id
+        run_env = _with_test_base_url(env, base_url)
+        http_service = ContentPublish(
+            self.app_connect,
+            clock=service._clock,
+            environ=run_env,
+            decrypt=_decrypt,
+            media_url=_media,
+        )
+        with block_outbound_network():
+            PublishQueue(http_service).process_tenant(TENANT_A)
+
+    def _notification_texts(self, needle: str = "") -> list[str]:
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "SELECT payload FROM notification_outbox WHERE tenant_id = %s::uuid ORDER BY created_at",
+                (TENANT_A,),
+            )
+            rows = [str(row[0]) for row in cur.fetchall()]
+        if not needle:
+            return rows
+        return [text for text in rows if needle in text]
+
     def job_count(self) -> int:
         with self.admin.cursor() as cur:
             cur.execute("SELECT count(*) FROM publish_jobs")
@@ -605,7 +842,8 @@ class TestWorkerFlows(_Base):
         stored = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
         self.assertEqual(stored["hold_reason"], "transport_missing")
 
-    def test_real_flag_still_has_no_network_path(self) -> None:
+    def test_real_flag_without_pilot_allowlist_has_no_network_path(self) -> None:
+        """REAL on but empty PTT_META_CONTENT_PILOT_TARGET_IDS → no HTTP transport, job stays transport_missing."""
         item_id, target_id, _cycle = self.ready()
         job = self.enqueue(item_id, target_id)
         env = dict(FLAGS)
@@ -684,7 +922,402 @@ class TestWorkerFlows(_Base):
         done = service.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
         self.assertTrue(any("content_publishing_limit" in call["path"] for call in fake.calls) or done["state"] != "PUBLISHED")
         self.assertNotIn("/me", [call["path"] for call in fake.calls])
-        self.assertTrue(all("graph.instagram.com" not in url for url in fake.urls))
+
+    def test_ig_container_in_progress_then_publish(self) -> None:
+        item_id = self.item(channel="ig", fmt="photo", check=False)
+        asset_id = str(uuid.uuid4())
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO content_assets (
+                    id, tenant_id, content_item_id, aspect_ratio, mime, bytes, storage_ref, origin, client_id, selected
+                ) VALUES (%s, %s, %s, '1:1', 'image/jpeg', 1000, 'local/e8.jpg', 'real', %s, true)
+                """,
+                (asset_id, TENANT_A, item_id, CLIENT_A),
+            )
+            cur.execute(
+                "INSERT INTO asset_provenance (tenant_id, asset_id, params) VALUES (%s, %s, '{}'::jsonb)",
+                (TENANT_A, asset_id),
+            )
+        ContentCompliance(
+            self.app_connect, ocr=FakeOcr("Bài giới thiệu."), distortion=FakeDistortion(), landing=FakeLanding(),
+        ).check_item(TENANT_A, CLIENT_A, item_id)
+        target_id = self.target(channel="ig")
+        self.approve(item_id)
+        job = self.enqueue(item_id, target_id)
+        server, base = _start_e8_ig_graph_server()
+        try:
+            target = self._target_map(target_id)
+            ig_user_id = str(target["ig_user_id"])
+            env = _http_publish_env(ig_user_id=ig_user_id)
+            container_clock = CLOCK + timedelta(hours=1, minutes=30)
+            service = ContentPublish(
+                self.app_connect, clock=lambda: container_clock, environ=env,
+                decrypt=_decrypt, media_url=_media,
+            )
+            self._run_http_publish_queue(service, job["id"], target_id, base, env)
+            mid = service.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+            self.assertTrue(mid.get("container_id"))
+            with self.admin.cursor() as cur:
+                cur.execute(
+                    "UPDATE publish_jobs SET next_attempt_at = %s WHERE id = %s::uuid",
+                    (container_clock, job["id"]),
+                )
+            self._run_http_publish_queue(service, job["id"], target_id, base, env)
+            publish_clock = CLOCK + timedelta(hours=2, seconds=5)
+            publish_service = ContentPublish(
+                self.app_connect, clock=lambda: publish_clock, environ=env,
+                decrypt=_decrypt, media_url=_media,
+            )
+            self._run_http_publish_queue(publish_service, job["id"], target_id, base, env)
+            done = publish_service.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+            self.assertEqual(done["state"], "PUBLISHED")
+            self.assertEqual(done.get("meta_object_id"), _E8IgGraphHandler.published_media_id)
+            for call in _E8IgGraphHandler.calls:
+                self.assertNotIn("graph.instagram.com", call.get("url", ""))
+                self.assertNotEqual(call.get("host"), "graph.instagram.com")
+            self.assertNotIn("/me", [c["path"] for c in _E8IgGraphHandler.calls])
+        finally:
+            server.shutdown()
+
+    def test_unknown_lookup_foreign_prefix_holds_without_object_get(self) -> None:
+        caption = "Bài giới thiệu."
+        item_id, target_id, _ = self.ready(caption=caption)
+        job = self.enqueue(item_id, target_id)
+        planned = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)["planned_at"]
+        stamp = int(_as_dt(planned).timestamp())  # type: ignore[union-attr]
+        target = self._target_map(target_id)
+        page_id = str(target["page_id"])
+        env = _http_publish_env(page_id=page_id)
+        server, base = _start_e8_recover_graph_server()
+        try:
+            _E8RecoverHttpHandler.fail_feed_posts = 1
+            service = ContentPublish(
+                self.app_connect, clock=lambda: CLOCK, environ=_with_test_base_url(env, base),
+                decrypt=_decrypt, media_url=_media,
+            )
+            with block_outbound_network():
+                PublishQueue(service).process_tenant(TENANT_A)
+            posts_after_write = len([
+                c for c in _E8RecoverHttpHandler.calls
+                if c["method"] == "POST" and c["path"].endswith("/feed")
+            ])
+            self.assertEqual(posts_after_write, 1)
+            with self.admin.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE publish_jobs
+                       SET state = 'QUEUED', hold_reason = NULL, next_attempt_at = %s
+                     WHERE id = %s
+                    """,
+                    (CLOCK, job["id"]),
+                )
+            _E8RecoverHttpHandler.feed_lookup_payload = {
+                "data": [{
+                    "id": "999_12345",
+                    "message": caption,
+                    "scheduled_publish_time": stamp,
+                    "created_time": "2026-12-28T04:00:05+0000",
+                }],
+            }
+            calls_before = len(_E8RecoverHttpHandler.calls)
+            with block_outbound_network():
+                PublishQueue(service).process_tenant(TENANT_A)
+            stored = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+            self.assertEqual(stored["state"], "ON_HOLD")
+            self.assertEqual(stored["hold_reason"], "unknown_write_needs_review")
+            self.assertNotEqual(stored.get("meta_object_id"), "999_12345")
+            self.assertTrue(self._notification_texts("đối chiếu"))
+            self.assertTrue(all("999_12345" not in c["path"] for c in _E8RecoverHttpHandler.calls))
+            with block_outbound_network():
+                PublishQueue(service).process_tenant(TENANT_A)
+            new_calls = _E8RecoverHttpHandler.calls[calls_before:]
+            self.assertTrue(all("999_12345" not in c["path"] for c in new_calls))
+            self.assertFalse(any(c["method"] == "DELETE" and "999_12345" in c["path"] for c in new_calls))
+        finally:
+            server.shutdown()
+
+    def test_unknown_lookup_ig_bare_numeric_published_same_pass(self) -> None:
+        caption = "Bài IG số trần."
+        item_id = self.item(channel="ig", fmt="photo", check=False, caption=caption)
+        asset_id = str(uuid.uuid4())
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO content_assets (
+                    id, tenant_id, content_item_id, aspect_ratio, mime, bytes, storage_ref, origin, client_id, selected
+                ) VALUES (%s, %s, %s, '1:1', 'image/jpeg', 1000, 'local/e8.jpg', 'real', %s, true)
+                """,
+                (asset_id, TENANT_A, item_id, CLIENT_A),
+            )
+            cur.execute(
+                "INSERT INTO asset_provenance (tenant_id, asset_id, params) VALUES (%s, %s, '{}'::jsonb)",
+                (TENANT_A, asset_id),
+            )
+        ContentCompliance(
+            self.app_connect, ocr=FakeOcr(caption), distortion=FakeDistortion(), landing=FakeLanding(),
+        ).check_item(TENANT_A, CLIENT_A, item_id)
+        target_id = self.target(channel="ig")
+        self.approve(item_id)
+        job = self.enqueue(item_id, target_id)
+        media_id = "9123456789012"
+        target = self._target_map(target_id)
+        ig_user_id = str(target["ig_user_id"])
+        env = _http_publish_env(ig_user_id=ig_user_id)
+        server, base = _start_e8_recover_graph_server()
+        try:
+            _E8RecoverHttpHandler.fail_ig_media_posts = 1
+            early_clock = CLOCK + timedelta(hours=1, minutes=30)
+            service = ContentPublish(
+                self.app_connect, clock=lambda: early_clock, environ=_with_test_base_url(env, base),
+                decrypt=_decrypt, media_url=_media,
+            )
+            with block_outbound_network():
+                PublishQueue(service).process_tenant(TENANT_A)
+            with self.admin.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT 1 FROM publish_attempts
+                     WHERE job_id = %s::uuid AND step = 'ig_container' AND outcome = 'unknown'
+                    """,
+                    (job["id"],),
+                )
+                self.assertIsNotNone(cur.fetchone())
+            with self.admin.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE publish_jobs
+                       SET state = 'QUEUED', hold_reason = NULL, next_attempt_at = %s
+                     WHERE id = %s
+                    """,
+                    (early_clock, job["id"]),
+                )
+            _E8RecoverHttpHandler.ig_media_lookup_payload = {
+                "data": [{
+                    "id": media_id,
+                    "caption": caption,
+                    "timestamp": "2026-12-28T04:00:05+0000",
+                }],
+            }
+            _E8RecoverHttpHandler.readback[media_id] = {
+                "id": media_id,
+                "permalink": "https://example.invalid/p/ig",
+                "timestamp": "2026-12-28T04:00:05+0000",
+            }
+            with block_outbound_network():
+                PublishQueue(service).process_tenant(TENANT_A)
+            stored = service.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+            self.assertEqual(stored["state"], "PUBLISHED")
+            self.assertEqual(stored.get("meta_object_id"), media_id)
+            media_posts_final = len([
+                c for c in _E8RecoverHttpHandler.calls
+                if c["method"] == "POST" and c["path"].endswith("/media")
+            ])
+            self.assertEqual(media_posts_final, 1)
+        finally:
+            server.shutdown()
+
+    def test_stored_foreign_meta_object_holds_only_that_job(self) -> None:
+        target_id = self.target(channel="fb_page")
+        bad_item = self.item()
+        good_item = self.item()
+        self.approve(bad_item)
+        self.approve(good_item)
+        bad_job = self.enqueue(bad_item, target_id)
+        good_job = self.enqueue(good_item, target_id)
+        target = self._target_map(target_id)
+        page_id = str(target["page_id"])
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE publish_jobs
+                   SET meta_object_id = %s, state = 'META_SCHEDULED', next_attempt_at = %s
+                 WHERE id = %s::uuid
+                """,
+                ("999_8888", CLOCK, bad_job["id"]),
+            )
+        server, base = _start_e8_recover_graph_server()
+        try:
+            env = _http_publish_env(page_id=page_id)
+            service = ContentPublish(
+                self.app_connect,
+                clock=lambda: CLOCK + timedelta(hours=1),
+                environ=_with_test_base_url(env, base),
+                decrypt=_decrypt,
+                media_url=_media,
+            )
+            with block_outbound_network():
+                PublishQueue(service).process_tenant(TENANT_A)
+            bad_stored = service.get_job(TENANT_A, "admin-a", bad_job["id"], client_id=CLIENT_A)
+            good_stored = service.get_job(TENANT_A, "admin-a", good_job["id"], client_id=CLIENT_A)
+            self.assertEqual(bad_stored["state"], "ON_HOLD")
+            self.assertEqual(bad_stored["hold_reason"], "stored_object_foreign")
+            self.assertTrue(self._notification_texts("dừng"))
+            self.assertTrue(all("999_8888" not in c["path"] for c in _E8RecoverHttpHandler.calls))
+            self.assertNotEqual(good_stored.get("hold_reason"), "stored_object_foreign")
+            self.assertEqual(good_stored["state"], "META_SCHEDULED", good_stored)
+            self.assertTrue(any(
+                c["method"] == "POST" and c["path"].endswith("/feed")
+                for c in _E8RecoverHttpHandler.calls
+            ))
+        finally:
+            server.shutdown()
+
+    def test_lookup_arabic_indic_digits_not_persisted_without_followup_http(self) -> None:
+        caption = "Bài chữ số Ả Rập."
+        item_id, target_id, _ = self.ready(caption=caption)
+        job = self.enqueue(item_id, target_id)
+        stored_job = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        target = self._target_map(target_id)
+        page_id = str(target["page_id"])
+        arabic_suffix_id = f"{page_id}_\u0661\u0662"
+        env = _http_publish_env(page_id=page_id)
+        server, base = _start_e8_recover_graph_server()
+        try:
+            _E8RecoverHttpHandler.fail_feed_posts = 1
+            service = ContentPublish(
+                self.app_connect, clock=lambda: CLOCK, environ=_with_test_base_url(env, base),
+                decrypt=_decrypt, media_url=_media,
+            )
+            with block_outbound_network():
+                PublishQueue(service).process_tenant(TENANT_A)
+            with self.admin.cursor() as cur:
+                cur.execute(
+                    "UPDATE publish_jobs SET state = 'QUEUED', hold_reason = NULL, next_attempt_at = %s WHERE id = %s",
+                    (CLOCK, job["id"]),
+                )
+            _E8RecoverHttpHandler.feed_lookup_payload = {
+                "data": [{
+                    "id": arabic_suffix_id,
+                    "message": caption,
+                    "scheduled_publish_time": int(_as_dt(stored_job["planned_at"]).timestamp()),  # type: ignore[union-attr]
+                    "created_time": "2026-12-28T04:00:05+0000",
+                }],
+            }
+            posts_before = len([
+                c for c in _E8RecoverHttpHandler.calls if c["method"] == "POST" and c["path"].endswith("/feed")
+            ])
+            with block_outbound_network():
+                PublishQueue(service).process_tenant(TENANT_A)
+            stored = service.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+            self.assertEqual(stored["state"], "ON_HOLD")
+            self.assertEqual(stored["hold_reason"], "unknown_write_needs_review")
+            self.assertIsNone(stored.get("meta_object_id"))
+            self.assertEqual(posts_before, len([
+                c for c in _E8RecoverHttpHandler.calls if c["method"] == "POST" and c["path"].endswith("/feed")
+            ]))
+            self.assertTrue(all(arabic_suffix_id not in c["path"] for c in _E8RecoverHttpHandler.calls))
+        finally:
+            server.shutdown()
+
+    def test_invalid_test_base_url_holds_jobs_without_stopping_batch(self) -> None:
+        item_a = self.item()
+        item_b = self.item()
+        target_id = self.target(channel="fb_page")
+        self.approve(item_a)
+        self.approve(item_b)
+        job_a = self.enqueue(item_a, target_id)
+        job_b = self.enqueue(item_b, target_id)
+        target = self._target_map(target_id)
+        page_id = str(target["page_id"])
+        env = _http_publish_env(page_id=page_id)
+        env[TEST_BASE_URL_ENV] = "https://evil.example.invalid"
+        service = ContentPublish(
+            self.app_connect, clock=lambda: CLOCK + timedelta(hours=1),
+            environ=env, decrypt=_decrypt, media_url=_media,
+        )
+        with block_outbound_network():
+            processed = PublishQueue(service).process_tenant(TENANT_A)
+        self.assertEqual(processed, 2)
+        for job_id in (job_a["id"], job_b["id"]):
+            stored = service.get_job(TENANT_A, "admin-a", job_id, client_id=CLIENT_A)
+            self.assertEqual(stored["state"], "ON_HOLD")
+            self.assertEqual(stored["hold_reason"], "transport_missing")
+            self.assertIsNone(stored.get("lease_owner"))
+
+    def test_cancel_preload_hold_returns_actual_reason(self) -> None:
+        fake = FakePublishGraph()
+        target_id = self.target(channel="fb_page")
+        target = self._target_map(target_id)
+        page_id = str(target["page_id"])
+        cases = (
+            ("999_7777", "stored_object_foreign"),
+            (f"{page_id}/oops", "unknown_write_needs_review"),
+        )
+        publish = ContentPublish(
+            self.app_connect, clock=lambda: CLOCK, environ=FLAGS,
+            decrypt=_decrypt, media_url=_media, transport=fake,
+        )
+        queue = PublishQueue(publish, transport=fake)
+        conn = self.app_connect()
+        try:
+            for meta_id, expected in cases:
+                item_id = self.item()
+                self.approve(item_id)
+                job = self.enqueue(item_id, target_id)
+                with self.admin.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE publish_jobs
+                           SET meta_object_id = %s, state = 'META_SCHEDULED', lease_owner = 'e8-worker',
+                               lease_expires_at = %s
+                         WHERE id = %s::uuid
+                        """,
+                        (meta_id, CLOCK + timedelta(hours=1), job["id"]),
+                    )
+                fake.calls.clear()
+                with conn.cursor() as cur:
+                    self.service()._scope(cur, TENANT_A, CLIENT_A)
+                    loaded = self.service()._load_job(cur, TENANT_A, job["id"])
+                    loaded["lease_owner"] = "e8-worker"
+                    reason = queue.cancel_scheduled_on_meta(
+                        conn, cur, loaded, reason="kill", actor="e8-worker", user_cancel=False,
+                    )
+                self.assertEqual(reason, expected, meta_id)
+                self.assertEqual(fake.calls, [])
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_unknown_lookup_malformed_id_not_persisted(self) -> None:
+        caption = "Bài định dạng sai."
+        item_id, target_id, _ = self.ready(caption=caption)
+        job = self.enqueue(item_id, target_id)
+        stored_job = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        target = self._target_map(target_id)
+        page_id = str(target["page_id"])
+        malformed = f"{page_id}_123?x=1"
+        env = _http_publish_env(page_id=page_id)
+        server, base = _start_e8_recover_graph_server()
+        try:
+            _E8RecoverHttpHandler.fail_feed_posts = 1
+            service = ContentPublish(
+                self.app_connect, clock=lambda: CLOCK, environ=_with_test_base_url(env, base),
+                decrypt=_decrypt, media_url=_media,
+            )
+            with block_outbound_network():
+                PublishQueue(service).process_tenant(TENANT_A)
+            with self.admin.cursor() as cur:
+                cur.execute(
+                    "UPDATE publish_jobs SET state = 'QUEUED', hold_reason = NULL, next_attempt_at = %s WHERE id = %s",
+                    (CLOCK, job["id"]),
+                )
+            _E8RecoverHttpHandler.feed_lookup_payload = {
+                "data": [{
+                    "id": malformed,
+                    "message": caption,
+                    "scheduled_publish_time": int(_as_dt(stored_job["planned_at"]).timestamp()),  # type: ignore[union-attr]
+                    "created_time": "2026-12-28T04:00:05+0000",
+                }],
+            }
+            with block_outbound_network():
+                PublishQueue(service).process_tenant(TENANT_A)
+            stored = service.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+            self.assertEqual(stored["state"], "ON_HOLD")
+            self.assertIsNone(stored.get("meta_object_id"))
+            self.assertTrue(self._notification_texts("đối chiếu"))
+        finally:
+            server.shutdown()
 
     def test_advisory_lock_second_worker_is_busy(self) -> None:
         holder = _connect(self.url, autocommit=False)
@@ -890,7 +1523,7 @@ class TestRequiredCoverage(_Base):
         with block_outbound_network():
             PublishQueue(later, transport=fake).process_tenant(TENANT_A)
         done = later.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
-        self.assertEqual(done["state"], "PUBLISHED")
+        self.assertEqual(done["state"], "PUBLISHED", done.get("hold_reason"))
 
     def test_reels_schedule_and_daily_limit(self) -> None:
         item_id = self.item(fmt="reel", check=False)
@@ -1588,6 +2221,11 @@ class TestReviewFixes(_Base):
         creates_after_first = len([
             call for call in fake.calls if call["method"] == "POST" and call["path"].endswith("/feed")
         ])
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE publish_jobs SET state = 'QUEUED', hold_reason = NULL, next_attempt_at = %s WHERE id = %s",
+                (CLOCK, job["id"]),
+            )
         with block_outbound_network():
             PublishQueue(self.service(), transport=fake).process_tenant(TENANT_A)
         stored = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
@@ -1599,6 +2237,174 @@ class TestReviewFixes(_Base):
             call for call in fake.calls if call["method"] == "POST" and call["path"].endswith("/feed")
         ])
         self.assertEqual(creates_after_second, creates_after_first)
+
+    def _assert_unknown_feed_lookup_holds_without_second_post(self, feed_payload: dict[str, Any]) -> None:
+        item_id, target_id, _ = self.ready()
+        job = self.enqueue(item_id, target_id)
+        fake = FakePublishGraph()
+        fake.raise_before_create = TimeoutError("timeout")
+        with block_outbound_network():
+            PublishQueue(self.service(), transport=fake).process_tenant(TENANT_A)
+        posts_after_write = len([
+            call for call in fake.calls if call["method"] == "POST" and call["path"].endswith("/feed")
+        ])
+        self.assertEqual(posts_after_write, 1)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE publish_jobs SET state = 'QUEUED', hold_reason = NULL, next_attempt_at = %s WHERE id = %s",
+                (CLOCK, job["id"]),
+            )
+        fake.raise_before_create = None
+        fake.feed_lookup_payload = feed_payload
+        with block_outbound_network():
+            PublishQueue(self.service(), transport=fake).process_tenant(TENANT_A)
+        stored = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        self.assertEqual(stored["state"], "ON_HOLD")
+        self.assertEqual(stored["hold_reason"], "unknown_write_needs_review")
+        posts_final = len([
+            call for call in fake.calls if call["method"] == "POST" and call["path"].endswith("/feed")
+        ])
+        self.assertEqual(posts_final, 1)
+
+    def test_unknown_feed_lookup_empty_data_holds(self) -> None:
+        self._assert_unknown_feed_lookup_holds_without_second_post({"data": []})
+
+    def test_unknown_feed_lookup_missing_data_holds(self) -> None:
+        self._assert_unknown_feed_lookup_holds_without_second_post({})
+
+    def test_unknown_feed_lookup_bad_data_type_holds(self) -> None:
+        self._assert_unknown_feed_lookup_holds_without_second_post({"data": "not-a-list"})
+
+    def _assert_unknown_recover_graph_error_holds_single_post(
+        self,
+        lookup_fail: tuple[int, dict[str, Any]],
+    ) -> None:
+        item_id, target_id, _ = self.ready(caption="Bài đối soát lỗi Graph.")
+        job = self.enqueue(item_id, target_id)
+        fake = FakePublishGraph()
+        fake.raise_before_create = TimeoutError("timeout")
+        with block_outbound_network():
+            PublishQueue(self.service(), transport=fake).process_tenant(TENANT_A)
+        posts = len([c for c in fake.calls if c["method"] == "POST" and c["path"].endswith("/feed")])
+        self.assertEqual(posts, 1)
+        fake.raise_before_create = None
+        fake.feed_lookup_fail = lookup_fail
+        svc = self.service()
+        for _ in range(2):
+            stored = svc.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+            if stored["state"] == "ON_HOLD":
+                svc.retry(TENANT_A, "admin-a", job["id"])
+            with block_outbound_network():
+                PublishQueue(svc, transport=fake).process_tenant(TENANT_A)
+        stored = svc.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        self.assertEqual(stored["state"], "ON_HOLD")
+        self.assertEqual(stored["hold_reason"], "unknown_write_needs_review")
+        posts_final = len([c for c in fake.calls if c["method"] == "POST" and c["path"].endswith("/feed")])
+        self.assertEqual(posts_final, 1)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                SELECT step, outcome FROM publish_attempts
+                 WHERE job_id = %s AND step = 'recover_unknown'
+                """,
+                (job["id"],),
+            )
+            rows = cur.fetchall()
+        self.assertTrue(rows)
+        self.assertTrue(all(row[1] == "unknown" for row in rows))
+
+    def test_unknown_recover_token_invalid_holds_single_post(self) -> None:
+        self._assert_unknown_recover_graph_error_holds_single_post(
+            (400, {"error": {"code": 190, "message": "token"}}),
+        )
+
+    def test_unknown_recover_403_holds_single_post(self) -> None:
+        self._assert_unknown_recover_graph_error_holds_single_post(
+            (403, {"error": {"code": 10, "message": "denied"}}),
+        )
+
+    def test_unknown_recover_429_holds_single_post(self) -> None:
+        self._assert_unknown_recover_graph_error_holds_single_post(
+            (429, {"error": {"code": 4, "message": "rate"}}),
+        )
+
+    def test_carousel_third_photo_500_once_then_succeeds(self) -> None:
+        item_id = self.item(fmt="carousel", check=False)
+        for _ in range(3):
+            self.asset(item_id)
+        ContentCompliance(
+            self.app_connect, ocr=FakeOcr("Bài giới thiệu."), distortion=FakeDistortion(), landing=FakeLanding(),
+        ).check_item(TENANT_A, CLIENT_A, item_id)
+        target_id = self.target()
+        self.approve(item_id)
+        job = self.enqueue(item_id, target_id)
+
+        class FailThirdPhotoOnce(FakePublishGraph):
+            def __init__(self) -> None:
+                super().__init__()
+                self._failed_third = False
+
+            def __call__(self, method, url, headers, body=None):
+                from urllib.parse import urlparse
+
+                parsed = urlparse(url)
+                parts = parsed.path.strip("/").split("/", 1)
+                clean = "/" + (parts[1] if len(parts) > 1 else parts[0])
+                if method == "POST" and clean.endswith("/photos"):
+                    self._photo_posts += 1
+                    if self._photo_posts == 3 and not self._failed_third:
+                        self._failed_third = True
+                        return 500, {"error": {"message": "boom"}}
+                return super().__call__(method, url, headers, body)
+
+        fake = FailThirdPhotoOnce()
+        queue = PublishQueue(self.service(), transport=fake)
+        with block_outbound_network():
+            queue.process_tenant(TENANT_A)
+        mid = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        self.assertEqual(mid["state"], "QUEUED")
+        with block_outbound_network():
+            queue.process_tenant(TENANT_A)
+        done = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        self.assertEqual(done["state"], "META_SCHEDULED")
+
+    def test_carousel_media_unknown_exceeds_limit_holds(self) -> None:
+        item_id = self.item(fmt="carousel", check=False)
+        for _ in range(3):
+            self.asset(item_id)
+        ContentCompliance(
+            self.app_connect, ocr=FakeOcr("Bài giới thiệu."), distortion=FakeDistortion(), landing=FakeLanding(),
+        ).check_item(TENANT_A, CLIENT_A, item_id)
+        target_id = self.target()
+        self.approve(item_id)
+        job = self.enqueue(item_id, target_id)
+
+        class FailThirdPhotoAlways(FakePublishGraph):
+            def __call__(self, method, url, headers, body=None):
+                from urllib.parse import urlparse
+
+                parsed = urlparse(url)
+                parts = parsed.path.strip("/").split("/", 1)
+                clean = "/" + (parts[1] if len(parts) > 1 else parts[0])
+                if method == "POST" and clean.endswith("/photos"):
+                    self._photo_posts += 1
+                    if self._photo_posts == 3:
+                        raise ConnectionResetError("reset")
+                return super().__call__(method, url, headers, body)
+
+        fake = FailThirdPhotoAlways()
+        svc = self.service()
+        queue = PublishQueue(svc, transport=fake)
+        for _ in range(MEDIA_UNKNOWN_RETRY_LIMIT + 2):
+            with block_outbound_network():
+                queue.process_tenant(TENANT_A)
+            stored = svc.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+            if stored["state"] == "ON_HOLD":
+                break
+            fake._photo_posts = 0
+        stored = svc.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        self.assertEqual(stored["state"], "ON_HOLD")
+        self.assertEqual(stored["hold_reason"], "unknown_write_needs_review")
 
     def test_cancel_and_reschedule_refuse_active_lease(self) -> None:
         item_id, target_id, _ = self.ready()

@@ -10,6 +10,18 @@ import re
 from typing import Any, Callable, Mapping, Optional
 from urllib.parse import urlencode, urlparse
 
+from ptt_meta.content_graph_http import (
+    E_BODY_TOKEN,
+    E_HOST,
+    E_METHOD,
+    E_PATH,
+    E_PILOT_DENIED,
+    E_PILOT_EMPTY,
+    E_REAL_OFF,
+    E_REDIRECT,
+    E_RESPONSE,
+    E_SESSION_OBJECT,
+)
 from ptt_meta.graph_reader import OBJECT_ID
 from ptt_meta.graph_version import GRAPH_VERSION_UNSET, graph_api_version
 
@@ -76,11 +88,22 @@ class PublishGraphClient:
             raise PublishGraphError("graph_host_invalid")
         headers = {"Authorization": f"OAuth {token}"}
         self.requests.append({"method": method.upper(), "path": clean})
+        upper = method.upper()
         try:
-            status, payload = self.transport(method.upper(), url, headers, dict(body) if body else None)
+            status, payload = self.transport(upper, url, headers, dict(body) if body else None)
+        except ValueError as exc:
+            raise _publish_graph_from_value(exc, upper) from exc
         except (TimeoutError, ConnectionResetError, ConnectionError, OSError) as exc:
+            reason = str(exc)
+            if reason in {
+                E_REAL_OFF, E_PILOT_EMPTY, GRAPH_VERSION_UNSET, "vault_not_configured",
+                "transport_missing", "kill_switch_active:K0",
+            }:
+                raise PublishGraphError("transport_missing") from exc
             raise PublishGraphError("transport_unknown") from exc
         data = payload if isinstance(payload, dict) else {}
+        if status >= 500 and upper in {"POST", "DELETE"}:
+            raise PublishGraphError("transport_unknown", http_status=status)
         if status >= 400 or data.get("error"):
             err = data.get("error") if isinstance(data.get("error"), dict) else {}
             code = int(err.get("code") or 0) or None
@@ -93,6 +116,13 @@ class PublishGraphClient:
             raise PublishGraphError(
                 "graph_error", http_status=status, meta_code=code, meta_subcode=sub, message=message,
             )
+        if upper == "POST":
+            object_id = str(data.get("post_id") or data.get("id") or data.get("video_id") or "")
+            if object_id and hasattr(self.transport, "register_object"):
+                try:
+                    self.transport.register_object(object_id, from_response=True)
+                except ValueError:
+                    raise PublishGraphError("transport_unknown") from None
         return data
 
     def _assert_path(self, path: str, method: str) -> None:
@@ -106,3 +136,21 @@ class PublishGraphClient:
         if first != "me" and not OBJECT_ID.fullmatch(first) and first not in {"me"}:
             if not re.fullmatch(r"[A-Za-z0-9_]+", first):
                 raise PublishGraphError("object_id_invalid")
+
+
+def _publish_graph_from_value(exc: ValueError, method: str) -> PublishGraphError:
+    msg = str(exc)
+    write = method in {"POST", "DELETE"}
+    if msg == E_PILOT_DENIED:
+        return PublishGraphError("content_pilot_target_denied")
+    if msg in {E_BODY_TOKEN, E_SESSION_OBJECT}:
+        return PublishGraphError(
+            "graph_body_token_forbidden" if msg == E_BODY_TOKEN else "object_id_invalid",
+        )
+    if msg in {E_HOST, E_METHOD, E_PATH}:
+        return PublishGraphError("graph_host_invalid" if msg == E_HOST else "object_id_invalid")
+    if msg in {E_REDIRECT, E_RESPONSE} or (write and msg in {E_HOST, E_METHOD, E_PATH}):
+        return PublishGraphError("transport_unknown")
+    if write:
+        return PublishGraphError("transport_unknown")
+    return PublishGraphError("graph_error")

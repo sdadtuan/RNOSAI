@@ -127,8 +127,31 @@ class ContentInsights:
         self._connect = connect
         self._clock = clock
         self._environ = environ
+        self._transport = transport
         self._publish = ContentPublish(connect, clock=clock, environ=environ, decrypt=decrypt, transport=transport)
         self._graph = PublishGraphClient(transport=transport, environ=environ)
+
+    def _graph_for(
+        self,
+        job: Mapping[str, Any] | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> PublishGraphClient:
+        if self._transport is not None:
+            return PublishGraphClient(transport=self._transport, environ=self._environ)
+        from ptt_meta.content_graph_http import (
+            resolve_content_publish_transport,
+            resolve_content_publish_transport_optional_target,
+        )
+
+        resolved = None
+        if job is not None and target is not None:
+            resolved = resolve_content_publish_transport(self._environ, job, target, flow="insights")
+        else:
+            resolved = resolve_content_publish_transport_optional_target(
+                self._environ, job=job, target=target, flow="insights",
+            )
+        return PublishGraphClient(transport=resolved, environ=self._environ)
 
     def me(self, tenant: str, actor: str, *, client_scope: Any = "*") -> dict[str, Any]:
         require_insights(self._environ)
@@ -198,9 +221,17 @@ class ContentInsights:
                 if blocked:
                     conn.commit()
                     return {"ran": True, "skipped": True, "reason": reason, "fetched": 0}
-                if not self._graph.available:
-                    conn.commit()
-                    return {"ran": True, "skipped": True, "reason": "transport_missing", "fetched": 0}
+                if self._transport is None:
+                    from ptt_meta.content_graph_http import content_real_gate_ok
+                    from ptt_meta.content_graph_http import E_PILOT_EMPTY, E_REAL_OFF
+                    from ptt_meta.graph_version import GRAPH_VERSION_UNSET
+
+                    gate = content_real_gate_ok(self._environ, "insights")
+                    if gate is not None:
+                        conn.commit()
+                        if gate in {E_REAL_OFF, E_PILOT_EMPTY, GRAPH_VERSION_UNSET, "vault_not_configured"}:
+                            gate = "transport_missing"
+                        return {"ran": True, "skipped": True, "reason": gate, "fetched": 0}
                 jobs = self._published_jobs(cur, tenant)
                 targets = self._connected_targets(cur, tenant)
             conn.commit()
@@ -226,6 +257,10 @@ class ContentInsights:
 
     def _read_post(self, tenant: str, job: Mapping[str, Any]) -> str:
         names = _metric_names("post", str(job["channel"]))
+        target = {
+            "page_id": job.get("page_id"),
+            "ig_user_id": job.get("ig_user_id"),
+        }
         return self._fetch_and_store(
             tenant,
             client_id=str(job["client_id"]),
@@ -236,6 +271,8 @@ class ContentInsights:
             object_id=str(job["meta_object_id"]),
             token_blob=job.get("token_blob"),
             names=names,
+            job=job,
+            target=target,
         )
 
     def _read_account(self, tenant: str, target: Mapping[str, Any]) -> str:
@@ -253,6 +290,8 @@ class ContentInsights:
             object_id=str(object_id),
             token_blob=target.get("token_blob"),
             names=_metric_names(scope, str(target["channel"])),
+            job=None,
+            target=target,
         )
 
     def _fetch_and_store(
@@ -267,13 +306,18 @@ class ContentInsights:
         object_id: str,
         token_blob: Any,
         names: Mapping[str, str],
+        job: Mapping[str, Any] | None = None,
+        target: Mapping[str, Any] | None = None,
     ) -> str:
         token = self._publish.decrypt_blob(token_blob)
         if not token:
             return "skipped"
+        graph = self._graph_for(job=job, target=target)
+        if not graph.available:
+            return "transport_missing" if self._transport is None else "skipped"
         metric_q = ",".join(names.values())
         try:
-            payload = self._graph.request(
+            payload = graph.request(
                 "GET", f"/{object_id}/insights", token, query={"metric": metric_q} if metric_q else None,
             )
         except PublishGraphError as exc:
@@ -393,6 +437,7 @@ class ContentInsights:
         cur.execute(
             """
             SELECT j.id::text, j.client_id::text, j.target_id::text, j.channel, j.meta_object_id,
+                   t.page_id, t.ig_user_id,
                    CASE WHEN j.channel = 'fb_page' THEN t.page_token_encrypted ELSE c.token_encrypted END AS token_blob
               FROM publish_jobs j
               JOIN publish_targets t ON t.tenant_id = j.tenant_id AND t.id = j.target_id

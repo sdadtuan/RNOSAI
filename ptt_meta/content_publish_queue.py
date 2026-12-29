@@ -35,6 +35,8 @@ WRITE_STEPS = frozenset({
     "ig_container_child", "ig_container", "ig_publish",
 })
 
+MEDIA_UNKNOWN_RETRY_LIMIT = 3
+
 
 class PublishQueue:
     def __init__(self, service: ContentPublish, *, transport: Any = None) -> None:
@@ -44,8 +46,40 @@ class PublishQueue:
         self._gate_job: dict[str, Any] | None = None
         self._gate_mode = "publish"
 
-    def graph(self) -> PublishGraphClient:
-        return PublishGraphClient(transport=self.transport, environ=self.service._environ)
+    def graph(
+        self,
+        job: Mapping[str, Any] | None = None,
+        *,
+        target: Mapping[str, Any] | None = None,
+    ) -> PublishGraphClient:
+        self._graph_preload_hold = None
+        transport = self.transport
+        if job is not None and target is not None:
+            from ptt_meta.content_graph_http import (
+                resolve_content_publish_transport,
+                stored_job_preload_hold_reason,
+            )
+
+            page_id = str(target.get("page_id") or "")
+            ig_user_id = str(target.get("ig_user_id") or "")
+            hold = stored_job_preload_hold_reason(
+                job, page_id=page_id, ig_user_id=ig_user_id, strict_shape=transport is None,
+            )
+            if hold:
+                self._graph_preload_hold = hold
+            elif transport is None:
+                transport = resolve_content_publish_transport(self.service._environ, job, target)
+        return PublishGraphClient(transport=transport, environ=self.service._environ)
+
+    def _abort_if_stored_graph_objects_blocked(
+        self, conn: Any, cur: Any, job: dict[str, Any],
+    ) -> bool:
+        reason = getattr(self, "_graph_preload_hold", None)
+        if not reason:
+            return False
+        self._hold(cur, job, str(reason))
+        self._notify(conn, job, f"Job đăng {job['id']} dừng: {reason}.")
+        return True
 
     def _attempt(self, cur: Any, job: Mapping[str, Any], step: str, outcome: str, *,
                  method: str | None = None, path: str | None = None, http_status: int | None = None,
@@ -288,11 +322,45 @@ class PublishQueue:
             return "", None
         return str(row[0] or ""), _as_dt(row[1])
 
+    def _media_unknown_attempt_count(self, cur: Any, job: Mapping[str, Any]) -> int:
+        step, _started = self._last_unknown_step(cur, job)
+        if not (
+            step == "fb_photo"
+            or step.startswith("fb_photo_")
+            or step.startswith("ig_container_child")
+        ):
+            return 0
+        cur.execute(
+            """
+            SELECT COUNT(*) FROM publish_attempts
+             WHERE tenant_id = %s::uuid AND job_id = %s::uuid
+               AND step = %s AND outcome = 'unknown'
+               AND attempt_no > COALESCE((
+                    SELECT MAX(attempt_no) FROM publish_attempts
+                     WHERE tenant_id = %s::uuid AND job_id = %s::uuid
+                       AND step = %s AND outcome = 'ok'
+               ), 0)
+            """,
+            (
+                str(job["tenant_id"]), str(job["id"]), step,
+                str(job["tenant_id"]), str(job["id"]), step,
+            ),
+        )
+        row = cur.fetchone()
+        return int(row[0] or 0) if row else 0
+
     def _retryable_media_unknown(self, cur: Any, job: Mapping[str, Any]) -> bool:
+        if self._media_unknown_attempt_count(cur, job) >= MEDIA_UNKNOWN_RETRY_LIMIT:
+            return False
         step, _started = self._last_unknown_step(cur, job)
         if str(job.get("format") or "") == "carousel" and (step == "fb_photo" or step.startswith("fb_photo_")):
             return True
         return step.startswith("ig_container_child")
+
+    def _hold_unknown_needs_review(self, conn: Any, cur: Any, job: dict[str, Any], *, detail: str = "") -> None:
+        self._hold(cur, job, "unknown_write_needs_review")
+        suffix = f" {detail}" if detail else ""
+        self._notify(conn, job, f"Job đăng {job['id']} ghi Meta không rõ kết quả, cần người đối chiếu.{suffix}")
 
     def _begin_attempt(self, cur: Any, job: dict[str, Any]) -> None:
         cur.execute(
@@ -305,6 +373,7 @@ class PublishQueue:
         job["_attempt_no"] = int(cur.fetchone()[0]) + 1
 
     def process_job(self, conn: Any, cur: Any, job: dict[str, Any]) -> None:
+        self._graph_preload_hold = None
         tenant = str(job["tenant_id"])
         client = str(job["client_id"])
         now = _now(self.service._clock)
@@ -333,7 +402,9 @@ class PublishQueue:
             if str(job.get("approval_fingerprint") or "") != str(checked.get("fingerprint") or ""):
                 self._attempt(cur, job, "recheck", "held", error_code="fingerprint_mismatch")
                 if uncertain:
-                    graph = self.graph()
+                    graph = self.graph(job, target=checked.get("target") if checked else None)
+                    if self._abort_if_stored_graph_objects_blocked(conn, cur, job):
+                        return
                     if graph.available:
                         self._recover_unknown(conn, cur, job, graph, checked)
                     else:
@@ -363,7 +434,9 @@ class PublishQueue:
                 self._notify(conn, job, f"Job đăng {job['id']} quá giờ, cần người quyết.")
                 return
 
-        graph = self.graph()
+        graph = self.graph(job, target=checked.get("target"))
+        if self._abort_if_stored_graph_objects_blocked(conn, cur, job):
+            return
         if not graph.available:
             self._hold(cur, job, "transport_missing")
             return
@@ -409,7 +482,19 @@ class PublishQueue:
             else:
                 self._process_fb_scheduled(conn, cur, job, checked, graph, policy, now)
         except PublishGraphError as exc:
-            if exc.code in {"transport_unknown", "lease_lost"}:
+            if exc.code == "lease_lost":
+                return
+            if exc.code == "transport_unknown":
+                note_publish_failure(
+                    cur, conn, job, reason="transport_unknown", immediate=False,
+                    clock_now=_now(self.service._clock), environ=self.service._environ,
+                )
+                if not self._retryable_media_unknown(cur, job):
+                    self._hold_unknown_needs_review(
+                        conn, cur, job,
+                        detail="Vượt ngưỡng thử lại ảnh/container." if self._media_unknown_attempt_count(cur, job)
+                        >= MEDIA_UNKNOWN_RETRY_LIMIT else "",
+                    )
                 return
             self._handle_graph_error(conn, cur, job, policy, exc)
         finally:
@@ -509,6 +594,10 @@ class PublishQueue:
             self._remember_object(cur, job, object_id, state=remember_state, scheduled=scheduled)
         elif remember == "container" and object_id:
             self._remember_container(cur, job, object_id)
+        if object_id:
+            transport = graph.transport
+            if transport is not None and hasattr(transport, "register_object"):
+                transport.register_object(object_id, from_response=True)
         self._commit_scope(conn, cur, job)
         return created
 
@@ -598,35 +687,92 @@ class PublishQueue:
                 job["ai_disclosure_verified"] = True
             self._mark_published(cur, job, payload, _as_dt(job["planned_at"]) or _now(self.service._clock))
 
+    def _lookup_id_acceptable(self, object_id: str, job: Mapping[str, Any], checked: Mapping[str, Any]) -> bool:
+        from ptt_meta.content_graph_http import lookup_graph_object_id_acceptable
+
+        target = checked.get("target") if isinstance(checked.get("target"), Mapping) else {}
+        page_id = str((target or {}).get("page_id") or "")
+        ig_user_id = str((target or {}).get("ig_user_id") or "")
+        return lookup_graph_object_id_acceptable(
+            object_id, job, page_id=page_id, ig_user_id=ig_user_id,
+        )
+
+    def _register_lookup_object(self, graph: PublishGraphClient, object_id: str) -> None:
+        transport = graph.transport
+        if transport is None:
+            return
+        from ptt_meta.content_graph_http import _ascii_digits_only
+
+        oid = str(object_id or "").strip()
+        if _ascii_digits_only(oid) and hasattr(transport, "preload_stored_object"):
+            try:
+                transport.preload_stored_object(oid)
+            except ValueError:
+                return
+            return
+        if hasattr(transport, "register_object"):
+            try:
+                transport.register_object(oid, from_response=False)
+            except ValueError:
+                return
+
     def _recover_unknown(self, conn: Any, cur: Any, job: dict[str, Any], graph: PublishGraphClient,
                          checked: Mapping[str, Any]) -> None:
-        if not job.get("meta_object_id") and not (job.get("channel") == "ig" and job.get("container_id") and not self._unknown_publish(cur, job)):
-            found = self._lookup_written_object(cur, graph, job, checked)
-            if found:
-                if job.get("channel") == "ig" and self._last_unknown_step(cur, job)[0] == "ig_container":
-                    self._remember_container(cur, job, found)
-                else:
-                    job["meta_object_id"] = found
-                    cur.execute(
-                        """
-                        UPDATE publish_jobs SET meta_object_id = %s, updated_at = %s
-                         WHERE tenant_id = %s::uuid AND id = %s::uuid
-                           AND lease_owner = %s AND state = %s AND planned_at = %s
-                        """,
-                        (
-                            found, _now(self.service._clock), str(job["tenant_id"]), str(job["id"]),
-                            job.get("lease_owner"), job.get("state"), job.get("planned_at"),
-                        ),
-                    )
-                    if cur.rowcount != 1:
+        from ptt_meta.content_graph_http import _ascii_digits_only
+
+        tenant = str(job["tenant_id"])
+        try:
+            if not job.get("meta_object_id") and not (
+                job.get("channel") == "ig" and job.get("container_id") and not self._unknown_publish(cur, job)
+            ):
+                found = self._lookup_written_object(cur, graph, job, checked)
+                if found:
+                    if not self._lookup_id_acceptable(found, job, checked):
+                        self._hold_unknown_needs_review(
+                            conn, cur, job, detail="Lookup trả ID không khớp target.",
+                        )
                         return
-            else:
-                self._hold(cur, job, "unknown_write_needs_review")
-                self._notify(conn, job, f"Job đăng {job['id']} ghi Meta không rõ kết quả, cần người đối chiếu.")
+                    self._register_lookup_object(graph, found)
+                    if (
+                        job.get("channel") == "ig"
+                        and self._last_unknown_step(cur, job)[0] == "ig_container"
+                        and not _ascii_digits_only(str(found).strip())
+                    ):
+                        self._remember_container(cur, job, found)
+                    else:
+                        job["meta_object_id"] = found
+                        cur.execute(
+                            """
+                            UPDATE publish_jobs SET meta_object_id = %s, updated_at = %s
+                             WHERE tenant_id = %s::uuid AND id = %s::uuid
+                               AND lease_owner = %s AND state = %s AND planned_at = %s
+                            """,
+                            (
+                                found, _now(self.service._clock), tenant, str(job["id"]),
+                                job.get("lease_owner"), job.get("state"), job.get("planned_at"),
+                            ),
+                        )
+                        if cur.rowcount != 1:
+                            return
+                else:
+                    self._hold(cur, job, "unknown_write_needs_review")
+                    self._notify(conn, job, f"Job đăng {job['id']} ghi Meta không rõ kết quả, cần người đối chiếu.")
+                    return
+            if job.get("channel") == "ig" and job.get("container_id") and not job.get("meta_object_id"):
                 return
-        if job.get("channel") == "ig" and job.get("container_id") and not job.get("meta_object_id"):
-            return
-        self._readback_published(cur, job, graph, checked)
+            self._readback_published(cur, job, graph, checked)
+        except PublishGraphError as exc:
+            if exc.code in {"graph_error", "transport_unknown"}:
+                note_publish_failure(
+                    cur, conn, job, reason=exc.code, immediate=False,
+                    clock_now=_now(self.service._clock), environ=self.service._environ,
+                )
+            self._attempt(
+                cur, job, "recover_unknown", "unknown",
+                method="GET", http_status=exc.http_status, error_code=exc.code,
+                meta_code=exc.meta_code, meta_subcode=exc.meta_subcode,
+            )
+            self._hold_unknown_needs_review(conn, cur, job, detail=f"Đối soát Meta lỗi ({exc.code}).")
 
     def _unknown_publish(self, cur: Any, job: Mapping[str, Any]) -> bool:
         step, _started = self._last_unknown_step(cur, job)
@@ -699,9 +845,9 @@ class PublishQueue:
                 if not self._created_after(created, started):
                     continue
             matches.append(object_id)
-        if len(matches) != 1:
-            return None
-        return matches[0]
+        if len(matches) == 1:
+            return matches[0]
+        return None
 
     def _apply_fb_disclosure(self, conn: Any, cur: Any, job: dict[str, Any], graph: PublishGraphClient,
                              token: str, post_id: str) -> bool:
@@ -1257,7 +1403,14 @@ class PublishQueue:
                     error_code="reels_cancel_unsupported", now=now,
                 )
             return "reels_cancel_unsupported"
-        graph = self.graph()
+        cur.execute(
+            "SELECT * FROM publish_targets WHERE tenant_id = %s::uuid AND id = %s::uuid",
+            (str(job["tenant_id"]), str(job["target_id"])),
+        )
+        cancel_target = self.service._row(cur) or {}
+        graph = self.graph(job, target=cancel_target)
+        if self._abort_if_stored_graph_objects_blocked(conn, cur, job):
+            return str(getattr(self, "_graph_preload_hold", None) or "stored_object_foreign")
         if not graph.available:
             if kill is not None:
                 record_kill_action(

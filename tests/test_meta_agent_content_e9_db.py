@@ -1013,40 +1013,65 @@ class TestBreakerAndR3(_Base):
         self.assertFalse(any(call["method"] == "DELETE" for call in fake.calls))
 
     def test_cb12_consecutive_success_reset_and_reconnect(self) -> None:
-        item_id, target_id, _ = self.ready()
-        job = self.enqueue(item_id, target_id)
+        _item, target_id, _ = self.ready()
         fake = FakeE9Graph()
         fake.fail_always = (500, {"error": {"code": 1}})
+        jobs = []
+        posts_after_failures = 0
         for _ in range(3):
+            item_id = self.item()
+            self.approve(item_id)
+            job = self.enqueue(item_id, target_id)
+            jobs.append(job)
             with self.admin.cursor() as cur:
                 cur.execute(
-                    "UPDATE publish_jobs SET next_attempt_at = %s, state = 'QUEUED' WHERE id = %s",
+                    "UPDATE publish_jobs SET next_attempt_at = %s, state = 'QUEUED', hold_reason = NULL WHERE id = %s",
                     (CLOCK, job["id"]),
                 )
             with block_outbound_network():
                 PublishQueue(self.service(transport=fake), transport=fake).process_tenant(TENANT_A)
+            posts_after_failures = len([
+                call for call in fake.calls if call["method"] == "POST" and call["path"].endswith("/feed")
+            ])
+        self.assertEqual(posts_after_failures, 3)
+        job = jobs[-1]
         rows = ContentBreaker(self.service()).list_breakers(TENANT_A, "admin-a")["breakers"]
         opened = [row for row in rows if row["target_id"] == target_id]
         self.assertTrue(opened and opened[0]["state"] == "open")
+        held = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        self.assertEqual(held["state"], "ON_HOLD")
+        self.assertEqual(held["hold_reason"], "unknown_write_needs_review")
         fake.fail_always = None
-        fake.calls.clear()
-        with self.admin.cursor() as cur:
-            cur.execute(
-                "UPDATE publish_jobs SET next_attempt_at = %s, state = 'QUEUED', hold_reason = NULL WHERE id = %s",
-                (CLOCK, job["id"]),
-            )
+        calls_before_open = len(fake.calls)
         with block_outbound_network():
             PublishQueue(self.service(transport=fake), transport=fake).process_tenant(TENANT_A)
-        self.assertEqual(fake.calls, [])
+        self.assertEqual(len(fake.calls), calls_before_open)
         with self.admin.cursor() as cur:
             cur.execute(
                 "UPDATE publish_targets SET status = 'connected', last_checked_at = %s WHERE id = %s",
                 (CLOCK + timedelta(minutes=1), target_id),
             )
+        conn = self.app_connect()
+        try:
+            with conn.cursor() as cur:
+                self.service()._scope(cur, TENANT_A, CLIENT_A)
+                from ptt_meta.content_breaker import evaluate_cb12
+                evaluate_cb12(cur, TENANT_A, target_id, FLAGS)
+            conn.commit()
+        finally:
+            conn.close()
+        rows = ContentBreaker(self.service()).list_breakers(TENANT_A, "admin-a")["breakers"]
+        closed = [row for row in rows if row["target_id"] == target_id][0]
+        self.assertEqual(closed["state"], "closed")
         with block_outbound_network():
             PublishQueue(self.service(transport=fake), transport=fake).process_tenant(TENANT_A)
         stored = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
-        self.assertEqual(stored["state"], "META_SCHEDULED")
+        self.assertEqual(stored["state"], "ON_HOLD")
+        self.assertEqual(stored["hold_reason"], "unknown_write_needs_review")
+        posts_final = len([
+            call for call in fake.calls if call["method"] == "POST" and call["path"].endswith("/feed")
+        ])
+        self.assertEqual(posts_final, posts_after_failures)
 
     def test_cb12_reconnect_resets_consecutive_failures(self) -> None:
         item_id, target_id, _ = self.ready()
@@ -1056,7 +1081,7 @@ class TestBreakerAndR3(_Base):
         for _ in range(3):
             with self.admin.cursor() as cur:
                 cur.execute(
-                    "UPDATE publish_jobs SET next_attempt_at = %s, state = 'QUEUED' WHERE id = %s",
+                    "UPDATE publish_jobs SET next_attempt_at = %s, state = 'QUEUED', hold_reason = NULL WHERE id = %s",
                     (CLOCK, job["id"]),
                 )
             with block_outbound_network():

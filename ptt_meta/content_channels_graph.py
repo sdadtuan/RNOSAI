@@ -9,6 +9,16 @@ import re
 from typing import Any, Callable, Mapping
 from urllib.parse import urlencode, urlparse
 
+from ptt_meta.content_graph_http import (
+    E_BODY_TOKEN,
+    E_HOST,
+    E_PATH,
+    E_PILOT_DENIED,
+    E_PILOT_EMPTY,
+    E_REAL_OFF,
+    E_REDIRECT,
+    E_RESPONSE,
+)
 from ptt_meta.graph_reader import OBJECT_ID
 from ptt_meta.graph_version import GRAPH_VERSION_UNSET, graph_api_version
 
@@ -66,7 +76,12 @@ class ChannelGraphReader:
             raise ChannelGraphError("graph_host_invalid")
         headers = {"Authorization": f"OAuth {token}"}
         self.paths.append(clean)
-        status, body = self.transport(url, headers)
+        try:
+            status, body = self.transport(url, headers)
+        except ValueError as exc:
+            raise _channel_error_from_value(exc) from exc
+        except (TimeoutError, ConnectionResetError, ConnectionError, OSError):
+            raise ChannelGraphError("transport_unknown")
         payload = body if isinstance(body, dict) else {}
         if status >= 400 or payload.get("error"):
             err = payload.get("error") if isinstance(payload.get("error"), dict) else {}
@@ -117,3 +132,20 @@ class ChannelGraphReader:
         if not OBJECT_ID.fullmatch(ig_user_id):
             raise ChannelGraphError("object_id_invalid")
         return self.get(f"/{ig_user_id}", token, "id,username,account_type,name")
+
+
+def _channel_error_from_value(exc: ValueError) -> ChannelGraphError:
+    msg = str(exc)
+    if msg == E_PILOT_DENIED:
+        return ChannelGraphError("content_pilot_target_denied")
+    if msg == E_PILOT_EMPTY:
+        return ChannelGraphError(E_PILOT_EMPTY)
+    if msg in {E_REDIRECT, E_RESPONSE}:
+        return ChannelGraphError("transport_unknown")
+    if msg == E_HOST:
+        return ChannelGraphError("graph_host_invalid")
+    if msg in {E_BODY_TOKEN, E_PATH}:
+        return ChannelGraphError("graph_body_token_forbidden" if msg == E_BODY_TOKEN else "object_id_invalid")
+    if msg == E_REAL_OFF:
+        return ChannelGraphError("transport_missing")
+    return ChannelGraphError("transport_unknown")

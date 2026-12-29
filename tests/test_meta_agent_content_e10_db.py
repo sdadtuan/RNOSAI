@@ -747,6 +747,20 @@ class TestInsights(_Base):
         self.assertEqual(blocked["reason"], "kill_switch_active:K0")
         self.assertEqual(fake2.calls, [])
 
+    def test_real_transport_skips_jobs_outside_pilot_allowlist(self) -> None:
+        self.published(reach=None)
+        fake = FakeInsightsGraph()
+        flags = dict(FLAGS)
+        flags["PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED"] = "1"
+        flags["PTT_META_CONTENT_PILOT_TARGET_IDS"] = "111"
+        service = ContentInsights(
+            self.app_connect, clock=lambda: CLOCK, environ=flags, transport=None,
+        )
+        with block_outbound_network():
+            out = service.refresh_tenant(TENANT_A)
+        self.assertEqual(fake.calls, [])
+        self.assertGreater(out["skipped"], 0)
+
 
 class TestRankingBoostReport(_Base):
     def test_ranks_against_own_client_median_and_null_percentile_blocks_boost(self) -> None:

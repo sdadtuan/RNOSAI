@@ -106,6 +106,9 @@ def setUpModule() -> None:
                 )
                 if cur.fetchone():
                     cur.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO {APP}")
+            cur.execute("SELECT to_regprocedure('ptt_meta_k0_active()')")
+            if cur.fetchone()[0] is not None:
+                cur.execute(f"GRANT EXECUTE ON FUNCTION ptt_meta_k0_active() TO {APP}")
     finally:
         admin.close()
 
@@ -523,6 +526,35 @@ class TestChannelFlow(_Base):
             row = cur.fetchone()
         if row is not None:
             self.assertNotEqual(row[0], "connected")
+
+    def test_dispatch_blocks_real_channel_when_k0_db_active(self) -> None:
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.meta_kill_switches')")
+            if cur.fetchone()[0] is None:
+                raise unittest.SkipTest("meta_kill_switches not present")
+            cur.execute("UPDATE meta_kill_switches SET active = false WHERE level = 'K0' AND active")
+            cur.execute(
+                """
+                INSERT INTO meta_kill_switches (id, tenant_id, level, scope_id, active, reason, actor, activated_at)
+                VALUES (%s, %s::uuid, 'K0', NULL, true, 'e7-test', 'admin-a', %s)
+                """,
+                (str(uuid.uuid4()), TENANT_A, CLOCK),
+            )
+        real_flags = dict(FLAGS)
+        real_flags["PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED"] = "1"
+        real_flags["PTT_META_CONTENT_PILOT_TARGET_IDS"] = "111"
+        status, body = dispatch_channels(
+            _Deps(self.app_connect, environ=real_flags),
+            _Who(actor="admin-a"),
+            "GET",
+            "/content-channels",
+            {},
+            b"",
+        )
+        self.assertEqual(status, 503)
+        self.assertEqual(body["error"], "kill_switch_active:K0")
+        with self.admin.cursor() as cur:
+            cur.execute("UPDATE meta_kill_switches SET active = false WHERE level = 'K0' AND active")
 
     def test_bad_expiry_and_missing_client_do_not_500_or_leak(self) -> None:
         status, body = dispatch_channels(
