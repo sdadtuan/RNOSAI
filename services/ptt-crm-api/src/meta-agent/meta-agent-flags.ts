@@ -99,8 +99,15 @@ export const META_AGENT_CONTENT_FLAG_CATALOG: readonly MetaAgentFlag[] = [
 /** ops-web page flag for the Content Agent, read by Next at build time. No page reads it yet. */
 export const META_AGENT_CONTENT_UI_FLAGS: readonly string[] = ["NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED"];
 
+/** GĐ4 CRM flags. Kept out of META_AGENT_FLAG_CATALOG so ads catalog checks stay unchanged. */
+export const META_AGENT_GD4_FLAG_CATALOG: readonly MetaAgentFlag[] = [
+  { name: "PTT_META_AGENT_CRM_VALUE_SPLIT_ENABLED", batch: "T4.1" },
+  { name: "PTT_META_AGENT_CRM_ATTRIBUTION_ENABLED", batch: "T4.3" },
+];
+
 const CATALOG_NAMES = new Set(META_AGENT_FLAG_CATALOG.map((flag) => flag.name));
 const CONTENT_CATALOG_NAMES = new Set(META_AGENT_CONTENT_FLAG_CATALOG.map((flag) => flag.name));
+const GD4_CATALOG_NAMES = new Set(META_AGENT_GD4_FLAG_CATALOG.map((flag) => flag.name));
 const TRUTHY = new Set(["1", "true", "yes", "on"]);
 
 export type EnvReader = (name: string) => string | undefined;
@@ -139,6 +146,27 @@ export function contentFlagEnabled(name: string, read: EnvReader): boolean {
 
 export function contentFlagNames(): string[] {
   return [...META_AGENT_CONTENT_FLAG_CATALOG.map((flag) => flag.name), ...META_AGENT_CONTENT_UI_FLAGS];
+}
+
+/** Only GĐ4 catalog names set to 1/true/yes/on are ON. Default OFF. */
+export function gd4FlagEnabled(name: string, read: EnvReader): boolean {
+  if (!GD4_CATALOG_NAMES.has(name)) {
+    return false;
+  }
+  const raw = read(name);
+  return raw !== undefined && TRUTHY.has(raw.trim().toLowerCase());
+}
+
+export function gd4FlagNames(): string[] {
+  return META_AGENT_GD4_FLAG_CATALOG.map((flag) => flag.name);
+}
+
+export function crmValueSplitEnabled(read: EnvReader = (name) => process.env[name]): boolean {
+  return gd4FlagEnabled("PTT_META_AGENT_CRM_VALUE_SPLIT_ENABLED", read);
+}
+
+export function crmAttributionEnabled(read: EnvReader = (name) => process.env[name]): boolean {
+  return gd4FlagEnabled("PTT_META_AGENT_CRM_ATTRIBUTION_ENABLED", read);
 }
 
 export function killK0Engaged(read: EnvReader): boolean {

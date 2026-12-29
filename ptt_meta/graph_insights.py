@@ -17,6 +17,14 @@ _INSIGHTS_FIELDS = (
 )
 
 
+def _insights_fields_base() -> str:
+    from ptt_meta.agent_flags import crm_value_split_enabled
+
+    if crm_value_split_enabled():
+        return _INSIGHTS_FIELDS + ",action_values"
+    return _INSIGHTS_FIELDS
+
+
 def graph_error(data: dict[str, Any] | None) -> str | None:
     if not isinstance(data, dict):
         return None
@@ -93,6 +101,13 @@ def normalize_insight_row(row: dict[str, Any]) -> dict[str, Any]:
         "leads_platform": _parse_actions(row.get("actions")),
         "raw_insights": row,
     }
+    from ptt_meta.agent_flags import crm_value_split_enabled
+
+    if crm_value_split_enabled():
+        from ptt_meta.purchase_value import parse_purchase_value, parse_purchases
+
+        normalized["conversions_platform"] = parse_purchases(row.get("actions"))
+        normalized["conversion_value_platform"] = parse_purchase_value(row.get("action_values"))
     if row.get("ad_id"):
         normalized["insight_level"] = "ad"
         normalized["external_ad_id"] = str(row.get("ad_id") or "")
@@ -103,9 +118,10 @@ def normalize_insight_row(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _insight_fields(level: str) -> str:
+    base = _insights_fields_base()
     if level == "ad":
-        return _INSIGHTS_FIELDS + ",ad_id,ad_name,adset_id,adset_name"
-    return _INSIGHTS_FIELDS
+        return base + ",ad_id,ad_name,adset_id,adset_name"
+    return base
 
 
 def fetch_campaign_insights(
@@ -203,7 +219,7 @@ def fetch_campaign_insights_breakdown(
             ad_account_id=ad_account_id,
             path=f"{ad_account_id if ad_account_id.startswith('act_') else 'act_' + ad_account_id}/insights",
             params={
-                "fields": _INSIGHTS_FIELDS,
+                "fields": _insights_fields_base(),
                 "level": "campaign",
                 "breakdowns": breakdown_type,
                 "time_range": json.dumps({"since": since, "until": until}),
@@ -223,7 +239,7 @@ def fetch_campaign_insights_breakdown(
 
     account = ad_account_id if ad_account_id.startswith("act_") else f"act_{ad_account_id}"
     params = {
-        "fields": _INSIGHTS_FIELDS,
+        "fields": _insights_fields_base(),
         "level": "campaign",
         "breakdowns": breakdown_type,
         "time_range": json.dumps({"since": since, "until": until}),

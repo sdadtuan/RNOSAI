@@ -80,6 +80,86 @@ describe('meta-webhook.parser', () => {
     expect(parseFacebookWebhookJson(Buffer.from('not-json'))).toEqual({});
   });
 
+  it('keeps Graph lead fields unchanged when UTM capture is off', async () => {
+    const previous = process.env.PTT_META_AGENT_UTM_CAPTURE_ENABLED;
+    process.env.PTT_META_AGENT_UTM_CAPTURE_ENABLED = '0';
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ field_data: [{ name: 'full_name', values: ['A'] }], ad_id: '11' }),
+    });
+    const original = global.fetch;
+    global.fetch = fetchMock as never;
+    try {
+      const { fetchFacebookLeadFromGraph } = await import('./meta-webhook.parser');
+      await fetchFacebookLeadFromGraph('999', {
+        verifyToken: '',
+        appSecrets: [],
+        pageAccessToken: 'tok',
+        graphApiVersion: 'v19.0',
+      });
+      expect(String(fetchMock.mock.calls[0][0])).toContain('fields=id,created_time,field_data');
+      expect(String(fetchMock.mock.calls[0][0])).not.toContain('ad_id');
+    } finally {
+      global.fetch = original;
+      if (previous === undefined) delete process.env.PTT_META_AGENT_UTM_CAPTURE_ENABLED;
+      else process.env.PTT_META_AGENT_UTM_CAPTURE_ENABLED = previous;
+    }
+  });
+
+  it('asks Graph for Lead Ads IDs and stores webhook ad ids when UTM capture is on', async () => {
+    const previous = process.env.PTT_META_AGENT_UTM_CAPTURE_ENABLED;
+    process.env.PTT_META_AGENT_UTM_CAPTURE_ENABLED = '1';
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        field_data: [{ name: 'full_name', values: ['A'] }],
+        ad_id: '11',
+        adset_id: '22',
+        campaign_id: '33',
+        form_id: '44',
+      }),
+    });
+    const original = global.fetch;
+    global.fetch = fetchMock as never;
+    try {
+      const { fetchFacebookLeadFromGraph } = await import('./meta-webhook.parser');
+      const row = await fetchFacebookLeadFromGraph('999', {
+        verifyToken: '',
+        appSecrets: [],
+        pageAccessToken: 'tok',
+        graphApiVersion: 'v19.0',
+      });
+      expect(String(fetchMock.mock.calls[0][0])).toContain('ad_id,adset_id,campaign_id,form_id');
+      expect(row.meta?.ad_id).toBe('11');
+      expect(row.meta?.adset_id).toBe('22');
+      expect(row.meta?.campaign_id).toBe('33');
+      const payload = {
+        entry: [
+          {
+            changes: [
+              {
+                field: 'leadgen',
+                value: { leadgen_id: '999', page_id: '1', form_id: 'F', ad_id: '11', adgroup_id: '22', campaign_id: '33' },
+              },
+            ],
+          },
+        ],
+      };
+      const rows = await parseFacebookWebhookPayload(payload, {
+        verifyToken: '',
+        appSecrets: [],
+        pageAccessToken: 'tok',
+        graphApiVersion: 'v19.0',
+      });
+      expect(rows[0].meta?.ad_id).toBe('11');
+      expect(rows[0].meta?.adset_id).toBe('22');
+    } finally {
+      global.fetch = original;
+      if (previous === undefined) delete process.env.PTT_META_AGENT_UTM_CAPTURE_ENABLED;
+      else process.env.PTT_META_AGENT_UTM_CAPTURE_ENABLED = previous;
+    }
+  });
+
   it('parseFacebookWebhookPayload pending when no graph token', async () => {
     const payload = {
       entry: [

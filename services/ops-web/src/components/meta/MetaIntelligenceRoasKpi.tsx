@@ -11,10 +11,17 @@ export function MetaIntelligenceRoasKpi({ roas, days }: Props) {
   const disabled = roas?.disabled || !metaRoasEnabled();
   const summary = roas?.summary;
 
+  const crmMissing = Boolean(summary?.crm_revenue_message);
   const cards = [
     {
-      label: 'ROAS trung bình',
-      value: summary?.roas_stub ? '— (stub)' : summary?.avg_roas != null ? summary.avg_roas.toFixed(2) : '—',
+      label: summary?.roas_label || 'ROAS trung bình',
+      value: crmMissing
+        ? summary?.crm_revenue_message || 'chưa có dữ liệu doanh thu CRM'
+        : summary?.roas_stub
+          ? '— (stub)'
+          : summary?.avg_roas != null
+            ? summary.avg_roas.toFixed(2)
+            : '—',
       hint: `${days}d`,
     },
     {
@@ -53,7 +60,12 @@ export function MetaIntelligenceRoasKpi({ roas, days }: Props) {
       </div>
       {summary && !summary.roas_stub && summary.avg_roas != null ? (
         <p className="muted" style={{ marginTop: '0.75rem', fontSize: '0.85rem' }}>
-          ROAS = conversion_value / spend · ratio {summary.avg_roas.toFixed(2)}
+          {summary.roas_label || 'ROAS'} = conversion_value / spend · ratio {summary.avg_roas.toFixed(2)}
+        </p>
+      ) : null}
+      {roas?.platform ? (
+        <p className="muted" style={{ marginTop: '0.5rem', fontSize: '0.85rem' }}>
+          {roas.platform.roas_label}: {roas.platform.avg_roas != null ? roas.platform.avg_roas.toFixed(2) : '—'}
         </p>
       ) : null}
     </section>

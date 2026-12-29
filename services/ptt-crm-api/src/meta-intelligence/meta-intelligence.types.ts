@@ -32,6 +32,8 @@ export interface MetaRoasSeriesPoint {
   conversion_value: number;
   roas: number | null;
   roas_stub: boolean;
+  roas_label?: string;
+  crm_revenue_message?: string | null;
 }
 
 export interface MetaRoasSummary {
@@ -39,6 +41,9 @@ export interface MetaRoasSummary {
   total_conversion_value: number;
   avg_roas: number | null;
   roas_stub: boolean;
+  roas_label?: string;
+  crm_revenue_available?: boolean;
+  crm_revenue_message?: string | null;
 }
 
 export interface MetaRoasResponse {
@@ -49,6 +54,11 @@ export interface MetaRoasResponse {
   summary: MetaRoasSummary;
   series: MetaRoasSeriesPoint[];
   attribution: import('../meta-attribution.util').MetaAttributionMeta;
+  platform?: {
+    total_conversion_value: number;
+    avg_roas: number | null;
+    roas_label: string;
+  };
 }
 
 export interface MetaBudgetWriteRequestHint {

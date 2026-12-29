@@ -8,6 +8,7 @@ import {
 import { extractMetaLeadgenContext } from './meta-webhook-context';
 import { crmGraphApiVersion as readGraphApiVersion } from '../meta-agent/graph-version';
 import type { LegacyLeadRow, NormalizedLeadPayload } from './webhook-lead.types';
+import { utmCaptureEnabled } from './utm-capture.util';
 
 export type { LegacyLeadRow, NormalizedLeadPayload } from './webhook-lead.types';
 
@@ -103,7 +104,10 @@ export async function fetchFacebookLeadFromGraph(
       meta: { facebook_leadgen_id: leadgenId, fetch: 'pending_token' },
     };
   }
-  const url = `https://graph.facebook.com/${config.graphApiVersion}/${encodeURIComponent(leadgenId)}?fields=id,created_time,field_data&access_token=${encodeURIComponent(token)}`;
+  const fieldsParam = utmCaptureEnabled()
+    ? 'id,created_time,field_data,ad_id,adset_id,campaign_id,form_id'
+    : 'id,created_time,field_data';
+  const url = `https://graph.facebook.com/${config.graphApiVersion}/${encodeURIComponent(leadgenId)}?fields=${fieldsParam}&access_token=${encodeURIComponent(token)}`;
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
     if (!res.ok) {
@@ -114,18 +118,31 @@ export async function fetchFacebookLeadFromGraph(
         meta: { facebook_leadgen_id: leadgenId, fetch: 'graph_error', status: res.status },
       };
     }
-    const data = (await res.json()) as { field_data?: Array<{ name?: string; values?: string[] }> };
+    const data = (await res.json()) as {
+      field_data?: Array<{ name?: string; values?: string[] }>;
+      ad_id?: string;
+      adset_id?: string;
+      campaign_id?: string;
+      form_id?: string;
+    };
     const fields: Record<string, string> = {};
     for (const item of data.field_data ?? []) {
       const name = String(item.name ?? '').trim().toLowerCase();
       const val = item.values?.[0];
       if (name && val) fields[name] = String(val);
     }
+    const meta: Record<string, unknown> = { facebook_leadgen_id: leadgenId, raw_field_data: fields };
+    if (utmCaptureEnabled()) {
+      if (data.ad_id) meta.ad_id = String(data.ad_id);
+      if (data.adset_id) meta.adset_id = String(data.adset_id);
+      if (data.campaign_id) meta.campaign_id = String(data.campaign_id);
+      if (data.form_id) meta.facebook_form_id = String(data.form_id);
+    }
     return {
       full_name: fields.full_name || fields.name || fields.ho_ten || '',
       phone: fields.phone_number || fields.phone || fields.sdt || '',
       email: fields.email || '',
-      meta: { facebook_leadgen_id: leadgenId, raw_field_data: fields },
+      meta,
     };
   } catch {
     return {
@@ -185,6 +202,13 @@ export async function parseFacebookWebhookPayload(
         facebook_page_id: val.page_id,
         facebook_form_id: val.form_id,
         facebook_leadgen_id: leadgenId,
+        ...(utmCaptureEnabled()
+          ? {
+              ...(val.ad_id ? { ad_id: val.ad_id } : {}),
+              ...(val.adgroup_id ? { adset_id: val.adgroup_id, adgroup_id: val.adgroup_id } : {}),
+              ...(val.campaign_id ? { campaign_id: val.campaign_id } : {}),
+            }
+          : {}),
       };
       out.push(parsed);
     }

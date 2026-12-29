@@ -113,6 +113,17 @@ Các cờ này nằm ở `CONTENT_CATALOG` (Python) / `META_AGENT_CONTENT_FLAG_C
 
 Python liệt kê 15 tên qua `content_flag_names()`, Nest qua `contentFlagNames()`.
 
+## Cờ GĐ4 CRM (W4.1–W4.3)
+
+Mặc định OFF, fail-closed. Tắt thì ingest lead, sync insights và API giữ hành vi hiện tại. W4.2 dùng lại cờ C18 `PTT_META_AGENT_UTM_CAPTURE_ENABLED`. Ngưỡng lead đạt đã chốt cho W4.4: điểm CRM ≥ 80 (đợt này không tính CPQL).
+
+Các cờ này nằm ở `GD4_CATALOG` / `META_AGENT_GD4_FLAG_CATALOG`, đọc bằng `gd4_flag_enabled()` / `gd4FlagEnabled()`. Không nằm trong `CATALOG` ads.
+
+| Tên cờ | Mặc định | Đợt gắn hành vi | Tác dụng khi bật |
+|---|---|---|---|
+| `PTT_META_AGENT_CRM_VALUE_SPLIT_ENABLED` | OFF | T4.1 / W4.1 | Giá trị Meta báo ghi vào `conversion_value_platform` / `conversions_platform`. Sync không ghi đè `conversion_value`. ROAS từ `conversion_value` là ROAS thật (CRM); chưa có doanh thu deal thì hiện chưa có dữ liệu, không lấy số nền tảng thay thế |
+| `PTT_META_AGENT_CRM_ATTRIBUTION_ENABLED` | OFF | T4.3 / W4.3 | Job `meta_lead_attribution` ghép lead → ad/ad set/campaign và API coverage. Tắt thì job bỏ qua, API 404 |
+
 Cờ giao diện ops-web (biến `NEXT_PUBLIC_*`, đọc lúc build/khởi động server, mặc định OFF, mẫu OFF ở `services/ops-web/.env.example`). Đây là cờ trang, độc lập với cờ API ở trên:
 
 | Tên cờ | Mặc định | Đợt | Tác dụng |

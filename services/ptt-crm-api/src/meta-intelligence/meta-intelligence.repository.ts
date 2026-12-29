@@ -261,11 +261,16 @@ export class MetaIntelligenceRepository implements OnModuleDestroy {
     }
     this.bindTenant(clauses, values, ['dp.tenant_id']);
 
+    const { crmValueSplitEnabled } = await import('../meta-agent/meta-agent-flags');
+    const platformSelect = crmValueSplitEnabled()
+      ? ', SUM(dp.conversion_value_platform) AS conversion_value_platform'
+      : '';
     const result = await queryWithMetaTenant(
       this.db,
       `SELECT dp.performance_date::date,
               SUM(dp.spend) AS spend,
               SUM(dp.conversion_value) AS conversion_value
+              ${platformSelect}
        FROM daily_performance dp
        WHERE ${clauses.join(' AND ')}
        GROUP BY dp.performance_date

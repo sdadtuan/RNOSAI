@@ -82,6 +82,29 @@ export class LeadsWriteService {
 
   private readonly notifyLogger = new Logger(LeadsWriteService.name);
 
+  /** Best-effort UTM column write. Never fails lead create. Duplicate leads keep the original UTM. */
+  private async writeLeadUtmBestEffort(
+    leadId: number,
+    body: CreateLeadV1Body,
+    isDuplicate: boolean,
+  ): Promise<void> {
+    if (isDuplicate) return;
+    try {
+      const { extractLeadUtm, utmCaptureEnabled } = await import('../webhooks/utm-capture.util');
+      if (!utmCaptureEnabled()) return;
+      const campaignId = String(body.campaign_id ?? '').trim();
+      const extracted = extractLeadUtm({
+        ...(body as unknown as Record<string, unknown>),
+        meta: body.meta ?? {},
+        campaign_id: /^\d+$/.test(campaignId) ? campaignId : undefined,
+      });
+      await this.writeRepo.writeLeadUtmColumns(leadId, extracted);
+    } catch (err) {
+      const code = err instanceof Error ? err.name : 'utm_write_failed';
+      this.notifyLogger.warn(`lead_utm_write_failed lead_id=${leadId} error=${code}`);
+    }
+  }
+
   /** Stage-1 claim round: new lead (auto) or hand-assign (manual) to a Sale. Never blocks the write. */
   async isEligibleSalesLeadOwner(staffId: number | null | undefined): Promise<boolean> {
     const id = Number(staffId);
@@ -152,6 +175,7 @@ export class LeadsWriteService {
     try {
       const enriched = await this.enrichment.enrich(body);
       const lead = await this.writeRepo.createLead(enriched);
+      await this.writeLeadUtmBestEffort(lead.id, enriched, Boolean(enriched.is_duplicate));
       if (
         enriched.b2b_first_assign &&
         lead.owner_id != null &&

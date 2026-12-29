@@ -32,7 +32,7 @@ def is_agent_flag_name(name: str) -> bool:
 def _declared(name: str, batch: str) -> AgentFlag:
     if not is_agent_flag_name(name):
         raise ValueError(f"invalid agent flag name: {name}")
-    if not re.fullmatch(r"(?:B|C|D)\d+|TC\d+", batch):
+    if not re.fullmatch(r"(?:B|C|D)\d+|TC\d+|T4\.\d+", batch):
         raise ValueError(f"invalid batch id for {name}: {batch}")
     return AgentFlag(name=name, batch=batch)
 
@@ -143,8 +143,15 @@ CONTENT_CATALOG: tuple[AgentFlag, ...] = (
 # ops-web page flag for the Content Agent, read at build time by Next. No page reads it yet.
 CONTENT_UI_FLAGS: tuple[str, ...] = ("NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED",)
 
+# GĐ4 CRM flags. Kept out of CATALOG so ads catalog checks (batches B/C/D only) stay unchanged.
+GD4_CATALOG: tuple[AgentFlag, ...] = (
+    _declared("PTT_META_AGENT_CRM_VALUE_SPLIT_ENABLED", "T4.1"),
+    _declared("PTT_META_AGENT_CRM_ATTRIBUTION_ENABLED", "T4.3"),
+)
+
 _BY_NAME = {flag.name: flag for flag in CATALOG}
 _CONTENT_BY_NAME = {flag.name: flag for flag in CONTENT_CATALOG}
+_GD4_BY_NAME = {flag.name: flag for flag in GD4_CATALOG}
 
 
 def flag_enabled(name: str, environ: Mapping[str, str] | None = None) -> bool:
@@ -186,6 +193,27 @@ def content_flag_enabled(name: str, environ: Mapping[str, str] | None = None) ->
 def content_flag_names() -> tuple[str, ...]:
     """The 15 Content Agent names: 14 server flags (batch TC*) and the ops-web page flag."""
     return tuple(flag.name for flag in CONTENT_CATALOG) + CONTENT_UI_FLAGS
+
+
+def gd4_flag_enabled(name: str, environ: Mapping[str, str] | None = None) -> bool:
+    """Return True only for a GD4_CATALOG flag set to 1/true/yes/on. Default OFF."""
+    if name not in _GD4_BY_NAME:
+        return False
+    source = os.environ if environ is None else environ
+    raw = source.get(name)
+    return raw is not None and raw.strip().lower() in _TRUTHY
+
+
+def gd4_flag_names() -> tuple[str, ...]:
+    return tuple(flag.name for flag in GD4_CATALOG)
+
+
+def crm_value_split_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    return gd4_flag_enabled("PTT_META_AGENT_CRM_VALUE_SPLIT_ENABLED", environ)
+
+
+def crm_attribution_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    return gd4_flag_enabled("PTT_META_AGENT_CRM_ATTRIBUTION_ENABLED", environ)
 
 
 def kill_k0_engaged(environ: Mapping[str, str] | None = None) -> bool:

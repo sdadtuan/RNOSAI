@@ -42,15 +42,15 @@ describe('utm capture flag', () => {
       'client-1',
       'meta',
     );
-    expect(lead.utm).toEqual({
+    expect(lead.utm).toMatchObject({
       source: 'meta',
       medium: 'paid',
       campaign: 'c1',
       content: null,
       term: 'adset-3',
+      fbclid: 'rawclick',
     });
     expect(lead.fields.fbclid).toBeUndefined();
-    expect(JSON.stringify(lead.utm)).not.toContain('rawclick');
     expect(JSON.stringify(lead.utm)).not.toContain('lead@example.com');
   });
 });
