@@ -18,6 +18,7 @@ from ptt_meta.crm_kpi_common import (
     lead_calendar_date,
     lead_created_at,
     lead_date_sql,
+    load_lead_timezone,
     parse_meta,
     score_from_meta,
     utcnow,
@@ -204,9 +205,8 @@ def _refresh_leads_qualified(cur: Any, tenant_id: str, client_id: str | None) ->
     )
     tallies: dict[tuple[str, str, str, str, str], int] = {}
     for client, created, campaign_id, adset_id, ad_id, match_level in cur.fetchall():
-        day = lead_calendar_date(created if isinstance(created, datetime) else None)
-        if day is None and created is not None:
-            day = created.date() if hasattr(created, "date") else None
+        tz_name = load_lead_timezone(cur, tenant_id, str(client or ""), str(campaign_id or "") or None)
+        day = lead_calendar_date(created if isinstance(created, datetime) else None, tz_name)
         if day is None:
             continue
         day_s = day.isoformat()

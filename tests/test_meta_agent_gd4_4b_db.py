@@ -89,12 +89,8 @@ class TestGd4bDb(unittest.TestCase):
         cls.admin = _connect(cls.url)
         cls.admin.autocommit = True
         with cls.admin.cursor() as cur:
-            cur.execute("SELECT 1 FROM schema_migrations WHERE version = 'gd4-4a-crm-attr'")
-            if cur.fetchone() is None:
-                cls.admin.autocommit = False
-                _apply_sql(cls.admin, UP_4A)
-                cls.admin.autocommit = True
             cls.admin.autocommit = False
+            _apply_sql(cls.admin, UP_4A)
             _apply_sql(cls.admin, UP)
             _apply_sql(cls.admin, UP)
             cls.admin.autocommit = True
@@ -129,6 +125,11 @@ class TestGd4bDb(unittest.TestCase):
     @classmethod
     def tearDownClass(cls) -> None:
         cls.admin.close()
+
+    def _hcm_day(self, moment: datetime):
+        from ptt_meta.crm_kpi_common import lead_calendar_date
+
+        return lead_calendar_date(moment, "Asia/Ho_Chi_Minh")
 
     def _enable_jobs(self) -> None:
         os.environ["DATABASE_URL"] = self.url
@@ -247,7 +248,7 @@ class TestGd4bDb(unittest.TestCase):
         now = datetime.now(timezone.utc)
         young = now - timedelta(days=6)
         mature = now - timedelta(days=7, minutes=1)
-        day = mature.date()
+        day = self._hcm_day(mature)
         self._insert_lead(41001, CLIENT_A, young, "90")
         self._insert_lead(41002, CLIENT_A, mature, "80")
         self._insert_lead(41003, CLIENT_A, mature, "79")
@@ -323,8 +324,8 @@ class TestGd4bDb(unittest.TestCase):
         report = cpql_report(
             tenant_id=TENANT_A,
             client_id=CLIENT_A,
-            date_from=(now - timedelta(days=8)).date(),
-            date_to=(now + timedelta(days=1)).date(),
+            date_from=self._hcm_day(now - timedelta(days=8)),
+            date_to=self._hcm_day(now + timedelta(days=1)),
             level="campaign",
             now=now,
         )
@@ -390,7 +391,7 @@ class TestGd4bDb(unittest.TestCase):
         now = datetime.now(timezone.utc)
         created = now - timedelta(days=10)
         old = now - timedelta(days=91)
-        day = created.date()
+        day = self._hcm_day(created)
         self._insert_lead(43001, CLIENT_A, created, "80", status="trien_khai")
         self._insert_lead(43002, CLIENT_A, created, "80", status="chot")
         self._insert_lead(43003, CLIENT_A, created, "80", status="chot")
@@ -561,7 +562,7 @@ class TestGd4bDb(unittest.TestCase):
         self._enable_jobs()
         now = datetime.now(timezone.utc)
         mature = now - timedelta(days=7, minutes=1)
-        day = mature.date()
+        day = self._hcm_day(mature)
         self._insert_lead(44001, CLIENT_A, mature, "85")
         self._attr(TENANT_A, CLIENT_A, 44001, mature, campaign="camp-def")
         self._perf(CLIENT_A, TENANT_A, day, "campaign", "camp-def", "", "", 90)
@@ -610,8 +611,8 @@ class TestGd4bDb(unittest.TestCase):
 
         from ptt_meta.budget_recommend import _mature_kpi_map
 
-        young_day = (now - timedelta(days=29)).date()
-        mature_day = (now - timedelta(days=30)).date()
+        young_day = self._hcm_day(now - timedelta(days=29))
+        mature_day = self._hcm_day(now - timedelta(days=30))
         self._perf(CLIENT_A, TENANT_A, young_day, "campaign", "camp-young", "", "", 100)
         self._perf(CLIENT_A, TENANT_A, mature_day, "campaign", "camp-old", "", "", 100)
         with self.admin.cursor() as cur:
@@ -625,7 +626,7 @@ class TestGd4bDb(unittest.TestCase):
             from ptt_meta.tenant_scope import tenant_context
 
             with tenant_context(TENANT_A):
-                mature_map = _mature_kpi_map(cur, CLIENT_A, mature_day, now.date())
+                mature_map = _mature_kpi_map(cur, CLIENT_A, mature_day, self._hcm_day(now))
         self.assertNotIn("camp-young", mature_map)
         self.assertIn("camp-old", mature_map)
         self.assertEqual(mature_map["camp-old"]["roas"], 0.5)
@@ -787,21 +788,24 @@ class TestGd4bDb(unittest.TestCase):
                         spend, conversion_value, insight_level, external_adset_id, external_ad_id, currency
                     ) VALUES (%s::uuid, %s::uuid, 'meta', 'camp-one', %s, 20, 0, %s, %s, %s, 'VND')
                     """,
-                    (CLIENT_A, TENANT_A, lead_created.date(), level, adset, ad),
+                    (CLIENT_A, TENANT_A, self._hcm_day(lead_created), level, adset, ad),
                 )
             cur.execute("SET TIME ZONE 'Asia/Ho_Chi_Minh'")
             cur.execute(
                 """
-                SELECT (COALESCE(received_at, created_at) AT TIME ZONE 'UTC')::date
-                  FROM crm_leads WHERE sqlite_lead_id = 45010
+                SELECT (COALESCE(l.received_at, l.created_at)
+                        AT TIME ZONE ptt_meta_lead_timezone(c.tenant_id, l.agency_client_id, 'camp-one'))::date
+                  FROM crm_leads l
+                  JOIN clients c ON c.id = l.agency_client_id
+                 WHERE l.sqlite_lead_id = 45010
                 """
             )
             sql_day = cur.fetchone()[0]
             cur.execute("SET TIME ZONE 'UTC'")
         from ptt_meta.crm_kpi_common import lead_calendar_date
 
-        self.assertEqual(str(sql_day), "2026-12-10")
-        self.assertEqual(lead_calendar_date(lead_created).isoformat(), "2026-12-10")
+        self.assertEqual(str(sql_day), "2026-12-11")
+        self.assertEqual(lead_calendar_date(lead_created, "Asia/Ho_Chi_Minh").isoformat(), "2026-12-11")
         with self.admin.cursor() as cur:
             cur.execute(
                 "UPDATE crm_leads SET is_duplicate = TRUE WHERE agency_client_id = %s::uuid AND sqlite_lead_id <> 45010",
@@ -883,7 +887,7 @@ class TestGd4bDb(unittest.TestCase):
         self._insert_lead(45021, CLIENT_A, young, "85")
         self._attr(TENANT_A, CLIENT_A, 45020, mature_lead, campaign="camp-def2")
         self._attr(TENANT_A, CLIENT_A, 45021, young, campaign="camp-def2")
-        self._perf(CLIENT_A, TENANT_A, mature_lead.date(), "campaign", "camp-def2", "", "", 160)
+        self._perf(CLIENT_A, TENANT_A, self._hcm_day(mature_lead), "campaign", "camp-def2", "", "", 160)
         with self.admin.cursor() as cur:
             cur.execute(
                 """
@@ -895,8 +899,8 @@ class TestGd4bDb(unittest.TestCase):
         report = cpql_report(
             tenant_id=TENANT_A,
             client_id=CLIENT_A,
-            date_from=mature_lead.date(),
-            date_to=young.date(),
+            date_from=self._hcm_day(mature_lead),
+            date_to=self._hcm_day(young),
             level="campaign",
             now=datetime(2026, 12, 30, 10, 0, tzinfo=timezone.utc),
         )
@@ -910,8 +914,8 @@ class TestGd4bDb(unittest.TestCase):
         report_default = cpql_report(
             tenant_id=TENANT_A,
             client_id=CLIENT_A,
-            date_from=mature_lead.date(),
-            date_to=young.date(),
+            date_from=self._hcm_day(mature_lead),
+            date_to=self._hcm_day(young),
             level="campaign",
             now=datetime(2026, 12, 30, 10, 0, tzinfo=timezone.utc),
         )
@@ -921,3 +925,233 @@ class TestGd4bDb(unittest.TestCase):
             camp_default["cpql_provisional"],
             round(160 / (camp_default["leads_qualified"] + camp_default["leads_qualified_provisional"]), 2),
         )
+
+    def test_zzz_lead_timezone_account_fallback_and_count(self) -> None:
+        self._enable_jobs()
+        stamp = datetime(2026, 12, 10, 19, 0, tzinfo=timezone.utc)
+        self._insert_lead(47001, CLIENT_A, stamp, "90", status="chot")
+        self._insert_lead(47002, CLIENT_B, stamp, "90", status="chot")
+        self._attr(TENANT_A, CLIENT_A, 47001, stamp, campaign="camp-tz")
+        self._attr(TENANT_B, CLIENT_B, 47002, stamp, campaign="camp-tz-b")
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO client_channel_accounts (
+                    client_id, channel, external_account_id, status, timezone_name, tenant_id
+                ) VALUES
+                  (%s::uuid, 'meta', 'act_tz_a', 'active', 'Asia/Ho_Chi_Minh', %s::uuid),
+                  (%s::uuid, 'meta', 'act_tz_b', 'active', 'America/Los_Angeles', %s::uuid)
+                ON CONFLICT (client_id, channel, external_account_id) DO UPDATE
+                  SET timezone_name = EXCLUDED.timezone_name
+                """,
+                (CLIENT_A, TENANT_A, CLIENT_B, TENANT_B),
+            )
+            cur.execute(
+                "SELECT ptt_meta_lead_timezone(%s::uuid, %s::uuid, 'camp-tz')",
+                (TENANT_A, CLIENT_A),
+            )
+            self.assertEqual(cur.fetchone()[0], "Asia/Ho_Chi_Minh")
+            cur.execute(
+                "SELECT ptt_meta_lead_timezone(%s::uuid, %s::uuid, 'camp-tz-b')",
+                (TENANT_B, CLIENT_B),
+            )
+            self.assertEqual(cur.fetchone()[0], "America/Los_Angeles")
+            cur.execute(
+                """
+                SELECT (COALESCE(received_at, created_at)
+                        AT TIME ZONE ptt_meta_lead_timezone(%s::uuid, %s::uuid, 'camp-tz'))::date
+                  FROM crm_leads WHERE sqlite_lead_id = 47001
+                """,
+                (TENANT_A, CLIENT_A),
+            )
+            self.assertEqual(str(cur.fetchone()[0]), "2026-12-11")
+            cur.execute(
+                """
+                SELECT (COALESCE(received_at, created_at)
+                        AT TIME ZONE ptt_meta_lead_timezone(%s::uuid, %s::uuid, 'camp-tz-b'))::date
+                  FROM crm_leads WHERE sqlite_lead_id = 47002
+                """,
+                (TENANT_B, CLIENT_B),
+            )
+            self.assertEqual(str(cur.fetchone()[0]), "2026-12-10")
+            cur.execute(
+                "UPDATE client_channel_accounts SET timezone_name = 'Not/AZone' WHERE client_id = %s::uuid",
+                (CLIENT_A,),
+            )
+            cur.execute(
+                "SELECT ptt_meta_lead_timezone(%s::uuid, %s::uuid, NULL)",
+                (TENANT_A, CLIENT_A),
+            )
+            self.assertEqual(cur.fetchone()[0], "Asia/Ho_Chi_Minh")
+            cur.execute(
+                "UPDATE client_channel_accounts SET timezone_name = '' WHERE client_id = %s::uuid",
+                (CLIENT_A,),
+            )
+            cur.execute(
+                "SELECT ptt_meta_lead_timezone(%s::uuid, %s::uuid, NULL)",
+                (TENANT_A, CLIENT_A),
+            )
+            self.assertEqual(cur.fetchone()[0], "Asia/Ho_Chi_Minh")
+            cur.execute(
+                "SELECT ptt_meta_lead_timezone(%s::uuid, %s::uuid, 'camp-tz-b')",
+                (TENANT_B, CLIENT_B),
+            )
+            self.assertEqual(cur.fetchone()[0], "America/Los_Angeles")
+            cur.execute(
+                "UPDATE client_channel_accounts SET timezone_name = 'Asia/Ho_Chi_Minh' WHERE client_id = %s::uuid",
+                (CLIENT_A,),
+            )
+            cur.execute("INSERT INTO crm_customers (name) VALUES ('tz') RETURNING id")
+            customer_id = cur.fetchone()[0]
+            cur.execute(
+                """
+                INSERT INTO crm_contracts (customer_id, lead_id, status, amount_vnd, agency_client_id)
+                VALUES (%s, 47001, 'active', 3000000, %s)
+                """,
+                (customer_id, CLIENT_A),
+            )
+            for level, adset, ad in (("campaign", "", ""), ("adset", "adset-1", ""), ("ad", "adset-1", "ad-1")):
+                cur.execute(
+                    """
+                    INSERT INTO daily_performance (
+                        client_id, tenant_id, channel, external_campaign_id, performance_date,
+                        spend, conversion_value, insight_level, external_adset_id, external_ad_id, currency
+                    ) VALUES (%s::uuid, %s::uuid, 'meta', 'camp-tz', '2026-12-11', 30, 0, %s, %s, %s, 'VND')
+                    """,
+                    (CLIENT_A, TENANT_A, level, adset, ad),
+                )
+            cur.execute(
+                "UPDATE crm_leads SET campaign_id = 'camp-tz' WHERE sqlite_lead_id = 47001"
+            )
+
+        from ptt_meta.lead_attribution import coverage_report
+        from ptt_meta.lead_quality import cpql_report, run_lead_quality
+        from ptt_meta.revenue_attribution import run_revenue_sync
+        from ptt_meta.insights_sync import count_crm_leads
+
+        os.environ["PTT_META_AGENT_CRM_ATTRIBUTION_ENABLED"] = "1"
+        os.environ["PTT_META_AGENT_CRM_CPQL_ENABLED"] = "1"
+        os.environ["PTT_META_AGENT_CRM_REVENUE_SYNC_ENABLED"] = "1"
+        os.environ["PTT_META_AGENT_CRM_VALUE_SPLIT_ENABLED"] = "1"
+        covered = coverage_report(
+            tenant_id=TENANT_A, client_id=CLIENT_A, date_from="2026-12-11", date_to="2026-12-11"
+        )
+        covered_prev = coverage_report(
+            tenant_id=TENANT_A, client_id=CLIENT_A, date_from="2026-12-10", date_to="2026-12-10"
+        )
+        self.assertGreaterEqual(int(covered.get("lead_ads_total") or 0), 1)
+        self.assertEqual(int(covered_prev.get("lead_ads_total") or 0), 0)
+        run_lead_quality(tenant_id=TENANT_A, client_id=CLIENT_A, now=datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc))
+        report = cpql_report(
+            tenant_id=TENANT_A,
+            client_id=CLIENT_A,
+            date_from="2026-12-11",
+            date_to="2026-12-11",
+            level="campaign",
+            now=datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc),
+        )
+        self.assertTrue(any(item["object_id"] == "camp-tz" for item in report["objects"]))
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE crm_leads SET is_duplicate = TRUE WHERE agency_client_id = %s::uuid AND sqlite_lead_id <> 47001",
+                (CLIENT_A,),
+            )
+            cur.execute(
+                "DELETE FROM meta_revenue_attribution WHERE tenant_id = %s::uuid AND lead_id <> 47001",
+                (TENANT_A,),
+            )
+        written = run_revenue_sync(
+            tenant_id=TENANT_A,
+            client_id=CLIENT_A,
+            now=datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc),
+        )
+        self.assertEqual(written["missing_performance_row"], 0)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                SELECT conversion_value FROM daily_performance
+                 WHERE client_id = %s::uuid AND external_campaign_id = 'camp-tz' AND insight_level = 'campaign'
+                """,
+                (CLIENT_A,),
+            )
+            self.assertEqual(float(cur.fetchone()[0]), 3000000)
+            cur.execute(
+                "SELECT revenue_date FROM meta_revenue_attribution WHERE tenant_id = %s::uuid AND lead_id = 47001",
+                (TENANT_A,),
+            )
+            self.assertEqual(str(cur.fetchone()[0]), "2026-12-11")
+
+        os.environ["DATABASE_URL"] = self.url
+        os.environ.pop("PTT_META_AGENT_CRM_ATTRIBUTION_ENABLED", None)
+        os.environ.pop("PTT_META_AGENT_CRM_CPQL_ENABLED", None)
+        os.environ.pop("PTT_META_AGENT_CRM_REVENUE_SYNC_ENABLED", None)
+        os.environ.pop("PTT_META_AGENT_CRM_KPI_RECOMMEND_ENABLED", None)
+        self.assertEqual(count_crm_leads(client_id=CLIENT_A, campaign_id="camp-tz", perf_date=stamp.date()), 1)
+        os.environ["PTT_META_AGENT_CRM_ATTRIBUTION_ENABLED"] = "1"
+        self.assertEqual(
+            count_crm_leads(client_id=CLIENT_A, campaign_id="camp-tz", perf_date=datetime(2026, 12, 11).date()),
+            1,
+        )
+        self.assertEqual(count_crm_leads(client_id=CLIENT_A, campaign_id="camp-tz", perf_date=stamp.date()), 0)
+
+        os.environ["PTT_META_AGENT_CRM_REVENUE_SYNC_ENABLED"] = "1"
+        os.environ["PTT_META_AGENT_CRM_VALUE_SPLIT_ENABLED"] = "1"
+        now = datetime(2026, 12, 30, 10, 0, tzinfo=timezone.utc)
+        before = datetime(2026, 9, 30, 16, 0, tzinfo=timezone.utc)
+        after = datetime(2026, 9, 30, 18, 0, tzinfo=timezone.utc)
+        self._insert_lead(47011, CLIENT_A, before, "80", status="chot")
+        self._insert_lead(47012, CLIENT_A, after, "80", status="chot")
+        self._attr(TENANT_A, CLIENT_A, 47011, before, campaign="camp-edge-before")
+        self._attr(TENANT_A, CLIENT_A, 47012, after, campaign="camp-edge-after")
+        with self.admin.cursor() as cur:
+            cur.execute("INSERT INTO crm_customers (name) VALUES ('edge') RETURNING id")
+            edge_customer = cur.fetchone()[0]
+            cur.execute(
+                """
+                INSERT INTO crm_contracts (customer_id, lead_id, status, amount_vnd, agency_client_id)
+                VALUES (%s, 47011, 'active', 111, %s), (%s, 47012, 'active', 222, %s)
+                """,
+                (edge_customer, CLIENT_A, edge_customer, CLIENT_A),
+            )
+            cur.execute(
+                """
+                INSERT INTO daily_performance (
+                    client_id, tenant_id, channel, external_campaign_id, performance_date,
+                    spend, conversion_value, insight_level, currency
+                ) VALUES
+                  (%s::uuid, %s::uuid, 'meta', 'camp-edge-before', '2026-09-30', 10, 111, 'campaign', 'VND'),
+                  (%s::uuid, %s::uuid, 'meta', 'camp-edge-after', '2026-10-01', 10, 0, 'campaign', 'VND')
+                """,
+                (CLIENT_A, TENANT_A, CLIENT_A, TENANT_A),
+            )
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE crm_leads SET is_duplicate = TRUE WHERE agency_client_id = %s::uuid AND sqlite_lead_id NOT IN (47011, 47012)",
+                (CLIENT_A,),
+            )
+            cur.execute(
+                "UPDATE crm_leads SET is_duplicate = FALSE WHERE sqlite_lead_id IN (47011, 47012)"
+            )
+        run_revenue_sync(tenant_id=TENANT_A, client_id=CLIENT_A, now=now)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "SELECT status FROM meta_revenue_attribution WHERE tenant_id = %s::uuid AND lead_id = 47011",
+                (TENANT_A,),
+            )
+            self.assertEqual(cur.fetchone()[0], "frozen")
+            cur.execute(
+                """
+                SELECT conversion_value FROM daily_performance
+                 WHERE client_id = %s::uuid AND external_campaign_id = 'camp-edge-before'
+                """,
+                (CLIENT_A,),
+            )
+            self.assertEqual(float(cur.fetchone()[0]), 111)
+            cur.execute(
+                """
+                SELECT conversion_value FROM daily_performance
+                 WHERE client_id = %s::uuid AND external_campaign_id = 'camp-edge-after'
+                """,
+                (CLIENT_A,),
+            )
+            self.assertEqual(float(cur.fetchone()[0]), 222)

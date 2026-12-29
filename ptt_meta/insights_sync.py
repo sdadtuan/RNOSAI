@@ -171,19 +171,53 @@ def _hub_map_lookup(client_id: str, external_campaign_id: str) -> dict[str, Any]
             return dict(zip(cols, row))
 
 
+def _gd4_lead_date_enabled() -> bool:
+    try:
+        from ptt_meta.agent_flags import (
+            crm_attribution_enabled,
+            crm_cpql_enabled,
+            crm_kpi_recommend_enabled,
+            crm_revenue_sync_enabled,
+        )
+
+        return (
+            crm_attribution_enabled()
+            or crm_cpql_enabled()
+            or crm_revenue_sync_enabled()
+            or crm_kpi_recommend_enabled()
+        )
+    except Exception:
+        return False
+
+
 def count_crm_leads(*, client_id: str, campaign_id: str, perf_date: date) -> int:
     with pg_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT COUNT(*)::int FROM crm_leads
-                WHERE agency_client_id = %s::uuid
-                  AND campaign_id = %s
-                  AND DATE(COALESCE(received_at, created_at) AT TIME ZONE 'UTC') = %s
-                  AND is_duplicate IS NOT TRUE
-                """,
-                (client_id, campaign_id, perf_date),
-            )
+            if _gd4_lead_date_enabled():
+                cur.execute(
+                    """
+                    SELECT COUNT(*)::int
+                      FROM crm_leads l
+                      JOIN clients c ON c.id = l.agency_client_id
+                     WHERE l.agency_client_id = %s::uuid
+                       AND l.campaign_id = %s
+                       AND (COALESCE(l.received_at, l.created_at)
+                            AT TIME ZONE ptt_meta_lead_timezone(c.tenant_id, l.agency_client_id, %s))::date = %s
+                       AND l.is_duplicate IS NOT TRUE
+                    """,
+                    (client_id, campaign_id, campaign_id, perf_date),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT COUNT(*)::int FROM crm_leads
+                    WHERE agency_client_id = %s::uuid
+                      AND campaign_id = %s
+                      AND DATE(COALESCE(received_at, created_at) AT TIME ZONE 'UTC') = %s
+                      AND is_duplicate IS NOT TRUE
+                    """,
+                    (client_id, campaign_id, perf_date),
+                )
             return int(cur.fetchone()[0] or 0)
 
 

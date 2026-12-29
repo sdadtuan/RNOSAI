@@ -17,6 +17,7 @@ from ptt_meta.crm_kpi_common import (
     lead_age_days_floor,
     lead_calendar_date,
     lead_created_at,
+    load_lead_timezone,
     parse_meta,
     utcnow,
 )
@@ -251,9 +252,18 @@ def run_revenue_sync(*, tenant_id: str, client_id: str | None = None, now: datet
                     lead_client = str(lead.get("agency_client_id") or "")
                     if created is None:
                         continue
-                    lead_day = lead_calendar_date(created)
-                    if lead_day is None or lead_day < window_start_date:
-                        _freeze_lead(cur, tenant, lead_client, int(lead["sqlite_lead_id"]), created, age_days)
+                    attr = _attribution_for_lead(cur, tenant, int(lead["sqlite_lead_id"]))
+                    campaign_id = None if not attr else attr.get("campaign_id")
+                    lead_tz = load_lead_timezone(cur, tenant, lead_client, None if not campaign_id else str(campaign_id))
+                    lead_day = lead_calendar_date(created, lead_tz)
+                    client_now = lead_calendar_date(moment, lead_tz)
+                    client_window = None if client_now is None else client_now - timedelta(days=REVENUE_WINDOW_DAYS)
+                    if client_window is not None:
+                        window_start_date = client_window
+                    if lead_day is None or client_window is None or lead_day < client_window:
+                        _freeze_lead(
+                            cur, tenant, lead_client, int(lead["sqlite_lead_id"]), created, age_days, lead_tz
+                        )
                         counts["frozen"] += 1
                         continue
                     counts["leads_examined"] += 1
@@ -273,7 +283,6 @@ def run_revenue_sync(*, tenant_id: str, client_id: str | None = None, now: datet
                     counts["non_one_off_contracts"] += int(computed.get("non_one_off") or 0)
                     if computed.get("reason") == "case_counted_for_other_lead":
                         counts["case_counted_for_other_lead"] += 1
-                    attr = _attribution_for_lead(cur, tenant, int(lead["sqlite_lead_id"]))
                     status = computed["status"]
                     reason = computed.get("reason")
                     write_client = lead_client
@@ -308,9 +317,10 @@ def run_revenue_sync(*, tenant_id: str, client_id: str | None = None, now: datet
                         created=created,
                         age_days=age_days,
                         attr=attr,
+                        tz_name=lead_tz,
                     )
                 written, written_by_level, missing_rows, non_vnd, rows_updated = _rewrite_conversion_value(
-                    cur, tenant, client_id, window_start_date
+                    cur, tenant, client_id, moment
                 )
                 counts["revenue_written"] = written
                 counts["revenue_written_by_level"] = written_by_level
@@ -447,6 +457,7 @@ def _upsert_revenue_row(
     created: datetime,
     age_days: int | None,
     attr: dict[str, Any] | None,
+    tz_name: str | None = None,
 ) -> None:
     source_type = computed["source_type"]
     source_id = computed.get("source_id")
@@ -474,7 +485,7 @@ def _upsert_revenue_row(
             source_type,
             source_id,
             computed.get("amount_vnd") or 0,
-            lead_calendar_date(created),
+            lead_calendar_date(created, tz_name),
             created,
             None if not attr else attr.get("campaign_id"),
             None if not attr else attr.get("adset_id"),
@@ -487,7 +498,15 @@ def _upsert_revenue_row(
     )
 
 
-def _freeze_lead(cur: Any, tenant: str, client_id: str, lead_id: int, created: datetime, age_days: int | None) -> None:
+def _freeze_lead(
+    cur: Any,
+    tenant: str,
+    client_id: str,
+    lead_id: int,
+    created: datetime,
+    age_days: int | None,
+    tz_name: str | None = None,
+) -> None:
     cur.execute(
         """
         UPDATE meta_revenue_attribution
@@ -505,15 +524,15 @@ def _freeze_lead(cur: Any, tenant: str, client_id: str, lead_id: int, created: d
             status, reason, lead_age_days_at_sync
         ) VALUES (%s::uuid, %s::uuid, %s, 'none', 0, %s, %s, 'frozen', 'frozen', %s)
         """,
-        (tenant, client_id, lead_id, lead_calendar_date(created), created, age_days),
+        (tenant, client_id, lead_id, lead_calendar_date(created, tz_name), created, age_days),
     )
 
 
 def _rewrite_conversion_value(
-    cur: Any, tenant: str, client_id: str | None, window_start: Any
+    cur: Any, tenant: str, client_id: str | None, moment: datetime
 ) -> tuple[float, dict[str, float], int, int, int]:
     frozen_params: list[Any] = [tenant]
-    params: list[Any] = [tenant, window_start]
+    params: list[Any] = [tenant, moment]
     client_filter = ""
     if client_id:
         client_filter = "AND client_id = %s::uuid"
@@ -537,7 +556,10 @@ def _rewrite_conversion_value(
           FROM meta_revenue_attribution
          WHERE tenant_id = %s::uuid
            AND status IN ('counted', 'frozen')
-           AND revenue_date >= %s
+           AND revenue_date >= (
+             ((%s::timestamptz) AT TIME ZONE ptt_meta_lead_timezone(tenant_id, client_id, campaign_id))::date
+             - 90
+           )
            {client_filter}
          GROUP BY 1, 2, 3, 4, 5, 6
         """,
@@ -563,7 +585,7 @@ def _rewrite_conversion_value(
             key = (str(client), day, "ad", camp, ad)
             tallies[key] = tallies.get(key, 0.0) + value
 
-    reset_params: list[Any] = [tenant, window_start]
+    reset_params: list[Any] = [tenant, moment]
     reset_filter = ""
     if client_id:
         reset_filter = "AND client_id = %s::uuid"
@@ -576,7 +598,10 @@ def _rewrite_conversion_value(
          WHERE c.id = dp.client_id
            AND c.tenant_id = %s::uuid
            AND dp.channel = 'meta'
-           AND dp.performance_date >= %s
+           AND dp.performance_date >= (
+             ((%s::timestamptz) AT TIME ZONE ptt_meta_lead_timezone(c.tenant_id, dp.client_id, NULL))::date
+             - 90
+           )
            AND UPPER(COALESCE(dp.currency, 'VND')) = 'VND'
            AND NOT EXISTS (
              SELECT 1 FROM meta_revenue_attribution r

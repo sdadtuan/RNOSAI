@@ -5,13 +5,21 @@ import math
 import re
 from datetime import date, datetime, timezone
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-# Same timezone as 4A daily_performance when account locale is off (UTC yesterday)
-# and as insights_sync leads_crm: DATE(... AT TIME ZONE 'UTC').
-LEAD_TIMEZONE = "UTC"
+# Lead calendar date follows daily_performance.performance_date, which is Meta
+# date_start in the ad-account timezone.
+# Fallback order:
+# 1. client_channel_accounts.timezone_name of the matched attribution account
+# 2. the client's Meta account timezone_name
+# 3. tenants.timezone when that column exists
+# 4. Asia/Ho_Chi_Minh
+# Unknown or empty IANA names are skipped. Age stays elapsed N * 24 hours.
+DEFAULT_LEAD_TIMEZONE = "Asia/Ho_Chi_Minh"
+LEAD_TIMEZONE = DEFAULT_LEAD_TIMEZONE
 LEAD_DATE_RULE = (
-    "UTC calendar date of COALESCE(received_at, created_at); "
-    "same timezone as 4A daily_performance when account locale is off"
+    "calendar date of COALESCE(received_at, created_at) in the matched ad-account "
+    "timezone; else tenant timezone if present; else Asia/Ho_Chi_Minh"
 )
 AGE_RULE = "elapsed time from COALESCE(received_at, created_at); N days means N * 24 hours"
 _ASCII_NUMBER = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
@@ -74,17 +82,57 @@ def is_mature(created: datetime | None, days: int, now: datetime | None = None) 
     return seconds >= float(days) * 86400.0
 
 
-def lead_calendar_date(created: datetime | None) -> date | None:
+def resolve_lead_timezone(*candidates: Any) -> str:
+    """Return the first valid IANA name, else Asia/Ho_Chi_Minh."""
+    for raw in candidates:
+        name = str(raw or "").strip()
+        if not name:
+            continue
+        try:
+            ZoneInfo(name)
+        except (ZoneInfoNotFoundError, Exception):
+            continue
+        return name
+    return DEFAULT_LEAD_TIMEZONE
+
+
+def load_lead_timezone(
+    cur: Any,
+    tenant_id: str | None,
+    client_id: str | None,
+    campaign_id: str | None = None,
+) -> str:
+    """Resolve timezone with the same SQL helper used by lead_date_sql."""
+    try:
+        cur.execute(
+            "SELECT ptt_meta_lead_timezone(%s::uuid, %s::uuid, %s)",
+            (tenant_id or None, client_id or None, campaign_id),
+        )
+        row = cur.fetchone()
+        return resolve_lead_timezone(None if not row else row[0])
+    except Exception:
+        return DEFAULT_LEAD_TIMEZONE
+
+
+def lead_calendar_date(created: datetime | None, tz_name: str | None = None) -> date | None:
     moment = as_utc(created)
     if moment is None:
         return None
-    return moment.date()
+    zone = resolve_lead_timezone(tz_name)
+    return moment.astimezone(ZoneInfo(zone)).date()
 
 
-def lead_date_sql(alias: str = "l") -> str:
-    """SQL expression for the same UTC lead calendar date as lead_calendar_date."""
+def lead_date_sql(
+    alias: str = "l",
+    *,
+    tenant_sql: str = "c.tenant_id",
+    client_sql: str = "l.agency_client_id",
+    campaign_sql: str = "a.campaign_id",
+) -> str:
+    """SQL expression for the same lead calendar date as lead_calendar_date."""
     prefix = f"{alias}." if alias else ""
-    return f"(COALESCE({prefix}received_at, {prefix}created_at) AT TIME ZONE 'UTC')::date"
+    tz_sql = f"ptt_meta_lead_timezone({tenant_sql}, {client_sql}, {campaign_sql})"
+    return f"(COALESCE({prefix}received_at, {prefix}created_at) AT TIME ZONE {tz_sql})::date"
 
 
 def parse_lead_score(raw: Any) -> float | None:
@@ -133,6 +181,8 @@ def _parse_money_text(text: str) -> float | None:
     compact = re.sub(r"\s+", "", text)
     if not compact or not _MONEY_ALLOWED.fullmatch(text):
         return None
+    if compact.startswith("0.") and compact[2:].isdigit():
+        return float(compact)
     if compact.count(".") + compact.count(",") == 0:
         return float(compact) if compact.isdigit() else None
     if "." in compact and "," in compact:

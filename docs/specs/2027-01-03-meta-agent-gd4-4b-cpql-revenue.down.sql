@@ -21,6 +21,7 @@ BEGIN
     DROP TABLE IF EXISTS meta_quality_definitions;
   END IF;
   DROP FUNCTION IF EXISTS ptt_meta_gd4_4b_tenant_from_client();
+  DROP FUNCTION IF EXISTS ptt_meta_portal_client_tenant(uuid);
 
   IF to_regclass('public.daily_performance') IS NOT NULL THEN
     ALTER TABLE daily_performance DROP COLUMN IF EXISTS leads_qualified;

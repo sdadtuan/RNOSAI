@@ -154,6 +154,21 @@ CREATE TRIGGER trg_meta_revenue_attribution_tenant_from_client
   BEFORE INSERT OR UPDATE OF client_id, tenant_id ON meta_revenue_attribution
   FOR EACH ROW EXECUTE FUNCTION ptt_meta_gd4_4b_tenant_from_client();
 
+-- Portal JWT has client_id only. clients is RLS-protected, so tenant lookup
+-- uses this narrow SECURITY DEFINER helper, then Nest re-checks inside the tenant.
+CREATE OR REPLACE FUNCTION public.ptt_meta_portal_client_tenant(p_client uuid)
+RETURNS uuid
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+  SELECT tenant_id FROM public.clients WHERE id = p_client;
+$$;
+
+-- EXECUTE stays with PUBLIC: Nest looks up tenant before app.tenant_id is set.
+-- The function returns only tenant_id for one client id.
+
 INSERT INTO schema_migrations (version, description)
 VALUES ('gd4-4b-cpql-rev', 'GĐ4 4B: quality definitions, lead quality snapshots, revenue attribution, leads_qualified')
 ON CONFLICT (version) DO NOTHING;

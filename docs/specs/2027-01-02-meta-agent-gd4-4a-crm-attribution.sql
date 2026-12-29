@@ -106,6 +106,99 @@ CREATE TRIGGER trg_meta_lead_attribution_tenant_from_client
   BEFORE INSERT OR UPDATE OF client_id, tenant_id ON meta_lead_attribution
   FOR EACH ROW EXECUTE FUNCTION ptt_meta_lead_attr_tenant_from_client();
 
+-- Lead calendar date uses the matched ad-account timezone, then tenant timezone
+-- if that column exists, then Asia/Ho_Chi_Minh. Unknown IANA names fall through.
+CREATE OR REPLACE FUNCTION public.ptt_meta_iana_timezone(raw text)
+RETURNS text
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT CASE
+    WHEN raw IS NULL OR BTRIM(raw) = '' THEN NULL
+    WHEN EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = BTRIM(raw)) THEN BTRIM(raw)
+    ELSE NULL
+  END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.ptt_meta_lead_timezone(
+  p_tenant uuid,
+  p_client uuid,
+  p_campaign text DEFAULT NULL
+)
+RETURNS text
+LANGUAGE plpgsql
+STABLE
+AS $$
+DECLARE
+  zone text;
+  account_ext text;
+BEGIN
+  IF p_client IS NOT NULL
+     AND NULLIF(BTRIM(COALESCE(p_campaign, '')), '') IS NOT NULL
+     AND to_regclass('public.hub_campaign_map') IS NOT NULL
+     AND to_regclass('public.client_channel_accounts') IS NOT NULL THEN
+    SELECT NULLIF(BTRIM(h.external_account_id), '')
+      INTO account_ext
+      FROM hub_campaign_map h
+     WHERE h.client_id = p_client
+       AND h.channel = 'meta'
+       AND h.external_campaign_id = BTRIM(p_campaign)
+       AND COALESCE(h.active, TRUE) IS TRUE
+     LIMIT 1;
+    IF account_ext IS NOT NULL THEN
+      SELECT public.ptt_meta_iana_timezone(a.timezone_name)
+        INTO zone
+        FROM client_channel_accounts a
+       WHERE a.client_id = p_client
+         AND a.channel = 'meta'
+         AND (
+           a.external_account_id = account_ext
+           OR REPLACE(a.external_account_id, 'act_', '') = REPLACE(account_ext, 'act_', '')
+         )
+       ORDER BY a.updated_at DESC NULLS LAST
+       LIMIT 1;
+      IF zone IS NOT NULL THEN
+        RETURN zone;
+      END IF;
+    END IF;
+  END IF;
+
+  IF p_client IS NOT NULL
+     AND to_regclass('public.client_channel_accounts') IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'client_channel_accounts'
+          AND column_name = 'timezone_name'
+     ) THEN
+    SELECT public.ptt_meta_iana_timezone(a.timezone_name)
+      INTO zone
+      FROM client_channel_accounts a
+     WHERE a.client_id = p_client
+       AND a.channel = 'meta'
+       AND public.ptt_meta_iana_timezone(a.timezone_name) IS NOT NULL
+     ORDER BY a.updated_at DESC NULLS LAST
+     LIMIT 1;
+    IF zone IS NOT NULL THEN
+      RETURN zone;
+    END IF;
+  END IF;
+
+  IF p_tenant IS NOT NULL AND EXISTS (
+    SELECT 1 FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = 'tenants' AND column_name = 'timezone'
+  ) THEN
+    EXECUTE 'SELECT public.ptt_meta_iana_timezone(timezone) FROM public.tenants WHERE id = $1'
+      INTO zone USING p_tenant;
+    IF zone IS NOT NULL THEN
+      RETURN zone;
+    END IF;
+  END IF;
+
+  RETURN 'Asia/Ho_Chi_Minh';
+END;
+$$;
+
 INSERT INTO schema_migrations (version, description)
 VALUES ('gd4-4a-crm-attr', 'GĐ4 4A: platform conversion columns, crm_leads UTM/IDs, meta_lead_attribution')
 ON CONFLICT (version) DO NOTHING;

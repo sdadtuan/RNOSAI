@@ -12,13 +12,14 @@ import { queryWithMetaTenant, runWithMetaTenant } from '../meta-alerts/meta-tena
 import type { PortalJwtPayload } from '../portal/portal-jwt.util';
 import type { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import { crmCpqlEnabled, crmKpiRecommendEnabled, crmRevenueSyncEnabled } from './meta-agent-flags';
+import { leadDateSql } from './meta-lead-date';
 import { UUID_RE } from './meta-console.base';
 import { MetaPrincipal, MetaPrincipalService } from './meta-principal.service';
 
 type Staff = StaffJwtPayload | undefined;
 
-/** Same UTC lead calendar date as Python lead_calendar_date and 4A leads_crm. */
-const LEAD_DATE_SQL = `(COALESCE(l.received_at, l.created_at) AT TIME ZONE 'UTC')::date`;
+const LEAD_DATE_SQL = leadDateSql();
+const LEAD_DATE_SQL_CLIENT = leadDateSql('c.tenant_id', 'l.agency_client_id', 'NULL');
 
 @Injectable()
 export class MetaCrmKpiService implements OnModuleDestroy {
@@ -102,7 +103,10 @@ export class MetaCrmKpiService implements OnModuleDestroy {
     if (!crmKpiRecommendEnabled()) return { ok: false, error: 'disabled' };
     const clientId = String(user?.client_id ?? '').trim();
     if (!UUID_RE.test(clientId)) throw new ForbiddenException({ error: 'client_scope_denied' });
-    const lookup = await this.db.query(`SELECT tenant_id::text AS tenant_id FROM clients WHERE id = $1::uuid`, [clientId]);
+    const lookup = await this.db.query(
+      `SELECT public.ptt_meta_portal_client_tenant($1::uuid)::text AS tenant_id`,
+      [clientId],
+    );
     const tenantId = (lookup.rows[0] as { tenant_id?: string } | undefined)?.tenant_id ?? '';
     if (!tenantId) throw new ForbiddenException({ error: 'client_scope_denied' });
     try {
@@ -170,11 +174,11 @@ export class MetaCrmKpiService implements OnModuleDestroy {
         let youngDates = '';
         if (query.date_from?.trim()) {
           youngValues.push(query.date_from.trim());
-          youngDates += ` AND ${LEAD_DATE_SQL} >= $${youngValues.length}::date`;
+          youngDates += ` AND ${LEAD_DATE_SQL_CLIENT} >= $${youngValues.length}::date`;
         }
         if (query.date_to?.trim()) {
           youngValues.push(query.date_to.trim());
-          youngDates += ` AND ${LEAD_DATE_SQL} <= $${youngValues.length}::date`;
+          youngDates += ` AND ${LEAD_DATE_SQL_CLIENT} <= $${youngValues.length}::date`;
         }
         const young = await queryWithMetaTenant(
           this.db,
@@ -219,7 +223,6 @@ export class MetaCrmKpiService implements OnModuleDestroy {
     query: { date_from?: string; date_to?: string },
     level: string,
   ): Promise<Record<string, unknown>> {
-    const definition = await this.loadQualityDefinition(tenantId, clientId);
     const clauses = ['c.tenant_id = $1::uuid', 'COALESCE(l.is_duplicate, FALSE) = FALSE'];
     const values: unknown[] = [tenantId];
     if (clientId) {
@@ -234,10 +237,6 @@ export class MetaCrmKpiService implements OnModuleDestroy {
       values.push(query.date_to.trim());
       clauses.push(`${LEAD_DATE_SQL} <= $${values.length}::date`);
     }
-    values.push(definition.maturity_days);
-    const maturityIdx = values.length;
-    values.push(definition.min_lead_score);
-    const minScoreIdx = values.length;
     const objectCol = level === 'ad' ? 'a.ad_id' : level === 'adset' ? 'a.adset_id' : 'a.campaign_id';
     const result = await queryWithMetaTenant(
       this.db,
@@ -246,9 +245,9 @@ export class MetaCrmKpiService implements OnModuleDestroy {
               COUNT(*) FILTER (WHERE s.is_qualified IS TRUE)::int AS leads_qualified,
               COUNT(*) FILTER (
                 WHERE s.lead_id IS NULL
-                  AND COALESCE(l.received_at, l.created_at) > NOW() - ($${maturityIdx}::int * INTERVAL '1 day')
+                  AND COALESCE(l.received_at, l.created_at) > NOW() - (COALESCE(def.maturity_days, 7) * INTERVAL '1 day')
                   AND (l.meta_json->>'lead_score') ~ '^[0-9]+(\\.[0-9]+)?$'
-                  AND (l.meta_json->>'lead_score')::numeric >= $${minScoreIdx}
+                  AND (l.meta_json->>'lead_score')::numeric >= COALESCE(def.min_lead_score, 80)
                   AND (l.meta_json->>'lead_score')::numeric <= 100
               )::int AS leads_qualified_provisional
          FROM crm_leads l
@@ -257,6 +256,14 @@ export class MetaCrmKpiService implements OnModuleDestroy {
            ON a.lead_id = l.sqlite_lead_id AND a.tenant_id = c.tenant_id
          LEFT JOIN meta_lead_quality_snapshots s
            ON s.lead_id = l.sqlite_lead_id AND s.tenant_id = c.tenant_id
+         LEFT JOIN LATERAL (
+           SELECT d.min_lead_score, d.maturity_days
+             FROM meta_quality_definitions d
+            WHERE d.tenant_id = c.tenant_id
+              AND (d.client_id = l.agency_client_id OR d.client_id IS NULL)
+            ORDER BY d.client_id NULLS LAST
+            LIMIT 1
+         ) def ON TRUE
         WHERE ${clauses.join(' AND ')}
           AND a.match_method IS NOT NULL AND a.match_method <> 'unmatched'
           AND ${objectCol} IS NOT NULL

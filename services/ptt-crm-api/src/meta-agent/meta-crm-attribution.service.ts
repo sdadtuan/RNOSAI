@@ -11,6 +11,7 @@ import { AppConfigService } from '../config/app-config.service';
 import { queryWithMetaTenant, runWithMetaTenant } from '../meta-alerts/meta-tenant-scope';
 import type { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import { crmAttributionEnabled } from './meta-agent-flags';
+import { leadDateSql } from './meta-lead-date';
 import { UUID_RE } from './meta-console.base';
 import { MetaPrincipal, MetaPrincipalService } from './meta-principal.service';
 
@@ -88,11 +89,11 @@ export class MetaCrmAttributionService implements OnModuleDestroy {
     }
     if (query.date_from?.trim()) {
       values.push(query.date_from.trim());
-      clauses.push(`(COALESCE(l.received_at, l.created_at) AT TIME ZONE 'UTC')::date >= $${values.length}::date`);
+      clauses.push(`${leadDateSql()} >= $${values.length}::date`);
     }
     if (query.date_to?.trim()) {
       values.push(query.date_to.trim());
-      clauses.push(`(COALESCE(l.received_at, l.created_at) AT TIME ZONE 'UTC')::date <= $${values.length}::date`);
+      clauses.push(`${leadDateSql()} <= $${values.length}::date`);
     }
 
     try {

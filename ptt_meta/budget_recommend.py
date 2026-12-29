@@ -199,6 +199,19 @@ def publish_budget_recommendations_from_fetch(
         return fetch_budget_recommendations(client_id=client_id, window_days=window_days, store=store, tenant_id=tenant)
 
 
+def _mature_cutoff(cur: Any, client_id: str | None, days: int) -> date:
+    """Today in the lead timezone, minus N calendar days. Age itself stays N * 24h."""
+    from ptt_meta.crm_kpi_common import lead_calendar_date, load_lead_timezone, utcnow
+    from ptt_meta.tenant_scope import current_tenant_id
+
+    tenant = current_tenant_id()
+    tz_name = load_lead_timezone(cur, tenant, client_id, None)
+    today = lead_calendar_date(utcnow(), tz_name)
+    if today is None:
+        today = utcnow().date()
+    return today - timedelta(days=days)
+
+
 def _kpi_recommend_on() -> bool:
     try:
         from ptt_meta.agent_flags import crm_kpi_recommend_enabled
@@ -217,7 +230,7 @@ def _mature_kpi_map(
     split_on: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """ROAS from days whose leads are already 30 days old, inside the recommend window."""
-    cutoff = datetime.now(timezone.utc).date() - timedelta(days=30)
+    cutoff = _mature_cutoff(cur, client_id, 30)
     mature_to = min(date_to, cutoff)
     params: list[Any] = [date_from, mature_to]
     extra = ""
@@ -268,7 +281,7 @@ def _mature_cpql_map(
     date_to: date,
 ) -> dict[str, dict[str, Any]]:
     """Official CPQL from leads already 7 days old, inside the recommend window."""
-    cutoff = datetime.now(timezone.utc).date() - timedelta(days=7)
+    cutoff = _mature_cutoff(cur, client_id, 7)
     mature_to = min(date_to, cutoff)
     params: list[Any] = [date_from, mature_to]
     extra = ""

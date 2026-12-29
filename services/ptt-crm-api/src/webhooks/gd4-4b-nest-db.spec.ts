@@ -14,6 +14,7 @@ const CLIENT_A = 'b4000000-0000-4000-8000-0000000000ca';
 const CLIENT_B = 'b4000000-0000-4000-8000-0000000000cb';
 const ROOT = resolve(__dirname, '../../../..');
 const UP = resolve(ROOT, 'docs/specs/2027-01-03-meta-agent-gd4-4b-cpql-revenue.sql');
+const UP_4A = resolve(ROOT, 'docs/specs/2027-01-02-meta-agent-gd4-4a-crm-attribution.sql');
 
 function testUrl(): string | null {
   const url = (process.env.PTT_META_GD4_4B_TEST_DATABASE_URL || process.env.DATABASE_URL || '').trim();
@@ -52,8 +53,11 @@ describeDb('GĐ4 4B Nest DB paths', () => {
     process.env.DATABASE_URL = url as string;
     process.env.PTT_JOBS_ENABLED = '1';
     pool = new Pool({ connectionString: url as string });
+    await pool.query(readFileSync(UP_4A, 'utf8'));
     const mig = await pool.query(`SELECT 1 FROM schema_migrations WHERE version = 'gd4-4b-cpql-rev'`);
     if (!mig.rowCount) {
+      await pool.query(readFileSync(UP, 'utf8'));
+    } else {
       await pool.query(readFileSync(UP, 'utf8'));
     }
     await pool.query(
@@ -247,5 +251,92 @@ print(json.dumps(run_crm_lead_rule_score_job({"id": ${JSON.stringify(job.id)}, "
     );
     const inside = await kpi.portalCrmKpis({ client_id: CLIENT_A } as never, {});
     expect(Number(inside.unmatched_ad)).toBeGreaterThanOrEqual(1);
+  });
+
+  it('uses the ad-account timezone for a 19:00Z lead and looks up portal tenant through the helper', async () => {
+    process.env.PTT_META_AGENT_CRM_CPQL_ENABLED = '1';
+    process.env.PTT_META_AGENT_CRM_KPI_RECOMMEND_ENABLED = '1';
+    await pool.query(
+      `INSERT INTO client_channel_accounts (client_id, channel, external_account_id, status, timezone_name, tenant_id)
+       VALUES ($1::uuid, 'meta', 'act_nest_tz', 'active', 'Asia/Ho_Chi_Minh', $2::uuid)
+       ON CONFLICT (client_id, channel, external_account_id) DO UPDATE SET timezone_name = EXCLUDED.timezone_name`,
+      [CLIENT_A, TENANT_A],
+    );
+    await pool.query(
+      `INSERT INTO crm_leads (
+          sqlite_lead_id, full_name, phone, email, status, source, agency_client_id,
+          channel, meta_json, received_at, created_at
+       ) VALUES (46011, 'Nest TZ', '', '', 'new', 'facebook', $1::uuid, 'meta', '{"lead_score":"90"}'::jsonb,
+                 '2026-12-10T19:00:00Z', '2026-12-10T19:00:00Z')
+       ON CONFLICT (sqlite_lead_id) DO UPDATE SET received_at = EXCLUDED.received_at, created_at = EXCLUDED.created_at`,
+      [CLIENT_A],
+    );
+    await pool.query(
+      `INSERT INTO meta_lead_attribution (
+          tenant_id, client_id, lead_id, lead_created_at, campaign_id, adset_id, ad_id, match_method, match_level
+       ) VALUES ($1::uuid, $2::uuid, 46011, '2026-12-10T19:00:00Z', 'camp-nest-tz', 'adset-1', 'ad-1', 'utm_id', 'ad')
+       ON CONFLICT (tenant_id, lead_id) DO UPDATE SET campaign_id = EXCLUDED.campaign_id`,
+      [TENANT_A, CLIENT_A],
+    );
+    const day = await pool.query(
+      `SELECT ((COALESCE(received_at, created_at) AT TIME ZONE ptt_meta_lead_timezone($1::uuid, $2::uuid, 'camp-nest-tz'))::date)::text AS d
+         FROM crm_leads WHERE sqlite_lead_id = 46011`,
+      [TENANT_A, CLIENT_A],
+    );
+    expect(String(day.rows[0].d).slice(0, 10)).toBe('2026-12-11');
+    const tenant = await pool.query(`SELECT public.ptt_meta_portal_client_tenant($1::uuid)::text AS tenant_id`, [CLIENT_A]);
+    expect(tenant.rows[0].tenant_id).toBe(TENANT_A);
+    kpi = new MetaCrmKpiService(
+      { databaseUrl: url } as never,
+      { resolve: async () => ({ tenantId: TENANT_A, tenantWide: true, clientIds: [] }) } as never,
+    );
+    const report = await kpi.cpql({} as never, {
+      client_id: CLIENT_A,
+      date_from: '2026-12-11',
+      date_to: '2026-12-11',
+      level: 'campaign',
+    });
+    const objects = (report.objects as Array<{ object_id: string }>) ?? [];
+    expect(objects.some((item) => item.object_id === 'camp-nest-tz')).toBe(true);
+    const portal = await kpi.portalCrmKpis({ client_id: CLIENT_A } as never, {});
+    expect(portal.client_id).toBe(CLIENT_A);
+  });
+
+  it('applies each client quality definition when tenant-wide staff omits client_id', async () => {
+    process.env.PTT_META_AGENT_CRM_CPQL_ENABLED = '1';
+    await pool.query(`DELETE FROM meta_quality_definitions WHERE tenant_id = $1::uuid`, [TENANT_A]);
+    await pool.query(
+      `INSERT INTO meta_quality_definitions (tenant_id, client_id, min_lead_score, maturity_days)
+       VALUES ($1::uuid, $2::uuid, 95, 7)`,
+      [TENANT_A, CLIENT_A],
+    );
+    await pool.query(
+      `INSERT INTO crm_leads (
+          sqlite_lead_id, full_name, phone, email, status, source, agency_client_id,
+          channel, meta_json, received_at, created_at
+       ) VALUES (46012, 'Nest Wide', '', '', 'new', 'facebook', $1::uuid, 'meta', '{"lead_score":"90"}'::jsonb,
+                 NOW() - INTERVAL '2 days', NOW() - INTERVAL '2 days')
+       ON CONFLICT (sqlite_lead_id) DO UPDATE SET meta_json = EXCLUDED.meta_json`,
+      [CLIENT_A],
+    );
+    await pool.query(
+      `INSERT INTO meta_lead_attribution (
+          tenant_id, client_id, lead_id, lead_created_at, campaign_id, adset_id, ad_id, match_method, match_level
+       ) VALUES ($1::uuid, $2::uuid, 46012, NOW() - INTERVAL '2 days', 'camp-wide', 'adset-1', 'ad-1', 'utm_id', 'ad')
+       ON CONFLICT (tenant_id, lead_id) DO UPDATE SET campaign_id = 'camp-wide'`,
+      [TENANT_A, CLIENT_A],
+    );
+    kpi = new MetaCrmKpiService(
+      { databaseUrl: url } as never,
+      { resolve: async () => ({ tenantId: TENANT_A, tenantWide: true, clientIds: [] }) } as never,
+    );
+    const report = await kpi.cpql({} as never, { level: 'campaign' });
+    const objects = (report.objects as Array<{ object_id: string; leads_qualified_provisional: number }>) ?? [];
+    const camp = objects.find((item) => item.object_id === 'camp-wide');
+    expect(camp?.leads_qualified_provisional ?? 0).toBe(0);
+    await pool.query(`DELETE FROM meta_quality_definitions WHERE tenant_id = $1::uuid AND client_id = $2::uuid`, [
+      TENANT_A,
+      CLIENT_A,
+    ]);
   });
 });

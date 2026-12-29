@@ -128,6 +128,8 @@ Các cờ này nằm ở `GD4_CATALOG` / `META_AGENT_GD4_FLAG_CATALOG`, đọc b
 | `PTT_META_AGENT_CRM_REVENUE_SYNC_ENABLED` | OFF | T4.5 / W4.5 | Job `meta_revenue_attribution_sync` ghi doanh thu CRM vào `conversion_value` khi cờ tách giá trị cũng bật. Tắt thì job bỏ qua |
 | `PTT_META_AGENT_CRM_KPI_RECOMMEND_ENABLED` | OFF | T4.6–T4.7 / W4.6–W4.7 | Đề xuất ngân sách và Portal dùng CPQL/ROAS thật đã chín. Tắt thì đề xuất và Portal giữ hành vi cũ |
 
+Ngày lead GĐ4 (khi cờ attribution, CPQL, revenue hoặc KPI recommend bật) lấy theo thứ tự: `client_channel_accounts.timezone_name` của tài khoản đã ghép, rồi múi giờ tenant nếu cột đó có, rồi `Asia/Ho_Chi_Minh`. Tên không có trong `pg_timezone_names` / `ZoneInfo` bị bỏ qua. `daily_performance.performance_date` là `date_start` Meta theo múi giờ tài khoản (`portal-meta-insights.graph.ts`, `insights_sync.py`). `PTT_META_AGENT_ACCOUNT_CURRENCY_ENABLED` tắt thì sync vẫn ghi ngày UTC-yesterday làm nhãn ngày lấy số, nhưng Meta vẫn trả `date_start` theo lịch tài khoản; vì vậy ngày lead vẫn phải theo múi giờ tài khoản. Cờ GĐ4 tắt thì `count_crm_leads` giữ `DATE(... AT TIME ZONE 'UTC')` như base. Tuổi lead 7/30 ngày vẫn là N×24 giờ.
+
 Cờ giao diện ops-web (biến `NEXT_PUBLIC_*`, đọc lúc build/khởi động server, mặc định OFF, mẫu OFF ở `services/ops-web/.env.example`). Đây là cờ trang, độc lập với cờ API ở trên:
 
 | Tên cờ | Mặc định | Đợt | Tác dụng |

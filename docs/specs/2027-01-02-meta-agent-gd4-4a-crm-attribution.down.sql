@@ -10,6 +10,8 @@ BEGIN
     DROP TABLE IF EXISTS meta_lead_attribution;
   END IF;
   DROP FUNCTION IF EXISTS ptt_meta_lead_attr_tenant_from_client();
+  DROP FUNCTION IF EXISTS ptt_meta_lead_timezone(uuid, uuid, text);
+  DROP FUNCTION IF EXISTS ptt_meta_iana_timezone(text);
 
   IF to_regclass('public.crm_leads') IS NOT NULL THEN
     ALTER TABLE crm_leads DROP COLUMN IF EXISTS utm_campaign;
