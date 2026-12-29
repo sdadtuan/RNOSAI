@@ -65,6 +65,7 @@ class FakePublishGraph:
         self.raise_before_create: BaseException | None = None
         self.raise_on_get: BaseException | None = None
         self.raise_on_photo_n: int | None = None
+        self.feed_lookup_payload: dict[str, Any] | None = None
         self._photo_posts = 0
 
     def __call__(
@@ -93,6 +94,8 @@ class FakePublishGraph:
         if method == "GET" and clean.endswith("/content_publishing_limit"):
             return 200, {"data": [{"quota_usage": self.quota_usage, "config": {"quota_total": self.quota_total}}]}
         if method == "GET" and (clean.endswith("/feed") or clean.endswith("/media")):
+            if self.feed_lookup_payload is not None:
+                return 200, dict(self.feed_lookup_payload)
             rows = []
             for key, value in self.created.items():
                 row = {"id": key, **value}

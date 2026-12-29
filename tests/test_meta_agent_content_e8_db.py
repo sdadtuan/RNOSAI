@@ -1589,6 +1589,11 @@ class TestReviewFixes(_Base):
         creates_after_first = len([
             call for call in fake.calls if call["method"] == "POST" and call["path"].endswith("/feed")
         ])
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE publish_jobs SET state = 'QUEUED', hold_reason = NULL, next_attempt_at = %s WHERE id = %s",
+                (CLOCK, job["id"]),
+            )
         with block_outbound_network():
             PublishQueue(self.service(), transport=fake).process_tenant(TENANT_A)
         stored = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
@@ -1600,6 +1605,43 @@ class TestReviewFixes(_Base):
             call for call in fake.calls if call["method"] == "POST" and call["path"].endswith("/feed")
         ])
         self.assertEqual(creates_after_second, creates_after_first)
+
+    def _assert_unknown_feed_lookup_holds_without_second_post(self, feed_payload: dict[str, Any]) -> None:
+        item_id, target_id, _ = self.ready()
+        job = self.enqueue(item_id, target_id)
+        fake = FakePublishGraph()
+        fake.raise_before_create = TimeoutError("timeout")
+        with block_outbound_network():
+            PublishQueue(self.service(), transport=fake).process_tenant(TENANT_A)
+        posts_after_write = len([
+            call for call in fake.calls if call["method"] == "POST" and call["path"].endswith("/feed")
+        ])
+        self.assertEqual(posts_after_write, 1)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE publish_jobs SET state = 'QUEUED', hold_reason = NULL, next_attempt_at = %s WHERE id = %s",
+                (CLOCK, job["id"]),
+            )
+        fake.raise_before_create = None
+        fake.feed_lookup_payload = feed_payload
+        with block_outbound_network():
+            PublishQueue(self.service(), transport=fake).process_tenant(TENANT_A)
+        stored = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        self.assertEqual(stored["state"], "ON_HOLD")
+        self.assertEqual(stored["hold_reason"], "unknown_write_needs_review")
+        posts_final = len([
+            call for call in fake.calls if call["method"] == "POST" and call["path"].endswith("/feed")
+        ])
+        self.assertEqual(posts_final, 1)
+
+    def test_unknown_feed_lookup_empty_data_holds(self) -> None:
+        self._assert_unknown_feed_lookup_holds_without_second_post({"data": []})
+
+    def test_unknown_feed_lookup_missing_data_holds(self) -> None:
+        self._assert_unknown_feed_lookup_holds_without_second_post({})
+
+    def test_unknown_feed_lookup_bad_data_type_holds(self) -> None:
+        self._assert_unknown_feed_lookup_holds_without_second_post({"data": "not-a-list"})
 
     def test_cancel_and_reschedule_refuse_active_lease(self) -> None:
         item_id, target_id, _ = self.ready()
