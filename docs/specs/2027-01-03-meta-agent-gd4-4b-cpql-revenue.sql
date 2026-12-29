@@ -154,6 +154,147 @@ CREATE TRIGGER trg_meta_revenue_attribution_tenant_from_client
   BEFORE INSERT OR UPDATE OF client_id, tenant_id ON meta_revenue_attribution
   FOR EACH ROW EXECUTE FUNCTION ptt_meta_gd4_4b_tenant_from_client();
 
+-- Lead calendar date uses the matched ad-account timezone, then tenant timezone
+-- if that column exists, then Asia/Ho_Chi_Minh. IANA names are copied once from
+-- pg_timezone_names; later lookups hit this table, not information_schema.
+CREATE TABLE IF NOT EXISTS public.ptt_meta_iana_timezones (
+    name text PRIMARY KEY
+);
+INSERT INTO public.ptt_meta_iana_timezones (name)
+SELECT name FROM pg_timezone_names
+ON CONFLICT (name) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS public.ptt_meta_lead_tz_caps (
+    id boolean PRIMARY KEY DEFAULT TRUE CHECK (id),
+    has_account_timezone boolean NOT NULL,
+    has_tenant_timezone boolean NOT NULL,
+    has_hub_map boolean NOT NULL DEFAULT FALSE,
+    has_channel_accounts boolean NOT NULL DEFAULT FALSE
+);
+ALTER TABLE public.ptt_meta_lead_tz_caps
+    ADD COLUMN IF NOT EXISTS has_hub_map boolean NOT NULL DEFAULT FALSE;
+ALTER TABLE public.ptt_meta_lead_tz_caps
+    ADD COLUMN IF NOT EXISTS has_channel_accounts boolean NOT NULL DEFAULT FALSE;
+INSERT INTO public.ptt_meta_lead_tz_caps (
+    id, has_account_timezone, has_tenant_timezone, has_hub_map, has_channel_accounts
+)
+VALUES (
+    TRUE,
+    EXISTS (
+        SELECT 1 FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'client_channel_accounts'
+           AND column_name = 'timezone_name'
+    ),
+    EXISTS (
+        SELECT 1 FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'tenants'
+           AND column_name = 'timezone'
+    ),
+    to_regclass('public.hub_campaign_map') IS NOT NULL,
+    to_regclass('public.client_channel_accounts') IS NOT NULL
+)
+ON CONFLICT (id) DO UPDATE
+  SET has_account_timezone = EXCLUDED.has_account_timezone,
+      has_tenant_timezone = EXCLUDED.has_tenant_timezone,
+      has_hub_map = EXCLUDED.has_hub_map,
+      has_channel_accounts = EXCLUDED.has_channel_accounts;
+
+CREATE OR REPLACE FUNCTION public.ptt_meta_iana_timezone(raw text)
+RETURNS text
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT t.name
+    FROM public.ptt_meta_iana_timezones t
+   WHERE raw IS NOT NULL
+     AND BTRIM(raw) <> ''
+     AND t.name = BTRIM(raw);
+$$;
+
+CREATE OR REPLACE FUNCTION public.ptt_meta_lead_timezone(
+  p_tenant uuid,
+  p_client uuid,
+  p_campaign text DEFAULT NULL,
+  p_account text DEFAULT NULL
+)
+RETURNS text
+LANGUAGE plpgsql
+STABLE
+AS $$
+DECLARE
+  zone text;
+  account_ext text;
+  caps public.ptt_meta_lead_tz_caps%ROWTYPE;
+BEGIN
+  SELECT * INTO caps FROM public.ptt_meta_lead_tz_caps WHERE id IS TRUE;
+  account_ext := NULLIF(BTRIM(COALESCE(p_account, '')), '');
+
+  IF account_ext IS NULL
+     AND p_client IS NOT NULL
+     AND NULLIF(BTRIM(COALESCE(p_campaign, '')), '') IS NOT NULL
+     AND COALESCE(caps.has_hub_map, FALSE) THEN
+    SELECT NULLIF(BTRIM(h.external_account_id), '')
+      INTO account_ext
+      FROM hub_campaign_map h
+     WHERE h.client_id = p_client
+       AND h.channel = 'meta'
+       AND h.external_campaign_id = BTRIM(p_campaign)
+       AND COALESCE(h.active, TRUE) IS TRUE
+     LIMIT 1;
+  END IF;
+
+  IF p_client IS NOT NULL
+     AND account_ext IS NOT NULL
+     AND COALESCE(caps.has_account_timezone, FALSE)
+     AND COALESCE(caps.has_channel_accounts, FALSE) THEN
+    SELECT public.ptt_meta_iana_timezone(a.timezone_name)
+      INTO zone
+      FROM client_channel_accounts a
+     WHERE a.client_id = p_client
+       AND a.channel = 'meta'
+       AND (
+         a.external_account_id = account_ext
+         OR REPLACE(a.external_account_id, 'act_', '') = REPLACE(account_ext, 'act_', '')
+       )
+     ORDER BY a.updated_at DESC NULLS LAST
+     LIMIT 1;
+    zone := public.ptt_meta_iana_timezone(zone);
+    IF zone IS NOT NULL THEN
+      RETURN zone;
+    END IF;
+  END IF;
+
+  IF p_client IS NOT NULL
+     AND COALESCE(caps.has_account_timezone, FALSE)
+     AND COALESCE(caps.has_channel_accounts, FALSE) THEN
+    SELECT public.ptt_meta_iana_timezone(a.timezone_name)
+      INTO zone
+      FROM client_channel_accounts a
+     WHERE a.client_id = p_client
+       AND a.channel = 'meta'
+       AND public.ptt_meta_iana_timezone(a.timezone_name) IS NOT NULL
+     ORDER BY a.updated_at DESC NULLS LAST
+     LIMIT 1;
+    zone := public.ptt_meta_iana_timezone(zone);
+    IF zone IS NOT NULL THEN
+      RETURN zone;
+    END IF;
+  END IF;
+
+  IF p_tenant IS NOT NULL AND COALESCE(caps.has_tenant_timezone, FALSE) THEN
+    EXECUTE 'SELECT public.ptt_meta_iana_timezone(timezone) FROM public.tenants WHERE id = $1'
+      INTO zone USING p_tenant;
+    IF zone IS NOT NULL THEN
+      RETURN zone;
+    END IF;
+  END IF;
+
+  RETURN 'Asia/Ho_Chi_Minh';
+END;
+$$;
+
 -- Portal JWT has client_id only. clients is RLS-protected, so tenant lookup
 -- uses this narrow SECURITY DEFINER helper, then Nest re-checks inside the tenant.
 CREATE OR REPLACE FUNCTION public.ptt_meta_portal_client_tenant(p_client uuid)

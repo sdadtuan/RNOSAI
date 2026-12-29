@@ -152,6 +152,8 @@ class TestGd4bDb(unittest.TestCase):
                 """
             )
             self.assertIsNone(cur.fetchone())
+            cur.execute("SELECT to_regprocedure('public.ptt_meta_lead_timezone(uuid,uuid,text,text)')")
+            self.assertIsNone(cur.fetchone()[0])
         _apply_sql(conn, UP)
         _apply_sql(conn, UP)
         with conn.cursor() as cur:
@@ -179,6 +181,8 @@ class TestGd4bDb(unittest.TestCase):
                 """
             )
             self.assertIsNotNone(cur.fetchone())
+            cur.execute("SELECT to_regprocedure('public.ptt_meta_lead_timezone(uuid,uuid,text,text)')")
+            self.assertIsNotNone(cur.fetchone()[0])
             with self.assertRaises(Exception):
                 cur.execute(
                     """
@@ -1155,3 +1159,203 @@ class TestGd4bDb(unittest.TestCase):
                 (CLIENT_A,),
             )
             self.assertEqual(float(cur.fetchone()[0]), 222)
+
+    def test_zzza_two_account_freeze_uses_row_timezone(self) -> None:
+        self._enable_jobs()
+        os.environ["PTT_META_AGENT_CRM_REVENUE_SYNC_ENABLED"] = "1"
+        os.environ["PTT_META_AGENT_CRM_VALUE_SPLIT_ENABLED"] = "1"
+        lead_at = datetime(2026, 9, 30, 16, 0, tzinfo=timezone.utc)
+        self._insert_lead(48001, CLIENT_A, lead_at, "90", status="chot")
+        self._attr(TENANT_A, CLIENT_A, 48001, lead_at, campaign="camp-hcm")
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO client_channel_accounts (
+                    client_id, channel, external_account_id, status, timezone_name, tenant_id, updated_at
+                ) VALUES
+                  (%s::uuid, 'meta', 'act_111', 'active', 'Asia/Ho_Chi_Minh', %s::uuid, '2026-01-01T00:00:00Z'),
+                  (%s::uuid, 'meta', 'act_222', 'active', 'America/Los_Angeles', %s::uuid, '2026-12-01T00:00:00Z')
+                ON CONFLICT (client_id, channel, external_account_id) DO UPDATE
+                  SET timezone_name = EXCLUDED.timezone_name, updated_at = EXCLUDED.updated_at
+                """,
+                (CLIENT_A, TENANT_A, CLIENT_A, TENANT_A),
+            )
+            cur.execute(
+                """
+                INSERT INTO hub_campaign_map (
+                    client_id, hub_campaign_id, channel, external_campaign_id, external_account_id, active
+                ) VALUES
+                  (%s::uuid, 111, 'meta', 'camp-hcm', 'act_111', TRUE),
+                  (%s::uuid, 222, 'meta', 'camp-la', 'act_222', TRUE)
+                ON CONFLICT (client_id, channel, external_campaign_id) DO UPDATE
+                  SET external_account_id = EXCLUDED.external_account_id, active = TRUE
+                """,
+                (CLIENT_A, CLIENT_A),
+            )
+            cur.execute("INSERT INTO crm_customers (name) VALUES ('freeze-tz') RETURNING id")
+            customer_id = cur.fetchone()[0]
+            cur.execute(
+                """
+                INSERT INTO crm_contracts (customer_id, lead_id, status, amount_vnd, agency_client_id)
+                VALUES (%s, 48001, 'active', 7770000, %s)
+                """,
+                (customer_id, CLIENT_A),
+            )
+            cur.execute(
+                """
+                INSERT INTO daily_performance (
+                    client_id, tenant_id, channel, external_account_id, external_campaign_id,
+                    performance_date, spend, conversion_value, insight_level, currency
+                ) VALUES
+                  (%s::uuid, %s::uuid, 'meta', 'act_111', 'camp-hcm', '2026-09-30', 10, 7770000, 'campaign', 'VND'),
+                  (%s::uuid, %s::uuid, 'meta', 'act_222', 'camp-la', '2026-09-30', 10, 0, 'campaign', 'VND')
+                """,
+                (CLIENT_A, TENANT_A, CLIENT_A, TENANT_A),
+            )
+            cur.execute(
+                "UPDATE crm_leads SET is_duplicate = TRUE WHERE agency_client_id = %s::uuid AND sqlite_lead_id <> 48001",
+                (CLIENT_A,),
+            )
+            cur.execute(
+                "DELETE FROM meta_revenue_attribution WHERE tenant_id = %s::uuid AND lead_id <> 48001",
+                (TENANT_A,),
+            )
+            cur.execute(
+                "SELECT ptt_meta_lead_timezone(%s::uuid, %s::uuid, 'camp-hcm', 'act_111')",
+                (TENANT_A, CLIENT_A),
+            )
+            self.assertEqual(cur.fetchone()[0], "Asia/Ho_Chi_Minh")
+            cur.execute(
+                "SELECT ptt_meta_lead_timezone(%s::uuid, %s::uuid, 'camp-la', 'act_222')",
+                (TENANT_A, CLIENT_A),
+            )
+            self.assertEqual(cur.fetchone()[0], "America/Los_Angeles")
+        from ptt_meta.revenue_attribution import run_revenue_sync
+
+        run_revenue_sync(
+            tenant_id=TENANT_A,
+            client_id=CLIENT_A,
+            now=datetime(2026, 12, 30, 2, 0, tzinfo=timezone.utc),
+        )
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                SELECT conversion_value FROM daily_performance
+                 WHERE client_id = %s::uuid AND external_campaign_id = 'camp-hcm'
+                   AND performance_date = '2026-09-30' AND insight_level = 'campaign'
+                """,
+                (CLIENT_A,),
+            )
+            self.assertEqual(float(cur.fetchone()[0]), 7770000)
+            cur.execute(
+                "SELECT status FROM meta_revenue_attribution WHERE tenant_id = %s::uuid AND lead_id = 48001",
+                (TENANT_A,),
+            )
+            self.assertEqual(cur.fetchone()[0], "frozen")
+
+    def test_zzzb_lead_date_explain_200x50(self) -> None:
+        self._enable_jobs()
+        os.environ["PTT_META_AGENT_CRM_ATTRIBUTION_ENABLED"] = "1"
+        stamp = datetime(2026, 12, 10, 19, 0, tzinfo=timezone.utc)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO client_channel_accounts (
+                    client_id, channel, external_account_id, status, timezone_name, tenant_id
+                ) VALUES (%s::uuid, 'meta', 'act_perf', 'active', 'Asia/Ho_Chi_Minh', %s::uuid)
+                ON CONFLICT (client_id, channel, external_account_id) DO UPDATE
+                  SET timezone_name = EXCLUDED.timezone_name
+                """,
+                (CLIENT_A, TENANT_A),
+            )
+            cur.execute(
+                """
+                INSERT INTO hub_campaign_map (
+                    client_id, hub_campaign_id, channel, external_campaign_id, external_account_id, active
+                )
+                SELECT %s::uuid, 1000 + g, 'meta', 'camp-perf-' || g, 'act_perf', TRUE
+                  FROM generate_series(1, 200) AS g
+                ON CONFLICT (client_id, channel, external_campaign_id) DO UPDATE
+                  SET external_account_id = EXCLUDED.external_account_id
+                """,
+                (CLIENT_A,),
+            )
+            cur.execute(
+                """
+                INSERT INTO crm_leads (
+                    sqlite_lead_id, full_name, phone, email, status, source, agency_client_id,
+                    channel, meta_json, received_at, created_at, campaign_id
+                )
+                SELECT 800000 + (c.g - 1) * 50 + l.n,
+                       'P', '', '', 'new', 'facebook', %s::uuid, 'meta', '{"lead_score":"90"}'::jsonb,
+                       %s, %s, 'camp-perf-' || c.g
+                  FROM generate_series(1, 200) AS c(g)
+                  CROSS JOIN generate_series(1, 50) AS l(n)
+                ON CONFLICT (sqlite_lead_id) DO NOTHING
+                """,
+                (CLIENT_A, stamp, stamp),
+            )
+            cur.execute(
+                """
+                INSERT INTO meta_lead_attribution (
+                    tenant_id, client_id, lead_id, lead_created_at, campaign_id, adset_id, ad_id,
+                    match_method, match_level
+                )
+                SELECT %s::uuid, %s::uuid, 800000 + (c.g - 1) * 50 + l.n, %s,
+                       'camp-perf-' || c.g, 'adset-1', 'ad-1', 'utm_id', 'ad'
+                  FROM generate_series(1, 200) AS c(g)
+                  CROSS JOIN generate_series(1, 50) AS l(n)
+                ON CONFLICT (tenant_id, lead_id) DO NOTHING
+                """,
+                (TENANT_A, CLIENT_A, stamp),
+            )
+            cur.execute("ANALYZE crm_leads")
+            cur.execute("ANALYZE meta_lead_attribution")
+            cur.execute("ANALYZE hub_campaign_map")
+            cur.execute("ANALYZE client_channel_accounts")
+            cur.execute(
+                """
+                EXPLAIN (ANALYZE, FORMAT TEXT)
+                WITH lead_campaigns AS (
+                  SELECT DISTINCT c.tenant_id,
+                         l.agency_client_id AS client_id,
+                         a.campaign_id
+                    FROM crm_leads l
+                    JOIN clients c ON c.id = l.agency_client_id
+                    LEFT JOIN meta_lead_attribution a
+                      ON a.lead_id = l.sqlite_lead_id AND a.tenant_id = c.tenant_id
+                   WHERE c.tenant_id = %s::uuid
+                ),
+                lead_tz AS (
+                  SELECT client_id, campaign_id,
+                         ptt_meta_lead_timezone(tenant_id, client_id, campaign_id) AS tz
+                    FROM lead_campaigns
+                )
+                SELECT COUNT(*)
+                  FROM crm_leads l
+                  JOIN clients c ON c.id = l.agency_client_id
+                  LEFT JOIN meta_lead_attribution a
+                    ON a.lead_id = l.sqlite_lead_id AND a.tenant_id = c.tenant_id
+                  LEFT JOIN lead_tz
+                    ON lead_tz.client_id = l.agency_client_id
+                   AND lead_tz.campaign_id IS NOT DISTINCT FROM a.campaign_id
+                 WHERE c.tenant_id = %s::uuid
+                   AND COALESCE(l.is_duplicate, FALSE) = FALSE
+                   AND l.agency_client_id = %s::uuid
+                   AND (COALESCE(l.received_at, l.created_at)
+                        AT TIME ZONE COALESCE(lead_tz.tz, 'Asia/Ho_Chi_Minh'))::date >= '2026-12-11'::date
+                   AND (COALESCE(l.received_at, l.created_at)
+                        AT TIME ZONE COALESCE(lead_tz.tz, 'Asia/Ho_Chi_Minh'))::date <= '2026-12-11'::date
+                """,
+                (TENANT_A, TENANT_A, CLIENT_A),
+            )
+            plan = "\n".join(row[0] for row in cur.fetchall())
+        elapsed_ms = None
+        for line in plan.splitlines():
+            if "Execution Time:" in line:
+                elapsed_ms = float(line.split(":")[1].strip().split()[0])
+        self.assertIsNotNone(elapsed_ms, plan)
+        print(f"EXPLAIN_ANALYZE_MS={elapsed_ms}")
+        self.assertLess(elapsed_ms, 500.0, plan)
+        self.assertNotIn("information_schema", plan.lower())
+        self.assertNotIn("pg_timezone_names", plan.lower())

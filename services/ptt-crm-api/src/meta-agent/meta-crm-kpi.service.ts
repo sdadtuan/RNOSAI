@@ -12,14 +12,14 @@ import { queryWithMetaTenant, runWithMetaTenant } from '../meta-alerts/meta-tena
 import type { PortalJwtPayload } from '../portal/portal-jwt.util';
 import type { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import { crmCpqlEnabled, crmKpiRecommendEnabled, crmRevenueSyncEnabled } from './meta-agent-flags';
-import { leadDateSql } from './meta-lead-date';
+import { LEAD_TZ_JOIN, LEAD_TZ_WITH, leadDateSql, leadDateSqlJoined, requireLeadTimezone } from './meta-lead-date';
 import { UUID_RE } from './meta-console.base';
 import { MetaPrincipal, MetaPrincipalService } from './meta-principal.service';
 
 type Staff = StaffJwtPayload | undefined;
 
-const LEAD_DATE_SQL = leadDateSql();
-const LEAD_DATE_SQL_CLIENT = leadDateSql('c.tenant_id', 'l.agency_client_id', 'NULL');
+const LEAD_DATE_SQL = leadDateSqlJoined();
+const LEAD_DATE_SQL_CLIENT = leadDateSql('c.tenant_id', 'l.agency_client_id', 'NULL', 'NULL');
 
 @Injectable()
 export class MetaCrmKpiService implements OnModuleDestroy {
@@ -229,6 +229,10 @@ export class MetaCrmKpiService implements OnModuleDestroy {
       values.push(clientId);
       clauses.push(`l.agency_client_id = $${values.length}::uuid`);
     }
+    const dated = Boolean(query.date_from?.trim() || query.date_to?.trim());
+    if (dated) {
+      await requireLeadTimezone(this.db);
+    }
     if (query.date_from?.trim()) {
       values.push(query.date_from.trim());
       clauses.push(`${LEAD_DATE_SQL} >= $${values.length}::date`);
@@ -240,7 +244,8 @@ export class MetaCrmKpiService implements OnModuleDestroy {
     const objectCol = level === 'ad' ? 'a.ad_id' : level === 'adset' ? 'a.adset_id' : 'a.campaign_id';
     const result = await queryWithMetaTenant(
       this.db,
-      `SELECT ${objectCol} AS object_id,
+      `${dated ? LEAD_TZ_WITH : ''}
+      SELECT ${objectCol} AS object_id,
               COUNT(*)::int AS leads_matched,
               COUNT(*) FILTER (WHERE s.is_qualified IS TRUE)::int AS leads_qualified,
               COUNT(*) FILTER (
@@ -264,6 +269,7 @@ export class MetaCrmKpiService implements OnModuleDestroy {
             ORDER BY d.client_id NULLS LAST
             LIMIT 1
          ) def ON TRUE
+         ${dated ? LEAD_TZ_JOIN : ''}
         WHERE ${clauses.join(' AND ')}
           AND a.match_method IS NOT NULL AND a.match_method <> 'unmatched'
           AND ${objectCol} IS NOT NULL
@@ -375,7 +381,12 @@ export class MetaCrmKpiService implements OnModuleDestroy {
   }
 
   private rethrowKnown(err: unknown): void {
-    if (err instanceof BadRequestException || err instanceof ForbiddenException || err instanceof NotFoundException) {
+    if (
+      err instanceof BadRequestException ||
+      err instanceof ForbiddenException ||
+      err instanceof NotFoundException ||
+      err instanceof ServiceUnavailableException
+    ) {
       throw err;
     }
   }

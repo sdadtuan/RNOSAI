@@ -82,6 +82,15 @@ def is_mature(created: datetime | None, days: int, now: datetime | None = None) 
     return seconds >= float(days) * 86400.0
 
 
+LEAD_TIMEZONE_MISSING = "ptt_meta_lead_timezone missing; apply gd4-4b-cpql-rev"
+_LEAD_TZ_CACHE: dict[tuple[str, str, str, str], str] = {}
+_LEAD_TZ_READY: bool | None = None
+
+
+class LeadTimezoneUnavailable(RuntimeError):
+    """GĐ4 lead dates need the 4B timezone helper."""
+
+
 def resolve_lead_timezone(*candidates: Any) -> str:
     """Return the first valid IANA name, else Asia/Ho_Chi_Minh."""
     for raw in candidates:
@@ -96,22 +105,72 @@ def resolve_lead_timezone(*candidates: Any) -> str:
     return DEFAULT_LEAD_TIMEZONE
 
 
+def gd4_lead_date_enabled() -> bool:
+    try:
+        from ptt_meta.agent_flags import (
+            crm_attribution_enabled,
+            crm_cpql_enabled,
+            crm_kpi_recommend_enabled,
+            crm_revenue_sync_enabled,
+        )
+
+        return (
+            crm_attribution_enabled()
+            or crm_cpql_enabled()
+            or crm_revenue_sync_enabled()
+            or crm_kpi_recommend_enabled()
+        )
+    except Exception:
+        return False
+
+
+def reset_lead_timezone_cache() -> None:
+    global _LEAD_TZ_READY
+    _LEAD_TZ_CACHE.clear()
+    _LEAD_TZ_READY = None
+
+
+def require_lead_timezone(cur: Any) -> None:
+    """Fail closed when GĐ4 flags are on and the 4B helper is missing."""
+    global _LEAD_TZ_READY
+    if _LEAD_TZ_READY is True:
+        return
+    cur.execute(
+        "SELECT to_regprocedure('public.ptt_meta_lead_timezone(uuid,uuid,text,text)') IS NOT NULL"
+    )
+    row = cur.fetchone()
+    if not row or not row[0]:
+        _LEAD_TZ_READY = False
+        raise LeadTimezoneUnavailable(LEAD_TIMEZONE_MISSING)
+    _LEAD_TZ_READY = True
+
+
 def load_lead_timezone(
     cur: Any,
     tenant_id: str | None,
     client_id: str | None,
     campaign_id: str | None = None,
+    account_id: str | None = None,
 ) -> str:
     """Resolve timezone with the same SQL helper used by lead_date_sql."""
-    try:
-        cur.execute(
-            "SELECT ptt_meta_lead_timezone(%s::uuid, %s::uuid, %s)",
-            (tenant_id or None, client_id or None, campaign_id),
-        )
-        row = cur.fetchone()
-        return resolve_lead_timezone(None if not row else row[0])
-    except Exception:
-        return DEFAULT_LEAD_TIMEZONE
+    key = (
+        str(tenant_id or ""),
+        str(client_id or ""),
+        str(campaign_id or ""),
+        str(account_id or ""),
+    )
+    cached = _LEAD_TZ_CACHE.get(key)
+    if cached:
+        return cached
+    require_lead_timezone(cur)
+    cur.execute(
+        "SELECT ptt_meta_lead_timezone(%s::uuid, %s::uuid, %s, %s)",
+        (tenant_id or None, client_id or None, campaign_id, account_id),
+    )
+    row = cur.fetchone()
+    zone = resolve_lead_timezone(None if not row else row[0])
+    _LEAD_TZ_CACHE[key] = zone
+    return zone
 
 
 def lead_calendar_date(created: datetime | None, tz_name: str | None = None) -> date | None:
@@ -128,11 +187,69 @@ def lead_date_sql(
     tenant_sql: str = "c.tenant_id",
     client_sql: str = "l.agency_client_id",
     campaign_sql: str = "a.campaign_id",
+    account_sql: str = "NULL",
 ) -> str:
     """SQL expression for the same lead calendar date as lead_calendar_date."""
     prefix = f"{alias}." if alias else ""
-    tz_sql = f"ptt_meta_lead_timezone({tenant_sql}, {client_sql}, {campaign_sql})"
+    tz_sql = f"ptt_meta_lead_timezone({tenant_sql}, {client_sql}, {campaign_sql}, {account_sql})"
     return f"(COALESCE({prefix}received_at, {prefix}created_at) AT TIME ZONE {tz_sql})::date"
+
+
+def lead_date_sql_utc(alias: str = "l") -> str:
+    prefix = f"{alias}." if alias else ""
+    return f"(COALESCE({prefix}received_at, {prefix}created_at) AT TIME ZONE 'UTC')::date"
+
+
+def query_lead_date_sql(cur: Any, alias: str = "l", **kwargs: Any) -> str:
+    """UTC when every GĐ4 flag is off; otherwise the account-timezone rule."""
+    if not gd4_lead_date_enabled():
+        return lead_date_sql_utc(alias)
+    require_lead_timezone(cur)
+    return lead_date_sql(alias, **kwargs)
+
+
+LEAD_TZ_JOIN = """
+LEFT JOIN lead_tz
+  ON lead_tz.client_id = l.agency_client_id
+ AND lead_tz.campaign_id IS NOT DISTINCT FROM a.campaign_id
+"""
+
+
+def lead_date_sql_joined(alias: str = "l") -> str:
+    prefix = f"{alias}." if alias else ""
+    return (
+        f"(COALESCE({prefix}received_at, {prefix}created_at) "
+        f"AT TIME ZONE COALESCE(lead_tz.tz, '{DEFAULT_LEAD_TIMEZONE}'))::date"
+    )
+
+
+def lead_tz_with_sql() -> str:
+    """Resolve timezone once per (client, campaign) for a tenant-scoped lead scan."""
+    return """
+    WITH lead_campaigns AS (
+      SELECT DISTINCT c.tenant_id,
+             l.agency_client_id AS client_id,
+             a.campaign_id
+        FROM crm_leads l
+        JOIN clients c ON c.id = l.agency_client_id
+        LEFT JOIN meta_lead_attribution a
+          ON a.lead_id = l.sqlite_lead_id AND a.tenant_id = c.tenant_id
+       WHERE c.tenant_id = %s::uuid
+    ),
+    lead_tz AS (
+      SELECT client_id, campaign_id,
+             ptt_meta_lead_timezone(tenant_id, client_id, campaign_id) AS tz
+        FROM lead_campaigns
+    )
+    """
+
+
+def prepare_lead_date_filter(cur: Any, tenant_id: str, alias: str = "l") -> tuple[str, str, str, list[Any]]:
+    """Return WITH clause, JOIN clause, date SQL, and extra leading params."""
+    if not gd4_lead_date_enabled():
+        return "", "", lead_date_sql_utc(alias), []
+    require_lead_timezone(cur)
+    return lead_tz_with_sql(), LEAD_TZ_JOIN, lead_date_sql_joined(alias), [tenant_id]
 
 
 def parse_lead_score(raw: Any) -> float | None:

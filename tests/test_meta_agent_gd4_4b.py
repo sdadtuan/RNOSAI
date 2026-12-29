@@ -149,6 +149,15 @@ class TestScoreAndAge(unittest.TestCase):
         self.assertEqual(lead_calendar_date(stamp, "America/Los_Angeles").isoformat(), "2026-12-10")
         self.assertEqual(resolve_lead_timezone("", "Not/AZone"), "Asia/Ho_Chi_Minh")
         self.assertEqual(lead_calendar_date(stamp).isoformat(), "2026-12-11")
+        up_4a = (ROOT / "docs/specs/2027-01-02-meta-agent-gd4-4a-crm-attribution.sql").read_text(encoding="utf-8")
+        down_4a = (ROOT / "docs/specs/2027-01-02-meta-agent-gd4-4a-crm-attribution.down.sql").read_text(encoding="utf-8")
+        up_4b = (ROOT / "docs/specs/2027-01-03-meta-agent-gd4-4b-cpql-revenue.sql").read_text(encoding="utf-8")
+        down_4b = (ROOT / "docs/specs/2027-01-03-meta-agent-gd4-4b-cpql-revenue.down.sql").read_text(encoding="utf-8")
+        self.assertNotIn("ptt_meta_lead_timezone", up_4a)
+        self.assertNotIn("ptt_meta_iana_timezone", up_4a)
+        self.assertNotIn("ptt_meta_lead_timezone", down_4a)
+        self.assertIn("CREATE OR REPLACE FUNCTION public.ptt_meta_lead_timezone", up_4b)
+        self.assertIn("DROP FUNCTION IF EXISTS ptt_meta_lead_timezone", down_4b)
 
     def test_rule_score_matches_lead_ads_scorer(self) -> None:
         from crm_lead_scoring import score_lead

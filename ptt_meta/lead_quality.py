@@ -17,8 +17,11 @@ from ptt_meta.crm_kpi_common import (
     lead_age_days_floor,
     lead_calendar_date,
     lead_created_at,
-    lead_date_sql,
+    LeadTimezoneUnavailable,
     load_lead_timezone,
+    prepare_lead_date_filter,
+    require_lead_timezone,
+    reset_lead_timezone_cache,
     parse_meta,
     score_from_meta,
     utcnow,
@@ -68,6 +71,7 @@ def run_lead_quality(*, tenant_id: str, client_id: str | None = None, now: datet
     if not tenant:
         return {"ok": False, "error": "tenant_required"}
     moment = utcnow(now)
+    reset_lead_timezone_cache()
     counts = {
         "examined": 0,
         "captured": 0,
@@ -83,6 +87,10 @@ def run_lead_quality(*, tenant_id: str, client_id: str | None = None, now: datet
             apply_connection_scope(conn)
             with conn.cursor() as cur:
                 cur.execute("SELECT set_config('app.tenant_id', %s, true)", (tenant,))
+                try:
+                    require_lead_timezone(cur)
+                except LeadTimezoneUnavailable as exc:
+                    return {"ok": False, "error": str(exc)}
                 params: list[Any] = [tenant]
                 client_filter = ""
                 if client_id:
@@ -285,14 +293,25 @@ def cpql_report(
                 if client_id:
                     clauses.append("l.agency_client_id = %s::uuid")
                     params.append(client_id)
+                with_sql = ""
+                join_sql = ""
+                try:
+                    if date_from or date_to:
+                        with_sql, join_sql, date_sql, cte_params = prepare_lead_date_filter(cur, tenant, "l")
+                        params = cte_params + params
+                    else:
+                        date_sql = None
+                except LeadTimezoneUnavailable as exc:
+                    return {"ok": False, "error": str(exc)}
                 if date_from:
-                    clauses.append(f"{lead_date_sql('l')} >= %s::date")
+                    clauses.append(f"{date_sql} >= %s::date")
                     params.append(str(date_from))
                 if date_to:
-                    clauses.append(f"{lead_date_sql('l')} <= %s::date")
+                    clauses.append(f"{date_sql} <= %s::date")
                     params.append(str(date_to))
                 cur.execute(
                     f"""
+                    {with_sql}
                     SELECT l.sqlite_lead_id, l.agency_client_id::text, l.received_at, l.created_at, l.meta_json,
                            a.campaign_id, a.adset_id, a.ad_id, a.match_level, a.match_method,
                            s.lead_score, s.is_qualified, s.score_missing, s.min_lead_score_used
@@ -302,6 +321,7 @@ def cpql_report(
                         ON a.lead_id = l.sqlite_lead_id AND a.tenant_id = c.tenant_id
                       LEFT JOIN meta_lead_quality_snapshots s
                         ON s.lead_id = l.sqlite_lead_id AND s.tenant_id = c.tenant_id
+                      {join_sql}
                      WHERE {' AND '.join(clauses)}
                     """,
                     params,

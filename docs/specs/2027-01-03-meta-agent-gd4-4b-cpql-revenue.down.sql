@@ -22,6 +22,11 @@ BEGIN
   END IF;
   DROP FUNCTION IF EXISTS ptt_meta_gd4_4b_tenant_from_client();
   DROP FUNCTION IF EXISTS ptt_meta_portal_client_tenant(uuid);
+  DROP FUNCTION IF EXISTS ptt_meta_lead_timezone(uuid, uuid, text, text);
+  DROP FUNCTION IF EXISTS ptt_meta_lead_timezone(uuid, uuid, text);
+  DROP FUNCTION IF EXISTS ptt_meta_iana_timezone(text);
+  DROP TABLE IF EXISTS ptt_meta_lead_tz_caps;
+  DROP TABLE IF EXISTS ptt_meta_iana_timezones;
 
   IF to_regclass('public.daily_performance') IS NOT NULL THEN
     ALTER TABLE daily_performance DROP COLUMN IF EXISTS leads_qualified;

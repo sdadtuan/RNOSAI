@@ -201,9 +201,16 @@ def publish_budget_recommendations_from_fetch(
 
 def _mature_cutoff(cur: Any, client_id: str | None, days: int) -> date:
     """Today in the lead timezone, minus N calendar days. Age itself stays N * 24h."""
-    from ptt_meta.crm_kpi_common import lead_calendar_date, load_lead_timezone, utcnow
+    from ptt_meta.crm_kpi_common import (
+        gd4_lead_date_enabled,
+        lead_calendar_date,
+        load_lead_timezone,
+        utcnow,
+    )
     from ptt_meta.tenant_scope import current_tenant_id
 
+    if not gd4_lead_date_enabled():
+        return utcnow().date() - timedelta(days=days)
     tenant = current_tenant_id()
     tz_name = load_lead_timezone(cur, tenant, client_id, None)
     today = lead_calendar_date(utcnow(), tz_name)

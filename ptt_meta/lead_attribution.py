@@ -12,7 +12,11 @@ from typing import Any
 from ptt_crm.utm_capture import extract_lead_utm, normalize_meta_id, normalize_utm_text
 from ptt_jobs.db import pg_connection
 from ptt_meta.agent_flags import crm_attribution_enabled, kill_k0_engaged
-from ptt_meta.crm_kpi_common import LEAD_DATE_RULE, lead_date_sql
+from ptt_meta.crm_kpi_common import (
+    LEAD_DATE_RULE,
+    LeadTimezoneUnavailable,
+    prepare_lead_date_filter,
+)
 from ptt_meta.log_mask import mask_text
 from ptt_meta.tenant_scope import apply_connection_scope, current_tenant_id, tenant_context
 
@@ -424,14 +428,25 @@ def coverage_report(
                 if client_id:
                     clauses.append("l.agency_client_id = %s::uuid")
                     params.append(client_id)
+                with_sql = ""
+                join_sql = ""
+                try:
+                    if date_from or date_to:
+                        with_sql, join_sql, date_sql, cte_params = prepare_lead_date_filter(cur, tenant, "l")
+                        params = cte_params + params
+                    else:
+                        date_sql = None
+                except LeadTimezoneUnavailable as exc:
+                    return {"ok": False, "error": str(exc)}
                 if date_from:
-                    clauses.append(f"{lead_date_sql('l')} >= %s::date")
+                    clauses.append(f"{date_sql} >= %s::date")
                     params.append(str(date_from))
                 if date_to:
-                    clauses.append(f"{lead_date_sql('l')} <= %s::date")
+                    clauses.append(f"{date_sql} <= %s::date")
                     params.append(str(date_to))
                 cur.execute(
                     f"""
+                    {with_sql}
                     SELECT COALESCE(a.lead_source,
                                     CASE
                                       WHEN COALESCE(l.meta_leadgen_id, l.meta_json->>'facebook_leadgen_id', '') <> ''
@@ -449,6 +464,7 @@ def coverage_report(
                       JOIN clients c ON c.id = l.agency_client_id
                       LEFT JOIN meta_lead_attribution a
                         ON a.lead_id = l.sqlite_lead_id AND a.tenant_id = c.tenant_id
+                      {join_sql}
                      WHERE {' AND '.join(clauses)}
                      GROUP BY 1, 2, 3, 4
                     """,

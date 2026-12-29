@@ -11,7 +11,7 @@ import { AppConfigService } from '../config/app-config.service';
 import { queryWithMetaTenant, runWithMetaTenant } from '../meta-alerts/meta-tenant-scope';
 import type { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import { crmAttributionEnabled } from './meta-agent-flags';
-import { leadDateSql } from './meta-lead-date';
+import { LEAD_TZ_JOIN, LEAD_TZ_WITH, leadDateSqlJoined, requireLeadTimezone } from './meta-lead-date';
 import { UUID_RE } from './meta-console.base';
 import { MetaPrincipal, MetaPrincipalService } from './meta-principal.service';
 
@@ -87,20 +87,25 @@ export class MetaCrmAttributionService implements OnModuleDestroy {
       values.push(principal.clientIds);
       clauses.push(`l.agency_client_id = ANY($${values.length}::uuid[])`);
     }
+    const dated = Boolean(query.date_from?.trim() || query.date_to?.trim());
+    if (dated) {
+      await requireLeadTimezone(this.db);
+    }
     if (query.date_from?.trim()) {
       values.push(query.date_from.trim());
-      clauses.push(`${leadDateSql()} >= $${values.length}::date`);
+      clauses.push(`${leadDateSqlJoined()} >= $${values.length}::date`);
     }
     if (query.date_to?.trim()) {
       values.push(query.date_to.trim());
-      clauses.push(`${leadDateSql()} <= $${values.length}::date`);
+      clauses.push(`${leadDateSqlJoined()} <= $${values.length}::date`);
     }
 
     try {
       const result = await runWithMetaTenant(principal.tenantId, () =>
         queryWithMetaTenant(
           this.db,
-          `SELECT COALESCE(a.lead_source,
+          `${dated ? LEAD_TZ_WITH : ''}
+          SELECT COALESCE(a.lead_source,
                            CASE
                              WHEN COALESCE(l.meta_leadgen_id, l.meta_json->>'facebook_leadgen_id', '') <> ''
                                OR lower(COALESCE(l.channel, '')) IN ('meta', 'facebook')
@@ -117,6 +122,7 @@ export class MetaCrmAttributionService implements OnModuleDestroy {
              JOIN clients c ON c.id = l.agency_client_id
              LEFT JOIN meta_lead_attribution a
                ON a.lead_id = l.sqlite_lead_id AND a.tenant_id = c.tenant_id
+             ${dated ? LEAD_TZ_JOIN : ''}
             WHERE ${clauses.join(' AND ')}
             GROUP BY 1, 2, 3, 4`,
           values,
@@ -125,7 +131,12 @@ export class MetaCrmAttributionService implements OnModuleDestroy {
       );
       return { ok: true, tenant_id: principal.tenantId, client_id: clientId || null, ...this.fromRows(result.rows) };
     } catch (err) {
-      if (err instanceof BadRequestException || err instanceof ForbiddenException || err instanceof NotFoundException) {
+      if (
+        err instanceof BadRequestException ||
+        err instanceof ForbiddenException ||
+        err instanceof NotFoundException ||
+        err instanceof ServiceUnavailableException
+      ) {
         throw err;
       }
       throw new ServiceUnavailableException({ error: 'crm_attribution_unavailable' });

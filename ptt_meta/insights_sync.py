@@ -172,40 +172,38 @@ def _hub_map_lookup(client_id: str, external_campaign_id: str) -> dict[str, Any]
 
 
 def _gd4_lead_date_enabled() -> bool:
-    try:
-        from ptt_meta.agent_flags import (
-            crm_attribution_enabled,
-            crm_cpql_enabled,
-            crm_kpi_recommend_enabled,
-            crm_revenue_sync_enabled,
-        )
+    from ptt_meta.crm_kpi_common import gd4_lead_date_enabled
 
-        return (
-            crm_attribution_enabled()
-            or crm_cpql_enabled()
-            or crm_revenue_sync_enabled()
-            or crm_kpi_recommend_enabled()
-        )
-    except Exception:
-        return False
+    return gd4_lead_date_enabled()
 
 
 def count_crm_leads(*, client_id: str, campaign_id: str, perf_date: date) -> int:
     with pg_connection() as conn:
         with conn.cursor() as cur:
             if _gd4_lead_date_enabled():
+                from ptt_meta.crm_kpi_common import load_lead_timezone
+
+                cur.execute(
+                    "SELECT tenant_id::text FROM clients WHERE id = %s::uuid",
+                    (client_id,),
+                )
+                tenant_row = cur.fetchone()
+                zone = load_lead_timezone(
+                    cur,
+                    None if not tenant_row else tenant_row[0],
+                    client_id,
+                    campaign_id,
+                )
                 cur.execute(
                     """
                     SELECT COUNT(*)::int
                       FROM crm_leads l
-                      JOIN clients c ON c.id = l.agency_client_id
                      WHERE l.agency_client_id = %s::uuid
                        AND l.campaign_id = %s
-                       AND (COALESCE(l.received_at, l.created_at)
-                            AT TIME ZONE ptt_meta_lead_timezone(c.tenant_id, l.agency_client_id, %s))::date = %s
+                       AND (COALESCE(l.received_at, l.created_at) AT TIME ZONE %s)::date = %s
                        AND l.is_duplicate IS NOT TRUE
                     """,
-                    (client_id, campaign_id, campaign_id, perf_date),
+                    (client_id, campaign_id, zone, perf_date),
                 )
             else:
                 cur.execute(
@@ -512,7 +510,14 @@ def sync_account_insights(
         if not campaign_id:
             continue
         hub = _hub_map_lookup(client_id, campaign_id)
-        leads_crm = count_crm_leads(client_id=client_id, campaign_id=campaign_id, perf_date=target_date)
+        try:
+            leads_crm = count_crm_leads(client_id=client_id, campaign_id=campaign_id, perf_date=target_date)
+        except Exception as exc:
+            from ptt_meta.crm_kpi_common import LeadTimezoneUnavailable
+
+            if isinstance(exc, LeadTimezoneUnavailable):
+                return {"ok": False, "error": str(exc), "upserted": 0}
+            raise
         record = {
             "client_id": client_id,
             "channel": "meta",

@@ -17,8 +17,11 @@ from ptt_meta.crm_kpi_common import (
     lead_age_days_floor,
     lead_calendar_date,
     lead_created_at,
+    LeadTimezoneUnavailable,
     load_lead_timezone,
     parse_meta,
+    require_lead_timezone,
+    reset_lead_timezone_cache,
     utcnow,
 )
 from ptt_meta.tenant_scope import apply_connection_scope, tenant_context
@@ -145,6 +148,7 @@ def run_revenue_sync(*, tenant_id: str, client_id: str | None = None, now: datet
     now_day = lead_calendar_date(moment)
     if now_day is None:
         return {"ok": False, "error": "now_required"}
+    reset_lead_timezone_cache()
     window_start_date = now_day - timedelta(days=REVENUE_WINDOW_DAYS)
     counts = {
         "leads_examined": 0,
@@ -172,6 +176,10 @@ def run_revenue_sync(*, tenant_id: str, client_id: str | None = None, now: datet
             apply_connection_scope(conn)
             with conn.cursor() as cur:
                 cur.execute("SELECT set_config('app.tenant_id', %s, true)", (tenant,))
+                try:
+                    require_lead_timezone(cur)
+                except LeadTimezoneUnavailable as exc:
+                    return {"ok": False, "error": str(exc)}
                 cur.execute(
                     """
                     SELECT COUNT(*) FROM crm_contracts ct
@@ -557,7 +565,7 @@ def _rewrite_conversion_value(
          WHERE tenant_id = %s::uuid
            AND status IN ('counted', 'frozen')
            AND revenue_date >= (
-             ((%s::timestamptz) AT TIME ZONE ptt_meta_lead_timezone(tenant_id, client_id, campaign_id))::date
+             ((%s::timestamptz) AT TIME ZONE ptt_meta_lead_timezone(tenant_id, client_id, campaign_id, NULL))::date
              - 90
            )
            {client_filter}
@@ -592,14 +600,33 @@ def _rewrite_conversion_value(
         reset_params.append(client_id)
     cur.execute(
         f"""
+        WITH dp_keys AS (
+          SELECT DISTINCT dp.client_id,
+                 NULLIF(BTRIM(dp.external_campaign_id), '') AS campaign_id,
+                 NULLIF(BTRIM(dp.external_account_id), '') AS account_id,
+                 c.tenant_id
+            FROM daily_performance dp
+            JOIN clients c ON c.id = dp.client_id
+           WHERE c.tenant_id = %s::uuid
+             AND dp.channel = 'meta'
+             {reset_filter.replace("client_id", "dp.client_id")}
+        ),
+        dp_tz AS (
+          SELECT client_id, campaign_id, account_id,
+                 ptt_meta_lead_timezone(tenant_id, client_id, campaign_id, account_id) AS tz
+            FROM dp_keys
+        )
         UPDATE daily_performance dp
            SET conversion_value = 0
-          FROM clients c
+          FROM clients c, dp_tz
          WHERE c.id = dp.client_id
            AND c.tenant_id = %s::uuid
            AND dp.channel = 'meta'
+           AND dp_tz.client_id = dp.client_id
+           AND dp_tz.campaign_id IS NOT DISTINCT FROM NULLIF(BTRIM(dp.external_campaign_id), '')
+           AND dp_tz.account_id IS NOT DISTINCT FROM NULLIF(BTRIM(dp.external_account_id), '')
            AND dp.performance_date >= (
-             ((%s::timestamptz) AT TIME ZONE ptt_meta_lead_timezone(c.tenant_id, dp.client_id, NULL))::date
+             ((%s::timestamptz) AT TIME ZONE dp_tz.tz)::date
              - 90
            )
            AND UPPER(COALESCE(dp.currency, 'VND')) = 'VND'
@@ -612,7 +639,7 @@ def _rewrite_conversion_value(
            )
            {reset_filter.replace("client_id", "dp.client_id")}
         """,
-        reset_params,
+        [tenant, *reset_params[2:], tenant, moment, *reset_params[2:]],
     )
 
     written_by_level = {"campaign": 0.0, "adset": 0.0, "ad": 0.0}
