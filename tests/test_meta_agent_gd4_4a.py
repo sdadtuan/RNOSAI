@@ -39,7 +39,17 @@ class TestGd4Flags(unittest.TestCase):
 
     def test_catalog_is_separate_and_default_off(self) -> None:
         names = gd4_flag_names()
-        self.assertEqual(names, (VALUE_SPLIT, ATTRIBUTION))
+        self.assertEqual(
+            names,
+            (
+                VALUE_SPLIT,
+                ATTRIBUTION,
+                "PTT_META_AGENT_CRM_CPQL_ENABLED",
+                "PTT_META_AGENT_CRM_RULE_SCORE_ENABLED",
+                "PTT_META_AGENT_CRM_REVENUE_SYNC_ENABLED",
+                "PTT_META_AGENT_CRM_KPI_RECOMMEND_ENABLED",
+            ),
+        )
         catalog_names = {flag.name for flag in CATALOG}
         for flag in GD4_CATALOG:
             self.assertNotIn(flag.name, catalog_names)

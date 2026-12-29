@@ -14,7 +14,7 @@ export function MetaIntelligenceRoasKpi({ roas, days }: Props) {
   const crmMissing = Boolean(summary?.crm_revenue_message);
   const cards = [
     {
-      label: summary?.roas_label || 'ROAS trung bình',
+      label: [summary?.roas_label || 'ROAS trung bình', summary?.roas_provisional_label].filter(Boolean).join(' · '),
       value: crmMissing
         ? summary?.crm_revenue_message || 'chưa có dữ liệu doanh thu CRM'
         : summary?.roas_stub

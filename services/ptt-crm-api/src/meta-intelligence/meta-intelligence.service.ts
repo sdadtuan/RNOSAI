@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { buildMetaAttributionMeta } from '../meta-attribution.util';
 import { computeRoas, toNumber } from '../performance/performance.util';
-import { crmValueSplitEnabled } from '../meta-agent/meta-agent-flags';
+import { crmKpiRecommendEnabled, crmValueSplitEnabled } from '../meta-agent/meta-agent-flags';
 import { MetaIntelligenceRepository } from './meta-intelligence.repository';
 import {
   MetaAnomaliesListResponse,
@@ -593,6 +593,13 @@ export class MetaIntelligenceService {
       summary.roas_label = 'ROAS thật (CRM)';
       summary.crm_revenue_available = !missing;
       summary.crm_revenue_message = missing ? 'chưa có dữ liệu doanh thu CRM' : null;
+      if (crmKpiRecommendEnabled() && !missing) {
+        const cutoff = new Date();
+        cutoff.setUTCDate(cutoff.getUTCDate() - 30);
+        const cutoffDay = cutoff.toISOString().slice(0, 10);
+        const young = series.some((point) => String(point.performance_date) > cutoffDay);
+        if (young) summary.roas_provisional_label = 'tạm tính';
+      }
       if (missing) {
         summary.avg_roas = null;
         summary.roas_stub = false;

@@ -1,0 +1,161 @@
+-- GĐ4 đợt 4B (W4.4–W4.7): meta_quality_definitions, meta_lead_quality_snapshots,
+-- meta_revenue_attribution, daily_performance.leads_qualified.
+-- File tự mở transaction. Không GRANT. Không thêm tenant_id/RLS lên crm_leads, crm_contracts, crm_cases.
+-- Requires: gd4-4a-crm-attr, crm_contracts, crm_cases, crm_leads.converted_case_id.
+
+BEGIN;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version = 'gd4-4a-crm-attr') THEN
+    RAISE EXCEPTION 'gd4-4b-cpql-rev needs gd4-4a-crm-attr first';
+  END IF;
+  IF to_regclass('public.crm_contracts') IS NULL OR to_regclass('public.crm_cases') IS NULL THEN
+    RAISE EXCEPTION 'gd4-4b-cpql-rev needs crm_contracts and crm_cases';
+  END IF;
+  IF to_regclass('public.crm_leads') IS NULL OR to_regclass('public.daily_performance') IS NULL THEN
+    RAISE EXCEPTION 'gd4-4b-cpql-rev needs crm_leads and daily_performance';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'crm_leads' AND column_name = 'converted_case_id'
+  ) THEN
+    RAISE EXCEPTION 'gd4-4b-cpql-rev needs crm_leads.converted_case_id';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version = 'gd4-4b-cpql-rev') THEN
+    IF to_regclass('public.meta_quality_definitions') IS NOT NULL
+       OR to_regclass('public.meta_lead_quality_snapshots') IS NOT NULL
+       OR to_regclass('public.meta_revenue_attribution') IS NOT NULL THEN
+      RAISE EXCEPTION 'gd4-4b-cpql-rev: 4B tables already exist without this migration';
+    END IF;
+  END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS meta_quality_definitions (
+    id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id        UUID NOT NULL REFERENCES tenants (id),
+    client_id        UUID NULL,
+    min_lead_score   INTEGER NOT NULL DEFAULT 80 CHECK (min_lead_score >= 0 AND min_lead_score <= 100),
+    score_source     TEXT NOT NULL DEFAULT 'crm_leads.lead_score',
+    maturity_days    INTEGER NOT NULL DEFAULT 7 CHECK (maturity_days > 0),
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_meta_quality_definitions_tenant_client
+  ON meta_quality_definitions (tenant_id, client_id)
+  WHERE client_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_meta_quality_definitions_tenant_default
+  ON meta_quality_definitions (tenant_id)
+  WHERE client_id IS NULL;
+
+CREATE TABLE IF NOT EXISTS meta_lead_quality_snapshots (
+    id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id             UUID NOT NULL REFERENCES tenants (id),
+    client_id             UUID NOT NULL,
+    lead_id               BIGINT NOT NULL,
+    lead_created_at       TIMESTAMPTZ,
+    lead_score            NUMERIC NULL,
+    score_missing         BOOLEAN NOT NULL DEFAULT FALSE,
+    min_lead_score_used   INTEGER NOT NULL,
+    maturity_days_used    INTEGER NOT NULL,
+    is_qualified          BOOLEAN NOT NULL,
+    captured_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (tenant_id, lead_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_meta_lead_quality_snapshots_tenant_client_created
+  ON meta_lead_quality_snapshots (tenant_id, client_id, lead_created_at);
+
+CREATE TABLE IF NOT EXISTS meta_revenue_attribution (
+    id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id               UUID NOT NULL REFERENCES tenants (id),
+    client_id               UUID NOT NULL,
+    lead_id                 BIGINT NOT NULL,
+    source_type             TEXT NOT NULL CHECK (source_type IN ('contract', 'case', 'lead_meta', 'none')),
+    source_id               BIGINT NULL,
+    amount_vnd              NUMERIC(18, 2) NOT NULL DEFAULT 0,
+    revenue_date            DATE,
+    lead_created_at         TIMESTAMPTZ,
+    campaign_id             VARCHAR(128),
+    adset_id                VARCHAR(128),
+    ad_id                   VARCHAR(128),
+    match_level             TEXT,
+    status                  TEXT NOT NULL CHECK (status IN ('counted', 'unmatched_ad', 'missing_value', 'no_revenue', 'frozen')),
+    reason                  TEXT,
+    lead_age_days_at_sync   INTEGER,
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_meta_revenue_attribution_lead_source
+  ON meta_revenue_attribution (tenant_id, lead_id, source_type, (COALESCE(source_id, 0)));
+CREATE INDEX IF NOT EXISTS idx_meta_revenue_attribution_tenant_client_date
+  ON meta_revenue_attribution (tenant_id, client_id, revenue_date);
+
+ALTER TABLE daily_performance ADD COLUMN IF NOT EXISTS leads_qualified INTEGER NULL;
+
+CREATE OR REPLACE FUNCTION ptt_meta_gd4_4b_tenant_from_client() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  client_tenant uuid;
+BEGIN
+  IF NEW.client_id IS NULL THEN
+    IF NEW.tenant_id IS NULL THEN
+      RAISE EXCEPTION 'gd4-4b row: tenant_id is required'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  SELECT c.tenant_id INTO client_tenant FROM public.clients c WHERE c.id = NEW.client_id;
+  IF client_tenant IS NULL THEN
+    RAISE EXCEPTION 'gd4-4b row: client % is not visible or has no tenant', NEW.client_id
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.tenant_id IS NULL THEN
+    NEW.tenant_id := client_tenant;
+  ELSIF NEW.tenant_id <> client_tenant THEN
+    RAISE EXCEPTION 'gd4-4b row tenant_id does not match the tenant of its client'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+
+ALTER TABLE meta_quality_definitions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE meta_quality_definitions FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS ptt_meta_quality_definitions_tenant ON meta_quality_definitions;
+CREATE POLICY ptt_meta_quality_definitions_tenant ON meta_quality_definitions
+  USING (tenant_id::text = NULLIF(current_setting('app.tenant_id', true), ''))
+  WITH CHECK (tenant_id::text = NULLIF(current_setting('app.tenant_id', true), ''));
+DROP TRIGGER IF EXISTS trg_meta_quality_definitions_tenant_from_client ON meta_quality_definitions;
+CREATE TRIGGER trg_meta_quality_definitions_tenant_from_client
+  BEFORE INSERT OR UPDATE OF client_id, tenant_id ON meta_quality_definitions
+  FOR EACH ROW EXECUTE FUNCTION ptt_meta_gd4_4b_tenant_from_client();
+
+ALTER TABLE meta_lead_quality_snapshots ENABLE ROW LEVEL SECURITY;
+ALTER TABLE meta_lead_quality_snapshots FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS ptt_meta_lead_quality_snapshots_tenant ON meta_lead_quality_snapshots;
+CREATE POLICY ptt_meta_lead_quality_snapshots_tenant ON meta_lead_quality_snapshots
+  USING (tenant_id::text = NULLIF(current_setting('app.tenant_id', true), ''))
+  WITH CHECK (tenant_id::text = NULLIF(current_setting('app.tenant_id', true), ''));
+DROP TRIGGER IF EXISTS trg_meta_lead_quality_snapshots_tenant_from_client ON meta_lead_quality_snapshots;
+CREATE TRIGGER trg_meta_lead_quality_snapshots_tenant_from_client
+  BEFORE INSERT OR UPDATE OF client_id, tenant_id ON meta_lead_quality_snapshots
+  FOR EACH ROW EXECUTE FUNCTION ptt_meta_gd4_4b_tenant_from_client();
+
+ALTER TABLE meta_revenue_attribution ENABLE ROW LEVEL SECURITY;
+ALTER TABLE meta_revenue_attribution FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS ptt_meta_revenue_attribution_tenant ON meta_revenue_attribution;
+CREATE POLICY ptt_meta_revenue_attribution_tenant ON meta_revenue_attribution
+  USING (tenant_id::text = NULLIF(current_setting('app.tenant_id', true), ''))
+  WITH CHECK (tenant_id::text = NULLIF(current_setting('app.tenant_id', true), ''));
+DROP TRIGGER IF EXISTS trg_meta_revenue_attribution_tenant_from_client ON meta_revenue_attribution;
+CREATE TRIGGER trg_meta_revenue_attribution_tenant_from_client
+  BEFORE INSERT OR UPDATE OF client_id, tenant_id ON meta_revenue_attribution
+  FOR EACH ROW EXECUTE FUNCTION ptt_meta_gd4_4b_tenant_from_client();
+
+INSERT INTO schema_migrations (version, description)
+VALUES ('gd4-4b-cpql-rev', 'GĐ4 4B: quality definitions, lead quality snapshots, revenue attribution, leads_qualified')
+ON CONFLICT (version) DO NOTHING;
+
+COMMIT;

@@ -104,6 +104,18 @@ def run_worker(*, poll_interval: float = 1.0, once: bool = False) -> int:
                 from ptt_jobs.handlers.meta_lead_attribution import run_meta_lead_attribution_job
 
                 run_meta_lead_attribution_job(job)
+            elif job_type == "meta_lead_quality":
+                from ptt_jobs.handlers.meta_lead_quality import run_meta_lead_quality_job
+
+                run_meta_lead_quality_job(job)
+            elif job_type == "crm_lead_rule_score":
+                from ptt_jobs.handlers.crm_lead_rule_score import run_crm_lead_rule_score_job
+
+                run_crm_lead_rule_score_job(job)
+            elif job_type == "meta_revenue_attribution_sync":
+                from ptt_jobs.handlers.meta_revenue_attribution_sync import run_meta_revenue_attribution_sync_job
+
+                run_meta_revenue_attribution_sync_job(job)
             elif job_type == "meta_kb_expiry":
                 from ptt_jobs.handlers.meta_kb_expiry import run_meta_kb_expiry_job
 

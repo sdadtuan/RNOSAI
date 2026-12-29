@@ -28,6 +28,7 @@ _FRESHNESS_KIND = {
     "PB-03": "protect",
     "PB-13": "protect",
     "PB-04": "budget",
+    "PB-11": "budget",
     "PB-14": "budget",
     "PB-12": "structure_creative",
 }
@@ -545,6 +546,7 @@ def _work(
     elif not flag_enabled(RECOMMENDATION_FLAG):
         reason = "recommendations_disabled"
     else:
+        _attach_crm_kpi(conn, loaded, tenant_id=tenant_id, client_id=client_id)
         proposals = _engine(playbook, loaded, tenant_id=tenant_id, client_id=client_id, now=now)
         proposals = [row for row in proposals if not row.get("object_id") or str(row.get("object_id")) == object_ref]
     chosen = proposals[0] if proposals else None
@@ -641,6 +643,10 @@ def _engine(
 
         rows = propose_allocation(list(loaded.get("objects") or []), tenant_id=tenant_id, pins=pins)
         return [row for row in rows if row]
+    if playbook == "PB-11":
+        from ptt_meta.rec_quality import propose_low_quality
+
+        return [row for row in propose_low_quality(list(loaded.get("objects") or []), tenant_id=tenant_id) if not row.get("skipped")]
     if playbook == "PB-12":
         from ptt_meta.rec_learning import propose_merge
 
@@ -671,6 +677,83 @@ def _engine(
                 found.append(row)
         return found
     return []
+
+
+def _attach_crm_kpi(conn: Any, loaded: dict[str, Any], *, tenant_id: str, client_id: str) -> None:
+    """Attach official CPQL and KPI targets when the recommend flag is on. Flag off leaves rows unchanged."""
+    try:
+        from ptt_meta.agent_flags import crm_kpi_recommend_enabled
+    except Exception:
+        return
+    if not crm_kpi_recommend_enabled():
+        return
+    objects = list(loaded.get("objects") or [])
+    if not objects:
+        return
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT COALESCE(external_adset_id, ''), COALESCE(external_campaign_id, ''),
+                       COALESCE(SUM(spend), 0), COALESCE(SUM(leads_qualified), 0),
+                       COALESCE(SUM(leads_crm), 0)
+                  FROM daily_performance
+                 WHERE client_id = %s::uuid AND channel = 'meta'
+                   AND performance_date <= (CURRENT_DATE - 7)
+                 GROUP BY 1, 2
+                """,
+                (client_id,),
+            )
+            by_adset: dict[str, dict[str, float]] = {}
+            by_campaign: dict[str, dict[str, float]] = {}
+            for adset_id, campaign_id, spend, qualified, leads in cur.fetchall():
+                spend_f = float(spend or 0)
+                qualified_n = float(qualified or 0)
+                leads_n = float(leads or 0)
+                bucket = {
+                    "spend": spend_f,
+                    "qualified": qualified_n,
+                    "leads": leads_n,
+                    "cpql": None if qualified_n <= 0 else spend_f / qualified_n,
+                    "cpl": None if leads_n <= 0 else spend_f / leads_n,
+                }
+                if adset_id:
+                    by_adset[str(adset_id)] = bucket
+                if campaign_id and not adset_id:
+                    by_campaign[str(campaign_id)] = bucket
+            target_cpl = None
+            target_cpql = None
+            try:
+                cur.execute(
+                    """
+                    SELECT metric, target_cpl
+                      FROM meta_kpi_targets
+                     WHERE tenant_id = %s::uuid AND client_id = %s::uuid
+                    """,
+                    (tenant_id, client_id),
+                )
+                for metric, target in cur.fetchall():
+                    name = str(metric or "").upper()
+                    if name == "CPQL" and target is not None:
+                        target_cpql = float(target)
+                    if name in {"", "CPL"} and target is not None and target_cpl is None:
+                        target_cpl = float(target)
+            except Exception:
+                target_cpl = None
+                target_cpql = None
+        for row in objects:
+            object_id = str(row.get("id") or "")
+            stats = by_adset.get(object_id) or by_campaign.get(object_id) or {}
+            if stats.get("cpql") is not None:
+                row["cpql"] = stats["cpql"]
+            if row.get("cpl") is None and stats.get("cpl") is not None:
+                row["cpl"] = stats["cpl"]
+            row["target_cpl"] = row.get("target_cpl", target_cpl)
+            row["target_cpql"] = target_cpql
+            row["tenant_id"] = row.get("tenant_id") or tenant_id
+            row["client_id"] = row.get("client_id") or client_id
+    except Exception:
+        return
 
 
 def _is_stale(age: Any, kind: str) -> bool:

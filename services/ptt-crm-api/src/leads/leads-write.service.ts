@@ -19,6 +19,7 @@ import {
 } from './lead-party.util';
 import { assertEligibleLeadOwner, isEligibleLeadOwner } from '../ae-team/eligible-lead-owner';
 import { AiScoreAsyncService } from '../ai-intelligence/ai-score-async.service';
+import { CrmRuleScoreEnqueueService } from './crm-rule-score-enqueue.service';
 import { LeadMeetingPrepEnqueueService } from '../lead-meeting-prep/lead-meeting-prep-enqueue.service';
 import { DomainEventService } from '../events/domain-event.service';
 import { CustomerTimelineService } from '../customer-timeline/customer-timeline.service';
@@ -77,6 +78,7 @@ export class LeadsWriteService {
     @Optional() private readonly notifications?: StaffNotificationsRepository,
     @Optional() private readonly teamSla?: TeamSlaService,
     @Optional() private readonly automationBus?: AutomationEventBus,
+    @Optional() private readonly ruleScoreEnqueue?: CrmRuleScoreEnqueueService,
   ) {}
 
 
@@ -278,6 +280,11 @@ export class LeadsWriteService {
         await this.notifyLeadAssigned(lead.owner_id, lead.id);
       }
       await this.scoreAsync.enqueueAfterLeadCreated({
+        leadId: lead.id,
+        clientId: body.client_id ?? lead.client_id ?? null,
+        correlationId,
+      });
+      await this.ruleScoreEnqueue?.enqueueAfterLeadCreated({
         leadId: lead.id,
         clientId: body.client_id ?? lead.client_id ?? null,
         correlationId,
