@@ -301,18 +301,28 @@ class PublishQueue:
         return str(row[0] or ""), _as_dt(row[1])
 
     def _media_unknown_attempt_count(self, cur: Any, job: Mapping[str, Any]) -> int:
+        step, _started = self._last_unknown_step(cur, job)
+        if not (
+            step == "fb_photo"
+            or step.startswith("fb_photo_")
+            or step.startswith("ig_container_child")
+        ):
+            return 0
         cur.execute(
             """
             SELECT COUNT(*) FROM publish_attempts
              WHERE tenant_id = %s::uuid AND job_id = %s::uuid
-               AND outcome = 'unknown'
-               AND (
-                    step = 'fb_photo'
-                    OR step LIKE 'fb_photo_%%'
-                    OR step LIKE 'ig_container_child%%'
-               )
+               AND step = %s AND outcome = 'unknown'
+               AND attempt_no > COALESCE((
+                    SELECT MAX(attempt_no) FROM publish_attempts
+                     WHERE tenant_id = %s::uuid AND job_id = %s::uuid
+                       AND step = %s AND outcome = 'ok'
+               ), 0)
             """,
-            (str(job["tenant_id"]), str(job["id"])),
+            (
+                str(job["tenant_id"]), str(job["id"]), step,
+                str(job["tenant_id"]), str(job["id"]), step,
+            ),
         )
         row = cur.fetchone()
         return int(row[0] or 0) if row else 0
@@ -654,7 +664,7 @@ class PublishQueue:
         transport = graph.transport
         if transport is not None and hasattr(transport, "register_object"):
             try:
-                transport.register_object(object_id, from_response=True)
+                transport.register_object(object_id, from_response=False)
             except ValueError:
                 return
 

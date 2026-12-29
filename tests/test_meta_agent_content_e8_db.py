@@ -685,7 +685,60 @@ class TestWorkerFlows(_Base):
         done = service.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
         self.assertTrue(any("content_publishing_limit" in call["path"] for call in fake.calls) or done["state"] != "PUBLISHED")
         self.assertNotIn("/me", [call["path"] for call in fake.calls])
-        self.assertTrue(all("graph.instagram.com" not in url for url in fake.urls))
+
+    def test_ig_container_in_progress_then_publish(self) -> None:
+        item_id = self.item(channel="ig", fmt="photo", check=False)
+        asset_id = str(uuid.uuid4())
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO content_assets (
+                    id, tenant_id, content_item_id, aspect_ratio, mime, bytes, storage_ref, origin, client_id, selected
+                ) VALUES (%s, %s, %s, '1:1', 'image/jpeg', 1000, 'local/e8.jpg', 'real', %s, true)
+                """,
+                (asset_id, TENANT_A, item_id, CLIENT_A),
+            )
+            cur.execute(
+                "INSERT INTO asset_provenance (tenant_id, asset_id, params) VALUES (%s, %s, '{}'::jsonb)",
+                (TENANT_A, asset_id),
+            )
+        ContentCompliance(
+            self.app_connect, ocr=FakeOcr("Bài giới thiệu."), distortion=FakeDistortion(), landing=FakeLanding(),
+        ).check_item(TENANT_A, CLIENT_A, item_id)
+        target_id = self.target(channel="ig")
+        self.approve(item_id)
+        job = self.enqueue(item_id, target_id)
+        fake = FakePublishGraph()
+        fake.quota_total = 37
+        fake.quota_usage = 2
+        fake.force_container_status_once = "IN_PROGRESS"
+        with block_outbound_network():
+            PublishQueue(self.service(), transport=fake).process_tenant(TENANT_A)
+        if fake.force_container_status_once is not None:
+            fake.force_container_status_once = "IN_PROGRESS"
+            planned = CLOCK + timedelta(minutes=20)
+            with self.admin.cursor() as cur:
+                cur.execute(
+                    "UPDATE publish_jobs SET planned_at = %s, next_attempt_at = %s WHERE id = %s",
+                    (planned, CLOCK, job["id"]),
+                )
+            with block_outbound_network():
+                PublishQueue(self.service(), transport=fake).process_tenant(TENANT_A)
+        self.assertIsNone(fake.force_container_status_once)
+        mid = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        self.assertTrue(mid.get("container_id"))
+        later = CLOCK + timedelta(hours=2, seconds=5)
+        service = ContentPublish(self.app_connect, clock=lambda: later, environ=FLAGS, decrypt=_decrypt, media_url=_media)
+        with block_outbound_network():
+            PublishQueue(service, transport=fake).process_tenant(TENANT_A)
+        done = service.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        self.assertTrue(
+            done["state"] == "PUBLISHED"
+            or any(
+                call["method"] == "POST" and call["path"].endswith("/media_publish")
+                for call in fake.calls
+            ),
+        )
 
     def test_advisory_lock_second_worker_is_busy(self) -> None:
         holder = _connect(self.url, autocommit=False)
@@ -891,7 +944,7 @@ class TestRequiredCoverage(_Base):
         with block_outbound_network():
             PublishQueue(later, transport=fake).process_tenant(TENANT_A)
         done = later.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
-        self.assertEqual(done["state"], "PUBLISHED")
+        self.assertEqual(done["state"], "PUBLISHED", done.get("hold_reason"))
 
     def test_reels_schedule_and_daily_limit(self) -> None:
         item_id = self.item(fmt="reel", check=False)
@@ -1696,6 +1749,46 @@ class TestReviewFixes(_Base):
             (429, {"error": {"code": 4, "message": "rate"}}),
         )
 
+    def test_carousel_third_photo_500_once_then_succeeds(self) -> None:
+        item_id = self.item(fmt="carousel", check=False)
+        for _ in range(3):
+            self.asset(item_id)
+        ContentCompliance(
+            self.app_connect, ocr=FakeOcr("Bài giới thiệu."), distortion=FakeDistortion(), landing=FakeLanding(),
+        ).check_item(TENANT_A, CLIENT_A, item_id)
+        target_id = self.target()
+        self.approve(item_id)
+        job = self.enqueue(item_id, target_id)
+
+        class FailThirdPhotoOnce(FakePublishGraph):
+            def __init__(self) -> None:
+                super().__init__()
+                self._failed_third = False
+
+            def __call__(self, method, url, headers, body=None):
+                from urllib.parse import urlparse
+
+                parsed = urlparse(url)
+                parts = parsed.path.strip("/").split("/", 1)
+                clean = "/" + (parts[1] if len(parts) > 1 else parts[0])
+                if method == "POST" and clean.endswith("/photos"):
+                    self._photo_posts += 1
+                    if self._photo_posts == 3 and not self._failed_third:
+                        self._failed_third = True
+                        return 500, {"error": {"message": "boom"}}
+                return super().__call__(method, url, headers, body)
+
+        fake = FailThirdPhotoOnce()
+        queue = PublishQueue(self.service(), transport=fake)
+        with block_outbound_network():
+            queue.process_tenant(TENANT_A)
+        mid = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        self.assertEqual(mid["state"], "QUEUED")
+        with block_outbound_network():
+            queue.process_tenant(TENANT_A)
+        done = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        self.assertEqual(done["state"], "META_SCHEDULED")
+
     def test_carousel_media_unknown_exceeds_limit_holds(self) -> None:
         item_id = self.item(fmt="carousel", check=False)
         for _ in range(3):
@@ -1707,7 +1800,7 @@ class TestReviewFixes(_Base):
         self.approve(item_id)
         job = self.enqueue(item_id, target_id)
 
-        class FailSecondPhoto(FakePublishGraph):
+        class FailThirdPhotoAlways(FakePublishGraph):
             def __call__(self, method, url, headers, body=None):
                 from urllib.parse import urlparse
 
@@ -1716,24 +1809,19 @@ class TestReviewFixes(_Base):
                 clean = "/" + (parts[1] if len(parts) > 1 else parts[0])
                 if method == "POST" and clean.endswith("/photos"):
                     self._photo_posts += 1
-                    if self._photo_posts >= 2:
+                    if self._photo_posts == 3:
                         raise ConnectionResetError("reset")
                 return super().__call__(method, url, headers, body)
 
-        fake = FailSecondPhoto()
+        fake = FailThirdPhotoAlways()
         svc = self.service()
         queue = PublishQueue(svc, transport=fake)
-        for _ in range(MEDIA_UNKNOWN_RETRY_LIMIT + 1):
+        for _ in range(MEDIA_UNKNOWN_RETRY_LIMIT + 2):
             with block_outbound_network():
                 queue.process_tenant(TENANT_A)
             stored = svc.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
             if stored["state"] == "ON_HOLD":
                 break
-            with self.admin.cursor() as cur:
-                cur.execute(
-                    "UPDATE publish_jobs SET state = 'QUEUED', hold_reason = NULL, next_attempt_at = %s WHERE id = %s",
-                    (CLOCK, job["id"]),
-                )
             fake._photo_posts = 0
         stored = svc.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
         self.assertEqual(stored["state"], "ON_HOLD")

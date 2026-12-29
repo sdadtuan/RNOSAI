@@ -109,6 +109,24 @@ def stored_job_graph_object_ids(job: Mapping[str, Any] | None) -> frozenset[str]
     return frozenset(found)
 
 
+def _session_object_format_valid(object_id: str) -> bool:
+    oid = str(object_id or "").strip()
+    if not oid:
+        return False
+    if any(ch in oid for ch in "/ \t\n\r?#") or ".." in oid:
+        return False
+    return True
+
+
+def _session_root_prefix_allowed(object_id: str, *, page_id: str, ig_user_id: str) -> None:
+    roots = {item for item in (page_id, ig_user_id) if item}
+    if "_" not in object_id:
+        return
+    prefix = object_id.split("_", 1)[0]
+    if roots and prefix not in roots:
+        raise ValueError(E_SESSION_OBJECT)
+
+
 def _session_object_allowed(
     object_id: str,
     *,
@@ -117,20 +135,16 @@ def _session_object_allowed(
     from_response: bool = False,
 ) -> None:
     oid = str(object_id or "").strip()
-    if not oid:
-        raise ValueError(E_SESSION_OBJECT)
-    if any(ch in oid for ch in "/ \t\n\r?#") or ".." in oid:
+    if not _session_object_format_valid(oid):
         raise ValueError(E_SESSION_OBJECT)
     if from_response:
+        _session_root_prefix_allowed(oid, page_id=page_id, ig_user_id=ig_user_id)
         return
     if oid.isdigit():
         raise ValueError(E_SESSION_OBJECT)
-    roots = {item for item in (page_id, ig_user_id) if item}
     if "_" not in oid:
         raise ValueError(E_SESSION_OBJECT)
-    prefix = oid.split("_", 1)[0]
-    if roots and prefix not in roots:
-        raise ValueError(E_SESSION_OBJECT)
+    _session_root_prefix_allowed(oid, page_id=page_id, ig_user_id=ig_user_id)
 
 
 def preload_session_objects(
@@ -138,9 +152,9 @@ def preload_session_objects(
     job: Mapping[str, Any] | None,
 ) -> None:
     for oid in stored_job_graph_object_ids(job):
-        try:
-            session.register_object(oid)
-        except ValueError:
+        if _session_object_format_valid(str(oid)):
+            session.preload_stored_object(str(oid))
+        else:
             logger.warning("content graph skip invalid stored object id")
 
 
@@ -226,6 +240,12 @@ class SessionPublishTransport:
         self._ig_user_id = ig_user_id
         self._flow = flow
         self._session_ids: set[str] = set()
+
+    def preload_stored_object(self, object_id: str) -> None:
+        oid = str(object_id or "").strip()
+        if not _session_object_format_valid(oid):
+            raise ValueError(E_SESSION_OBJECT)
+        self._session_ids.add(oid)
 
     def register_object(self, object_id: str, *, from_response: bool = False) -> None:
         oid = str(object_id or "").strip()

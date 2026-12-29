@@ -41,6 +41,8 @@ BASE_ENV = {
 class _Handler(BaseHTTPRequestHandler):
     calls: ClassVar[list[dict[str, Any]]] = []
     scenario: ClassVar[str] = "ok"
+    post_create_id: ClassVar[str] = "post-followup"
+    get_payload_id: ClassVar[str | None] = None
 
     def log_message(self, format: str, *args: Any) -> None:
         return
@@ -70,10 +72,10 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
-        oid = "post-followup"
-        if "/post-followup" in self.path:
-            oid = "post-followup"
-        self.wfile.write(json.dumps({"data": [{"id": "111"}], "id": oid}).encode())
+        payload: dict[str, Any] = {"data": [{"id": "111"}]}
+        if _Handler.get_payload_id is not None:
+            payload["id"] = _Handler.get_payload_id
+        self.wfile.write(json.dumps(payload).encode())
 
     def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length", "0"))
@@ -86,7 +88,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(json.dumps({"id": "post-followup"}).encode())
+        self.wfile.write(json.dumps({"id": _Handler.post_create_id, "post_id": _Handler.post_create_id}).encode())
 
     def do_DELETE(self) -> None:
         self._record("DELETE")
@@ -117,6 +119,8 @@ def _start_server() -> tuple[HTTPServer, str]:
 class TestContentGraphHttp(unittest.TestCase):
     def setUp(self) -> None:
         _Handler.scenario = "ok"
+        _Handler.post_create_id = "post-followup"
+        _Handler.get_payload_id = None
 
     def tearDown(self) -> None:
         if hasattr(self, "_server"):
@@ -287,6 +291,17 @@ class TestContentGraphHttp(unittest.TestCase):
             session.register_object("999999")
         self.assertEqual(str(ctx.exception), E_SESSION_OBJECT)
 
+    def test_preload_stored_bare_numeric_id_allows_followup_get(self) -> None:
+        self._server, base = _start_server()
+        job = {"meta_object_id": "9911223344"}
+        transport = resolve_content_publish_transport(
+            BASE_ENV, job, {"page_id": "111"}, base_url=base,
+        )
+        self.assertIsNotNone(transport)
+        status, _ = transport("GET", f"{base}/v21.0/9911223344", {"Authorization": "OAuth x"}, None)
+        self.assertEqual(status, 200)
+        self.assertTrue(any("9911223344" in c["path"] for c in _Handler.calls))
+
     def test_runtime_refuses_wrong_port(self) -> None:
         self._server, base = _start_server()
         client = ContentGraphHttp(environ=BASE_ENV, base_url=base)
@@ -324,6 +339,8 @@ class TestChannelReaderLocalTransport(unittest.TestCase):
 class TestPublishGraphTransportMapping(unittest.TestCase):
     def setUp(self) -> None:
         _Handler.scenario = "ok"
+        _Handler.post_create_id = "post-followup"
+        _Handler.get_payload_id = None
 
     def tearDown(self) -> None:
         if hasattr(self, "_server"):
@@ -357,6 +374,23 @@ class TestPublishGraphTransportMapping(unittest.TestCase):
             graph.request("POST", "/111/feed", "tok", {"message": "x"})
         self.assertEqual(ctx.exception.code, "transport_unknown")
         self.assertEqual(http.request_count, 1)
+
+    def test_post_foreign_prefix_object_id_transport_unknown(self) -> None:
+        _Handler.post_create_id = "999_123"
+        _http, graph, _base = self._client_with_local()
+        with self.assertRaises(PublishGraphError) as ctx:
+            graph.request("POST", "/111/feed", "tok", {"message": "x"})
+        self.assertEqual(ctx.exception.code, "transport_unknown")
+        self.assertFalse(any("/999_123" in c["path"] for c in _Handler.calls))
+
+    def test_get_id_in_body_does_not_enable_delete(self) -> None:
+        _Handler.get_payload_id = "999_999"
+        _http, graph, _base = self._client_with_local()
+        graph.request("GET", "/111/feed", "tok")
+        with self.assertRaises(PublishGraphError) as ctx:
+            graph.request("DELETE", "/999_999", "tok")
+        self.assertEqual(ctx.exception.code, "content_pilot_target_denied")
+        self.assertFalse(any(c["method"] == "DELETE" for c in _Handler.calls))
 
     def test_token_190_maps_token_invalid(self) -> None:
         _Handler.scenario = "error_190"
@@ -394,6 +428,8 @@ def _local_transport(transport: Any, base: str) -> Any:
 
     if hasattr(transport, "register_object"):
         _wrapped.register_object = transport.register_object  # type: ignore[attr-defined]
+    if hasattr(transport, "preload_stored_object"):
+        _wrapped.preload_stored_object = transport.preload_stored_object  # type: ignore[attr-defined]
     return _wrapped
 
 
