@@ -199,7 +199,10 @@ def _recommendations(rows: list[Any], decrease_pct: float, increase_pct: float, 
         target_f = float(target)
         cpl = spend / leads
         avg_daily = spend / max(day_count, 1)
-        roas = compute_roas(conv, spend)
+        from ptt_meta.agent_flags import crm_value_split_enabled
+
+        # W4.1: conversion_value is CRM revenue. Missing CRM revenue must not use Meta-reported value.
+        roas = None if crm_value_split_enabled() and conv <= 0 else compute_roas(conv, spend)
         rec = recommend_budget_change(
             avg_daily_spend=avg_daily,
             cpl=cpl,

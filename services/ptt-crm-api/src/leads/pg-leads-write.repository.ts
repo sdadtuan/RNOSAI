@@ -36,6 +36,51 @@ export class PgLeadsWriteRepository implements OnModuleDestroy {
     return this.db.query(sql, params);
   }
 
+  async writeLeadUtmColumns(
+    leadId: number,
+    values: {
+      utm_source: string | null;
+      utm_medium: string | null;
+      utm_campaign: string | null;
+      utm_content: string | null;
+      utm_term: string | null;
+      fbclid: string | null;
+      meta_campaign_id: string | null;
+      meta_adset_id: string | null;
+      meta_ad_id: string | null;
+      meta_leadgen_id: string | null;
+    },
+  ): Promise<void> {
+    await this.db.query(
+      `UPDATE crm_leads
+          SET utm_source = COALESCE(utm_source, $2),
+              utm_medium = COALESCE(utm_medium, $3),
+              utm_campaign = COALESCE(utm_campaign, $4),
+              utm_content = COALESCE(utm_content, $5),
+              utm_term = COALESCE(utm_term, $6),
+              fbclid = COALESCE(fbclid, $7),
+              meta_campaign_id = COALESCE(meta_campaign_id, $8),
+              meta_adset_id = COALESCE(meta_adset_id, $9),
+              meta_ad_id = COALESCE(meta_ad_id, $10),
+              meta_leadgen_id = COALESCE(meta_leadgen_id, $11),
+              utm_captured_at = COALESCE(utm_captured_at, NOW())
+        WHERE sqlite_lead_id = $1`,
+      [
+        leadId,
+        values.utm_source,
+        values.utm_medium,
+        values.utm_campaign,
+        values.utm_content,
+        values.utm_term,
+        values.fbclid,
+        values.meta_campaign_id,
+        values.meta_adset_id,
+        values.meta_ad_id,
+        values.meta_leadgen_id,
+      ],
+    );
+  }
+
   async createLead(body: CreateLeadV1Body & { is_duplicate?: boolean; meta?: Record<string, unknown> }): Promise<LeadV1> {
     if (this.config.leadsCreateIdMode === 'prod') {
       return this.createLeadProd(body);

@@ -251,6 +251,15 @@ def evaluate_anomaly_alerts(
         client_filter = "AND dp.client_id = %s::uuid"
         params.append(client_id)
 
+    split_on = False
+    try:
+        from ptt_meta.agent_flags import crm_value_split_enabled
+
+        split_on = crm_value_split_enabled()
+    except Exception:
+        split_on = False
+    platform_select = ", SUM(dp.conversion_value_platform) AS conversion_value_platform" if split_on else ""
+
     with pg_connection() as conn:
         with conn.cursor() as cur:
             sql = f"""
@@ -260,6 +269,7 @@ def evaluate_anomaly_alerts(
                        SUM(dp.spend) AS spend,
                        SUM(dp.leads_crm) AS leads_crm,
                        SUM(dp.conversion_value) AS conversion_value
+                       {platform_select}
                 FROM daily_performance dp
                 WHERE dp.channel = 'meta'
                   AND dp.performance_date BETWEEN %s::date AND %s::date
@@ -273,8 +283,13 @@ def evaluate_anomaly_alerts(
     by_campaign: dict[tuple[str, str], list[tuple[date, float, int, float]]] = {}
     for row in rows:
         key = (str(row[0]), str(row[1] or ""))
+        conv = float(row[5] or 0)
+        if split_on:
+            platform = row[6] if len(row) > 6 else None
+            if conv <= 0 or (platform is not None and float(platform) == conv):
+                conv = 0.0
         by_campaign.setdefault(key, []).append(
-            (row[2], float(row[3] or 0), int(row[4] or 0), float(row[5] or 0))
+            (row[2], float(row[3] or 0), int(row[4] or 0), conv)
         )
 
     for (cid, camp_id), day_rows in by_campaign.items():

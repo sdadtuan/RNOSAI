@@ -38,6 +38,12 @@ export interface NormalizedLeadPayload {
     campaign?: string | null;
     content?: string | null;
     term?: string | null;
+    fbclid?: string | null;
+    campaign_id?: string | null;
+    adset_id?: string | null;
+    ad_id?: string | null;
+    leadgen_id?: string | null;
+    form_id?: string | null;
   };
   raw: Record<string, unknown>;
 }

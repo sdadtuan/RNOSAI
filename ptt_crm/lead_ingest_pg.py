@@ -392,6 +392,12 @@ def ingest_legacy_item_pg(
         ts=ts,
     )
     insert_pg_lead_record(record)
+    try:
+        from ptt_crm.lead_utm_write import write_lead_utm_columns
+
+        write_lead_utm_columns(lead_id, item)
+    except Exception as exc:
+        logger.warning("lead_utm_write_failed lead_id=%s error=%s", lead_id, type(exc).__name__)
     status = "created_unassigned" if record.get("owner_id") is None else "created_assigned"
     return {
         "status": status,

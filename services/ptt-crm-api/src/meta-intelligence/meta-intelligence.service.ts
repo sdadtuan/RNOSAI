@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { buildMetaAttributionMeta } from '../meta-attribution.util';
 import { computeRoas, toNumber } from '../performance/performance.util';
+import { crmValueSplitEnabled } from '../meta-agent/meta-agent-flags';
 import { MetaIntelligenceRepository } from './meta-intelligence.repository';
 import {
   MetaAnomaliesListResponse,
@@ -546,35 +547,63 @@ export class MetaIntelligenceService {
     const rows = await this.repo.listRoasDailySeries({ clientId, dateFrom, dateTo });
     let totalSpend = 0;
     let totalConv = 0;
+    let totalPlatform = 0;
+    const splitOn = crmValueSplitEnabled();
     const series = rows.map((row) => {
       const spend = Number(row.spend ?? 0);
       const conv = Number(row.conversion_value ?? 0);
       totalSpend += spend;
       totalConv += conv;
+      if (splitOn) totalPlatform += Number(row.conversion_value_platform ?? 0);
       const roas = computeRoas(conv, spend);
-      return {
+      const point: Record<string, unknown> = {
         performance_date: String(row.performance_date).slice(0, 10),
         spend: Math.round(spend * 100) / 100,
         conversion_value: Math.round(conv * 100) / 100,
         roas,
         roas_stub: roas == null && spend > 0,
       };
+      if (splitOn) {
+        point.roas_label = 'ROAS thật (CRM)';
+        const platform = Number(row.conversion_value_platform ?? 0);
+        if (conv <= 0 || (platform > 0 && Math.abs(conv - platform) < 0.0001)) {
+          point.roas = null;
+          point.crm_revenue_message = 'chưa có dữ liệu doanh thu CRM';
+        }
+      }
+      return point;
     });
     const avgRoas = computeRoas(totalConv, totalSpend);
-
-    return {
+    const summary: Record<string, unknown> = {
+      total_spend: Math.round(totalSpend * 100) / 100,
+      total_conversion_value: Math.round(totalConv * 100) / 100,
+      avg_roas: avgRoas,
+      roas_stub: avgRoas == null && totalSpend > 0,
+    };
+    const payload: Record<string, unknown> = {
       ok: true,
       date_from: dateFrom,
       date_to: dateTo,
-      summary: {
-        total_spend: Math.round(totalSpend * 100) / 100,
-        total_conversion_value: Math.round(totalConv * 100) / 100,
-        avg_roas: avgRoas,
-        roas_stub: avgRoas == null && totalSpend > 0,
-      },
+      summary,
       series,
       attribution,
     };
+    if (splitOn) {
+      const missing = totalConv <= 0 || (totalPlatform > 0 && Math.abs(totalConv - totalPlatform) < 0.0001);
+      summary.roas_label = 'ROAS thật (CRM)';
+      summary.crm_revenue_available = !missing;
+      summary.crm_revenue_message = missing ? 'chưa có dữ liệu doanh thu CRM' : null;
+      if (missing) {
+        summary.avg_roas = null;
+        summary.roas_stub = false;
+      }
+      payload.platform = {
+        total_conversion_value: Math.round(totalPlatform * 100) / 100,
+        avg_roas: computeRoas(totalPlatform, totalSpend),
+        roas_label: 'ROAS nền tảng (Meta báo)',
+      };
+    }
+    return payload as unknown as MetaRoasResponse;
   }
 
   async listBudgetRecommendations(query: {

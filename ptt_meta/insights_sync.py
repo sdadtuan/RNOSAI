@@ -256,6 +256,24 @@ def upsert_daily_performance(record: dict[str, Any]) -> None:
     if ad_on and not tenant_cols:
         extra_cols += ", tenant_id"
         extra_vals += ", %(tenant_id)s::uuid"
+    from ptt_meta.agent_flags import crm_value_split_enabled
+
+    split_on = crm_value_split_enabled()
+    platform_cols = ""
+    platform_vals = ""
+    platform_update = ""
+    insert_conversions = "%(conversions)s"
+    insert_conversion_value = "%(conversion_value)s"
+    if split_on:
+        rec.setdefault("conversions_platform", rec.get("conversions") or 0)
+        rec.setdefault("conversion_value_platform", rec.get("conversion_value") or 0)
+        rec["conversions"] = Decimal("0")
+        rec["conversion_value"] = Decimal("0")
+        platform_cols = ", conversions_platform, conversion_value_platform"
+        platform_vals = ", %(conversions_platform)s, %(conversion_value_platform)s"
+        platform_update = """
+                    conversions_platform = EXCLUDED.conversions_platform,
+                    conversion_value_platform = EXCLUDED.conversion_value_platform,"""
     params: Any = rec
     if tenant_extra:
         # This statement uses pyformat placeholders, which cannot mix with %s.
@@ -271,16 +289,16 @@ def upsert_daily_performance(record: dict[str, Any]) -> None:
                     currency, spend, impressions, clicks, reach, frequency,
                     cpc, cpm, ctr, leads_platform, leads_crm, conversions,
                     conversion_value, raw_insights, synced_at, sync_version
-                    {extra_cols}{tenant_cols}
+                    {extra_cols}{tenant_cols}{platform_cols}
                 ) VALUES (
                     %(client_id)s::uuid, %(channel)s, %(external_account_id)s,
                     %(external_campaign_id)s, %(external_campaign_name)s,
                     %(hub_campaign_map_id)s::uuid, %(performance_date)s,
                     %(currency)s, %(spend)s, %(impressions)s, %(clicks)s,
                     %(reach)s, %(frequency)s, %(cpc)s, %(cpm)s, %(ctr)s,
-                    %(leads_platform)s, %(leads_crm)s, %(conversions)s,
-                    %(conversion_value)s, %(raw_insights)s::jsonb, NOW(), 1
-                    {extra_vals}{tenant_vals}
+                    %(leads_platform)s, %(leads_crm)s, {insert_conversions},
+                    {insert_conversion_value}, %(raw_insights)s::jsonb, NOW(), 1
+                    {extra_vals}{tenant_vals}{platform_vals}
                 )
                 ON CONFLICT {conflict}
                 DO UPDATE SET
@@ -296,7 +314,7 @@ def upsert_daily_performance(record: dict[str, Any]) -> None:
                     cpm = EXCLUDED.cpm,
                     ctr = EXCLUDED.ctr,
                     leads_platform = EXCLUDED.leads_platform,
-                    leads_crm = EXCLUDED.leads_crm,
+                    leads_crm = EXCLUDED.leads_crm,{platform_update}
                     raw_insights = EXCLUDED.raw_insights,
                     synced_at = NOW(),
                     sync_version = daily_performance.sync_version + 1
@@ -484,6 +502,11 @@ def sync_account_insights(
             "conversion_value": Decimal("0"),
             "raw_insights": json_dumps(row.get("raw_insights") or {}),
         }
+        from ptt_meta.agent_flags import crm_value_split_enabled
+
+        if crm_value_split_enabled():
+            record["conversions_platform"] = Decimal(str(row.get("conversions_platform") or 0))
+            record["conversion_value_platform"] = Decimal(str(row.get("conversion_value_platform") or 0))
         if ad_level_insights_enabled():
             record["insight_level"] = row.get("insight_level") or "campaign"
             record["external_adset_id"] = row.get("external_adset_id") or ""

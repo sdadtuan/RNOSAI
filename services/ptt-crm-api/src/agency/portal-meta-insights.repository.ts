@@ -5,6 +5,7 @@ import { AppConfigService } from '../config/app-config.service';
 import { ensurePortalMetaInsightsSchema } from '../portal/portal-meta-insights-ddl.util';
 import type { BreakdownRow } from './portal-meta-insights.graph';
 import { InsightLevel, normalizeAdAccountDigits, type NormalizedInsightRow } from './portal-meta-insights.util';
+import { crmValueSplitEnabled } from '../meta-agent/meta-agent-flags';
 
 export type SyncStateRow = {
   last_synced_at: string | null;
@@ -55,6 +56,72 @@ export class PortalMetaInsightsRepository implements OnModuleDestroy {
   async upsertInsightRow(clientId: string, accountDigits: string, row: NormalizedInsightRow): Promise<void> {
     await this.ensure();
     const account = normalizeAdAccountDigits(accountDigits);
+    const splitOn = crmValueSplitEnabled();
+    if (splitOn) {
+      await this.db.query(
+        `INSERT INTO daily_performance (
+            client_id, tenant_id, channel, external_account_id, external_campaign_id, external_campaign_name,
+            external_adset_id, external_adset_name, external_ad_id, external_ad_name,
+            insight_level, performance_date, currency, spend, impressions, clicks, inline_link_clicks,
+            reach, frequency, cpc, cpm, ctr, leads_platform, leads_crm, conversions, conversion_value,
+            conversions_platform, conversion_value_platform,
+            raw_insights, synced_at, sync_version
+          ) VALUES (
+            $1::uuid, (SELECT tenant_id FROM clients WHERE id = $1::uuid), 'meta', $2, $3, $4,
+            $5, $6, $7, $8,
+            $9, $10::date, 'VND', $11, $12, $13, $14,
+            $15, $16, $17, $18, $19, $20, 0, 0, 0,
+            $21, $22,
+            $23::jsonb, NOW(), 1
+          )
+          ON CONFLICT (client_id, channel, external_campaign_id, external_adset_id, external_ad_id, insight_level, performance_date)
+          DO UPDATE SET
+            external_account_id = EXCLUDED.external_account_id,
+            external_campaign_name = EXCLUDED.external_campaign_name,
+            external_adset_name = EXCLUDED.external_adset_name,
+            external_ad_name = EXCLUDED.external_ad_name,
+            spend = EXCLUDED.spend,
+            impressions = EXCLUDED.impressions,
+            clicks = EXCLUDED.clicks,
+            inline_link_clicks = EXCLUDED.inline_link_clicks,
+            reach = EXCLUDED.reach,
+            frequency = EXCLUDED.frequency,
+            cpc = EXCLUDED.cpc,
+            cpm = EXCLUDED.cpm,
+            ctr = EXCLUDED.ctr,
+            leads_platform = EXCLUDED.leads_platform,
+            conversions_platform = EXCLUDED.conversions_platform,
+            conversion_value_platform = EXCLUDED.conversion_value_platform,
+            raw_insights = EXCLUDED.raw_insights,
+            synced_at = NOW()`,
+        [
+          clientId,
+          account,
+          row.external_campaign_id,
+          row.external_campaign_name,
+          row.external_adset_id,
+          row.external_adset_name,
+          row.external_ad_id,
+          row.external_ad_name,
+          row.insight_level,
+          row.performance_date,
+          row.spend,
+          row.impressions,
+          row.clicks,
+          row.inline_link_clicks,
+          row.reach,
+          row.frequency,
+          row.cpc,
+          row.cpm,
+          row.ctr,
+          row.leads_platform,
+          row.conversions,
+          row.conversion_value,
+          JSON.stringify(row.raw_insights),
+        ],
+      );
+      return;
+    }
     await this.db.query(
       `INSERT INTO daily_performance (
           client_id, channel, external_account_id, external_campaign_id, external_campaign_name,
