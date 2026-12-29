@@ -1163,6 +1163,122 @@ class TestWorkerFlows(_Base):
         finally:
             server.shutdown()
 
+    def test_lookup_arabic_indic_digits_not_persisted_without_followup_http(self) -> None:
+        caption = "Bài chữ số Ả Rập."
+        item_id, target_id, _ = self.ready(caption=caption)
+        job = self.enqueue(item_id, target_id)
+        stored_job = self.service().get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        target = self._target_map(target_id)
+        page_id = str(target["page_id"])
+        arabic_suffix_id = f"{page_id}_\u0661\u0662"
+        env = _http_publish_env(page_id=page_id)
+        server, base = _start_e8_recover_graph_server()
+        try:
+            _E8RecoverHttpHandler.fail_feed_posts = 1
+            service = ContentPublish(
+                self.app_connect, clock=lambda: CLOCK, environ=_with_test_base_url(env, base),
+                decrypt=_decrypt, media_url=_media,
+            )
+            with block_outbound_network():
+                PublishQueue(service).process_tenant(TENANT_A)
+            with self.admin.cursor() as cur:
+                cur.execute(
+                    "UPDATE publish_jobs SET state = 'QUEUED', hold_reason = NULL, next_attempt_at = %s WHERE id = %s",
+                    (CLOCK, job["id"]),
+                )
+            _E8RecoverHttpHandler.feed_lookup_payload = {
+                "data": [{
+                    "id": arabic_suffix_id,
+                    "message": caption,
+                    "scheduled_publish_time": int(_as_dt(stored_job["planned_at"]).timestamp()),  # type: ignore[union-attr]
+                    "created_time": "2026-12-28T04:00:05+0000",
+                }],
+            }
+            posts_before = len([
+                c for c in _E8RecoverHttpHandler.calls if c["method"] == "POST" and c["path"].endswith("/feed")
+            ])
+            with block_outbound_network():
+                PublishQueue(service).process_tenant(TENANT_A)
+            stored = service.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+            self.assertEqual(stored["state"], "ON_HOLD")
+            self.assertEqual(stored["hold_reason"], "unknown_write_needs_review")
+            self.assertIsNone(stored.get("meta_object_id"))
+            self.assertEqual(posts_before, len([
+                c for c in _E8RecoverHttpHandler.calls if c["method"] == "POST" and c["path"].endswith("/feed")
+            ]))
+            self.assertTrue(all(arabic_suffix_id not in c["path"] for c in _E8RecoverHttpHandler.calls))
+        finally:
+            server.shutdown()
+
+    def test_invalid_test_base_url_holds_jobs_without_stopping_batch(self) -> None:
+        item_a = self.item()
+        item_b = self.item()
+        target_id = self.target(channel="fb_page")
+        self.approve(item_a)
+        self.approve(item_b)
+        job_a = self.enqueue(item_a, target_id)
+        job_b = self.enqueue(item_b, target_id)
+        target = self._target_map(target_id)
+        page_id = str(target["page_id"])
+        env = _http_publish_env(page_id=page_id)
+        env[TEST_BASE_URL_ENV] = "https://evil.example.invalid"
+        service = ContentPublish(
+            self.app_connect, clock=lambda: CLOCK + timedelta(hours=1),
+            environ=env, decrypt=_decrypt, media_url=_media,
+        )
+        with block_outbound_network():
+            processed = PublishQueue(service).process_tenant(TENANT_A)
+        self.assertEqual(processed, 2)
+        for job_id in (job_a["id"], job_b["id"]):
+            stored = service.get_job(TENANT_A, "admin-a", job_id, client_id=CLIENT_A)
+            self.assertEqual(stored["state"], "ON_HOLD")
+            self.assertEqual(stored["hold_reason"], "transport_missing")
+            self.assertIsNone(stored.get("lease_owner"))
+
+    def test_cancel_preload_hold_returns_actual_reason(self) -> None:
+        fake = FakePublishGraph()
+        target_id = self.target(channel="fb_page")
+        target = self._target_map(target_id)
+        page_id = str(target["page_id"])
+        cases = (
+            ("999_7777", "stored_object_foreign"),
+            (f"{page_id}/oops", "unknown_write_needs_review"),
+        )
+        publish = ContentPublish(
+            self.app_connect, clock=lambda: CLOCK, environ=FLAGS,
+            decrypt=_decrypt, media_url=_media, transport=fake,
+        )
+        queue = PublishQueue(publish, transport=fake)
+        conn = self.app_connect()
+        try:
+            for meta_id, expected in cases:
+                item_id = self.item()
+                self.approve(item_id)
+                job = self.enqueue(item_id, target_id)
+                with self.admin.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE publish_jobs
+                           SET meta_object_id = %s, state = 'META_SCHEDULED', lease_owner = 'e8-worker',
+                               lease_expires_at = %s
+                         WHERE id = %s::uuid
+                        """,
+                        (meta_id, CLOCK + timedelta(hours=1), job["id"]),
+                    )
+                fake.calls.clear()
+                with conn.cursor() as cur:
+                    self.service()._scope(cur, TENANT_A, CLIENT_A)
+                    loaded = self.service()._load_job(cur, TENANT_A, job["id"])
+                    loaded["lease_owner"] = "e8-worker"
+                    reason = queue.cancel_scheduled_on_meta(
+                        conn, cur, loaded, reason="kill", actor="e8-worker", user_cancel=False,
+                    )
+                self.assertEqual(reason, expected, meta_id)
+                self.assertEqual(fake.calls, [])
+            conn.commit()
+        finally:
+            conn.close()
+
     def test_unknown_lookup_malformed_id_not_persisted(self) -> None:
         caption = "Bài định dạng sai."
         item_id, target_id, _ = self.ready(caption=caption)

@@ -19,9 +19,11 @@ from ptt_meta.content_graph_http import (
     E_RESPONSE,
     E_SESSION_OBJECT,
     PILOT_TARGETS_ENV,
+    TEST_BASE_URL_ENV,
     TEST_TRANSPORT_FLAG,
     ContentGraphHttp,
     content_real_gate_ok,
+    lookup_graph_object_id_acceptable,
     pilot_target_ids,
     resolve_content_channel_transport,
     resolve_content_publish_transport,
@@ -184,6 +186,42 @@ class TestContentGraphHttp(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             ContentGraphHttp(environ=env, base_url="http://127.0.0.1:9")
         self.assertEqual(str(ctx.exception), E_BASE_URL)
+
+    def test_ipv6_loopback_base_url_uses_brackets(self) -> None:
+        from ptt_meta.content_graph_http import resolve_graph_base_url
+
+        base = "http://[::1]:19999"
+        self.assertEqual(resolve_graph_base_url(BASE_ENV, base), base)
+        seen: list[str] = []
+
+        def fake_open(req: Any, timeout: float = 0) -> Any:
+            seen.append(req.full_url)
+            raise ConnectionError("blocked")
+
+        client = ContentGraphHttp(environ=BASE_ENV, base_url=base, opener=fake_open)
+        self.assertEqual(client.base_url, base)
+        transport = client.publish_transport(frozenset({"111"}), page_id="111")
+        with self.assertRaises(ConnectionError):
+            transport("GET", "https://graph.facebook.com/v21.0/111/feed", {"Authorization": "OAuth x"}, None)
+        self.assertEqual(len(seen), 1)
+        self.assertIn("[::1]", seen[0])
+        self.assertIn(":19999", seen[0])
+
+    def test_invalid_test_base_url_env_resolver_returns_none(self) -> None:
+        env = dict(BASE_ENV)
+        env[TEST_BASE_URL_ENV] = "https://evil.example"
+        calls_before = len(_Handler.calls)
+        transport = resolve_content_publish_transport(env, {}, {"page_id": "111"})
+        self.assertIsNone(transport)
+        self.assertEqual(len(_Handler.calls), calls_before)
+
+    def test_lookup_rejects_arabic_indic_digit_ids(self) -> None:
+        job_fb = {"channel": "fb_page"}
+        job_ig = {"channel": "ig"}
+        self.assertFalse(lookup_graph_object_id_acceptable("111_\u0661\u0662", job_fb, page_id="111", ig_user_id=""))
+        self.assertFalse(lookup_graph_object_id_acceptable("\u0661\u0662\u0663", job_ig, page_id="", ig_user_id="222"))
+        self.assertTrue(lookup_graph_object_id_acceptable("111_12", job_fb, page_id="111", ig_user_id=""))
+        self.assertTrue(lookup_graph_object_id_acceptable("9123", job_ig, page_id="", ig_user_id="222"))
 
     def test_allowlist_denies_unknown_page(self) -> None:
         self._server, base = _start_server()

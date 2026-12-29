@@ -27,7 +27,27 @@ TEST_TRANSPORT_FLAG = "PTT_META_CONTENT_GRAPH_TEST_TRANSPORT_ENABLED"
 TEST_BASE_URL_ENV = "PTT_META_CONTENT_GRAPH_TEST_BASE_URL"
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
+_RE_ASCII = re.ASCII
 _DEFAULT_GRAPH_BASE = GRAPH_BASE.rstrip("/")
+
+
+def _ascii_digits_only(text: str) -> bool:
+    return bool(re.fullmatch(r"[0-9]+", str(text or ""), flags=_RE_ASCII))
+
+
+def _page_object_id_pattern(root: str) -> str:
+    return rf"{re.escape(root)}_[0-9]+"
+
+
+def _format_loopback_base_url(parsed: urllib.parse.ParseResult) -> str:
+    host = parsed.hostname or ""
+    if ":" in host:
+        netloc = f"[{host}]"
+    else:
+        netloc = host
+    if parsed.port is not None:
+        netloc = f"{netloc}:{parsed.port}"
+    return f"{parsed.scheme}://{netloc}"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 E_PILOT_EMPTY = "content_pilot_targets_empty"
 E_PILOT_DENIED = "content_pilot_target_denied"
@@ -139,8 +159,10 @@ def _graph_object_id_shape_valid(object_id: str, *, roots: list[str]) -> bool:
     if not _session_object_format_valid(oid):
         return False
     if "_" in oid:
-        return bool(roots) and any(re.fullmatch(rf"{re.escape(root)}_\d+", oid) for root in roots)
-    return bool(re.fullmatch(r"\d+", oid))
+        return bool(roots) and any(
+            re.fullmatch(_page_object_id_pattern(root), oid, flags=_RE_ASCII) for root in roots
+        )
+    return _ascii_digits_only(oid)
 
 
 def _session_root_prefix_allowed(object_id: str, *, page_id: str, ig_user_id: str) -> None:
@@ -164,7 +186,7 @@ def _session_object_allowed(
     if from_response:
         _session_root_prefix_allowed(oid, page_id=page_id, ig_user_id=ig_user_id)
         return
-    if oid.isdigit():
+    if _ascii_digits_only(oid):
         raise ValueError(E_SESSION_OBJECT)
     if "_" not in oid:
         raise ValueError(E_SESSION_OBJECT)
@@ -176,6 +198,7 @@ def stored_job_preload_hold_reason(
     *,
     page_id: str,
     ig_user_id: str,
+    strict_shape: bool = True,
 ) -> str | None:
     roots = _target_roots(page_id, ig_user_id)
     for raw in stored_job_graph_object_ids(job):
@@ -185,9 +208,11 @@ def stored_job_preload_hold_reason(
         if not _session_object_format_valid(oid):
             return "unknown_write_needs_review"
         if "_" in oid:
-            if not roots or not any(re.fullmatch(rf"{re.escape(root)}_\d+", oid) for root in roots):
+            if not roots or not any(
+                re.fullmatch(_page_object_id_pattern(root), oid, flags=_RE_ASCII) for root in roots
+            ):
                 return "stored_object_foreign"
-        elif not re.fullmatch(r"\d+", oid):
+        elif strict_shape and not _ascii_digits_only(oid):
             return "unknown_write_needs_review"
     return None
 
@@ -202,8 +227,10 @@ def lookup_graph_object_id_acceptable(
     oid = str(object_id or "").strip()
     roots = _target_roots(page_id, ig_user_id)
     if "_" in oid:
-        return bool(roots) and any(re.fullmatch(rf"{re.escape(root)}_\d+", oid) for root in roots)
-    if re.fullmatch(r"\d+", oid):
+        return bool(roots) and any(
+            re.fullmatch(_page_object_id_pattern(root), oid, flags=_RE_ASCII) for root in roots
+        )
+    if _ascii_digits_only(oid):
         return str(job.get("channel") or "") == "ig" and bool(ig_user_id)
     return False
 
@@ -222,8 +249,7 @@ def resolve_graph_base_url(environ: Mapping[str, str] | None, base_url: str) -> 
         raise ValueError(E_BASE_URL)
     if parsed.hostname not in _LOOPBACK_HOSTS:
         raise ValueError(E_BASE_URL)
-    port = f":{parsed.port}" if parsed.port else ""
-    return f"{parsed.scheme}://{parsed.hostname}{port}"
+    return _format_loopback_base_url(parsed)
 
 
 def preload_session_objects(
@@ -402,10 +428,10 @@ class ContentGraphHttp:
             return url
         if parsed.hostname not in {"graph.facebook.com", "graph.instagram.com"}:
             return url
-        port = f":{base.port}" if base.port else ""
-        netloc = f"{base.hostname}{port}"
+        remapped_base = urllib.parse.urlparse(self.base_url)
+        netloc = _format_loopback_base_url(remapped_base).split("://", 1)[-1]
         return urllib.parse.urlunparse((
-            base.scheme, netloc, parsed.path, parsed.params, parsed.query, parsed.fragment,
+            remapped_base.scheme, netloc, parsed.path, parsed.params, parsed.query, parsed.fragment,
         ))
 
     def _send(
@@ -612,7 +638,10 @@ def resolve_content_publish_transport(
     allowed = pilot_target_ids(environ)
     page_id = str(target.get("page_id") or "")
     ig_user_id = str(target.get("ig_user_id") or "")
-    client = _http_client(environ, base_url=base_url)
+    try:
+        client = _http_client(environ, base_url=base_url)
+    except ValueError:
+        return None
     session = client.session_publish_transport(
         allowed, page_id=page_id, ig_user_id=ig_user_id, flow=flow,
     )
@@ -638,7 +667,10 @@ def resolve_content_publish_transport_optional_target(
     allowed = pilot_target_ids(environ)
     page_id = str((target or {}).get("page_id") or "")
     ig_user_id = str((target or {}).get("ig_user_id") or "")
-    client = _http_client(environ, base_url=base_url)
+    try:
+        client = _http_client(environ, base_url=base_url)
+    except ValueError:
+        return None
     session = client.session_publish_transport(
         allowed, page_id=page_id, ig_user_id=ig_user_id, flow=flow,
     )

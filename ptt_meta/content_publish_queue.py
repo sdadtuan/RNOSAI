@@ -54,7 +54,7 @@ class PublishQueue:
     ) -> PublishGraphClient:
         self._graph_preload_hold = None
         transport = self.transport
-        if transport is None and job is not None and target is not None:
+        if job is not None and target is not None:
             from ptt_meta.content_graph_http import (
                 resolve_content_publish_transport,
                 stored_job_preload_hold_reason,
@@ -62,10 +62,12 @@ class PublishQueue:
 
             page_id = str(target.get("page_id") or "")
             ig_user_id = str(target.get("ig_user_id") or "")
-            hold = stored_job_preload_hold_reason(job, page_id=page_id, ig_user_id=ig_user_id)
+            hold = stored_job_preload_hold_reason(
+                job, page_id=page_id, ig_user_id=ig_user_id, strict_shape=transport is None,
+            )
             if hold:
                 self._graph_preload_hold = hold
-            else:
+            elif transport is None:
                 transport = resolve_content_publish_transport(self.service._environ, job, target)
         return PublishGraphClient(transport=transport, environ=self.service._environ)
 
@@ -699,8 +701,10 @@ class PublishQueue:
         transport = graph.transport
         if transport is None:
             return
+        from ptt_meta.content_graph_http import _ascii_digits_only
+
         oid = str(object_id or "").strip()
-        if oid.isdigit() and hasattr(transport, "preload_stored_object"):
+        if _ascii_digits_only(oid) and hasattr(transport, "preload_stored_object"):
             try:
                 transport.preload_stored_object(oid)
             except ValueError:
@@ -714,6 +718,8 @@ class PublishQueue:
 
     def _recover_unknown(self, conn: Any, cur: Any, job: dict[str, Any], graph: PublishGraphClient,
                          checked: Mapping[str, Any]) -> None:
+        from ptt_meta.content_graph_http import _ascii_digits_only
+
         tenant = str(job["tenant_id"])
         try:
             if not job.get("meta_object_id") and not (
@@ -730,7 +736,7 @@ class PublishQueue:
                     if (
                         job.get("channel") == "ig"
                         and self._last_unknown_step(cur, job)[0] == "ig_container"
-                        and not str(found).strip().isdigit()
+                        and not _ascii_digits_only(str(found).strip())
                     ):
                         self._remember_container(cur, job, found)
                     else:
@@ -1404,7 +1410,7 @@ class PublishQueue:
         cancel_target = self.service._row(cur) or {}
         graph = self.graph(job, target=cancel_target)
         if self._abort_if_stored_graph_objects_blocked(conn, cur, job):
-            return "stored_object_foreign"
+            return str(getattr(self, "_graph_preload_hold", None) or "stored_object_foreign")
         if not graph.available:
             if kill is not None:
                 record_kill_action(
