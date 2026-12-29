@@ -35,6 +35,8 @@ WRITE_STEPS = frozenset({
     "ig_container_child", "ig_container", "ig_publish",
 })
 
+MEDIA_UNKNOWN_RETRY_LIMIT = 3
+
 
 class PublishQueue:
     def __init__(self, service: ContentPublish, *, transport: Any = None) -> None:
@@ -298,11 +300,35 @@ class PublishQueue:
             return "", None
         return str(row[0] or ""), _as_dt(row[1])
 
+    def _media_unknown_attempt_count(self, cur: Any, job: Mapping[str, Any]) -> int:
+        cur.execute(
+            """
+            SELECT COUNT(*) FROM publish_attempts
+             WHERE tenant_id = %s::uuid AND job_id = %s::uuid
+               AND outcome = 'unknown'
+               AND (
+                    step = 'fb_photo'
+                    OR step LIKE 'fb_photo_%%'
+                    OR step LIKE 'ig_container_child%%'
+               )
+            """,
+            (str(job["tenant_id"]), str(job["id"])),
+        )
+        row = cur.fetchone()
+        return int(row[0] or 0) if row else 0
+
     def _retryable_media_unknown(self, cur: Any, job: Mapping[str, Any]) -> bool:
+        if self._media_unknown_attempt_count(cur, job) >= MEDIA_UNKNOWN_RETRY_LIMIT:
+            return False
         step, _started = self._last_unknown_step(cur, job)
         if str(job.get("format") or "") == "carousel" and (step == "fb_photo" or step.startswith("fb_photo_")):
             return True
         return step.startswith("ig_container_child")
+
+    def _hold_unknown_needs_review(self, conn: Any, cur: Any, job: dict[str, Any], *, detail: str = "") -> None:
+        self._hold(cur, job, "unknown_write_needs_review")
+        suffix = f" {detail}" if detail else ""
+        self._notify(conn, job, f"Job đăng {job['id']} ghi Meta không rõ kết quả, cần người đối chiếu.{suffix}")
 
     def _begin_attempt(self, cur: Any, job: dict[str, Any]) -> None:
         cur.execute(
@@ -427,7 +453,11 @@ class PublishQueue:
                     clock_now=_now(self.service._clock), environ=self.service._environ,
                 )
                 if not self._retryable_media_unknown(cur, job):
-                    self._hold(cur, job, "unknown_write_needs_review")
+                    self._hold_unknown_needs_review(
+                        conn, cur, job,
+                        detail="Vượt ngưỡng thử lại ảnh/container." if self._media_unknown_attempt_count(cur, job)
+                        >= MEDIA_UNKNOWN_RETRY_LIMIT else "",
+                    )
                 return
             self._handle_graph_error(conn, cur, job, policy, exc)
         finally:
@@ -530,7 +560,7 @@ class PublishQueue:
         if object_id:
             transport = graph.transport
             if transport is not None and hasattr(transport, "register_object"):
-                transport.register_object(object_id)
+                transport.register_object(object_id, from_response=True)
         self._commit_scope(conn, cur, job)
         return created
 
@@ -624,7 +654,7 @@ class PublishQueue:
         transport = graph.transport
         if transport is not None and hasattr(transport, "register_object"):
             try:
-                transport.register_object(object_id)
+                transport.register_object(object_id, from_response=True)
             except ValueError:
                 return
 
@@ -668,16 +698,12 @@ class PublishQueue:
                     cur, conn, job, reason=exc.code, immediate=False,
                     clock_now=_now(self.service._clock), environ=self.service._environ,
                 )
-                self._hold(cur, job, "unknown_write_needs_review")
-                self._notify(conn, job, f"Job đăng {job['id']} đối soát Meta lỗi tạm thời, cần người xem lại.")
-                return
-            step, _ = self._last_unknown_step(cur, job)
             self._attempt(
-                cur, job, step or "recover_unknown", "failed",
+                cur, job, "recover_unknown", "unknown",
                 method="GET", http_status=exc.http_status, error_code=exc.code,
                 meta_code=exc.meta_code, meta_subcode=exc.meta_subcode,
             )
-            self._hold(cur, job, "unknown_write_needs_review")
+            self._hold_unknown_needs_review(conn, cur, job, detail=f"Đối soát Meta lỗi ({exc.code}).")
 
     def _unknown_publish(self, cur: Any, job: Mapping[str, Any]) -> bool:
         step, _started = self._last_unknown_step(cur, job)

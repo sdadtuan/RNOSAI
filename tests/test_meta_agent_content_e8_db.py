@@ -21,7 +21,7 @@ from ptt_meta.content_approval import ContentApproval
 from ptt_meta.content_compliance import ContentCompliance
 from ptt_meta.content_publish import ContentPublish, PublishError
 from ptt_meta.content_publish_api import dispatch_publish
-from ptt_meta.content_publish_queue import PublishQueue
+from ptt_meta.content_publish_queue import MEDIA_UNKNOWN_RETRY_LIMIT, PublishQueue
 from ptt_meta.content_publish_worker import LOCK_KEY, run_once
 from tests.meta_agent_net_guard import block_outbound_network
 from tests.test_meta_agent_content_e4_db import FakeDistortion, FakeLanding, FakeOcr
@@ -1642,6 +1642,102 @@ class TestReviewFixes(_Base):
 
     def test_unknown_feed_lookup_bad_data_type_holds(self) -> None:
         self._assert_unknown_feed_lookup_holds_without_second_post({"data": "not-a-list"})
+
+    def _assert_unknown_recover_graph_error_holds_single_post(
+        self,
+        lookup_fail: tuple[int, dict[str, Any]],
+    ) -> None:
+        item_id, target_id, _ = self.ready(caption="Bài đối soát lỗi Graph.")
+        job = self.enqueue(item_id, target_id)
+        fake = FakePublishGraph()
+        fake.raise_before_create = TimeoutError("timeout")
+        with block_outbound_network():
+            PublishQueue(self.service(), transport=fake).process_tenant(TENANT_A)
+        posts = len([c for c in fake.calls if c["method"] == "POST" and c["path"].endswith("/feed")])
+        self.assertEqual(posts, 1)
+        fake.raise_before_create = None
+        fake.feed_lookup_fail = lookup_fail
+        svc = self.service()
+        for _ in range(2):
+            stored = svc.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+            if stored["state"] == "ON_HOLD":
+                svc.retry(TENANT_A, "admin-a", job["id"])
+            with block_outbound_network():
+                PublishQueue(svc, transport=fake).process_tenant(TENANT_A)
+        stored = svc.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        self.assertEqual(stored["state"], "ON_HOLD")
+        self.assertEqual(stored["hold_reason"], "unknown_write_needs_review")
+        posts_final = len([c for c in fake.calls if c["method"] == "POST" and c["path"].endswith("/feed")])
+        self.assertEqual(posts_final, 1)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                SELECT step, outcome FROM publish_attempts
+                 WHERE job_id = %s AND step = 'recover_unknown'
+                """,
+                (job["id"],),
+            )
+            rows = cur.fetchall()
+        self.assertTrue(rows)
+        self.assertTrue(all(row[1] == "unknown" for row in rows))
+
+    def test_unknown_recover_token_invalid_holds_single_post(self) -> None:
+        self._assert_unknown_recover_graph_error_holds_single_post(
+            (400, {"error": {"code": 190, "message": "token"}}),
+        )
+
+    def test_unknown_recover_403_holds_single_post(self) -> None:
+        self._assert_unknown_recover_graph_error_holds_single_post(
+            (403, {"error": {"code": 10, "message": "denied"}}),
+        )
+
+    def test_unknown_recover_429_holds_single_post(self) -> None:
+        self._assert_unknown_recover_graph_error_holds_single_post(
+            (429, {"error": {"code": 4, "message": "rate"}}),
+        )
+
+    def test_carousel_media_unknown_exceeds_limit_holds(self) -> None:
+        item_id = self.item(fmt="carousel", check=False)
+        for _ in range(3):
+            self.asset(item_id)
+        ContentCompliance(
+            self.app_connect, ocr=FakeOcr("Bài giới thiệu."), distortion=FakeDistortion(), landing=FakeLanding(),
+        ).check_item(TENANT_A, CLIENT_A, item_id)
+        target_id = self.target()
+        self.approve(item_id)
+        job = self.enqueue(item_id, target_id)
+
+        class FailSecondPhoto(FakePublishGraph):
+            def __call__(self, method, url, headers, body=None):
+                from urllib.parse import urlparse
+
+                parsed = urlparse(url)
+                parts = parsed.path.strip("/").split("/", 1)
+                clean = "/" + (parts[1] if len(parts) > 1 else parts[0])
+                if method == "POST" and clean.endswith("/photos"):
+                    self._photo_posts += 1
+                    if self._photo_posts >= 2:
+                        raise ConnectionResetError("reset")
+                return super().__call__(method, url, headers, body)
+
+        fake = FailSecondPhoto()
+        svc = self.service()
+        queue = PublishQueue(svc, transport=fake)
+        for _ in range(MEDIA_UNKNOWN_RETRY_LIMIT + 1):
+            with block_outbound_network():
+                queue.process_tenant(TENANT_A)
+            stored = svc.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+            if stored["state"] == "ON_HOLD":
+                break
+            with self.admin.cursor() as cur:
+                cur.execute(
+                    "UPDATE publish_jobs SET state = 'QUEUED', hold_reason = NULL, next_attempt_at = %s WHERE id = %s",
+                    (CLOCK, job["id"]),
+                )
+            fake._photo_posts = 0
+        stored = svc.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+        self.assertEqual(stored["state"], "ON_HOLD")
+        self.assertEqual(stored["hold_reason"], "unknown_write_needs_review")
 
     def test_cancel_and_reschedule_refuse_active_lease(self) -> None:
         item_id, target_id, _ = self.ready()

@@ -119,7 +119,7 @@ class PublishGraphClient:
         object_id = str(data.get("post_id") or data.get("id") or data.get("video_id") or "")
         if object_id and hasattr(self.transport, "register_object"):
             try:
-                self.transport.register_object(object_id)
+                self.transport.register_object(object_id, from_response=True)
             except ValueError:
                 raise PublishGraphError("transport_unknown") from None
         return data

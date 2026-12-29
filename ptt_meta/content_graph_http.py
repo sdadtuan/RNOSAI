@@ -109,17 +109,28 @@ def stored_job_graph_object_ids(job: Mapping[str, Any] | None) -> frozenset[str]
     return frozenset(found)
 
 
-def _session_object_allowed(object_id: str, *, page_id: str, ig_user_id: str) -> None:
+def _session_object_allowed(
+    object_id: str,
+    *,
+    page_id: str,
+    ig_user_id: str,
+    from_response: bool = False,
+) -> None:
     oid = str(object_id or "").strip()
     if not oid:
         raise ValueError(E_SESSION_OBJECT)
     if any(ch in oid for ch in "/ \t\n\r?#") or ".." in oid:
         raise ValueError(E_SESSION_OBJECT)
+    if from_response:
+        return
+    if oid.isdigit():
+        raise ValueError(E_SESSION_OBJECT)
     roots = {item for item in (page_id, ig_user_id) if item}
-    if "_" in oid:
-        prefix = oid.split("_", 1)[0]
-        if roots and prefix not in roots:
-            raise ValueError(E_SESSION_OBJECT)
+    if "_" not in oid:
+        raise ValueError(E_SESSION_OBJECT)
+    prefix = oid.split("_", 1)[0]
+    if roots and prefix not in roots:
+        raise ValueError(E_SESSION_OBJECT)
 
 
 def preload_session_objects(
@@ -216,9 +227,11 @@ class SessionPublishTransport:
         self._flow = flow
         self._session_ids: set[str] = set()
 
-    def register_object(self, object_id: str) -> None:
+    def register_object(self, object_id: str, *, from_response: bool = False) -> None:
         oid = str(object_id or "").strip()
-        _session_object_allowed(oid, page_id=self._page_id, ig_user_id=self._ig_user_id)
+        _session_object_allowed(
+            oid, page_id=self._page_id, ig_user_id=self._ig_user_id, from_response=from_response,
+        )
         self._session_ids.add(oid)
 
     def __call__(

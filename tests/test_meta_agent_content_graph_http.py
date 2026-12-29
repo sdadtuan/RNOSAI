@@ -214,8 +214,8 @@ class TestContentGraphHttp(unittest.TestCase):
         client = ContentGraphHttp(environ=BASE_ENV, base_url=base)
         session = client.session_publish_transport(frozenset({"111"}), page_id="111")
         session("POST", f"{base}/v21.0/111/feed", {"Authorization": "OAuth x"}, {"message": "hi"})
-        session.register_object("post-followup")
-        status, _ = session("GET", f"{base}/v21.0/post-followup", {"Authorization": "OAuth x"}, None)
+        session.register_object("111_12345")
+        status, _ = session("GET", f"{base}/v21.0/111_12345", {"Authorization": "OAuth x"}, None)
         self.assertEqual(status, 200)
         self.assertEqual(len(_Handler.calls), 2)
 
@@ -278,6 +278,13 @@ class TestContentGraphHttp(unittest.TestCase):
         session = client.session_publish_transport(frozenset({"111"}), page_id="111")
         with self.assertRaises(ValueError) as ctx:
             session.register_object("999_foreign_post")
+        self.assertEqual(str(ctx.exception), E_SESSION_OBJECT)
+
+    def test_register_object_rejects_bare_numeric_id(self) -> None:
+        client = ContentGraphHttp(environ=BASE_ENV, base_url="http://127.0.0.1:1")
+        session = client.session_publish_transport(frozenset({"111"}), page_id="111")
+        with self.assertRaises(ValueError) as ctx:
+            session.register_object("999999")
         self.assertEqual(str(ctx.exception), E_SESSION_OBJECT)
 
     def test_runtime_refuses_wrong_port(self) -> None:
