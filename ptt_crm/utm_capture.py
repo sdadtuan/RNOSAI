@@ -142,6 +142,13 @@ def extract_lead_utm(item: Mapping[str, Any] | None) -> dict[str, str | None]:
         )
     )
 
+    nested_utm_maps = (
+        nested_utm,
+        _mapping(raw_meta.get("utm")),
+        _mapping(webhook_raw_meta.get("utm")),
+        _mapping(row.get("utm")),
+    )
+
     def pick(*keys: str, include_url: bool = True) -> Any:
         sources = (
             (row, meta, nested_utm, webhook_raw_meta, raw, raw_meta, url_fields)
@@ -154,27 +161,50 @@ def extract_lead_utm(item: Mapping[str, Any] | None) -> dict[str, str | None]:
                     return source.get(key)
         return None
 
-    source = normalize_utm_text(pick("utm_source"), lower=True)
-    medium = normalize_utm_text(pick("utm_medium"), lower=True)
-    campaign = normalize_utm_text(pick("utm_campaign"))
-    content = normalize_utm_text(pick("utm_content"))
-    term = normalize_utm_text(pick("utm_term"))
+    def pick_utm_text(long_key: str, short_key: str) -> Any:
+        long_val = pick(long_key)
+        if long_val not in (None, ""):
+            return long_val
+        for source in nested_utm_maps:
+            value = source.get(short_key)
+            if value not in (None, ""):
+                return value
+        return None
+
+    def pick_meta_id(*keys: str, include_url: bool = True) -> str | None:
+        sources = (
+            (row, meta, nested_utm, webhook_raw_meta, raw, raw_meta, url_fields)
+            if include_url
+            else (row, meta, nested_utm, webhook_raw_meta, raw, raw_meta)
+        )
+        for key in keys:
+            for source in sources:
+                found = normalize_meta_id(source.get(key))
+                if found:
+                    return found
+        return None
+
+    source = normalize_utm_text(pick_utm_text("utm_source", "source"), lower=True)
+    medium = normalize_utm_text(pick_utm_text("utm_medium", "medium"), lower=True)
+    campaign = normalize_utm_text(pick_utm_text("utm_campaign", "campaign"))
+    content = normalize_utm_text(pick_utm_text("utm_content", "content"))
+    term = normalize_utm_text(pick_utm_text("utm_term", "term"))
     fbclid = normalize_fbclid(pick("fbclid"))
     ad_id = (
-        normalize_meta_id(pick("meta_ad_id", "ad_id", include_url=False))
+        pick_meta_id("meta_ad_id", "ad_id", include_url=False)
         or normalize_meta_id(content)
-        or normalize_meta_id(pick("meta_ad_id", "ad_id"))
+        or pick_meta_id("meta_ad_id", "ad_id")
     )
     adset_id = (
-        normalize_meta_id(pick("meta_adset_id", "adset_id", "adgroup_id", include_url=False))
+        pick_meta_id("meta_adset_id", "adset_id", "adgroup_id", include_url=False)
         or normalize_meta_id(term)
-        or normalize_meta_id(pick("meta_adset_id", "adset_id", "adgroup_id"))
+        or pick_meta_id("meta_adset_id", "adset_id", "adgroup_id")
     )
-    campaign_id = normalize_meta_id(pick("meta_campaign_id", "campaign_id", include_url=False)) or normalize_meta_id(
-        pick("meta_campaign_id", "campaign_id")
+    campaign_id = pick_meta_id("meta_campaign_id", "campaign_id", include_url=False) or pick_meta_id(
+        "meta_campaign_id", "campaign_id"
     )
-    leadgen_id = normalize_meta_id(pick("meta_leadgen_id", "facebook_leadgen_id", "leadgen_id"))
-    form_id = normalize_meta_id(pick("facebook_form_id", "form_id"))
+    leadgen_id = pick_meta_id("meta_leadgen_id", "facebook_leadgen_id", "leadgen_id")
+    form_id = pick_meta_id("facebook_form_id", "form_id")
     return {
         "utm_source": source,
         "utm_medium": medium,

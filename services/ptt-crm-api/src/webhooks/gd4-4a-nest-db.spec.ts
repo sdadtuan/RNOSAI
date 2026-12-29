@@ -1,10 +1,18 @@
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
 import { Pool } from 'pg';
 import { PortalMetaInsightsRepository } from '../agency/portal-meta-insights.repository';
 import { LeadsWriteService } from '../leads/leads-write.service';
 import { PgLeadsWriteRepository } from '../leads/pg-leads-write.repository';
 import { extractLeadUtm } from './utm-capture.util';
+import { legacyRowToNormalizedLead } from './webhook-lead.mapper';
+import { preparedLeadToCreateBody } from './webhook-nest-ingest.util';
 
+const TENANT_A = 'a4000000-0000-4000-8000-00000000000a';
 const CLIENT_A = 'a4000000-0000-4000-8000-0000000000ca';
+const ROOT = resolve(__dirname, '../../../..');
+const C18 = resolve(ROOT, 'docs/specs/2026-12-15-meta-agent-gd2-utm.sql');
+const UP = resolve(ROOT, 'docs/specs/2027-01-02-meta-agent-gd4-4a-crm-attribution.sql');
 
 function testUrl(): string | null {
   const url = (process.env.PTT_META_GD4_4A_TEST_DATABASE_URL || process.env.DATABASE_URL || '').trim();
@@ -27,8 +35,30 @@ describeDb('GĐ4 4A Nest DB paths', () => {
   let pool: Pool;
   let repo: PgLeadsWriteRepository;
 
-  beforeAll(() => {
+  beforeAll(async () => {
     pool = new Pool({ connectionString: url as string });
+    const mig = await pool.query(`SELECT version FROM schema_migrations WHERE version IN ('c18-utm', 'gd4-4a-crm-attr')`);
+    const versions = new Set(mig.rows.map((row: { version: string }) => row.version));
+    if (!versions.has('c18-utm')) {
+      await pool.query(readFileSync(C18, 'utf8'));
+    }
+    if (!versions.has('gd4-4a-crm-attr')) {
+      await pool.query(readFileSync(UP, 'utf8'));
+    }
+    const ready = await pool.query(`SELECT version FROM schema_migrations WHERE version = 'gd4-4a-crm-attr'`);
+    if (!ready.rowCount) {
+      throw new Error('gd4-4a-crm-attr migration is required');
+    }
+    await pool.query(
+      `INSERT INTO tenants (id, name) VALUES ($1::uuid, 'GD4 Nest A') ON CONFLICT (id) DO NOTHING`,
+      [TENANT_A],
+    );
+    await pool.query(
+      `INSERT INTO clients (id, tenant_id, code, name)
+       VALUES ($1::uuid, $2::uuid, 'GD4NA', 'Nest Client A')
+       ON CONFLICT (id) DO NOTHING`,
+      [CLIENT_A, TENANT_A],
+    );
     repo = new PgLeadsWriteRepository({
       databaseUrl: url,
       leadsCreateIdMode: 'staging',
@@ -76,44 +106,62 @@ describeDb('GĐ4 4A Nest DB paths', () => {
     expect(offRow.rows[0].utm_campaign).toBeNull();
 
     process.env.PTT_META_AGENT_UTM_CAPTURE_ENABLED = '1';
-    const onBody = {
-      full_name: 'Nest On',
-      phone: '0901222002',
-      email: 'nest-on@example.com',
-      source: 'website',
-      channel: 'website',
-      client_id: CLIENT_A,
-      utm_source: 'META',
-      utm_medium: 'CPC',
-      utm_campaign: 'Spring',
-      utm_content: '11',
-      utm_term: '22',
-      fbclid: 'nest-click',
-      landing_url: 'https://landing.example/x?ad_id=11&adset_id=22&campaign_id=33',
-      meta: {
-        utm: {
-          source: 'meta',
-          campaign: 'Spring',
-          content: '11',
-          term: '22',
-          fbclid: 'nest-click',
-          ad_id: '11',
-          adset_id: '22',
-          campaign_id: '33',
-        },
+    const mapped = legacyRowToNormalizedLead(
+      {
+        full_name: 'Nest On',
+        phone: '0901222002',
+        email: 'nest-on@example.com',
+        utm_source: 'fb',
+        utm_medium: 'cpc',
+        utm_campaign: 'Spring',
+        utm_content: '321',
+        utm_term: '654',
+        meta: { landing_url: 'https://landing.example/x?campaign_id=33001&ad_id=12001&adset_id=23001' },
       },
-    };
+      CLIENT_A,
+      'meta',
+    );
+    const onBody = preparedLeadToCreateBody(mapped);
     const onLead = await repo.createLead(onBody as never);
     await writer().writeLeadUtmBestEffort(onLead.id, onBody, false);
     const onRow = await pool.query(
-      `SELECT utm_source, utm_campaign, fbclid, meta_ad_id, meta_adset_id, meta_campaign_id
+      `SELECT utm_source, utm_medium, utm_campaign, utm_content, utm_term, meta_campaign_id, meta_ad_id, meta_adset_id
          FROM crm_leads WHERE sqlite_lead_id = $1`,
       [onLead.id],
     );
-    expect(onRow.rows[0].utm_source).toBe('meta');
+    expect(onRow.rows[0].utm_source).toBe('fb');
+    expect(onRow.rows[0].utm_medium).toBe('cpc');
     expect(onRow.rows[0].utm_campaign).toBe('Spring');
-    expect(onRow.rows[0].meta_ad_id).toBe('11');
-    expect(onRow.rows[0].fbclid).toBe('nest-click');
+    expect(onRow.rows[0].utm_content).toBe('321');
+    expect(onRow.rows[0].utm_term).toBe('654');
+    expect(onRow.rows[0].meta_campaign_id).toBe('33001');
+    expect(onRow.rows[0].meta_ad_id).toBe('321');
+    expect(onRow.rows[0].meta_adset_id).toBe('654');
+
+    const urlMapped = legacyRowToNormalizedLead(
+      {
+        full_name: 'Nest Url',
+        phone: '0901222003',
+        email: 'nest-url@example.com',
+        utm_campaign: 'Spring',
+        meta: { landing_url: 'https://landing.example/x?campaign_id=33001&ad_id=12001&adset_id=23001' },
+      },
+      CLIENT_A,
+      'meta',
+    );
+    const urlBody = preparedLeadToCreateBody(urlMapped);
+    urlBody.campaign_id = 'Spring';
+    const urlLead = await repo.createLead(urlBody as never);
+    await writer().writeLeadUtmBestEffort(urlLead.id, urlBody, false);
+    const urlRow = await pool.query(
+      `SELECT utm_campaign, meta_campaign_id, meta_ad_id, meta_adset_id
+         FROM crm_leads WHERE sqlite_lead_id = $1`,
+      [urlLead.id],
+    );
+    expect(urlRow.rows[0].utm_campaign).toBe('Spring');
+    expect(urlRow.rows[0].meta_campaign_id).toBe('33001');
+    expect(urlRow.rows[0].meta_ad_id).toBe('12001');
+    expect(urlRow.rows[0].meta_adset_id).toBe('23001');
 
     await writer().writeLeadUtmBestEffort(onLead.id, { ...onBody, utm_campaign: 'Other' }, true);
     const dupRow = await pool.query('SELECT utm_campaign FROM crm_leads WHERE sqlite_lead_id = $1', [onLead.id]);
@@ -128,9 +176,9 @@ describeDb('GĐ4 4A Nest DB paths', () => {
       `INSERT INTO daily_performance (
           client_id, tenant_id, channel, external_campaign_id, external_campaign_name,
           performance_date, spend, conversions, conversion_value
-        ) VALUES ($1::uuid, 'a4000000-0000-4000-8000-00000000000a'::uuid, 'meta', 'camp-portal', 'Portal', '2026-12-03', 10, 2, 55)
+        ) VALUES ($1::uuid, $2::uuid, 'meta', 'camp-portal', 'Portal', '2026-12-03', 10, 2, 55)
         ON CONFLICT DO NOTHING`,
-      [CLIENT_A],
+      [CLIENT_A, TENANT_A],
     );
     await pool.query(
       `UPDATE daily_performance SET conversion_value = 55, conversions = 2

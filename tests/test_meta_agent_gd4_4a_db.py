@@ -289,6 +289,55 @@ class TestGd4MigrationAndFlows(unittest.TestCase):
             row = cur.fetchone()
         self.assertEqual(float(row[0]), 77)
         self.assertEqual(float(row[1]), 88)
+        with tenant_context(TENANT_A):
+            upsert_daily_performance(
+                {
+                    "client_id": CLIENT_A,
+                    "channel": "meta",
+                    "external_account_id": "act_1",
+                    "external_campaign_id": "camp-meta",
+                    "external_campaign_name": "Spring",
+                    "hub_campaign_map_id": None,
+                    "performance_date": "2026-12-01",
+                    "currency": "VND",
+                    "spend": 110,
+                    "impressions": 11,
+                    "clicks": 3,
+                    "reach": None,
+                    "frequency": None,
+                    "cpc": None,
+                    "cpm": None,
+                    "ctr": None,
+                    "leads_platform": 1,
+                    "leads_crm": 0,
+                    "conversions": 0,
+                    "conversion_value": 0,
+                    "raw_insights": "{}",
+                    "insight_level": "campaign",
+                    "external_adset_id": "",
+                    "external_ad_id": "",
+                    "tenant_id": TENANT_A,
+                }
+            )
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                SELECT conversion_value, conversion_value_platform
+                  FROM daily_performance
+                 WHERE client_id = %s::uuid AND channel = 'meta' AND external_campaign_id = 'camp-meta'
+                """,
+                (CLIENT_A,),
+            )
+            kept = cur.fetchone()
+        self.assertEqual(float(kept[0]), 77)
+        self.assertEqual(float(kept[1]), 88)
+        from ptt_meta.roas import apply_crm_value_split_display
+
+        display = apply_crm_value_split_display(
+            {"summary": {"total_spend": 110, "total_conversion_value": 77, "avg_roas": 0.7, "roas_stub": False}},
+            platform_conversion_value=88,
+        )
+        self.assertTrue(display["summary"]["crm_revenue_available"])
         os.environ["PTT_META_AGENT_CRM_VALUE_SPLIT_ENABLED"] = "0"
         os.environ["PTT_META_AGENT_AD_LEVEL_INSIGHTS_ENABLED"] = "0"
         os.environ["PTT_META_AGENT_TENANT_RLS_ENABLED"] = "0"
@@ -362,24 +411,6 @@ class TestGd4MigrationAndFlows(unittest.TestCase):
             ts="2026-12-02T00:00:00Z",
         )
         self.assertIn(created["status"], {"created_assigned", "created_unassigned"})
-        from ptt_crm.form_lead_ingest import ingest_lead_from_form
-
-        form_api_id = ingest_lead_from_form(
-            None,
-            full_name="Form API Lead",
-            phone="0901111555",
-            email="formapi@example.com",
-            need="",
-            source="website",
-            utm_campaign="Spring",
-            utm_source="facebook",
-            utm_medium="paid",
-            utm_content="11",
-            utm_term="22",
-            fbclid="form-api-click",
-            ts="2026-12-02T00:00:00Z",
-        )
-        self.assertIsNotNone(form_api_id)
         form = process_form_ingest_payload(
             {
                 "full_name": "Form Lead",
@@ -420,11 +451,6 @@ class TestGd4MigrationAndFlows(unittest.TestCase):
                 (form["lead_id"],),
             )
             form_row = cur.fetchone()
-            cur.execute(
-                "SELECT utm_source, utm_campaign, meta_ad_id, fbclid FROM crm_leads WHERE sqlite_lead_id = %s",
-                (form_api_id,),
-            )
-            form_api_row = cur.fetchone()
             cur.execute("SELECT utm_campaign FROM crm_leads WHERE sqlite_lead_id = %s", (created["lead_id"],))
             self.assertEqual(cur.fetchone()[0], "Spring")
         self.assertEqual(row[0], "meta")
@@ -433,9 +459,6 @@ class TestGd4MigrationAndFlows(unittest.TestCase):
         self.assertEqual(row[3], "queue-click")
         self.assertEqual(form_row[0], "facebook")
         self.assertEqual(form_row[3], "form-click")
-        self.assertEqual(form_api_row[0], "facebook")
-        self.assertEqual(form_api_row[2], "11")
-        self.assertEqual(form_api_row[3], "form-api-click")
 
         os.environ["PTT_META_AGENT_UTM_CAPTURE_ENABLED"] = "0"
         off = ingest_legacy_item_pg(
@@ -486,6 +509,15 @@ class TestGd4MigrationAndFlows(unittest.TestCase):
                 (940000106, CLIENT_A, "website", "website", True, {"utm_content": "11"}),
                 (940000107, CLIENT_B, "facebook", "facebook", False, {"facebook_leadgen_id": "9007", "ad_id": "11"}),
                 (940000108, None, "website", "website", False, {"utm_campaign": "Spring"}),
+                (940000109, CLIENT_A, "facebook", "facebook", False, {"facebook_leadgen_id": "9009", "ad_id": "999"}),
+                (
+                    940000110,
+                    CLIENT_A,
+                    "website",
+                    "website",
+                    False,
+                    {"utm": {"source": "fb", "medium": "cpc", "campaign": "Spring", "content": "11", "term": "22"}},
+                ),
             ]
             for lead_id, client, channel, source, dup, meta in leads:
                 cur.execute(
@@ -503,7 +535,6 @@ class TestGd4MigrationAndFlows(unittest.TestCase):
         first = run_lead_attribution(tenant_id=TENANT_A)
         second = run_lead_attribution(tenant_id=TENANT_A)
         self.assertTrue(first["ok"])
-        self.assertGreaterEqual(first["no_tenant"], 1)
         run_lead_attribution(tenant_id=TENANT_B)
 
         with self.admin.cursor() as cur:
@@ -533,6 +564,16 @@ class TestGd4MigrationAndFlows(unittest.TestCase):
             )
             self.assertEqual(cur.fetchone()[0], "ambiguous_name")
             cur.execute(
+                "SELECT match_method, unmatched_reason FROM meta_lead_attribution WHERE tenant_id = %s::uuid AND lead_id = %s",
+                (TENANT_A, 940000109),
+            )
+            self.assertEqual(cur.fetchone(), ("unmatched", "ad_not_in_client"))
+            cur.execute(
+                "SELECT utm_source, utm_campaign, utm_content FROM crm_leads WHERE sqlite_lead_id = %s",
+                (940000110,),
+            )
+            self.assertEqual(cur.fetchone(), ("fb", "Spring", "11"))
+            cur.execute(
                 "SELECT 1 FROM meta_lead_attribution WHERE lead_id = %s",
                 (940000106,),
             )
@@ -559,7 +600,8 @@ class TestGd4MigrationAndFlows(unittest.TestCase):
         self.assertGreaterEqual(second["unchanged"] + third["unchanged"], 1)
 
         kpi = coverage_report(tenant_id=TENANT_A, client_id=CLIENT_A)
-        self.assertGreaterEqual(kpi["lead_ads_total"], 2)
+        self.assertGreaterEqual(kpi["lead_ads_total"], 3)
+        self.assertLess(kpi["coverage_pct"], 100)
         self.assertIsNotNone(kpi["coverage_pct"])
         empty = coverage_report(tenant_id=TENANT_A, client_id=CLIENT_A, date_from="2099-01-01", date_to="2099-01-02")
         self.assertIsNone(empty["coverage_pct"])

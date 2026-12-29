@@ -6,7 +6,7 @@ import logging
 from typing import Any
 
 from ptt_jobs.store import mark_job_done, mark_job_failed
-from ptt_meta.agent_flags import crm_attribution_enabled
+from ptt_meta.agent_flags import crm_attribution_enabled, kill_k0_engaged
 from ptt_meta.lead_attribution import run_lead_attribution
 from ptt_meta.log_mask import mask_text
 from ptt_meta.tenant_scope import job_tenant_scope
@@ -16,6 +16,10 @@ logger = logging.getLogger(__name__)
 
 def run_meta_lead_attribution_job(job: dict[str, Any]) -> dict[str, Any]:
     job_id = str(job["id"])
+    if kill_k0_engaged():
+        mark_job_done(job_id)
+        logger.info("meta_lead_attribution blocked job_id=%s reason=k0_engaged", job_id)
+        return {"ok": True, "blocked": True, "reason": "k0_engaged"}
     if not crm_attribution_enabled():
         mark_job_done(job_id)
         logger.info("meta_lead_attribution skipped job_id=%s", job_id)

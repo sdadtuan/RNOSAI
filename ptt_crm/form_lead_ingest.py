@@ -20,12 +20,6 @@ def _ingest_lead_from_form_pg(
     re_project_id: int | None = None,
     re_project_code: str | None = None,
     ingest_site: str = "",
-    utm_source: str = "",
-    utm_medium: str = "",
-    utm_content: str = "",
-    utm_term: str = "",
-    fbclid: str = "",
-    landing_url: str = "",
 ) -> int | None:
     from ptt_crm.lead_ingest_pg import process_ingest_lead_payload_pg
 
@@ -38,12 +32,6 @@ def _ingest_lead_from_form_pg(
         "region": region,
         "product_interest": product_interest,
         "utm_campaign": utm_campaign,
-        "utm_source": utm_source,
-        "utm_medium": utm_medium,
-        "utm_content": utm_content,
-        "utm_term": utm_term,
-        "fbclid": fbclid,
-        "landing_url": landing_url,
     }
     if re_project_id is not None:
         raw["re_project_id"] = re_project_id
@@ -83,12 +71,6 @@ def ingest_lead_from_form(
     ingest_site: str = "",
     ts: str,
     _from_worker: bool = False,
-    utm_source: str = "",
-    utm_medium: str = "",
-    utm_content: str = "",
-    utm_term: str = "",
-    fbclid: str = "",
-    landing_url: str = "",
 ) -> int | None:
     """Create a CRM lead through the PostgreSQL ingest path only."""
     del conn, ts
@@ -105,12 +87,6 @@ def ingest_lead_from_form(
             re_project_id=re_project_id,
             re_project_code=re_project_code,
             ingest_site=ingest_site,
-            utm_source=utm_source,
-            utm_medium=utm_medium,
-            utm_content=utm_content,
-            utm_term=utm_term,
-            fbclid=fbclid,
-            landing_url=landing_url,
         )
     except ValueError as exc:
         logger.warning("CRM ingest lead from form failed: %s", exc)

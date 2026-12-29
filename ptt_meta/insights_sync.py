@@ -265,15 +265,17 @@ def upsert_daily_performance(record: dict[str, Any]) -> None:
     insert_conversions = "%(conversions)s"
     insert_conversion_value = "%(conversion_value)s"
     if split_on:
-        rec.setdefault("conversions_platform", rec.get("conversions") or 0)
-        rec.setdefault("conversion_value_platform", rec.get("conversion_value") or 0)
+        if rec.get("conversions_platform") in (None, ""):
+            rec["conversions_platform"] = None
+        if rec.get("conversion_value_platform") in (None, ""):
+            rec["conversion_value_platform"] = None
         rec["conversions"] = Decimal("0")
         rec["conversion_value"] = Decimal("0")
         platform_cols = ", conversions_platform, conversion_value_platform"
         platform_vals = ", %(conversions_platform)s, %(conversion_value_platform)s"
         platform_update = """
-                    conversions_platform = EXCLUDED.conversions_platform,
-                    conversion_value_platform = EXCLUDED.conversion_value_platform,"""
+                    conversions_platform = COALESCE(EXCLUDED.conversions_platform, daily_performance.conversions_platform),
+                    conversion_value_platform = COALESCE(EXCLUDED.conversion_value_platform, daily_performance.conversion_value_platform),"""
     params: Any = rec
     if tenant_extra:
         # This statement uses pyformat placeholders, which cannot mix with %s.
@@ -505,8 +507,10 @@ def sync_account_insights(
         from ptt_meta.agent_flags import crm_value_split_enabled
 
         if crm_value_split_enabled():
-            record["conversions_platform"] = Decimal(str(row.get("conversions_platform") or 0))
-            record["conversion_value_platform"] = Decimal(str(row.get("conversion_value_platform") or 0))
+            if row.get("conversions_platform") not in (None, ""):
+                record["conversions_platform"] = Decimal(str(row.get("conversions_platform")))
+            if row.get("conversion_value_platform") not in (None, ""):
+                record["conversion_value_platform"] = Decimal(str(row.get("conversion_value_platform")))
         if ad_level_insights_enabled():
             record["insight_level"] = row.get("insight_level") or "campaign"
             record["external_adset_id"] = row.get("external_adset_id") or ""

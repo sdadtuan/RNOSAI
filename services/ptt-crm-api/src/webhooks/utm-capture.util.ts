@@ -102,6 +102,7 @@ export function extractLeadUtm(item: Record<string, unknown> | null | undefined)
     first(row.landing_url, row.page_url, row.url, meta.landing_url, meta.page_url, raw.landing_url, rawMeta.landing_url),
   );
   const sources = [row, meta, nestedUtm, webhookRawMeta, raw, rawMeta, urlFields];
+  const nestedUtmMaps = [nestedUtm, asRecord(rawMeta.utm), asRecord(webhookRawMeta.utm), asRecord(row.utm)];
 
   const pick = (keys: string[], includeUrl = true): unknown => {
     const pool = includeUrl ? sources : sources.slice(0, -1);
@@ -114,28 +115,46 @@ export function extractLeadUtm(item: Record<string, unknown> | null | undefined)
     return null;
   };
 
-  const content = normalizeUtmText(pick(['utm_content']));
-  const term = normalizeUtmText(pick(['utm_term']));
+  const pickUtmText = (longKey: string, shortKey: string): unknown => {
+    const longVal = pick([longKey]);
+    if (longVal != null && String(longVal).trim()) return longVal;
+    for (const source of nestedUtmMaps) {
+      const value = source[shortKey];
+      if (value != null && String(value).trim()) return value;
+    }
+    return null;
+  };
+
+  const pickMetaId = (keys: string[], includeUrl = true): string | null => {
+    const pool = includeUrl ? sources : sources.slice(0, -1);
+    for (const key of keys) {
+      for (const source of pool) {
+        const id = normalizeMetaId(source[key]);
+        if (id) return id;
+      }
+    }
+    return null;
+  };
+
+  const content = normalizeUtmText(pickUtmText('utm_content', 'content'));
+  const term = normalizeUtmText(pickUtmText('utm_term', 'term'));
   return {
-    utm_source: normalizeUtmText(pick(['utm_source']), true),
-    utm_medium: normalizeUtmText(pick(['utm_medium']), true),
-    utm_campaign: normalizeUtmText(pick(['utm_campaign'])),
+    utm_source: normalizeUtmText(pickUtmText('utm_source', 'source'), true),
+    utm_medium: normalizeUtmText(pickUtmText('utm_medium', 'medium'), true),
+    utm_campaign: normalizeUtmText(pickUtmText('utm_campaign', 'campaign')),
     utm_content: content,
     utm_term: term,
     fbclid: normalizeFbclid(pick(['fbclid'])),
     meta_campaign_id:
-      normalizeMetaId(pick(['meta_campaign_id', 'campaign_id'], false)) ??
-      normalizeMetaId(pick(['meta_campaign_id', 'campaign_id'])),
+      pickMetaId(['meta_campaign_id', 'campaign_id'], false) ?? pickMetaId(['meta_campaign_id', 'campaign_id']),
     meta_adset_id:
-      normalizeMetaId(pick(['meta_adset_id', 'adset_id', 'adgroup_id'], false)) ??
+      pickMetaId(['meta_adset_id', 'adset_id', 'adgroup_id'], false) ??
       normalizeMetaId(term) ??
-      normalizeMetaId(pick(['meta_adset_id', 'adset_id', 'adgroup_id'])),
+      pickMetaId(['meta_adset_id', 'adset_id', 'adgroup_id']),
     meta_ad_id:
-      normalizeMetaId(pick(['meta_ad_id', 'ad_id'], false)) ??
-      normalizeMetaId(content) ??
-      normalizeMetaId(pick(['meta_ad_id', 'ad_id'])),
-    meta_leadgen_id: normalizeMetaId(pick(['meta_leadgen_id', 'facebook_leadgen_id', 'leadgen_id'])),
-    facebook_form_id: normalizeMetaId(pick(['facebook_form_id', 'form_id'])),
+      pickMetaId(['meta_ad_id', 'ad_id'], false) ?? normalizeMetaId(content) ?? pickMetaId(['meta_ad_id', 'ad_id']),
+    meta_leadgen_id: pickMetaId(['meta_leadgen_id', 'facebook_leadgen_id', 'leadgen_id']),
+    facebook_form_id: pickMetaId(['facebook_form_id', 'form_id']),
   };
 }
 

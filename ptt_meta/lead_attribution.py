@@ -11,7 +11,7 @@ from typing import Any
 
 from ptt_crm.utm_capture import extract_lead_utm, normalize_meta_id, normalize_utm_text
 from ptt_jobs.db import pg_connection
-from ptt_meta.agent_flags import crm_attribution_enabled
+from ptt_meta.agent_flags import crm_attribution_enabled, kill_k0_engaged
 from ptt_meta.log_mask import mask_text
 from ptt_meta.tenant_scope import apply_connection_scope, current_tenant_id, tenant_context
 
@@ -60,7 +60,9 @@ def match_lead(
     if lead_source == "lead_ads" and leadgen:
         if not ad_id:
             return _unmatched("lead_ads_missing_ad_id")
-        found = ads.get(ad_id) or {}
+        found = ads.get(ad_id)
+        if not found:
+            return _unmatched("ad_not_in_client")
         return {
             "campaign_id": found.get("campaign_id") or campaign_id,
             "adset_id": found.get("adset_id") or adset_id,
@@ -231,6 +233,8 @@ def backfill_lead_columns(cur: Any, lead: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_lead_attribution(*, tenant_id: str, client_id: str | None = None) -> dict[str, Any]:
+    if kill_k0_engaged():
+        return {"ok": True, "blocked": True, "reason": "k0_engaged"}
     if not crm_attribution_enabled():
         return {"ok": True, "skipped": True, "reason": "crm_attribution_disabled"}
     tenant = str(tenant_id or "").strip()
@@ -263,11 +267,11 @@ def run_lead_attribution(*, tenant_id: str, client_id: str | None = None) -> dic
                            l.fbclid, l.meta_campaign_id, l.meta_adset_id, l.meta_ad_id, l.meta_leadgen_id,
                            c.tenant_id::text
                       FROM crm_leads l
-                      LEFT JOIN clients c ON c.id = l.agency_client_id
-                     WHERE TRUE
+                      JOIN clients c ON c.id = l.agency_client_id
+                     WHERE c.tenant_id = %s::uuid
                        {client_filter}
                     """,
-                    params[1:] if client_id else [],
+                    params,
                 )
                 cols = [d[0] for d in cur.description]
                 rows = [dict(zip(cols, row)) for row in cur.fetchall()]

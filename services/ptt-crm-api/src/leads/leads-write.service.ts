@@ -92,10 +92,11 @@ export class LeadsWriteService {
     try {
       const { extractLeadUtm, utmCaptureEnabled } = await import('../webhooks/utm-capture.util');
       if (!utmCaptureEnabled()) return;
+      const campaignId = String(body.campaign_id ?? '').trim();
       const extracted = extractLeadUtm({
         ...(body as unknown as Record<string, unknown>),
         meta: body.meta ?? {},
-        campaign_id: body.campaign_id,
+        campaign_id: /^\d+$/.test(campaignId) ? campaignId : undefined,
       });
       await this.writeRepo.writeLeadUtmColumns(leadId, extracted);
     } catch (err) {

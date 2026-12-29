@@ -106,6 +106,61 @@ class TestUtmCapture(unittest.TestCase):
         self.assertEqual(extracted["meta_campaign_id"], "789")
         self.assertEqual(extracted["fbclid"], "zz")
 
+    def test_reads_short_utm_keys_from_nested_meta(self) -> None:
+        extracted = extract_lead_utm(
+            {
+                "source": "website",
+                "meta": {
+                    "utm": {
+                        "source": "fb",
+                        "medium": "cpc",
+                        "campaign": "Spring",
+                        "content": "321",
+                        "term": "654",
+                        "fbclid": "short-click",
+                        "ad_id": "321",
+                        "adset_id": "654",
+                        "campaign_id": "987",
+                        "leadgen_id": "111",
+                    }
+                },
+            }
+        )
+        self.assertEqual(extracted["utm_source"], "fb")
+        self.assertEqual(extracted["utm_medium"], "cpc")
+        self.assertEqual(extracted["utm_campaign"], "Spring")
+        self.assertEqual(extracted["utm_content"], "321")
+        self.assertEqual(extracted["utm_term"], "654")
+        self.assertEqual(extracted["fbclid"], "short-click")
+        self.assertEqual(extracted["meta_ad_id"], "321")
+        self.assertEqual(extracted["meta_adset_id"], "654")
+        self.assertEqual(extracted["meta_campaign_id"], "987")
+        self.assertEqual(extracted["meta_leadgen_id"], "111")
+
+    def test_utm_star_keys_win_over_short_keys(self) -> None:
+        extracted = extract_lead_utm(
+            {
+                "utm_source": "META",
+                "meta": {"utm": {"source": "fb", "utm_source": "ignored", "campaign": "Short", "utm_campaign": "Long"}},
+            }
+        )
+        self.assertEqual(extracted["utm_source"], "meta")
+        self.assertEqual(extracted["utm_campaign"], "Long")
+
+    def test_non_digit_campaign_id_falls_through_to_nested_id(self) -> None:
+        extracted = extract_lead_utm(
+            {
+                "campaign_id": "Spring",
+                "utm_campaign": "Spring",
+                "landing_url": "https://landing.example/x?campaign_id=33001&ad_id=12001&adset_id=23001",
+                "meta": {"utm": {"campaign": "Spring", "campaign_id": "33001"}},
+            }
+        )
+        self.assertEqual(extracted["utm_campaign"], "Spring")
+        self.assertEqual(extracted["meta_campaign_id"], "33001")
+        self.assertEqual(extracted["meta_ad_id"], "12001")
+        self.assertEqual(extracted["meta_adset_id"], "23001")
+
     def test_python_and_expected_nest_rules_agree_on_fixture(self) -> None:
         extracted = extract_lead_utm(
             {
@@ -150,6 +205,19 @@ class TestLeadMatch(unittest.TestCase):
         self.assertEqual(out["match_level"], "ad")
         self.assertEqual(out["confidence"], 1.0)
         self.assertEqual(out["adset_id"], "22")
+
+    def test_lead_ads_ad_outside_client_is_unmatched(self) -> None:
+        out = match_lead(
+            extracted={"meta_leadgen_id": "99", "meta_ad_id": "999"},
+            lead_source="lead_ads",
+            ads=self.ads,
+            adsets=self.adsets,
+            campaigns=self.campaigns,
+            campaign_names=self.names,
+        )
+        self.assertEqual(out["match_method"], "unmatched")
+        self.assertEqual(out["unmatched_reason"], "ad_not_in_client")
+        self.assertIsNone(out["match_level"])
 
     def test_leadgen_without_ad_id_is_unmatched(self) -> None:
         out = match_lead(
@@ -282,6 +350,36 @@ class TestFlagOffKeepsInsightFields(unittest.TestCase):
         self.assertIsNone(out["summary"]["avg_roas"])
         self.assertEqual(out["summary"]["crm_revenue_message"], "chưa có dữ liệu doanh thu CRM")
         self.assertEqual(out["platform"]["roas_label"], "ROAS nền tảng (Meta báo)")
+
+    def test_budget_recommend_treats_leftover_platform_as_missing_crm(self) -> None:
+        from ptt_meta.budget_recommend import _recommendations
+
+        row = ["c", "code", "name", "camp", "Spring", 100, 10, 50, 200, 1, 50]
+        with patch.dict(os.environ, {VALUE_SPLIT: "1"}, clear=False):
+            recs = _recommendations([row], 15, 10, 1.15, 0.85)
+        self.assertEqual(recs[0]["recommendation_type"], "increase_budget")
+
+
+class TestAttributionJobK0(unittest.TestCase):
+    def setUp(self) -> None:
+        self._net = block_outbound_network()
+        self._net.__enter__()
+
+    def tearDown(self) -> None:
+        self._net.__exit__(None, None, None)
+
+    def test_k0_blocks_job_and_writes_nothing(self) -> None:
+        from ptt_jobs.handlers import meta_lead_attribution as job_mod
+
+        with patch.dict(os.environ, {ATTRIBUTION: "1", "PTT_META_AGENT_KILL_K0": "1"}, clear=False):
+            with patch.object(job_mod, "mark_job_done") as done, patch.object(
+                job_mod, "run_lead_attribution"
+            ) as run:
+                out = job_mod.run_meta_lead_attribution_job({"id": "job-k0", "payload": {"tenant_id": "t"}})
+        self.assertTrue(out.get("blocked"))
+        self.assertEqual(out.get("reason"), "k0_engaged")
+        run.assert_not_called()
+        done.assert_called_once_with("job-k0")
 
 
 if __name__ == "__main__":

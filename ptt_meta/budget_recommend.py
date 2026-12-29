@@ -121,6 +121,15 @@ def fetch_budget_recommendations(
     cpl_over = _cpl_over_target_ratio()
     cpl_under = _cpl_under_target_ratio()
 
+    split_on = False
+    try:
+        from ptt_meta.agent_flags import crm_value_split_enabled
+
+        split_on = crm_value_split_enabled()
+    except Exception:
+        split_on = False
+    platform_select = ", SUM(dp.conversion_value_platform) AS conversion_value_platform" if split_on else ""
+
     with pg_connection() as conn:
         with conn.cursor() as cur:
             sql = f"""
@@ -134,6 +143,7 @@ def fetch_budget_recommendations(
                        SUM(dp.conversion_value) AS conversion_value,
                        MAX(hcm.target_cpl_vnd) AS target_cpl_vnd,
                        COUNT(DISTINCT dp.performance_date) AS day_count
+                       {platform_select}
                 FROM daily_performance dp
                 JOIN clients c ON c.id = dp.client_id
                 LEFT JOIN hub_campaign_map hcm ON hcm.id = dp.hub_campaign_map_id
@@ -202,7 +212,10 @@ def _recommendations(rows: list[Any], decrease_pct: float, increase_pct: float, 
         from ptt_meta.agent_flags import crm_value_split_enabled
 
         # W4.1: conversion_value is CRM revenue. Missing CRM revenue must not use Meta-reported value.
-        roas = None if crm_value_split_enabled() and conv <= 0 else compute_roas(conv, spend)
+        split_on = crm_value_split_enabled()
+        platform = float(row[10] or 0) if split_on and len(row) > 10 else 0.0
+        missing_crm = conv <= 0 or (platform > 0 and abs(conv - platform) < 0.0001)
+        roas = None if split_on and missing_crm else compute_roas(conv, spend)
         rec = recommend_budget_change(
             avg_daily_spend=avg_daily,
             cpl=cpl,
