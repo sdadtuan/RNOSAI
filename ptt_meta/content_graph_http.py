@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -22,6 +23,11 @@ CHANNEL_FLAG = "PTT_META_AGENT_CONTENT_CHANNEL_CONNECT_ENABLED"
 INSIGHTS_FLAG = "PTT_META_AGENT_CONTENT_INSIGHTS_ENABLED"
 
 PILOT_TARGETS_ENV = "PTT_META_CONTENT_PILOT_TARGET_IDS"
+TEST_TRANSPORT_FLAG = "PTT_META_CONTENT_GRAPH_TEST_TRANSPORT_ENABLED"
+TEST_BASE_URL_ENV = "PTT_META_CONTENT_GRAPH_TEST_BASE_URL"
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+_DEFAULT_GRAPH_BASE = GRAPH_BASE.rstrip("/")
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 E_PILOT_EMPTY = "content_pilot_targets_empty"
 E_PILOT_DENIED = "content_pilot_target_denied"
@@ -33,6 +39,7 @@ E_METHOD = "content_graph_method_invalid"
 E_RESPONSE = "content_graph_response_invalid"
 E_PATH = "content_graph_path_invalid"
 E_SESSION_OBJECT = "content_graph_session_object_invalid"
+E_BASE_URL = "content_graph_base_url_invalid"
 
 PublishTransport = Callable[
     [str, str, Mapping[str, str], Optional[Mapping[str, Any]]],
@@ -45,6 +52,11 @@ _ME_PATHS = frozenset({"/me", "/me/accounts", "/me/permissions", "/me/assigned_i
 
 def _resolve_environ(environ: Mapping[str, str] | None) -> Mapping[str, str]:
     return os.environ if environ is None else environ
+
+
+def _test_graph_transport_enabled(environ: Mapping[str, str] | None) -> bool:
+    raw = str(_resolve_environ(environ).get(TEST_TRANSPORT_FLAG) or "").strip().lower()
+    return raw in _TRUTHY
 
 
 def pilot_target_ids(environ: Mapping[str, str] | None) -> frozenset[str]:
@@ -118,12 +130,24 @@ def _session_object_format_valid(object_id: str) -> bool:
     return True
 
 
+def _target_roots(page_id: str, ig_user_id: str) -> list[str]:
+    return [item for item in (page_id, ig_user_id) if item]
+
+
+def _graph_object_id_shape_valid(object_id: str, *, roots: list[str]) -> bool:
+    oid = str(object_id or "").strip()
+    if not _session_object_format_valid(oid):
+        return False
+    if "_" in oid:
+        return bool(roots) and any(re.fullmatch(rf"{re.escape(root)}_\d+", oid) for root in roots)
+    return bool(re.fullmatch(r"\d+", oid))
+
+
 def _session_root_prefix_allowed(object_id: str, *, page_id: str, ig_user_id: str) -> None:
-    roots = {item for item in (page_id, ig_user_id) if item}
+    roots = _target_roots(page_id, ig_user_id)
     if "_" not in object_id:
         return
-    prefix = object_id.split("_", 1)[0]
-    if roots and prefix not in roots:
+    if not _graph_object_id_shape_valid(object_id, roots=roots):
         raise ValueError(E_SESSION_OBJECT)
 
 
@@ -147,15 +171,73 @@ def _session_object_allowed(
     _session_root_prefix_allowed(oid, page_id=page_id, ig_user_id=ig_user_id)
 
 
+def stored_job_preload_hold_reason(
+    job: Mapping[str, Any] | None,
+    *,
+    page_id: str,
+    ig_user_id: str,
+) -> str | None:
+    roots = _target_roots(page_id, ig_user_id)
+    for raw in stored_job_graph_object_ids(job):
+        oid = str(raw or "").strip()
+        if not oid:
+            continue
+        if not _session_object_format_valid(oid):
+            return "unknown_write_needs_review"
+        if "_" in oid:
+            if not roots or not any(re.fullmatch(rf"{re.escape(root)}_\d+", oid) for root in roots):
+                return "stored_object_foreign"
+        elif not re.fullmatch(r"\d+", oid):
+            return "unknown_write_needs_review"
+    return None
+
+
+def lookup_graph_object_id_acceptable(
+    object_id: str,
+    job: Mapping[str, Any],
+    *,
+    page_id: str,
+    ig_user_id: str,
+) -> bool:
+    oid = str(object_id or "").strip()
+    roots = _target_roots(page_id, ig_user_id)
+    if "_" in oid:
+        return bool(roots) and any(re.fullmatch(rf"{re.escape(root)}_\d+", oid) for root in roots)
+    if re.fullmatch(r"\d+", oid):
+        return str(job.get("channel") or "") == "ig" and bool(ig_user_id)
+    return False
+
+
+def resolve_graph_base_url(environ: Mapping[str, str] | None, base_url: str) -> str:
+    env = _resolve_environ(environ)
+    override = str(env.get(TEST_BASE_URL_ENV) or "").strip()
+    chosen = override if override else str(base_url or GRAPH_BASE).strip().rstrip("/")
+    default_hosts = {"graph.facebook.com"}
+    parsed = urllib.parse.urlparse(chosen)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError(E_BASE_URL)
+    if chosen.rstrip("/") in (_DEFAULT_GRAPH_BASE, "https://graph.facebook.com"):
+        return _DEFAULT_GRAPH_BASE
+    if not _test_graph_transport_enabled(env):
+        raise ValueError(E_BASE_URL)
+    if parsed.hostname not in _LOOPBACK_HOSTS:
+        raise ValueError(E_BASE_URL)
+    port = f":{parsed.port}" if parsed.port else ""
+    return f"{parsed.scheme}://{parsed.hostname}{port}"
+
+
 def preload_session_objects(
     session: "SessionPublishTransport",
     job: Mapping[str, Any] | None,
+    *,
+    page_id: str = "",
+    ig_user_id: str = "",
 ) -> None:
     for oid in stored_job_graph_object_ids(job):
-        if _session_object_format_valid(str(oid)):
-            session.preload_stored_object(str(oid))
-        else:
-            logger.warning("content graph skip invalid stored object id")
+        text = str(oid or "").strip()
+        if not _graph_object_id_shape_valid(text, roots=_target_roots(page_id, ig_user_id)):
+            continue
+        session.preload_stored_object(text)
 
 
 def target_in_pilot_allowlist(
@@ -285,7 +367,7 @@ class ContentGraphHttp:
         opener: Callable[..., Any] | None = None,
     ) -> None:
         self._environ = environ
-        self.base_url = base_url.rstrip("/")
+        self.base_url = resolve_graph_base_url(environ, base_url)
         self.timeout = timeout
         self._opener = opener or urllib.request.build_opener(_NoRedirect()).open
         self.request_count = 0
@@ -315,6 +397,8 @@ class ContentGraphHttp:
         parsed = urllib.parse.urlparse(url)
         base = urllib.parse.urlparse(self.base_url)
         if base.hostname in {None, "graph.facebook.com"}:
+            return url
+        if not _test_graph_transport_enabled(self._environ_live()):
             return url
         if parsed.hostname not in {"graph.facebook.com", "graph.instagram.com"}:
             return url
@@ -481,8 +565,17 @@ class ContentGraphHttp:
         return _transport
 
 
+def _effective_publish_base_url(environ: Mapping[str, str] | None, base_url: str) -> str:
+    env = _resolve_environ(environ)
+    override = str(env.get(TEST_BASE_URL_ENV) or "").strip()
+    if override:
+        return resolve_graph_base_url(environ, override)
+    return resolve_graph_base_url(environ, base_url)
+
+
 def _http_client(environ: Mapping[str, str] | None, *, base_url: str = GRAPH_BASE) -> ContentGraphHttp:
-    return ContentGraphHttp(environ=environ, base_url=base_url)
+    resolved = _effective_publish_base_url(environ, base_url)
+    return ContentGraphHttp(environ=environ, base_url=resolved)
 
 
 def resolve_content_channel_transport(
@@ -519,10 +612,11 @@ def resolve_content_publish_transport(
     allowed = pilot_target_ids(environ)
     page_id = str(target.get("page_id") or "")
     ig_user_id = str(target.get("ig_user_id") or "")
-    session = _http_client(environ, base_url=base_url).session_publish_transport(
+    client = _http_client(environ, base_url=base_url)
+    session = client.session_publish_transport(
         allowed, page_id=page_id, ig_user_id=ig_user_id, flow=flow,
     )
-    preload_session_objects(session, job)
+    preload_session_objects(session, job, page_id=page_id, ig_user_id=ig_user_id)
     return session
 
 
@@ -544,10 +638,11 @@ def resolve_content_publish_transport_optional_target(
     allowed = pilot_target_ids(environ)
     page_id = str((target or {}).get("page_id") or "")
     ig_user_id = str((target or {}).get("ig_user_id") or "")
-    session = _http_client(environ, base_url=base_url).session_publish_transport(
+    client = _http_client(environ, base_url=base_url)
+    session = client.session_publish_transport(
         allowed, page_id=page_id, ig_user_id=ig_user_id, flow=flow,
     )
-    preload_session_objects(session, job)
+    preload_session_objects(session, job, page_id=page_id, ig_user_id=ig_user_id)
     return session
 
 

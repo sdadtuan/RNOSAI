@@ -52,12 +52,32 @@ class PublishQueue:
         *,
         target: Mapping[str, Any] | None = None,
     ) -> PublishGraphClient:
+        self._graph_preload_hold = None
         transport = self.transport
         if transport is None and job is not None and target is not None:
-            from ptt_meta.content_graph_http import resolve_content_publish_transport
+            from ptt_meta.content_graph_http import (
+                resolve_content_publish_transport,
+                stored_job_preload_hold_reason,
+            )
 
-            transport = resolve_content_publish_transport(self.service._environ, job, target)
+            page_id = str(target.get("page_id") or "")
+            ig_user_id = str(target.get("ig_user_id") or "")
+            hold = stored_job_preload_hold_reason(job, page_id=page_id, ig_user_id=ig_user_id)
+            if hold:
+                self._graph_preload_hold = hold
+            else:
+                transport = resolve_content_publish_transport(self.service._environ, job, target)
         return PublishGraphClient(transport=transport, environ=self.service._environ)
+
+    def _abort_if_stored_graph_objects_blocked(
+        self, conn: Any, cur: Any, job: dict[str, Any],
+    ) -> bool:
+        reason = getattr(self, "_graph_preload_hold", None)
+        if not reason:
+            return False
+        self._hold(cur, job, str(reason))
+        self._notify(conn, job, f"Job đăng {job['id']} dừng: {reason}.")
+        return True
 
     def _attempt(self, cur: Any, job: Mapping[str, Any], step: str, outcome: str, *,
                  method: str | None = None, path: str | None = None, http_status: int | None = None,
@@ -351,6 +371,7 @@ class PublishQueue:
         job["_attempt_no"] = int(cur.fetchone()[0]) + 1
 
     def process_job(self, conn: Any, cur: Any, job: dict[str, Any]) -> None:
+        self._graph_preload_hold = None
         tenant = str(job["tenant_id"])
         client = str(job["client_id"])
         now = _now(self.service._clock)
@@ -380,6 +401,8 @@ class PublishQueue:
                 self._attempt(cur, job, "recheck", "held", error_code="fingerprint_mismatch")
                 if uncertain:
                     graph = self.graph(job, target=checked.get("target") if checked else None)
+                    if self._abort_if_stored_graph_objects_blocked(conn, cur, job):
+                        return
                     if graph.available:
                         self._recover_unknown(conn, cur, job, graph, checked)
                     else:
@@ -410,6 +433,8 @@ class PublishQueue:
                 return
 
         graph = self.graph(job, target=checked.get("target"))
+        if self._abort_if_stored_graph_objects_blocked(conn, cur, job):
+            return
         if not graph.available:
             self._hold(cur, job, "transport_missing")
             return
@@ -661,17 +686,14 @@ class PublishQueue:
             self._mark_published(cur, job, payload, _as_dt(job["planned_at"]) or _now(self.service._clock))
 
     def _lookup_id_acceptable(self, object_id: str, job: Mapping[str, Any], checked: Mapping[str, Any]) -> bool:
+        from ptt_meta.content_graph_http import lookup_graph_object_id_acceptable
+
         target = checked.get("target") if isinstance(checked.get("target"), Mapping) else {}
         page_id = str((target or {}).get("page_id") or "")
         ig_user_id = str((target or {}).get("ig_user_id") or "")
-        oid = str(object_id or "").strip()
-        if "_" in oid:
-            prefix = oid.split("_", 1)[0]
-            roots = {item for item in (page_id, ig_user_id) if item}
-            return not roots or prefix in roots
-        if oid.isdigit():
-            return str(job.get("channel") or "") == "ig" and bool(ig_user_id)
-        return False
+        return lookup_graph_object_id_acceptable(
+            object_id, job, page_id=page_id, ig_user_id=ig_user_id,
+        )
 
     def _register_lookup_object(self, graph: PublishGraphClient, object_id: str) -> None:
         transport = graph.transport
@@ -1381,6 +1403,8 @@ class PublishQueue:
         )
         cancel_target = self.service._row(cur) or {}
         graph = self.graph(job, target=cancel_target)
+        if self._abort_if_stored_graph_objects_blocked(conn, cur, job):
+            return "stored_object_foreign"
         if not graph.available:
             if kill is not None:
                 record_kill_action(

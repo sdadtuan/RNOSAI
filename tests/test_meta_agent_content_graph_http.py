@@ -10,6 +10,7 @@ from typing import Any, ClassVar
 from unittest import mock
 
 from ptt_meta.content_graph_http import (
+    E_BASE_URL,
     E_BODY_TOKEN,
     E_HOST,
     E_PILOT_DENIED,
@@ -18,6 +19,7 @@ from ptt_meta.content_graph_http import (
     E_RESPONSE,
     E_SESSION_OBJECT,
     PILOT_TARGETS_ENV,
+    TEST_TRANSPORT_FLAG,
     ContentGraphHttp,
     content_real_gate_ok,
     pilot_target_ids,
@@ -35,6 +37,7 @@ BASE_ENV = {
     PUBLISH_FLAG: "1",
     "PTT_META_AGENT_CONTENT_CHANNEL_CONNECT_ENABLED": "1",
     PILOT_TARGETS_ENV: "111,222",
+    TEST_TRANSPORT_FLAG: "1",
 }
 
 
@@ -164,6 +167,24 @@ class TestContentGraphHttp(unittest.TestCase):
         with self.assertRaises(OSError):
             transport("GET", "https://graph.facebook.com/v21.0/111", {"Authorization": "OAuth x"}, None)
 
+    def test_default_base_url_rejects_foreign_host(self) -> None:
+        with self.assertRaises(ValueError) as ctx:
+            ContentGraphHttp(environ=BASE_ENV, base_url="https://evil.example")
+        self.assertEqual(str(ctx.exception), E_BASE_URL)
+
+    def test_non_loopback_base_rejected_even_with_test_flag(self) -> None:
+        env = dict(BASE_ENV)
+        with self.assertRaises(ValueError) as ctx:
+            ContentGraphHttp(environ=env, base_url="http://evil.example:9")
+        self.assertEqual(str(ctx.exception), E_BASE_URL)
+
+    def test_loopback_base_requires_test_flag(self) -> None:
+        env = dict(BASE_ENV)
+        env[TEST_TRANSPORT_FLAG] = "0"
+        with self.assertRaises(ValueError) as ctx:
+            ContentGraphHttp(environ=env, base_url="http://127.0.0.1:9")
+        self.assertEqual(str(ctx.exception), E_BASE_URL)
+
     def test_allowlist_denies_unknown_page(self) -> None:
         self._server, base = _start_server()
         client = ContentGraphHttp(environ=BASE_ENV, base_url=base)
@@ -250,20 +271,20 @@ class TestContentGraphHttp(unittest.TestCase):
 
     def test_resolver_preloads_stored_meta_object_for_pilot(self) -> None:
         self._server, base = _start_server()
-        job = {"meta_object_id": "111_post", "container_id": "111_ctr"}
+        job = {"meta_object_id": "111_10001", "container_id": "111_10002"}
         transport = resolve_content_publish_transport(
             BASE_ENV, job, {"page_id": "111"}, base_url=base,
         )
         self.assertIsNotNone(transport)
-        status, _ = transport("GET", f"{base}/v21.0/111_post", {"Authorization": "OAuth x"}, None)
+        status, _ = transport("GET", f"{base}/v21.0/111_10001", {"Authorization": "OAuth x"}, None)
         self.assertEqual(status, 200)
-        transport("DELETE", f"{base}/v21.0/111_post", {"Authorization": "OAuth x"}, None)
-        self.assertTrue(any("/111_post" in c["path"] for c in _Handler.calls))
+        transport("DELETE", f"{base}/v21.0/111_10001", {"Authorization": "OAuth x"}, None)
+        self.assertTrue(any("/111_10001" in c["path"] for c in _Handler.calls))
 
     def test_non_pilot_with_stored_ids_gets_no_transport(self) -> None:
         self._server, base = _start_server()
         client = ContentGraphHttp(environ=BASE_ENV, base_url=base)
-        job = {"meta_object_id": "999_post"}
+        job = {"meta_object_id": "999_10001"}
         transport = resolve_content_publish_transport(BASE_ENV, job, {"page_id": "999"})
         self.assertIsNone(transport)
         self.assertEqual(_Handler.calls, [])
@@ -281,7 +302,7 @@ class TestContentGraphHttp(unittest.TestCase):
         client = ContentGraphHttp(environ=BASE_ENV, base_url="http://127.0.0.1:1")
         session = client.session_publish_transport(frozenset({"111"}), page_id="111")
         with self.assertRaises(ValueError) as ctx:
-            session.register_object("999_foreign_post")
+            session.register_object("999_10001")
         self.assertEqual(str(ctx.exception), E_SESSION_OBJECT)
 
     def test_preload_stored_rejects_foreign_prefix_for_page_111(self) -> None:
@@ -290,7 +311,7 @@ class TestContentGraphHttp(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             session.preload_stored_object("999_12345")
         self.assertEqual(str(ctx.exception), E_SESSION_OBJECT)
-        session.preload_stored_object("111_12345")
+        session.preload_stored_object("111_99999")
         session.preload_stored_object("991122")
 
     def test_register_object_rejects_bare_numeric_id(self) -> None:
