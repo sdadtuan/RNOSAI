@@ -356,6 +356,7 @@ export interface MetaRoasSummary {
   roas_label?: string;
   crm_revenue_available?: boolean;
   crm_revenue_message?: string | null;
+  roas_provisional_label?: string | null;
 }
 
 export interface MetaRoasResponse {

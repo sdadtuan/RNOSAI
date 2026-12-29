@@ -113,9 +113,9 @@ Các cờ này nằm ở `CONTENT_CATALOG` (Python) / `META_AGENT_CONTENT_FLAG_C
 
 Python liệt kê 15 tên qua `content_flag_names()`, Nest qua `contentFlagNames()`.
 
-## Cờ GĐ4 CRM (W4.1–W4.3)
+## Cờ GĐ4 CRM (W4.1–W4.7)
 
-Mặc định OFF, fail-closed. Tắt thì ingest lead, sync insights và API giữ hành vi hiện tại. W4.2 dùng lại cờ C18 `PTT_META_AGENT_UTM_CAPTURE_ENABLED`. Ngưỡng lead đạt đã chốt cho W4.4: điểm CRM ≥ 80 (đợt này không tính CPQL).
+Mặc định OFF, fail-closed. Tắt thì ingest lead, sync insights và API giữ hành vi hiện tại. W4.2 dùng lại cờ C18 `PTT_META_AGENT_UTM_CAPTURE_ENABLED`. Ngưỡng lead đạt đã chốt cho W4.4: điểm CRM ≥ 80.
 
 Các cờ này nằm ở `GD4_CATALOG` / `META_AGENT_GD4_FLAG_CATALOG`, đọc bằng `gd4_flag_enabled()` / `gd4FlagEnabled()`. Không nằm trong `CATALOG` ads.
 
@@ -123,6 +123,12 @@ Các cờ này nằm ở `GD4_CATALOG` / `META_AGENT_GD4_FLAG_CATALOG`, đọc b
 |---|---|---|---|
 | `PTT_META_AGENT_CRM_VALUE_SPLIT_ENABLED` | OFF | T4.1 / W4.1 | Giá trị Meta báo ghi vào `conversion_value_platform` / `conversions_platform`. Sync không ghi đè `conversion_value`. ROAS từ `conversion_value` là ROAS thật (CRM); chưa có doanh thu deal thì hiện chưa có dữ liệu, không lấy số nền tảng thay thế |
 | `PTT_META_AGENT_CRM_ATTRIBUTION_ENABLED` | OFF | T4.3 / W4.3 | Job `meta_lead_attribution` ghép lead → ad/ad set/campaign và API coverage. Tắt thì job bỏ qua, API 404 |
+| `PTT_META_AGENT_CRM_CPQL_ENABLED` | OFF | T4.4 / W4.4 | Ảnh chụp điểm lead, `daily_performance.leads_qualified`, CPQL và API `/crm/cpql`. Tắt thì job bỏ qua, API 404 |
+| `PTT_META_AGENT_CRM_RULE_SCORE_ENABLED` | OFF | T4.4 / W4.4 | Nest xếp job `crm_lead_rule_score` sau khi tạo lead; job Python ghi `meta_json.lead_score` bằng cùng luật Lead Ads. Tắt thì Nest không xếp job |
+| `PTT_META_AGENT_CRM_REVENUE_SYNC_ENABLED` | OFF | T4.5 / W4.5 | Job `meta_revenue_attribution_sync` ghi doanh thu CRM vào `conversion_value` khi cờ tách giá trị cũng bật. Tắt thì job bỏ qua |
+| `PTT_META_AGENT_CRM_KPI_RECOMMEND_ENABLED` | OFF | T4.6–T4.7 / W4.6–W4.7 | Đề xuất ngân sách và Portal dùng CPQL/ROAS thật đã chín. Tắt thì đề xuất và Portal giữ hành vi cũ |
+
+Ngày lead GĐ4 (khi cờ attribution, CPQL, revenue hoặc KPI recommend bật) lấy theo thứ tự: `client_channel_accounts.timezone_name` của tài khoản đã ghép, rồi tài khoản Meta của client, rồi múi giờ tenant nếu cột đó có, rồi `Asia/Ho_Chi_Minh`. Tên rỗng hoặc không có trong bảng IANA (`ptt_meta_iana_timezone`) bị bỏ qua. Hàm `ptt_meta_lead_timezone` nằm ở migration 4B; cờ GĐ4 bật mà hàm chưa có thì coverage/CPQL/revenue/`count_crm_leads` fail-closed với thông báo `ptt_meta_lead_timezone missing; apply gd4-4b-cpql-rev`. `daily_performance.performance_date` là `date_start` Meta theo múi giờ tài khoản (`portal-meta-insights.graph.ts`, `insights_sync.py`). `PTT_META_AGENT_ACCOUNT_CURRENCY_ENABLED` tắt thì sync vẫn ghi ngày UTC-yesterday làm nhãn ngày lấy số, nhưng Meta vẫn trả `date_start` theo lịch tài khoản; vì vậy ngày lead vẫn phải theo múi giờ tài khoản. Cờ GĐ4 tắt thì `count_crm_leads` giữ `DATE(... AT TIME ZONE 'UTC')` như base. Tuổi lead 7/30 ngày vẫn là N×24 giờ.
 
 Cờ giao diện ops-web (biến `NEXT_PUBLIC_*`, đọc lúc build/khởi động server, mặc định OFF, mẫu OFF ở `services/ops-web/.env.example`). Đây là cờ trang, độc lập với cờ API ở trên:
 

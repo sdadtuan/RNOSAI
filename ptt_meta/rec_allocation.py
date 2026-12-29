@@ -185,13 +185,21 @@ def _propose_group(
     min_gap: Any,
     hard_caps: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
-    ranked = sorted(rows, key=lambda item: (float(item["cpl"]), str(item["id"])))
-    best_cpl = float(ranked[0]["cpl"])
-    worst_cpl = float(ranked[-1]["cpl"])
+    rank_metric = "cpl"
+    try:
+        from ptt_meta.agent_flags import crm_kpi_recommend_enabled
+
+        if crm_kpi_recommend_enabled() and all(item.get("cpql") is not None for item in rows):
+            rank_metric = "cpql"
+    except Exception:
+        rank_metric = "cpl"
+    ranked = sorted(rows, key=lambda item: (float(item[rank_metric]), str(item["id"])))
+    best_cpl = float(ranked[0][rank_metric])
+    worst_cpl = float(ranked[-1][rank_metric])
     if best_cpl == worst_cpl or len(ranked) < 2:
         return None
     evidence: dict[str, Any] = {
-        "metric": "CPL nền tảng",
+        "metric": "CPQL chính thức" if rank_metric == "cpql" else "CPL nền tảng",
         "metric_branch": "FR-6.27 (3)",
         "min_gap_pct": min_gap,
         "question": None
@@ -206,8 +214,8 @@ def _propose_group(
         return None
     midpoint = len(ranked) // 2
     recipients = ranked[:midpoint]
-    cut = float(recipients[-1]["cpl"])
-    donors = [item for item in reversed(ranked[midpoint:]) if float(item["cpl"]) > cut]
+    cut = float(recipients[-1][rank_metric])
+    donors = [item for item in reversed(ranked[midpoint:]) if float(item[rank_metric]) > cut]
     chosen_up, chosen_down, excluded = _choose(recipients, donors, max_objects)
     if not chosen_up or not chosen_down:
         return None
@@ -249,8 +257,8 @@ def _propose_group(
         "budget_kind": key[6],
         "ad_account_id": _one_account(ranked),
         "object_id": f"{key[2]}:{key[4]}",
-        "metric": "CPL nền tảng",
-        "metric_branch": "FR-6.27 (3)",
+        "metric": evidence["metric"],
+        "metric_branch": "FR-6.27 (2)" if rank_metric == "cpql" else "FR-6.27 (3)",
         "confidence": "thấp",
         "risk_level": risk,
         "needs_approval": not _auto,

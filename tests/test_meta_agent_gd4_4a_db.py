@@ -604,7 +604,8 @@ class TestGd4MigrationAndFlows(unittest.TestCase):
         self.assertLess(kpi["coverage_pct"], 100)
         self.assertIsNotNone(kpi["coverage_pct"])
         empty = coverage_report(tenant_id=TENANT_A, client_id=CLIENT_A, date_from="2099-01-01", date_to="2099-01-02")
-        self.assertIsNone(empty["coverage_pct"])
+        self.assertFalse(empty.get("ok", True))
+        self.assertIn("ptt_meta_lead_timezone missing", str(empty.get("error") or ""))
 
         app = _connect(self.url, user=APP, password="gd4-test")
         app.autocommit = False

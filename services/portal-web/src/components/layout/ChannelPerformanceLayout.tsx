@@ -6,6 +6,7 @@ import type { PerformanceChannel } from '@/lib/api';
 import { fetchPortalCrmPages, type PortalCrmPage } from '@/lib/api';
 import { portalChannelConfig } from '@/lib/portal/channels';
 import { PortalCrmAdsLeadReport } from '@/components/dashboard/PortalCrmAdsLeadReport';
+import { PortalCrmKpis } from '@/components/PortalCrmKpis';
 import { PerformancePanel } from '@/components/PerformancePanel';
 import { ChannelSwitcher } from './ChannelSwitcher';
 import { PageToolbar } from './PageToolbar';
@@ -69,6 +70,7 @@ export function ChannelPerformanceLayout({ channel, token, canSync = false }: Ch
         }
       />
       <div className="page-card stack-gap">
+        {channel === 'meta' ? <PortalCrmKpis token={token} /> : null}
         {channel === 'meta' ? (
           <PortalCrmAdsLeadReport
             token={token}

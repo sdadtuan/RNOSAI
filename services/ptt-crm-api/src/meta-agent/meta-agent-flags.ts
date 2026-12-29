@@ -103,6 +103,10 @@ export const META_AGENT_CONTENT_UI_FLAGS: readonly string[] = ["NEXT_PUBLIC_PTT_
 export const META_AGENT_GD4_FLAG_CATALOG: readonly MetaAgentFlag[] = [
   { name: "PTT_META_AGENT_CRM_VALUE_SPLIT_ENABLED", batch: "T4.1" },
   { name: "PTT_META_AGENT_CRM_ATTRIBUTION_ENABLED", batch: "T4.3" },
+  { name: "PTT_META_AGENT_CRM_CPQL_ENABLED", batch: "T4.4" },
+  { name: "PTT_META_AGENT_CRM_RULE_SCORE_ENABLED", batch: "T4.4" },
+  { name: "PTT_META_AGENT_CRM_REVENUE_SYNC_ENABLED", batch: "T4.5" },
+  { name: "PTT_META_AGENT_CRM_KPI_RECOMMEND_ENABLED", batch: "T4.6" },
 ];
 
 const CATALOG_NAMES = new Set(META_AGENT_FLAG_CATALOG.map((flag) => flag.name));
@@ -167,6 +171,22 @@ export function crmValueSplitEnabled(read: EnvReader = (name) => process.env[nam
 
 export function crmAttributionEnabled(read: EnvReader = (name) => process.env[name]): boolean {
   return gd4FlagEnabled("PTT_META_AGENT_CRM_ATTRIBUTION_ENABLED", read);
+}
+
+export function crmCpqlEnabled(read: EnvReader = (name) => process.env[name]): boolean {
+  return gd4FlagEnabled("PTT_META_AGENT_CRM_CPQL_ENABLED", read);
+}
+
+export function crmRuleScoreEnabled(read: EnvReader = (name) => process.env[name]): boolean {
+  return gd4FlagEnabled("PTT_META_AGENT_CRM_RULE_SCORE_ENABLED", read);
+}
+
+export function crmRevenueSyncEnabled(read: EnvReader = (name) => process.env[name]): boolean {
+  return gd4FlagEnabled("PTT_META_AGENT_CRM_REVENUE_SYNC_ENABLED", read);
+}
+
+export function crmKpiRecommendEnabled(read: EnvReader = (name) => process.env[name]): boolean {
+  return gd4FlagEnabled("PTT_META_AGENT_CRM_KPI_RECOMMEND_ENABLED", read);
 }
 
 export function killK0Engaged(read: EnvReader): boolean {
