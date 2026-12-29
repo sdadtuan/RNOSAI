@@ -174,4 +174,78 @@ print(json.dumps(run_crm_lead_rule_score_job({"id": ${JSON.stringify(job.id)}, "
     expect(b.deal_revenue).toBe(70);
     expect(a.deal_revenue).not.toBe(b.deal_revenue);
   });
+
+  it('reads client quality definitions and keeps provisional scores in 0-100', async () => {
+    process.env.PTT_META_AGENT_CRM_CPQL_ENABLED = '1';
+    await pool.query(`DELETE FROM meta_quality_definitions WHERE tenant_id = $1::uuid`, [TENANT_A]);
+    await pool.query(
+      `INSERT INTO meta_quality_definitions (tenant_id, client_id, min_lead_score, maturity_days)
+       VALUES ($1::uuid, $2::uuid, 90, 7)`,
+      [TENANT_A, CLIENT_A],
+    );
+    await pool.query(
+      `INSERT INTO crm_leads (
+          sqlite_lead_id, full_name, phone, email, status, source, agency_client_id,
+          channel, meta_json, received_at, created_at
+       ) VALUES (46001, 'Nest Def', '', '', 'new', 'facebook', $1::uuid, 'meta', '{"lead_score":"85"}'::jsonb, NOW() - INTERVAL '2 days', NOW() - INTERVAL '2 days')
+       ON CONFLICT (sqlite_lead_id) DO UPDATE SET meta_json = EXCLUDED.meta_json, agency_client_id = EXCLUDED.agency_client_id`,
+      [CLIENT_A],
+    );
+    await pool.query(
+      `INSERT INTO meta_lead_attribution (
+          tenant_id, client_id, lead_id, lead_created_at, campaign_id, adset_id, ad_id, match_method, match_level
+       ) VALUES ($1::uuid, $2::uuid, 46001, NOW() - INTERVAL '2 days', 'camp-def', 'adset-1', 'ad-1', 'utm_id', 'ad')
+       ON CONFLICT (tenant_id, lead_id) DO UPDATE SET campaign_id = EXCLUDED.campaign_id, match_method = 'utm_id'`,
+      [TENANT_A, CLIENT_A],
+    );
+    kpi = new MetaCrmKpiService(
+      { databaseUrl: url } as never,
+      {
+        resolve: async () => ({
+          tenantId: TENANT_A,
+          tenantWide: true,
+          clientIds: [],
+        }),
+      } as never,
+    );
+    const report = await kpi.cpql({} as never, { client_id: CLIENT_A, level: 'campaign' });
+    const objects = (report.objects as Array<{ object_id: string; leads_qualified_provisional: number }>) ?? [];
+    const camp = objects.find((item) => item.object_id === 'camp-def');
+    expect(camp?.leads_qualified_provisional ?? 0).toBe(0);
+    await pool.query(`DELETE FROM meta_quality_definitions WHERE tenant_id = $1::uuid AND client_id = $2::uuid`, [
+      TENANT_A,
+      CLIENT_A,
+    ]);
+  });
+
+  it('applies portal date filters to young and unmatched counts', async () => {
+    process.env.PTT_META_AGENT_CRM_KPI_RECOMMEND_ENABLED = '1';
+    process.env.PTT_META_AGENT_CRM_CPQL_ENABLED = '1';
+    await pool.query(
+      `INSERT INTO crm_leads (
+          sqlite_lead_id, full_name, phone, email, status, source, agency_client_id,
+          channel, meta_json, received_at, created_at
+       ) VALUES (46002, 'Nest Young', '', '', 'new', 'facebook', $1::uuid, 'meta', '{}'::jsonb, NOW() - INTERVAL '2 days', NOW() - INTERVAL '2 days')
+       ON CONFLICT (sqlite_lead_id) DO NOTHING`,
+      [CLIENT_A],
+    );
+    await pool.query(`DELETE FROM meta_revenue_attribution WHERE tenant_id = $1::uuid AND lead_id = 46002`, [TENANT_A]);
+    await pool.query(
+      `INSERT INTO meta_revenue_attribution (
+          tenant_id, client_id, lead_id, source_type, amount_vnd, revenue_date, status, reason
+       ) VALUES ($1::uuid, $2::uuid, 46002, 'none', 0, CURRENT_DATE, 'unmatched_ad', 'unmatched_ad')`,
+      [TENANT_A, CLIENT_A],
+    );
+    kpi = new MetaCrmKpiService({ databaseUrl: url } as never, {} as never);
+    const outside = await kpi.portalCrmKpis({ client_id: CLIENT_A } as never, {
+      date_from: '2099-01-01',
+      date_to: '2099-01-02',
+    });
+    expect(outside.unmatched_ad).toBe(0);
+    expect(outside.roas_label === 'tạm tính' || outside.roas_label === 'chưa có dữ liệu' || outside.roas_label === 'ROAS thật (CRM)').toBe(
+      true,
+    );
+    const inside = await kpi.portalCrmKpis({ client_id: CLIENT_A } as never, {});
+    expect(Number(inside.unmatched_ad)).toBeGreaterThanOrEqual(1);
+  });
 });

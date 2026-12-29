@@ -1,4 +1,4 @@
-import { ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import { crmCpqlEnabled, crmKpiRecommendEnabled, crmRevenueSyncEnabled, crmRuleScoreEnabled, gd4FlagNames } from './meta-agent-flags';
 import { CrmRuleScoreEnqueueService } from '../leads/crm-rule-score-enqueue.service';
 import { MetaCrmKpiService } from './meta-crm-kpi.service';
@@ -71,6 +71,21 @@ describe('GĐ4 4B flags and Nest gates', () => {
       { resolve: jest.fn().mockRejectedValue(new ForbiddenException({ error: 'tenant_scope_denied' })) } as never,
     );
     await expect(svc.cpql({} as never, {})).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('returns 400 when assigned staff omits client_id', async () => {
+    process.env.PTT_META_AGENT_CRM_CPQL_ENABLED = '1';
+    const svc = new MetaCrmKpiService(
+      { databaseUrl: 'postgres://unused' } as never,
+      {
+        resolve: jest.fn().mockResolvedValue({
+          tenantId: 'b4000000-0000-4000-8000-00000000000a',
+          tenantWide: false,
+          clientIds: ['b4000000-0000-4000-8000-0000000000ca'],
+        }),
+      } as never,
+    );
+    await expect(svc.cpql({} as never, {})).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('returns 403 when staff asks for a client outside scope', async () => {

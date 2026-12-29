@@ -18,7 +18,7 @@ from ptt_meta.agent_flags import (
     k0_blocks_writes,
 )
 from ptt_meta.budget_recommend import _recommendations
-from ptt_meta.crm_kpi_common import is_mature, parse_lead_score
+from ptt_meta.crm_kpi_common import clean_money, is_mature, lead_calendar_date, parse_lead_score
 from ptt_meta.lead_rule_score import score_one_lead
 from ptt_meta.rec_allocation import propose_allocation
 from ptt_meta.rec_quality import propose_low_quality
@@ -125,6 +125,20 @@ class TestScoreAndAge(unittest.TestCase):
         self.assertTrue(is_mature(thirty, 30, now))
         self.assertTrue((now - ninety) <= timedelta(days=90))
         self.assertTrue((now - over) > timedelta(days=90))
+
+    def test_clean_money_keeps_sign_and_separators(self) -> None:
+        self.assertEqual(clean_money("1.500.000"), 1500000)
+        self.assertEqual(clean_money("1,500,000"), 1500000)
+        self.assertEqual(clean_money("1500.50"), 1500.50)
+        self.assertEqual(clean_money("1.200.000"), 1200000)
+        self.assertIsNone(clean_money("-1500"))
+        self.assertIsNone(clean_money(-20))
+        self.assertIsNone(clean_money("1500 VND"))
+        self.assertIsNone(clean_money("abc"))
+
+    def test_lead_calendar_date_uses_utc(self) -> None:
+        stamp = datetime(2026, 12, 10, 19, 0, tzinfo=timezone.utc)
+        self.assertEqual(lead_calendar_date(stamp).isoformat(), "2026-12-10")
 
     def test_rule_score_matches_lead_ads_scorer(self) -> None:
         from crm_lead_scoring import score_lead

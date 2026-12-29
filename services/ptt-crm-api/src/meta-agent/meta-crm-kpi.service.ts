@@ -17,6 +17,9 @@ import { MetaPrincipal, MetaPrincipalService } from './meta-principal.service';
 
 type Staff = StaffJwtPayload | undefined;
 
+/** Same UTC lead calendar date as Python lead_calendar_date and 4A leads_crm. */
+const LEAD_DATE_SQL = `(COALESCE(l.received_at, l.created_at) AT TIME ZONE 'UTC')::date`;
+
 @Injectable()
 export class MetaCrmKpiService implements OnModuleDestroy {
   private pool: Pool | null = null;
@@ -99,11 +102,20 @@ export class MetaCrmKpiService implements OnModuleDestroy {
     if (!crmKpiRecommendEnabled()) return { ok: false, error: 'disabled' };
     const clientId = String(user?.client_id ?? '').trim();
     if (!UUID_RE.test(clientId)) throw new ForbiddenException({ error: 'client_scope_denied' });
-    const owner = await this.db.query(`SELECT tenant_id::text AS tenant_id FROM clients WHERE id = $1::uuid`, [clientId]);
-    const tenantId = (owner.rows[0] as { tenant_id?: string } | undefined)?.tenant_id ?? '';
+    const lookup = await this.db.query(`SELECT tenant_id::text AS tenant_id FROM clients WHERE id = $1::uuid`, [clientId]);
+    const tenantId = (lookup.rows[0] as { tenant_id?: string } | undefined)?.tenant_id ?? '';
     if (!tenantId) throw new ForbiddenException({ error: 'client_scope_denied' });
     try {
       return await runWithMetaTenant(tenantId, async () => {
+        const owner = await queryWithMetaTenant(
+          this.db,
+          `SELECT tenant_id::text AS tenant_id FROM clients WHERE id = $1::uuid AND tenant_id = $2::uuid`,
+          [clientId, tenantId],
+          { alwaysTenant: true },
+        );
+        if (!(owner.rows[0] as { tenant_id?: string } | undefined)?.tenant_id) {
+          throw new ForbiddenException({ error: 'client_scope_denied' });
+        }
         const cpql = await this.readCpql(tenantId, clientId, query, 'campaign');
         const values: unknown[] = [tenantId, clientId];
         let dateSql = '';
@@ -128,11 +140,22 @@ export class MetaCrmKpiService implements OnModuleDestroy {
           values,
           { alwaysTenant: true },
         );
+        const unmatchedValues: unknown[] = [tenantId, clientId];
+        let unmatchedDates = '';
+        if (query.date_from?.trim()) {
+          unmatchedValues.push(query.date_from.trim());
+          unmatchedDates += ` AND revenue_date >= $${unmatchedValues.length}::date`;
+        }
+        if (query.date_to?.trim()) {
+          unmatchedValues.push(query.date_to.trim());
+          unmatchedDates += ` AND revenue_date <= $${unmatchedValues.length}::date`;
+        }
         const unmatched = await queryWithMetaTenant(
           this.db,
           `SELECT COUNT(*)::int AS n FROM meta_revenue_attribution
-            WHERE tenant_id = $1::uuid AND client_id = $2::uuid AND status = 'unmatched_ad'`,
-          [tenantId, clientId],
+            WHERE tenant_id = $1::uuid AND client_id = $2::uuid AND status = 'unmatched_ad'
+              ${unmatchedDates}`,
+          unmatchedValues,
           { alwaysTenant: true },
         );
         const row = (perf.rows[0] ?? {}) as Record<string, unknown>;
@@ -143,6 +166,16 @@ export class MetaCrmKpiService implements OnModuleDestroy {
         const officialQualified = objects.reduce((sum, item) => sum + Number(item.leads_qualified ?? 0), 0);
         const officialSpend = objects.reduce((sum, item) => sum + Number(item.spend ?? 0), 0);
         const provisionalQualified = objects.reduce((sum, item) => sum + Number(item.leads_qualified_provisional ?? 0), 0);
+        const youngValues: unknown[] = [tenantId, clientId];
+        let youngDates = '';
+        if (query.date_from?.trim()) {
+          youngValues.push(query.date_from.trim());
+          youngDates += ` AND ${LEAD_DATE_SQL} >= $${youngValues.length}::date`;
+        }
+        if (query.date_to?.trim()) {
+          youngValues.push(query.date_to.trim());
+          youngDates += ` AND ${LEAD_DATE_SQL} <= $${youngValues.length}::date`;
+        }
         const young = await queryWithMetaTenant(
           this.db,
           `SELECT COUNT(*)::int AS n
@@ -150,8 +183,9 @@ export class MetaCrmKpiService implements OnModuleDestroy {
              JOIN clients c ON c.id = l.agency_client_id
             WHERE c.tenant_id = $1::uuid AND l.agency_client_id = $2::uuid
               AND COALESCE(l.is_duplicate, FALSE) = FALSE
-              AND COALESCE(l.received_at, l.created_at) > NOW() - INTERVAL '30 days'`,
-          [tenantId, clientId],
+              AND COALESCE(l.received_at, l.created_at) > NOW() - INTERVAL '30 days'
+              ${youngDates}`,
+          youngValues,
           { alwaysTenant: true },
         );
         const hasYoung = Number((young.rows[0] as { n?: number } | undefined)?.n ?? 0) > 0;
@@ -160,7 +194,10 @@ export class MetaCrmKpiService implements OnModuleDestroy {
           client_id: clientId,
           cpql: officialQualified > 0 ? Math.round((officialSpend / officialQualified) * 100) / 100 : null,
           cpql_label: officialQualified > 0 ? null : 'chưa có dữ liệu',
-          cpql_provisional: provisionalQualified > 0 ? Math.round((officialSpend / provisionalQualified) * 100) / 100 : null,
+          cpql_provisional:
+            provisionalQualified > 0
+              ? Math.round((officialSpend / (officialQualified + provisionalQualified)) * 100) / 100
+              : null,
           cpql_provisional_label: provisionalQualified > 0 ? 'chưa chín' : null,
           roas: spend > 0 && crm > 0 ? Math.round((crm / spend) * 10000) / 10000 : null,
           roas_label: crm > 0 ? (hasYoung ? 'tạm tính' : 'ROAS thật (CRM)') : 'chưa có dữ liệu',
@@ -182,6 +219,7 @@ export class MetaCrmKpiService implements OnModuleDestroy {
     query: { date_from?: string; date_to?: string },
     level: string,
   ): Promise<Record<string, unknown>> {
+    const definition = await this.loadQualityDefinition(tenantId, clientId);
     const clauses = ['c.tenant_id = $1::uuid', 'COALESCE(l.is_duplicate, FALSE) = FALSE'];
     const values: unknown[] = [tenantId];
     if (clientId) {
@@ -190,12 +228,16 @@ export class MetaCrmKpiService implements OnModuleDestroy {
     }
     if (query.date_from?.trim()) {
       values.push(query.date_from.trim());
-      clauses.push(`COALESCE(l.received_at, l.created_at)::date >= $${values.length}::date`);
+      clauses.push(`${LEAD_DATE_SQL} >= $${values.length}::date`);
     }
     if (query.date_to?.trim()) {
       values.push(query.date_to.trim());
-      clauses.push(`COALESCE(l.received_at, l.created_at)::date <= $${values.length}::date`);
+      clauses.push(`${LEAD_DATE_SQL} <= $${values.length}::date`);
     }
+    values.push(definition.maturity_days);
+    const maturityIdx = values.length;
+    values.push(definition.min_lead_score);
+    const minScoreIdx = values.length;
     const objectCol = level === 'ad' ? 'a.ad_id' : level === 'adset' ? 'a.adset_id' : 'a.campaign_id';
     const result = await queryWithMetaTenant(
       this.db,
@@ -204,9 +246,10 @@ export class MetaCrmKpiService implements OnModuleDestroy {
               COUNT(*) FILTER (WHERE s.is_qualified IS TRUE)::int AS leads_qualified,
               COUNT(*) FILTER (
                 WHERE s.lead_id IS NULL
-                  AND COALESCE(l.received_at, l.created_at) > NOW() - INTERVAL '7 days'
+                  AND COALESCE(l.received_at, l.created_at) > NOW() - ($${maturityIdx}::int * INTERVAL '1 day')
                   AND (l.meta_json->>'lead_score') ~ '^[0-9]+(\\.[0-9]+)?$'
-                  AND (l.meta_json->>'lead_score')::numeric >= 80
+                  AND (l.meta_json->>'lead_score')::numeric >= $${minScoreIdx}
+                  AND (l.meta_json->>'lead_score')::numeric <= 100
               )::int AS leads_qualified_provisional
          FROM crm_leads l
          JOIN clients c ON c.id = l.agency_client_id
@@ -281,9 +324,43 @@ export class MetaCrmKpiService implements OnModuleDestroy {
     return principal;
   }
 
+  private async loadQualityDefinition(
+    tenantId: string,
+    clientId: string | null,
+  ): Promise<{ min_lead_score: number; maturity_days: number }> {
+    if (clientId) {
+      const clientDef = await queryWithMetaTenant(
+        this.db,
+        `SELECT min_lead_score, maturity_days
+           FROM meta_quality_definitions
+          WHERE tenant_id = $1::uuid AND client_id = $2::uuid`,
+        [tenantId, clientId],
+        { alwaysTenant: true },
+      );
+      const row = clientDef.rows[0] as { min_lead_score?: number; maturity_days?: number } | undefined;
+      if (row) {
+        return { min_lead_score: Number(row.min_lead_score ?? 80), maturity_days: Number(row.maturity_days ?? 7) };
+      }
+    }
+    const tenantDef = await queryWithMetaTenant(
+      this.db,
+      `SELECT min_lead_score, maturity_days
+         FROM meta_quality_definitions
+        WHERE tenant_id = $1::uuid AND client_id IS NULL`,
+      [tenantId],
+      { alwaysTenant: true },
+    );
+    const row = tenantDef.rows[0] as { min_lead_score?: number; maturity_days?: number } | undefined;
+    if (row) {
+      return { min_lead_score: Number(row.min_lead_score ?? 80), maturity_days: Number(row.maturity_days ?? 7) };
+    }
+    return { min_lead_score: 80, maturity_days: 7 };
+  }
+
   private requireClient(principal: MetaPrincipal, raw?: string): string | null {
     const clientId = (raw ?? '').trim();
     if (clientId && !UUID_RE.test(clientId)) throw new BadRequestException({ error: 'client_id_invalid' });
+    if (!clientId && !principal.tenantWide) throw new BadRequestException({ error: 'client_id_required' });
     if (clientId && !principal.tenantWide && !principal.clientIds.map((id) => id.toLowerCase()).includes(clientId.toLowerCase())) {
       throw new ForbiddenException({ error: 'client_scope_denied' });
     }

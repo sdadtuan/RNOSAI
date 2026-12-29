@@ -156,8 +156,8 @@ def fetch_budget_recommendations(
             sql, bound = bind_tenant(sql, params, ["dp.tenant_id", "c.tenant_id"])
             cur.execute(sql, bound)
             rows = cur.fetchall()
-            mature = _mature_kpi_map(cur, client_id) if _kpi_recommend_on() else None
-            mature_cpql = _mature_cpql_map(cur, client_id) if _kpi_recommend_on() else None
+            mature = _mature_kpi_map(cur, client_id, date_from, date_to, split_on=split_on) if _kpi_recommend_on() else None
+            mature_cpql = _mature_cpql_map(cur, client_id, date_from, date_to) if _kpi_recommend_on() else None
         recommendations = _recommendations(
             rows, decrease_pct, increase_pct, cpl_over, cpl_under, mature_roas=mature, mature_cpql=mature_cpql
         )
@@ -208,30 +208,46 @@ def _kpi_recommend_on() -> bool:
         return False
 
 
-def _mature_kpi_map(cur: Any, client_id: str | None) -> dict[str, dict[str, Any]]:
-    """ROAS from days whose leads are already 30 days old. Provisional windows stay out."""
-    from datetime import datetime, timedelta, timezone
-
+def _mature_kpi_map(
+    cur: Any,
+    client_id: str | None,
+    date_from: date,
+    date_to: date,
+    *,
+    split_on: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """ROAS from days whose leads are already 30 days old, inside the recommend window."""
     cutoff = datetime.now(timezone.utc).date() - timedelta(days=30)
-    params: list[Any] = [cutoff]
+    mature_to = min(date_to, cutoff)
+    params: list[Any] = [date_from, mature_to]
     extra = ""
     if client_id:
         extra = "AND dp.client_id = %s::uuid"
         params.append(client_id)
-    cur.execute(
-        f"""
+    conv_expr = (
+        """COALESCE(SUM(CASE
+                      WHEN COALESCE(dp.conversion_value_platform, 0) > 0
+                       AND ABS(COALESCE(dp.conversion_value, 0) - dp.conversion_value_platform) < 0.0001
+                      THEN 0
+                      ELSE dp.conversion_value
+                    END), 0)"""
+        if split_on
+        else "COALESCE(SUM(dp.conversion_value), 0)"
+    )
+    sql = f"""
         SELECT dp.external_campaign_id,
                COALESCE(SUM(dp.spend), 0),
-               COALESCE(SUM(dp.conversion_value), 0)
+               {conv_expr}
           FROM daily_performance dp
+          JOIN clients c ON c.id = dp.client_id
          WHERE dp.channel = 'meta'
            AND COALESCE(dp.insight_level, 'campaign') IN ('campaign', '')
-           AND dp.performance_date <= %s::date
+           AND dp.performance_date BETWEEN %s::date AND %s::date
            {extra}
          GROUP BY dp.external_campaign_id
-        """,
-        params,
-    )
+        """
+    sql, bound = bind_tenant(sql, params, ["dp.tenant_id", "c.tenant_id"])
+    cur.execute(sql, bound)
     out: dict[str, dict[str, Any]] = {}
     for campaign_id, spend, conv in cur.fetchall():
         spend_f = float(spend or 0)
@@ -245,30 +261,34 @@ def _mature_kpi_map(cur: Any, client_id: str | None) -> dict[str, dict[str, Any]
     return out
 
 
-def _mature_cpql_map(cur: Any, client_id: str | None) -> dict[str, dict[str, Any]]:
-    """Official CPQL from leads already 7 days old. Provisional scores stay out."""
-    from datetime import datetime, timedelta, timezone
-
+def _mature_cpql_map(
+    cur: Any,
+    client_id: str | None,
+    date_from: date,
+    date_to: date,
+) -> dict[str, dict[str, Any]]:
+    """Official CPQL from leads already 7 days old, inside the recommend window."""
     cutoff = datetime.now(timezone.utc).date() - timedelta(days=7)
-    params: list[Any] = [cutoff]
+    mature_to = min(date_to, cutoff)
+    params: list[Any] = [date_from, mature_to]
     extra = ""
     if client_id:
         extra = "AND dp.client_id = %s::uuid"
         params.append(client_id)
-    cur.execute(
-        f"""
+    sql = f"""
         SELECT dp.external_campaign_id,
                COALESCE(SUM(dp.spend), 0),
                COALESCE(SUM(dp.leads_qualified), 0)
           FROM daily_performance dp
+          JOIN clients c ON c.id = dp.client_id
          WHERE dp.channel = 'meta'
            AND COALESCE(dp.insight_level, 'campaign') IN ('campaign', '')
-           AND dp.performance_date <= %s::date
+           AND dp.performance_date BETWEEN %s::date AND %s::date
            {extra}
          GROUP BY dp.external_campaign_id
-        """,
-        params,
-    )
+        """
+    sql, bound = bind_tenant(sql, params, ["dp.tenant_id", "c.tenant_id"])
+    cur.execute(sql, bound)
     out: dict[str, dict[str, Any]] = {}
     for campaign_id, spend, qualified in cur.fetchall():
         spend_f = float(spend or 0)
@@ -280,14 +300,14 @@ def _mature_cpql_map(cur: Any, client_id: str | None) -> dict[str, dict[str, Any
             "target_cpql": None,
         }
     try:
-        cur.execute(
-            """
+        target_sql = """
             SELECT client_id::text, external_id, target_cpl
               FROM meta_kpi_targets
              WHERE UPPER(COALESCE(metric, '')) = 'CPQL'
                AND target_cpl IS NOT NULL
             """
-        )
+        target_sql, target_bound = bind_tenant(target_sql, [], ["tenant_id"])
+        cur.execute(target_sql, target_bound)
         targets = cur.fetchall()
     except Exception:
         targets = []

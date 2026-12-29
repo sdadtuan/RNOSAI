@@ -694,19 +694,22 @@ def _attach_crm_kpi(conn: Any, loaded: dict[str, Any], *, tenant_id: str, client
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT COALESCE(external_adset_id, ''), COALESCE(external_campaign_id, ''),
+                SELECT COALESCE(insight_level, 'campaign'),
+                       COALESCE(external_adset_id, ''), COALESCE(external_ad_id, ''),
+                       COALESCE(external_campaign_id, ''),
                        COALESCE(SUM(spend), 0), COALESCE(SUM(leads_qualified), 0),
                        COALESCE(SUM(leads_crm), 0)
                   FROM daily_performance
                  WHERE client_id = %s::uuid AND channel = 'meta'
                    AND performance_date <= (CURRENT_DATE - 7)
-                 GROUP BY 1, 2
+                 GROUP BY 1, 2, 3, 4
                 """,
                 (client_id,),
             )
             by_adset: dict[str, dict[str, float]] = {}
+            by_ad: dict[str, dict[str, float]] = {}
             by_campaign: dict[str, dict[str, float]] = {}
-            for adset_id, campaign_id, spend, qualified, leads in cur.fetchall():
+            for insight_level, adset_id, ad_id, campaign_id, spend, qualified, leads in cur.fetchall():
                 spend_f = float(spend or 0)
                 qualified_n = float(qualified or 0)
                 leads_n = float(leads or 0)
@@ -717,9 +720,12 @@ def _attach_crm_kpi(conn: Any, loaded: dict[str, Any], *, tenant_id: str, client
                     "cpql": None if qualified_n <= 0 else spend_f / qualified_n,
                     "cpl": None if leads_n <= 0 else spend_f / leads_n,
                 }
-                if adset_id:
+                level = str(insight_level or "campaign")
+                if level == "adset" and adset_id:
                     by_adset[str(adset_id)] = bucket
-                if campaign_id and not adset_id:
+                elif level == "ad" and ad_id:
+                    by_ad[str(ad_id)] = bucket
+                elif level in {"campaign", ""} and campaign_id:
                     by_campaign[str(campaign_id)] = bucket
             target_cpl = None
             target_cpql = None
@@ -743,7 +749,13 @@ def _attach_crm_kpi(conn: Any, loaded: dict[str, Any], *, tenant_id: str, client
                 target_cpql = None
         for row in objects:
             object_id = str(row.get("id") or "")
-            stats = by_adset.get(object_id) or by_campaign.get(object_id) or {}
+            level = str(row.get("level") or row.get("entity_type") or "adset")
+            if level == "ad":
+                stats = by_ad.get(object_id) or {}
+            elif level == "campaign":
+                stats = by_campaign.get(object_id) or {}
+            else:
+                stats = by_adset.get(object_id) or {}
             if stats.get("cpql") is not None:
                 row["cpql"] = stats["cpql"]
             if row.get("cpl") is None and stats.get("cpl") is not None:

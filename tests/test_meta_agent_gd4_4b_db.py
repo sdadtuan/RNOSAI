@@ -454,8 +454,11 @@ class TestGd4bDb(unittest.TestCase):
                 "UPDATE crm_leads SET meta_json = meta_json || '{\"deal_value_vnd\": 70}'::jsonb WHERE sqlite_lead_id IN (43004, 43005, 43006)"
             )
             cur.execute(
-                "INSERT INTO crm_contracts (customer_id, lead_id, status, amount_vnd) VALUES (%s, NULL, 'active', 15)",
-                (customer_id,),
+                """
+                INSERT INTO crm_contracts (customer_id, lead_id, status, amount_vnd, agency_client_id)
+                VALUES (%s, NULL, 'active', 15, %s)
+                """,
+                (customer_id, CLIENT_A),
             )
 
         from ptt_meta.revenue_attribution import run_revenue_sync
@@ -619,7 +622,10 @@ class TestGd4bDb(unittest.TestCase):
                 """,
                 (CLIENT_A,),
             )
-            mature_map = _mature_kpi_map(cur, CLIENT_A)
+            from ptt_meta.tenant_scope import tenant_context
+
+            with tenant_context(TENANT_A):
+                mature_map = _mature_kpi_map(cur, CLIENT_A, mature_day, now.date())
         self.assertNotIn("camp-young", mature_map)
         self.assertIn("camp-old", mature_map)
         self.assertEqual(mature_map["camp-old"]["roas"], 0.5)
@@ -628,3 +634,290 @@ class TestGd4bDb(unittest.TestCase):
                 "DELETE FROM meta_quality_definitions WHERE tenant_id = %s::uuid AND client_id = %s::uuid",
                 (TENANT_A, CLIENT_A),
             )
+
+    def test_review_freeze_vnd_tenant_written_and_maps(self) -> None:
+        self._enable_jobs()
+        os.environ["PTT_META_AGENT_CRM_REVENUE_SYNC_ENABLED"] = "1"
+        os.environ["PTT_META_AGENT_CRM_VALUE_SPLIT_ENABLED"] = "1"
+        os.environ["PTT_META_AGENT_CRM_CPQL_ENABLED"] = "1"
+        os.environ["PTT_META_AGENT_CRM_KPI_RECOMMEND_ENABLED"] = "1"
+        now = datetime(2026, 12, 30, 10, 0, tzinfo=timezone.utc)
+        created = datetime(2026, 10, 1, 2, 0, tzinfo=timezone.utc)
+        before = datetime(2026, 9, 30, 2, 0, tzinfo=timezone.utc)
+        after = datetime(2026, 10, 2, 2, 0, tzinfo=timezone.utc)
+        self._insert_lead(45001, CLIENT_A, created, "80", status="chot")
+        self._insert_lead(45002, CLIENT_A, before, "80", status="chot")
+        self._insert_lead(45003, CLIENT_A, after, "80", status="chot")
+        self._attr(TENANT_A, CLIENT_A, 45001, created, campaign="camp-freeze")
+        self._attr(TENANT_A, CLIENT_A, 45002, before, campaign="camp-before")
+        self._attr(TENANT_A, CLIENT_A, 45003, after, campaign="camp-after")
+        with self.admin.cursor() as cur:
+            cur.execute("INSERT INTO crm_customers (name) VALUES ('freeze') RETURNING id")
+            customer_id = cur.fetchone()[0]
+            cur.execute(
+                """
+                INSERT INTO crm_contracts (customer_id, lead_id, status, amount_vnd, agency_client_id)
+                VALUES (%s, 45001, 'active', 5000000, %s),
+                       (%s, 45002, 'active', 1000, %s),
+                       (%s, 45003, 'active', 2000, %s)
+                """,
+                (customer_id, CLIENT_A, customer_id, CLIENT_A, customer_id, CLIENT_A),
+            )
+            for day, camp, value in (
+                (created.date(), "camp-freeze", 5000000),
+                (before.date(), "camp-before", 1000),
+                (after.date(), "camp-after", 0),
+            ):
+                cur.execute(
+                    """
+                    INSERT INTO daily_performance (
+                        client_id, tenant_id, channel, external_campaign_id, performance_date,
+                        spend, conversion_value, insight_level, currency
+                    ) VALUES
+                      (%s::uuid, %s::uuid, 'meta', %s, %s, 10, %s, 'campaign', 'VND'),
+                      (%s::uuid, %s::uuid, 'meta', %s, %s, 10, %s, 'adset', 'VND'),
+                      (%s::uuid, %s::uuid, 'meta', %s, %s, 10, %s, 'ad', 'VND')
+                    """,
+                    (
+                        CLIENT_A, TENANT_A, camp, day, value,
+                        CLIENT_A, TENANT_A, camp, day, value,
+                        CLIENT_A, TENANT_A, camp, day, value,
+                    ),
+                )
+            cur.execute(
+                """
+                UPDATE daily_performance
+                   SET external_adset_id = 'adset-1', external_ad_id = CASE WHEN insight_level = 'ad' THEN 'ad-1' ELSE '' END
+                 WHERE client_id = %s::uuid AND external_campaign_id IN ('camp-freeze', 'camp-before', 'camp-after')
+                """,
+                (CLIENT_A,),
+            )
+            cur.execute(
+                """
+                INSERT INTO daily_performance (
+                    client_id, tenant_id, channel, external_campaign_id, performance_date,
+                    spend, conversion_value, insight_level, currency
+                ) VALUES (%s::uuid, %s::uuid, 'meta', 'camp-usd', %s, 10, 999, 'campaign', 'USD')
+                """,
+                (CLIENT_A, TENANT_A, created.date()),
+            )
+        from ptt_meta.revenue_attribution import run_revenue_sync
+
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "DELETE FROM crm_contracts WHERE lead_id IS NULL AND agency_client_id = %s",
+                (CLIENT_A,),
+            )
+        tenant_a_before = run_revenue_sync(tenant_id=TENANT_A, now=now)
+        self.assertEqual(tenant_a_before["contract_without_lead"], 0)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO crm_contracts (customer_id, lead_id, status, amount_vnd, agency_client_id)
+                VALUES (%s, NULL, 'active', 77, %s)
+                """,
+                (customer_id, CLIENT_B),
+            )
+        first = run_revenue_sync(tenant_id=TENANT_A, now=now)
+        self.assertEqual(first["contract_without_lead"], 0)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                SELECT conversion_value FROM daily_performance
+                 WHERE client_id = %s::uuid AND channel = 'meta' AND insight_level = 'campaign'
+                   AND external_campaign_id = 'camp-freeze'
+                """,
+                (CLIENT_A,),
+            )
+            self.assertEqual(float(cur.fetchone()[0]), 5000000)
+            cur.execute(
+                """
+                SELECT conversion_value FROM daily_performance
+                 WHERE client_id = %s::uuid AND external_campaign_id = 'camp-before' AND insight_level = 'campaign'
+                """,
+                (CLIENT_A,),
+            )
+            self.assertEqual(float(cur.fetchone()[0]), 1000)
+            cur.execute(
+                """
+                SELECT status FROM meta_revenue_attribution
+                 WHERE tenant_id = %s::uuid AND lead_id = 45002
+                """,
+                (TENANT_A,),
+            )
+            self.assertEqual(cur.fetchone()[0], "frozen")
+            cur.execute(
+                """
+                SELECT conversion_value FROM daily_performance
+                 WHERE client_id = %s::uuid AND external_campaign_id = 'camp-after' AND insight_level = 'campaign'
+                """,
+                (CLIENT_A,),
+            )
+            self.assertEqual(float(cur.fetchone()[0]), 2000)
+            cur.execute(
+                """
+                SELECT conversion_value FROM daily_performance
+                 WHERE client_id = %s::uuid AND external_campaign_id = 'camp-usd'
+                """,
+                (CLIENT_A,),
+            )
+            self.assertEqual(float(cur.fetchone()[0]), 999)
+
+        other = run_revenue_sync(tenant_id=TENANT_B, now=now)
+        self.assertGreaterEqual(other["contract_without_lead"], 1)
+
+        lead_created = datetime(2026, 12, 10, 19, 0, tzinfo=timezone.utc)
+        self._insert_lead(45010, CLIENT_A, lead_created, "90", status="chot")
+        self._attr(TENANT_A, CLIENT_A, 45010, lead_created, campaign="camp-one")
+        with self.admin.cursor() as cur:
+            cur.execute("INSERT INTO crm_customers (name) VALUES ('one') RETURNING id")
+            one_customer = cur.fetchone()[0]
+            cur.execute(
+                """
+                INSERT INTO crm_contracts (customer_id, lead_id, status, amount_vnd, agency_client_id)
+                VALUES (%s, 45010, 'active', 10000000, %s)
+                """,
+                (one_customer, CLIENT_A),
+            )
+            for level, adset, ad in (("campaign", "", ""), ("adset", "adset-1", ""), ("ad", "adset-1", "ad-1")):
+                cur.execute(
+                    """
+                    INSERT INTO daily_performance (
+                        client_id, tenant_id, channel, external_campaign_id, performance_date,
+                        spend, conversion_value, insight_level, external_adset_id, external_ad_id, currency
+                    ) VALUES (%s::uuid, %s::uuid, 'meta', 'camp-one', %s, 20, 0, %s, %s, %s, 'VND')
+                    """,
+                    (CLIENT_A, TENANT_A, lead_created.date(), level, adset, ad),
+                )
+            cur.execute("SET TIME ZONE 'Asia/Ho_Chi_Minh'")
+            cur.execute(
+                """
+                SELECT (COALESCE(received_at, created_at) AT TIME ZONE 'UTC')::date
+                  FROM crm_leads WHERE sqlite_lead_id = 45010
+                """
+            )
+            sql_day = cur.fetchone()[0]
+            cur.execute("SET TIME ZONE 'UTC'")
+        from ptt_meta.crm_kpi_common import lead_calendar_date
+
+        self.assertEqual(str(sql_day), "2026-12-10")
+        self.assertEqual(lead_calendar_date(lead_created).isoformat(), "2026-12-10")
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "UPDATE crm_leads SET is_duplicate = TRUE WHERE agency_client_id = %s::uuid AND sqlite_lead_id <> 45010",
+                (CLIENT_A,),
+            )
+            cur.execute(
+                "DELETE FROM meta_revenue_attribution WHERE tenant_id = %s::uuid AND lead_id <> 45010",
+                (TENANT_A,),
+            )
+        written = run_revenue_sync(
+            tenant_id=TENANT_A,
+            client_id=CLIENT_A,
+            now=datetime(2027, 1, 15, 10, 0, tzinfo=timezone.utc),
+        )
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                SELECT conversion_value FROM daily_performance
+                 WHERE client_id = %s::uuid AND external_campaign_id = 'camp-one' AND insight_level = 'campaign'
+                """,
+                (CLIENT_A,),
+            )
+            self.assertEqual(float(cur.fetchone()[0]), 10000000)
+        self.assertEqual(written["revenue_written"], 10000000)
+        self.assertEqual(written["revenue_written"], written["revenue_computed"])
+        self.assertEqual(written["revenue_written_by_level"]["ad"], 10000000)
+
+        from ptt_meta.budget_recommend import _mature_cpql_map, _mature_kpi_map
+        from ptt_meta.tenant_scope import tenant_context
+
+        old_day = datetime(2026, 10, 1, tzinfo=timezone.utc).date()
+        window_from = datetime(2026, 12, 1, tzinfo=timezone.utc).date()
+        window_to = datetime(2026, 12, 20, tzinfo=timezone.utc).date()
+        self._perf(CLIENT_B, TENANT_B, old_day, "campaign", "camp-b-mature", "", "", 80)
+        self._perf(CLIENT_A, TENANT_A, old_day, "campaign", "camp-a-out", "", "", 80)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE daily_performance SET conversion_value = 40, leads_qualified = 2
+                 WHERE external_campaign_id IN ('camp-b-mature', 'camp-a-out')
+                """
+            )
+            with tenant_context(TENANT_A):
+                mature = _mature_kpi_map(cur, None, window_from, window_to, split_on=True)
+                mature_cpql = _mature_cpql_map(cur, None, window_from, window_to)
+        self.assertNotIn("camp-b-mature", mature)
+        self.assertNotIn("camp-a-out", mature)
+        self.assertNotIn("camp-b-mature", mature_cpql)
+        self.assertNotIn("camp-a-out", mature_cpql)
+
+        kpi_day = datetime(2026, 12, 1, tzinfo=timezone.utc).date()
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO daily_performance (
+                    client_id, tenant_id, channel, external_campaign_id, performance_date,
+                    spend, conversion_value, insight_level, external_adset_id, external_ad_id,
+                    currency, leads_qualified
+                ) VALUES
+                  (%s::uuid, %s::uuid, 'meta', 'camp-kpi', %s, 1000, 0, 'adset', 'adset-kpi', '', 'VND', 2),
+                  (%s::uuid, %s::uuid, 'meta', 'camp-kpi', %s, 600, 0, 'ad', 'adset-kpi', 'ad-kpi', 'VND', 0)
+                """,
+                (CLIENT_A, TENANT_A, kpi_day, CLIENT_A, TENANT_A, kpi_day),
+            )
+        from ptt_jobs.db import pg_connection
+        from ptt_meta.agent_loop import _attach_crm_kpi
+
+        os.environ["DATABASE_URL"] = self.url
+        loaded = {"objects": [{"id": "adset-kpi", "level": "adset"}]}
+        with pg_connection() as conn:
+            _attach_crm_kpi(conn, loaded, tenant_id=TENANT_A, client_id=CLIENT_A)
+        self.assertEqual(loaded["objects"][0]["cpql"], 500)
+
+        from ptt_meta.lead_quality import cpql_report
+
+        young = datetime(2026, 12, 28, 10, 0, tzinfo=timezone.utc)
+        mature_lead = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
+        self._insert_lead(45020, CLIENT_A, mature_lead, "85")
+        self._insert_lead(45021, CLIENT_A, young, "85")
+        self._attr(TENANT_A, CLIENT_A, 45020, mature_lead, campaign="camp-def2")
+        self._attr(TENANT_A, CLIENT_A, 45021, young, campaign="camp-def2")
+        self._perf(CLIENT_A, TENANT_A, mature_lead.date(), "campaign", "camp-def2", "", "", 160)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO meta_quality_definitions (tenant_id, client_id, min_lead_score, maturity_days)
+                VALUES (%s::uuid, %s::uuid, 90, 7)
+                """,
+                (TENANT_A, CLIENT_A),
+            )
+        report = cpql_report(
+            tenant_id=TENANT_A,
+            client_id=CLIENT_A,
+            date_from=mature_lead.date(),
+            date_to=young.date(),
+            level="campaign",
+            now=datetime(2026, 12, 30, 10, 0, tzinfo=timezone.utc),
+        )
+        camp = next(item for item in report["objects"] if item["object_id"] == "camp-def2")
+        self.assertEqual(camp["leads_qualified_provisional"], 0)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                "DELETE FROM meta_quality_definitions WHERE tenant_id = %s::uuid AND client_id = %s::uuid",
+                (TENANT_A, CLIENT_A),
+            )
+        report_default = cpql_report(
+            tenant_id=TENANT_A,
+            client_id=CLIENT_A,
+            date_from=mature_lead.date(),
+            date_to=young.date(),
+            level="campaign",
+            now=datetime(2026, 12, 30, 10, 0, tzinfo=timezone.utc),
+        )
+        camp_default = next(item for item in report_default["objects"] if item["object_id"] == "camp-def2")
+        self.assertGreaterEqual(camp_default["leads_qualified_provisional"], 1)
+        self.assertEqual(
+            camp_default["cpql_provisional"],
+            round(160 / (camp_default["leads_qualified"] + camp_default["leads_qualified_provisional"]), 2),
+        )

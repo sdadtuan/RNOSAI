@@ -141,7 +141,10 @@ def run_revenue_sync(*, tenant_id: str, client_id: str | None = None, now: datet
     if not tenant:
         return {"ok": False, "error": "tenant_required"}
     moment = utcnow(now)
-    window_start = moment - timedelta(days=REVENUE_WINDOW_DAYS)
+    now_day = lead_calendar_date(moment)
+    if now_day is None:
+        return {"ok": False, "error": "now_required"}
+    window_start_date = now_day - timedelta(days=REVENUE_WINDOW_DAYS)
     counts = {
         "leads_examined": 0,
         "revenue_computed": 0.0,
@@ -161,6 +164,7 @@ def run_revenue_sync(*, tenant_id: str, client_id: str | None = None, now: datet
         "client_tenant_mismatch": 0,
         "case_counted_for_other_lead": 0,
         "rows_updated": 0,
+        "revenue_written_by_level": {"campaign": 0.0, "adset": 0.0, "ad": 0.0},
     }
     with tenant_context(tenant):
         with pg_connection() as conn:
@@ -170,16 +174,52 @@ def run_revenue_sync(*, tenant_id: str, client_id: str | None = None, now: datet
                 cur.execute(
                     """
                     SELECT COUNT(*) FROM crm_contracts ct
-                     WHERE ct.lead_id IS NULL AND ct.status = 'active'
-                    """
+                     WHERE ct.lead_id IS NULL
+                       AND ct.status = 'active'
+                       AND (
+                         EXISTS (
+                           SELECT 1 FROM clients c
+                            WHERE c.tenant_id = %s::uuid
+                              AND c.id::text = NULLIF(BTRIM(ct.agency_client_id), '')
+                         )
+                         OR EXISTS (
+                           SELECT 1
+                             FROM crm_leads l
+                             JOIN clients c ON c.id = l.agency_client_id
+                            WHERE c.tenant_id = %s::uuid
+                              AND ct.case_id IS NOT NULL
+                              AND l.converted_case_id = ct.case_id
+                         )
+                       )
+                    """,
+                    (tenant, tenant),
                 )
                 counts["contract_without_lead"] = int(cur.fetchone()[0] or 0)
                 cur.execute(
                     """
                     SELECT COUNT(*) FROM crm_leads l
-                     WHERE l.agency_client_id IS NULL
-                        OR NOT EXISTS (SELECT 1 FROM clients c WHERE c.id = l.agency_client_id)
-                    """
+                     WHERE (
+                       l.agency_client_id IS NULL
+                       AND EXISTS (
+                         SELECT 1
+                           FROM crm_contracts ct
+                           JOIN clients c ON c.id::text = NULLIF(BTRIM(ct.agency_client_id), '')
+                          WHERE ct.lead_id = l.sqlite_lead_id
+                            AND c.tenant_id = %s::uuid
+                       )
+                     )
+                     OR EXISTS (
+                       SELECT 1 FROM clients c
+                        WHERE c.id = l.agency_client_id
+                          AND c.tenant_id IS NULL
+                          AND EXISTS (
+                            SELECT 1 FROM crm_contracts ct
+                             WHERE ct.lead_id = l.sqlite_lead_id
+                               AND NULLIF(BTRIM(ct.agency_client_id), '') = c.id::text
+                          )
+                     )
+                    """,
+                    (tenant,),
                 )
                 counts["no_tenant"] = int(cur.fetchone()[0] or 0)
 
@@ -211,7 +251,8 @@ def run_revenue_sync(*, tenant_id: str, client_id: str | None = None, now: datet
                     lead_client = str(lead.get("agency_client_id") or "")
                     if created is None:
                         continue
-                    if created < window_start:
+                    lead_day = lead_calendar_date(created)
+                    if lead_day is None or lead_day < window_start_date:
                         _freeze_lead(cur, tenant, lead_client, int(lead["sqlite_lead_id"]), created, age_days)
                         counts["frozen"] += 1
                         continue
@@ -268,8 +309,11 @@ def run_revenue_sync(*, tenant_id: str, client_id: str | None = None, now: datet
                         age_days=age_days,
                         attr=attr,
                     )
-                written, missing_rows, non_vnd, rows_updated = _rewrite_conversion_value(cur, tenant, client_id, moment)
+                written, written_by_level, missing_rows, non_vnd, rows_updated = _rewrite_conversion_value(
+                    cur, tenant, client_id, window_start_date
+                )
                 counts["revenue_written"] = written
+                counts["revenue_written_by_level"] = written_by_level
                 counts["missing_performance_row"] = missing_rows
                 counts["non_vnd_currency"] = non_vnd
                 counts["rows_updated"] = rows_updated
@@ -285,11 +329,15 @@ def run_revenue_sync(*, tenant_id: str, client_id: str | None = None, now: datet
     )
     counts["revenue_computed"] = round(float(counts["revenue_computed"]), 2)
     counts["revenue_written"] = round(float(counts["revenue_written"]), 2)
+    counts["revenue_written_by_level"] = {
+        level: round(float(amount), 2) for level, amount in dict(counts.get("revenue_written_by_level") or {}).items()
+    }
     return {
         "ok": True,
         "tenant_id": tenant,
         "lead_date_rule": LEAD_DATE_RULE,
         "age_rule": AGE_RULE,
+        "window_start_date": window_start_date.isoformat(),
         **counts,
     }
 
@@ -461,19 +509,34 @@ def _freeze_lead(cur: Any, tenant: str, client_id: str, lead_id: int, created: d
     )
 
 
-def _rewrite_conversion_value(cur: Any, tenant: str, client_id: str | None, now: datetime) -> tuple[float, int, int, int]:
-    window_start = (now - timedelta(days=REVENUE_WINDOW_DAYS)).date()
+def _rewrite_conversion_value(
+    cur: Any, tenant: str, client_id: str | None, window_start: Any
+) -> tuple[float, dict[str, float], int, int, int]:
+    frozen_params: list[Any] = [tenant]
     params: list[Any] = [tenant, window_start]
     client_filter = ""
     if client_id:
         client_filter = "AND client_id = %s::uuid"
+        frozen_params.append(client_id)
         params.append(client_id)
+    cur.execute(
+        f"""
+        SELECT client_id::text, revenue_date
+          FROM meta_revenue_attribution
+         WHERE tenant_id = %s::uuid
+           AND status = 'frozen'
+           AND revenue_date IS NOT NULL
+           {client_filter}
+        """,
+        frozen_params,
+    )
+    frozen_days = {(str(client), str(day)) for client, day in cur.fetchall()}
     cur.execute(
         f"""
         SELECT client_id::text, revenue_date, campaign_id, adset_id, ad_id, match_level, SUM(amount_vnd)
           FROM meta_revenue_attribution
          WHERE tenant_id = %s::uuid
-           AND status = 'counted'
+           AND status IN ('counted', 'frozen')
            AND revenue_date >= %s
            {client_filter}
          GROUP BY 1, 2, 3, 4, 5, 6
@@ -483,6 +546,8 @@ def _rewrite_conversion_value(cur: Any, tenant: str, client_id: str | None, now:
     tallies: dict[tuple[str, str, str, str, str], float] = {}
     for client, revenue_date, campaign_id, adset_id, ad_id, match_level, amount in cur.fetchall():
         day = str(revenue_date)
+        if (str(client), day) in frozen_days:
+            continue
         camp = str(campaign_id or "").strip()
         adset = str(adset_id or "").strip()
         ad = str(ad_id or "").strip()
@@ -512,12 +577,20 @@ def _rewrite_conversion_value(cur: Any, tenant: str, client_id: str | None, now:
            AND c.tenant_id = %s::uuid
            AND dp.channel = 'meta'
            AND dp.performance_date >= %s
+           AND UPPER(COALESCE(dp.currency, 'VND')) = 'VND'
+           AND NOT EXISTS (
+             SELECT 1 FROM meta_revenue_attribution r
+              WHERE r.tenant_id = c.tenant_id
+                AND r.client_id = dp.client_id
+                AND r.revenue_date = dp.performance_date
+                AND r.status = 'frozen'
+           )
            {reset_filter.replace("client_id", "dp.client_id")}
         """,
         reset_params,
     )
 
-    written = 0.0
+    written_by_level = {"campaign": 0.0, "adset": 0.0, "ad": 0.0}
     missing = 0
     non_vnd = 0
     updated = 0
@@ -560,12 +633,19 @@ def _rewrite_conversion_value(cur: Any, tenant: str, client_id: str | None, now:
                 non_vnd += 1
                 continue
             cur.execute(
-                "UPDATE daily_performance SET conversion_value = %s WHERE id = %s AND channel = 'meta'",
+                """
+                UPDATE daily_performance
+                   SET conversion_value = %s
+                 WHERE id = %s AND channel = 'meta'
+                   AND UPPER(COALESCE(currency, 'VND')) = 'VND'
+                """,
                 (amount, row_id),
             )
-            updated += cur.rowcount or 0
-            written += amount
-    return written, missing, non_vnd, updated
+            if cur.rowcount:
+                updated += cur.rowcount
+                written_by_level[level] = written_by_level.get(level, 0.0) + amount
+    written = written_by_level.get("campaign", 0.0)
+    return written, written_by_level, missing, non_vnd, updated
 
 
 def _current_conversion_values(cur: Any, tenant: str, client_id: str | None) -> dict[str, float]:

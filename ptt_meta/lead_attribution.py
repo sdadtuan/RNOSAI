@@ -12,6 +12,7 @@ from typing import Any
 from ptt_crm.utm_capture import extract_lead_utm, normalize_meta_id, normalize_utm_text
 from ptt_jobs.db import pg_connection
 from ptt_meta.agent_flags import crm_attribution_enabled, kill_k0_engaged
+from ptt_meta.crm_kpi_common import LEAD_DATE_RULE, lead_date_sql
 from ptt_meta.log_mask import mask_text
 from ptt_meta.tenant_scope import apply_connection_scope, current_tenant_id, tenant_context
 
@@ -424,10 +425,10 @@ def coverage_report(
                     clauses.append("l.agency_client_id = %s::uuid")
                     params.append(client_id)
                 if date_from:
-                    clauses.append("COALESCE(l.received_at, l.created_at)::date >= %s::date")
+                    clauses.append(f"{lead_date_sql('l')} >= %s::date")
                     params.append(str(date_from))
                 if date_to:
-                    clauses.append("COALESCE(l.received_at, l.created_at)::date <= %s::date")
+                    clauses.append(f"{lead_date_sql('l')} <= %s::date")
                     params.append(str(date_to))
                 cur.execute(
                     f"""
@@ -454,7 +455,13 @@ def coverage_report(
                     params,
                 )
                 rows = cur.fetchall()
-    return {"ok": True, "tenant_id": tenant, "client_id": client_id, **_coverage_from_rows(rows)}
+    return {
+        "ok": True,
+        "tenant_id": tenant,
+        "client_id": client_id,
+        "lead_date_rule": LEAD_DATE_RULE,
+        **_coverage_from_rows(rows),
+    }
 
 
 def _empty_bucket() -> dict[str, Any]:

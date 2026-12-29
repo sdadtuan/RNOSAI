@@ -17,6 +17,7 @@ from ptt_meta.crm_kpi_common import (
     lead_age_days_floor,
     lead_calendar_date,
     lead_created_at,
+    lead_date_sql,
     parse_meta,
     score_from_meta,
     utcnow,
@@ -285,10 +286,10 @@ def cpql_report(
                     clauses.append("l.agency_client_id = %s::uuid")
                     params.append(client_id)
                 if date_from:
-                    clauses.append("COALESCE(l.received_at, l.created_at)::date >= %s::date")
+                    clauses.append(f"{lead_date_sql('l')} >= %s::date")
                     params.append(str(date_from))
                 if date_to:
-                    clauses.append("COALESCE(l.received_at, l.created_at)::date <= %s::date")
+                    clauses.append(f"{lead_date_sql('l')} <= %s::date")
                     params.append(str(date_to))
                 cur.execute(
                     f"""
@@ -338,45 +339,55 @@ def cpql_report(
                     spend_params,
                 )
                 spend_map = {str(object_id or ""): float(spend or 0) for object_id, spend in cur.fetchall()}
+                definitions: dict[str, dict[str, Any]] = {}
 
-    objects: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        if row.get("match_method") in (None, "unmatched"):
-            continue
-        if grain == "ad":
-            object_id = str(row.get("ad_id") or "")
-            if row.get("match_level") != "ad" or not object_id:
-                continue
-        elif grain == "adset":
-            object_id = str(row.get("adset_id") or "")
-            if row.get("match_level") not in {"ad", "adset"} or not object_id:
-                continue
-        else:
-            object_id = str(row.get("campaign_id") or "")
-            if not object_id:
-                continue
-        bucket = objects.setdefault(
-            object_id,
-            {
-                "object_id": object_id,
-                "spend": spend_map.get(object_id, 0.0),
-                "leads_matched": 0,
-                "leads_qualified": 0,
-                "leads_qualified_provisional": 0,
-                "score_missing": 0,
-            },
-        )
-        bucket["leads_matched"] += 1
-        created = lead_created_at(row)
-        definition_min = int(row.get("min_lead_score_used") or DEFAULT_MIN_SCORE)
-        if row.get("is_qualified") is True:
-            bucket["leads_qualified"] += 1
-        elif row.get("score_missing"):
-            bucket["score_missing"] += 1
-        if not is_mature(created, DEFAULT_MATURITY_DAYS, moment):
-            current = score_from_meta(parse_meta(row.get("meta_json")))
-            if current is not None and current >= definition_min:
-                bucket["leads_qualified_provisional"] += 1
+                def definition_for(lead_client: str) -> dict[str, Any]:
+                    key = lead_client or ""
+                    if key not in definitions:
+                        definitions[key] = load_quality_definition(cur, tenant, lead_client or None)
+                    return definitions[key]
+
+                objects: dict[str, dict[str, Any]] = {}
+                for row in rows:
+                    if row.get("match_method") in (None, "unmatched"):
+                        continue
+                    if grain == "ad":
+                        object_id = str(row.get("ad_id") or "")
+                        if row.get("match_level") != "ad" or not object_id:
+                            continue
+                    elif grain == "adset":
+                        object_id = str(row.get("adset_id") or "")
+                        if row.get("match_level") not in {"ad", "adset"} or not object_id:
+                            continue
+                    else:
+                        object_id = str(row.get("campaign_id") or "")
+                        if not object_id:
+                            continue
+                    bucket = objects.setdefault(
+                        object_id,
+                        {
+                            "object_id": object_id,
+                            "spend": spend_map.get(object_id, 0.0),
+                            "leads_matched": 0,
+                            "leads_qualified": 0,
+                            "leads_qualified_provisional": 0,
+                            "score_missing": 0,
+                        },
+                    )
+                    bucket["leads_matched"] += 1
+                    created = lead_created_at(row)
+                    lead_client = str(row.get("agency_client_id") or "")
+                    definition = definition_for(lead_client)
+                    definition_min = int(row.get("min_lead_score_used") or definition["min_lead_score"])
+                    maturity_days = int(definition["maturity_days"])
+                    if row.get("is_qualified") is True:
+                        bucket["leads_qualified"] += 1
+                    elif row.get("score_missing"):
+                        bucket["score_missing"] += 1
+                    if not is_mature(created, maturity_days, moment):
+                        current = score_from_meta(parse_meta(row.get("meta_json")))
+                        if current is not None and current >= definition_min:
+                            bucket["leads_qualified_provisional"] += 1
 
     items = []
     for object_id, bucket in sorted(objects.items()):
@@ -384,7 +395,9 @@ def cpql_report(
         spend = float(bucket["spend"])
         cpql = None if official <= 0 else round(spend / official, 2)
         provisional_n = int(bucket["leads_qualified_provisional"])
-        provisional = None if provisional_n <= 0 else round(spend / provisional_n, 2)
+        provisional_den = official + provisional_n
+        # Provisional CPQL uses the same spend over official + still-young qualified leads.
+        provisional = None if provisional_n <= 0 or provisional_den <= 0 else round(spend / provisional_den, 2)
         items.append(
             {
                 **bucket,
@@ -392,6 +405,7 @@ def cpql_report(
                 "cpql_label": None if official > 0 else "chưa có lead đạt",
                 "cpql_provisional": provisional,
                 "cpql_provisional_label": "chưa chín" if provisional_n > 0 or official == 0 else None,
+                "cpql_provisional_formula": "spend / (leads_qualified + leads_qualified_provisional)",
             }
         )
     return {
@@ -401,5 +415,6 @@ def cpql_report(
         "level": grain,
         "lead_date_rule": LEAD_DATE_RULE,
         "age_rule": AGE_RULE,
+        "cpql_provisional_formula": "spend / (leads_qualified + leads_qualified_provisional)",
         "objects": items,
     }

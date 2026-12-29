@@ -88,11 +88,11 @@ export class MetaCrmAttributionService implements OnModuleDestroy {
     }
     if (query.date_from?.trim()) {
       values.push(query.date_from.trim());
-      clauses.push(`COALESCE(l.received_at, l.created_at)::date >= $${values.length}::date`);
+      clauses.push(`(COALESCE(l.received_at, l.created_at) AT TIME ZONE 'UTC')::date >= $${values.length}::date`);
     }
     if (query.date_to?.trim()) {
       values.push(query.date_to.trim());
-      clauses.push(`COALESCE(l.received_at, l.created_at)::date <= $${values.length}::date`);
+      clauses.push(`(COALESCE(l.received_at, l.created_at) AT TIME ZONE 'UTC')::date <= $${values.length}::date`);
     }
 
     try {
