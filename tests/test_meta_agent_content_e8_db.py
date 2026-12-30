@@ -4,19 +4,25 @@ Application queries use a NOSUPERUSER NOBYPASSRLS role. Graph, clock, token decr
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import shutil
 import subprocess
+import tempfile
 import threading
 import unittest
 import uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from io import BytesIO
 from pathlib import Path
 from typing import Any, ClassVar
 from unittest import mock
 from urllib.parse import urlparse
+
+from PIL import Image
 
 from ptt_meta.content_approval import ContentApproval
 from ptt_meta.content_graph_http import (
@@ -154,6 +160,13 @@ def _http_publish_env(*, page_id: str = "", ig_user_id: str = "") -> dict[str, s
     pilot = ig_user_id or page_id
     env[PILOT_TARGETS_ENV] = pilot
     return env
+
+
+def _jpeg_bytes(width: int = 200, height: int = 200) -> bytes:
+    image = Image.new("RGB", (width, height), (30, 60, 90))
+    out = BytesIO()
+    image.save(out, format="JPEG")
+    return out.getvalue()
 
 
 def _with_test_base_url(env: dict[str, str], base_url: str) -> dict[str, str]:
@@ -564,6 +577,42 @@ class _Base(unittest.TestCase):
             {"client_id": kwargs.get("client", CLIENT_A), "content_item_id": item_id, "target_id": target_id},
         )
 
+    def _begin_real_photo_2b(self, item_id: str) -> tuple[str, Any]:
+        """Real IG HTTP publish of a photo now needs a 2B PASS for the exact file."""
+        store_dir = tempfile.mkdtemp(prefix="e8-2b-")
+        asset_id = str(uuid.uuid4())
+        data = _jpeg_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        key = f"tenant/{TENANT_A}/client/{CLIENT_A}/{asset_id}.jpg"
+        path = Path(store_dir) / key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO content_assets (
+                    id, tenant_id, content_item_id, aspect_ratio, mime, bytes, storage_ref, origin,
+                    client_id, selected, content_sha256
+                ) VALUES (%s, %s, %s, '1:1', 'image/jpeg', %s, %s, 'real', %s, true, %s)
+                """,
+                (asset_id, TENANT_A, item_id, len(data), key, CLIENT_A, digest),
+            )
+            cur.execute(
+                "INSERT INTO asset_provenance (tenant_id, asset_id, params) VALUES (%s, %s, '{}'::jsonb)",
+                (TENANT_A, asset_id),
+            )
+        patcher = mock.patch.dict(os.environ, {
+            "PTT_META_AGENT_CONTENT_IMAGE_CHECK_REAL_ENABLED": "1",
+            "PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED": "1",
+            "PTT_META_ASSET_STORAGE_DIR": store_dir,
+        })
+        patcher.start()
+        return store_dir, patcher
+
+    def _end_real_photo_2b(self, store_dir: str, patcher: Any) -> None:
+        patcher.stop()
+        shutil.rmtree(store_dir, ignore_errors=True)
+
     def _target_map(self, target_id: str) -> dict[str, Any]:
         with self.admin.cursor() as cur:
             cur.execute(
@@ -925,60 +974,50 @@ class TestWorkerFlows(_Base):
 
     def test_ig_container_in_progress_then_publish(self) -> None:
         item_id = self.item(channel="ig", fmt="photo", check=False)
-        asset_id = str(uuid.uuid4())
-        with self.admin.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO content_assets (
-                    id, tenant_id, content_item_id, aspect_ratio, mime, bytes, storage_ref, origin, client_id, selected
-                ) VALUES (%s, %s, %s, '1:1', 'image/jpeg', 1000, 'local/e8.jpg', 'real', %s, true)
-                """,
-                (asset_id, TENANT_A, item_id, CLIENT_A),
-            )
-            cur.execute(
-                "INSERT INTO asset_provenance (tenant_id, asset_id, params) VALUES (%s, %s, '{}'::jsonb)",
-                (TENANT_A, asset_id),
-            )
-        ContentCompliance(
-            self.app_connect, ocr=FakeOcr("Bài giới thiệu."), distortion=FakeDistortion(), landing=FakeLanding(),
-        ).check_item(TENANT_A, CLIENT_A, item_id)
-        target_id = self.target(channel="ig")
-        self.approve(item_id)
-        job = self.enqueue(item_id, target_id)
-        server, base = _start_e8_ig_graph_server()
+        store_dir, patcher = self._begin_real_photo_2b(item_id)
         try:
-            target = self._target_map(target_id)
-            ig_user_id = str(target["ig_user_id"])
-            env = _http_publish_env(ig_user_id=ig_user_id)
-            container_clock = CLOCK + timedelta(hours=1, minutes=30)
-            service = ContentPublish(
-                self.app_connect, clock=lambda: container_clock, environ=env,
-                decrypt=_decrypt, media_url=_media,
-            )
-            self._run_http_publish_queue(service, job["id"], target_id, base, env)
-            mid = service.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
-            self.assertTrue(mid.get("container_id"))
-            with self.admin.cursor() as cur:
-                cur.execute(
-                    "UPDATE publish_jobs SET next_attempt_at = %s WHERE id = %s::uuid",
-                    (container_clock, job["id"]),
+            ContentCompliance(
+                self.app_connect, ocr=FakeOcr(""), distortion=FakeDistortion(), landing=FakeLanding(),
+            ).check_item(TENANT_A, CLIENT_A, item_id)
+            target_id = self.target(channel="ig")
+            self.approve(item_id)
+            job = self.enqueue(item_id, target_id)
+            server, base = _start_e8_ig_graph_server()
+            try:
+                target = self._target_map(target_id)
+                ig_user_id = str(target["ig_user_id"])
+                env = _http_publish_env(ig_user_id=ig_user_id)
+                container_clock = CLOCK + timedelta(hours=1, minutes=30)
+                service = ContentPublish(
+                    self.app_connect, clock=lambda: container_clock, environ=env,
+                    decrypt=_decrypt, media_url=_media,
                 )
-            self._run_http_publish_queue(service, job["id"], target_id, base, env)
-            publish_clock = CLOCK + timedelta(hours=2, seconds=5)
-            publish_service = ContentPublish(
-                self.app_connect, clock=lambda: publish_clock, environ=env,
-                decrypt=_decrypt, media_url=_media,
-            )
-            self._run_http_publish_queue(publish_service, job["id"], target_id, base, env)
-            done = publish_service.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
-            self.assertEqual(done["state"], "PUBLISHED")
-            self.assertEqual(done.get("meta_object_id"), _E8IgGraphHandler.published_media_id)
-            for call in _E8IgGraphHandler.calls:
-                self.assertNotIn("graph.instagram.com", call.get("url", ""))
-                self.assertNotEqual(call.get("host"), "graph.instagram.com")
-            self.assertNotIn("/me", [c["path"] for c in _E8IgGraphHandler.calls])
+                self._run_http_publish_queue(service, job["id"], target_id, base, env)
+                mid = service.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+                self.assertTrue(mid.get("container_id"))
+                with self.admin.cursor() as cur:
+                    cur.execute(
+                        "UPDATE publish_jobs SET next_attempt_at = %s WHERE id = %s::uuid",
+                        (container_clock, job["id"]),
+                    )
+                self._run_http_publish_queue(service, job["id"], target_id, base, env)
+                publish_clock = CLOCK + timedelta(hours=2, seconds=5)
+                publish_service = ContentPublish(
+                    self.app_connect, clock=lambda: publish_clock, environ=env,
+                    decrypt=_decrypt, media_url=_media,
+                )
+                self._run_http_publish_queue(publish_service, job["id"], target_id, base, env)
+                done = publish_service.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+                self.assertEqual(done["state"], "PUBLISHED")
+                self.assertEqual(done.get("meta_object_id"), _E8IgGraphHandler.published_media_id)
+                for call in _E8IgGraphHandler.calls:
+                    self.assertNotIn("graph.instagram.com", call.get("url", ""))
+                    self.assertNotEqual(call.get("host"), "graph.instagram.com")
+                self.assertNotIn("/me", [c["path"] for c in _E8IgGraphHandler.calls])
+            finally:
+                server.shutdown()
         finally:
-            server.shutdown()
+            self._end_real_photo_2b(store_dir, patcher)
 
     def test_unknown_lookup_foreign_prefix_holds_without_object_get(self) -> None:
         caption = "Bài giới thiệu."
@@ -1040,82 +1079,72 @@ class TestWorkerFlows(_Base):
     def test_unknown_lookup_ig_bare_numeric_published_same_pass(self) -> None:
         caption = "Bài IG số trần."
         item_id = self.item(channel="ig", fmt="photo", check=False, caption=caption)
-        asset_id = str(uuid.uuid4())
-        with self.admin.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO content_assets (
-                    id, tenant_id, content_item_id, aspect_ratio, mime, bytes, storage_ref, origin, client_id, selected
-                ) VALUES (%s, %s, %s, '1:1', 'image/jpeg', 1000, 'local/e8.jpg', 'real', %s, true)
-                """,
-                (asset_id, TENANT_A, item_id, CLIENT_A),
-            )
-            cur.execute(
-                "INSERT INTO asset_provenance (tenant_id, asset_id, params) VALUES (%s, %s, '{}'::jsonb)",
-                (TENANT_A, asset_id),
-            )
-        ContentCompliance(
-            self.app_connect, ocr=FakeOcr(caption), distortion=FakeDistortion(), landing=FakeLanding(),
-        ).check_item(TENANT_A, CLIENT_A, item_id)
-        target_id = self.target(channel="ig")
-        self.approve(item_id)
-        job = self.enqueue(item_id, target_id)
-        media_id = "9123456789012"
-        target = self._target_map(target_id)
-        ig_user_id = str(target["ig_user_id"])
-        env = _http_publish_env(ig_user_id=ig_user_id)
-        server, base = _start_e8_recover_graph_server()
+        store_dir, patcher = self._begin_real_photo_2b(item_id)
         try:
-            _E8RecoverHttpHandler.fail_ig_media_posts = 1
-            early_clock = CLOCK + timedelta(hours=1, minutes=30)
-            service = ContentPublish(
-                self.app_connect, clock=lambda: early_clock, environ=_with_test_base_url(env, base),
-                decrypt=_decrypt, media_url=_media,
-            )
-            with block_outbound_network():
-                PublishQueue(service).process_tenant(TENANT_A)
-            with self.admin.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT 1 FROM publish_attempts
-                     WHERE job_id = %s::uuid AND step = 'ig_container' AND outcome = 'unknown'
-                    """,
-                    (job["id"],),
+            ContentCompliance(
+                self.app_connect, ocr=FakeOcr(""), distortion=FakeDistortion(), landing=FakeLanding(),
+            ).check_item(TENANT_A, CLIENT_A, item_id)
+            target_id = self.target(channel="ig")
+            self.approve(item_id)
+            job = self.enqueue(item_id, target_id)
+            media_id = "9123456789012"
+            target = self._target_map(target_id)
+            ig_user_id = str(target["ig_user_id"])
+            env = _http_publish_env(ig_user_id=ig_user_id)
+            server, base = _start_e8_recover_graph_server()
+            try:
+                _E8RecoverHttpHandler.fail_ig_media_posts = 1
+                early_clock = CLOCK + timedelta(hours=1, minutes=30)
+                service = ContentPublish(
+                    self.app_connect, clock=lambda: early_clock, environ=_with_test_base_url(env, base),
+                    decrypt=_decrypt, media_url=_media,
                 )
-                self.assertIsNotNone(cur.fetchone())
-            with self.admin.cursor() as cur:
-                cur.execute(
-                    """
-                    UPDATE publish_jobs
-                       SET state = 'QUEUED', hold_reason = NULL, next_attempt_at = %s
-                     WHERE id = %s
-                    """,
-                    (early_clock, job["id"]),
-                )
-            _E8RecoverHttpHandler.ig_media_lookup_payload = {
-                "data": [{
+                with block_outbound_network():
+                    PublishQueue(service).process_tenant(TENANT_A)
+                with self.admin.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT 1 FROM publish_attempts
+                         WHERE job_id = %s::uuid AND step = 'ig_container' AND outcome = 'unknown'
+                        """,
+                        (job["id"],),
+                    )
+                    self.assertIsNotNone(cur.fetchone())
+                with self.admin.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE publish_jobs
+                           SET state = 'QUEUED', hold_reason = NULL, next_attempt_at = %s
+                         WHERE id = %s
+                        """,
+                        (early_clock, job["id"]),
+                    )
+                _E8RecoverHttpHandler.ig_media_lookup_payload = {
+                    "data": [{
+                        "id": media_id,
+                        "caption": caption,
+                        "timestamp": "2026-12-28T04:00:05+0000",
+                    }],
+                }
+                _E8RecoverHttpHandler.readback[media_id] = {
                     "id": media_id,
-                    "caption": caption,
+                    "permalink": "https://example.invalid/p/ig",
                     "timestamp": "2026-12-28T04:00:05+0000",
-                }],
-            }
-            _E8RecoverHttpHandler.readback[media_id] = {
-                "id": media_id,
-                "permalink": "https://example.invalid/p/ig",
-                "timestamp": "2026-12-28T04:00:05+0000",
-            }
-            with block_outbound_network():
-                PublishQueue(service).process_tenant(TENANT_A)
-            stored = service.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
-            self.assertEqual(stored["state"], "PUBLISHED")
-            self.assertEqual(stored.get("meta_object_id"), media_id)
-            media_posts_final = len([
-                c for c in _E8RecoverHttpHandler.calls
-                if c["method"] == "POST" and c["path"].endswith("/media")
-            ])
-            self.assertEqual(media_posts_final, 1)
+                }
+                with block_outbound_network():
+                    PublishQueue(service).process_tenant(TENANT_A)
+                stored = service.get_job(TENANT_A, "admin-a", job["id"], client_id=CLIENT_A)
+                self.assertEqual(stored["state"], "PUBLISHED")
+                self.assertEqual(stored.get("meta_object_id"), media_id)
+                media_posts_final = len([
+                    c for c in _E8RecoverHttpHandler.calls
+                    if c["method"] == "POST" and c["path"].endswith("/media")
+                ])
+                self.assertEqual(media_posts_final, 1)
+            finally:
+                server.shutdown()
         finally:
-            server.shutdown()
+            self._end_real_photo_2b(store_dir, patcher)
 
     def test_stored_foreign_meta_object_holds_only_that_job(self) -> None:
         target_id = self.target(channel="fb_page")

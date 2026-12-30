@@ -373,7 +373,9 @@ class ContentApproval:
     def _checker(self) -> ContentCompliance:
         if self._compliance is not None:
             return self._compliance
-        return ContentCompliance(self._connect)
+        from ptt_meta.content_image_checks import build_content_compliance
+
+        return build_content_compliance(self._connect, environ=self._environ)
 
     def _scope(self, cur: Any, tenant: str, client: str | None) -> None:
         cur.execute(
@@ -793,6 +795,9 @@ class ContentApproval:
             raise ApprovalError("content_compliance_disabled", 409)
         gate = content_compliance_gate(
             conn, tenant_id=tenant, client_id=client, item_id=item_id, variant_id=variant_id,
+            require_image_files=content_flag_enabled(
+                "PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED", self._environ,
+            ),
         )
         if not gate.get("allowed"):
             reason = str(gate.get("reason") or "compliance_not_pass")

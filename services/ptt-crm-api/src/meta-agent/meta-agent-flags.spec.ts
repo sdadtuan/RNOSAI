@@ -97,6 +97,7 @@ describe('meta-agent-flags', () => {
       'PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED',
       'PTT_META_AGENT_ASSET_GENERATION_ENABLED',
       'PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED',
+      'PTT_META_AGENT_CONTENT_IMAGE_CHECK_REAL_ENABLED',
       'PTT_META_AGENT_CONTENT_APPROVAL_ENABLED',
       'PTT_META_AGENT_CONTENT_CHANNEL_CONNECT_ENABLED',
       'PTT_META_AGENT_CONTENT_PUBLISH_ENABLED',
@@ -111,7 +112,7 @@ describe('meta-agent-flags', () => {
 
     it('lists exactly 14 server flags in batch TC and one page flag, all matching the name rule', () => {
       expect(META_AGENT_CONTENT_FLAG_CATALOG.map((f) => f.name)).toEqual(CONTENT_SERVER);
-      expect(new Set(CONTENT_SERVER).size).toBe(14);
+      expect(new Set(CONTENT_SERVER).size).toBe(15);
       expect(META_AGENT_CONTENT_UI_FLAGS).toEqual([CONTENT_UI]);
       expect(contentFlagNames()).toEqual([...CONTENT_SERVER, CONTENT_UI]);
       for (const flag of META_AGENT_CONTENT_FLAG_CATALOG) {
