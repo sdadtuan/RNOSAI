@@ -308,6 +308,32 @@ export class JobQueueRepository implements OnModuleDestroy {
     });
   }
 
+  /** W4.4 — Python rule score for Nest-created leads. Does not call the AI score API. */
+  async enqueueCrmLeadRuleScoreJob(input: {
+    leadId: number;
+    clientId?: string | null;
+    correlationId?: string;
+  }): Promise<EnqueuedJob | null> {
+    if (!this.config.jobsEnabled) {
+      return null;
+    }
+    const leadId = Number(input.leadId);
+    if (!Number.isFinite(leadId) || leadId <= 0) {
+      return null;
+    }
+    return this.enqueueJobRecord({
+      jobType: 'crm_lead_rule_score',
+      payload: {
+        lead_id: leadId,
+        client_id: input.clientId ?? null,
+      },
+      idempotencyKey: `crm_lead_rule_score:lead:${leadId}`,
+      correlationId: input.correlationId,
+      clientId: this.normalizeClientUuid(input.clientId ?? undefined),
+      maxAttempts: 3,
+    });
+  }
+
   /** RNOS-08 — async lead score consumer (AI-UC-001). */
   async enqueueScoreLeadJob(input: {
     leadId: number;

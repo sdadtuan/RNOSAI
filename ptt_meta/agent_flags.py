@@ -147,6 +147,10 @@ CONTENT_UI_FLAGS: tuple[str, ...] = ("NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED
 GD4_CATALOG: tuple[AgentFlag, ...] = (
     _declared("PTT_META_AGENT_CRM_VALUE_SPLIT_ENABLED", "T4.1"),
     _declared("PTT_META_AGENT_CRM_ATTRIBUTION_ENABLED", "T4.3"),
+    _declared("PTT_META_AGENT_CRM_CPQL_ENABLED", "T4.4"),
+    _declared("PTT_META_AGENT_CRM_RULE_SCORE_ENABLED", "T4.4"),
+    _declared("PTT_META_AGENT_CRM_REVENUE_SYNC_ENABLED", "T4.5"),
+    _declared("PTT_META_AGENT_CRM_KPI_RECOMMEND_ENABLED", "T4.6"),
 )
 
 _BY_NAME = {flag.name: flag for flag in CATALOG}
@@ -214,6 +218,30 @@ def crm_value_split_enabled(environ: Mapping[str, str] | None = None) -> bool:
 
 def crm_attribution_enabled(environ: Mapping[str, str] | None = None) -> bool:
     return gd4_flag_enabled("PTT_META_AGENT_CRM_ATTRIBUTION_ENABLED", environ)
+
+
+def crm_cpql_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    return gd4_flag_enabled("PTT_META_AGENT_CRM_CPQL_ENABLED", environ)
+
+
+def crm_rule_score_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    return gd4_flag_enabled("PTT_META_AGENT_CRM_RULE_SCORE_ENABLED", environ)
+
+
+def crm_revenue_sync_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    return gd4_flag_enabled("PTT_META_AGENT_CRM_REVENUE_SYNC_ENABLED", environ)
+
+
+def crm_kpi_recommend_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    return gd4_flag_enabled("PTT_META_AGENT_CRM_KPI_RECOMMEND_ENABLED", environ)
+
+
+def k0_blocks_writes(environ: Mapping[str, str] | None = None) -> bool:
+    """True when K0 is engaged or the K0 state cannot be read. Fail-closed."""
+    try:
+        return bool(kill_k0_engaged(environ))
+    except Exception:
+        return True
 
 
 def kill_k0_engaged(environ: Mapping[str, str] | None = None) -> bool:
