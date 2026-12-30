@@ -773,8 +773,10 @@ class ContentPublish:
         if not compliance_enabled(self._environ):
             self._revoke_auto_block(cur, tenant, client, item_id, variant_id, "compliance_not_pass")
             raise PublishError("compliance_not_pass", 409)
+        real_publish = content_flag_enabled(REAL_FLAG, self._environ)
         gate = content_compliance_gate(
             conn, tenant_id=tenant, client_id=client, item_id=item_id, variant_id=variant_id,
+            require_image_files=real_publish,
         )
         if not gate.get("allowed"):
             self._revoke_auto_block(cur, tenant, client, item_id, variant_id, "compliance_not_pass")

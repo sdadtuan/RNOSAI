@@ -129,6 +129,7 @@ CONTENT_CATALOG: tuple[AgentFlag, ...] = (
     _declared("PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED", "TC5"),
     _declared("PTT_META_AGENT_ASSET_GENERATION_ENABLED", "TC3"),
     _declared("PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED", "TC4"),
+    _declared("PTT_META_AGENT_CONTENT_IMAGE_CHECK_REAL_ENABLED", "TC4"),
     _declared("PTT_META_AGENT_CONTENT_APPROVAL_ENABLED", "TC6"),
     _declared("PTT_META_AGENT_CONTENT_CHANNEL_CONNECT_ENABLED", "TC7"),
     _declared("PTT_META_AGENT_CONTENT_PUBLISH_ENABLED", "TC8"),
@@ -195,7 +196,7 @@ def content_flag_enabled(name: str, environ: Mapping[str, str] | None = None) ->
 
 
 def content_flag_names() -> tuple[str, ...]:
-    """The 15 Content Agent names: 14 server flags (batch TC*) and the ops-web page flag."""
+    """The 16 Content Agent names: 15 server flags (batch TC*) and the ops-web page flag."""
     return tuple(flag.name for flag in CONTENT_CATALOG) + CONTENT_UI_FLAGS
 
 

@@ -167,10 +167,32 @@ def project_context(cur: Any, tenant: str, client: str, item_id: str, variant_id
     return housing, project
 
 
+def _fingerprint_asset(asset: Mapping[str, Any]) -> dict[str, Any]:
+    row = {
+        "id": asset.get("id"),
+        "aspect_ratio": asset.get("aspect_ratio"),
+        "mime": asset.get("mime"),
+        "bytes": asset.get("bytes"),
+        "origin": asset.get("origin"),
+        "storage_ref": asset.get("storage_ref"),
+        "params": asset.get("params") or {},
+        "talent_release": asset.get("talent_release"),
+        "content_sha256": asset.get("content_sha256"),
+        "review_passed": asset.get("review_passed"),
+        "selected": asset.get("selected", True),
+    }
+    from ptt_meta.content_image_checks import image_check_real_enabled
+
+    if image_check_real_enabled():
+        row["review_text_ok"] = asset.get("review_text_ok")
+    return row
+
+
 def content_fingerprint(item: Mapping[str, Any], assets: list[Mapping[str, Any]],
-                        trusted: Mapping[str, Any] | None = None) -> str:
+                        trusted: Mapping[str, Any] | None = None, *,
+                        ruleset: str | None = None) -> str:
     payload = {
-        "ruleset_version": RULESET,
+        "ruleset_version": RULESET if ruleset is None else ruleset,
         "caption": item.get("caption") or "",
         "script": item.get("script") or "",
         "hashtags": item.get("hashtags") or [],
@@ -185,19 +207,7 @@ def content_fingerprint(item: Mapping[str, Any], assets: list[Mapping[str, Any]]
         "adset_ref": item.get("adset_ref"),
         "trusted": trusted or {},
         "assets": [
-            {
-                "id": asset.get("id"),
-                "aspect_ratio": asset.get("aspect_ratio"),
-                "mime": asset.get("mime"),
-                "bytes": asset.get("bytes"),
-                "origin": asset.get("origin"),
-                "storage_ref": asset.get("storage_ref"),
-                "params": asset.get("params") or {},
-                "talent_release": asset.get("talent_release"),
-                "content_sha256": asset.get("content_sha256"),
-                "review_passed": asset.get("review_passed"),
-                "selected": asset.get("selected", True),
-            }
+            _fingerprint_asset(asset)
             for asset in assets
         ],
     }
@@ -285,8 +295,9 @@ class ContentCompliance:
                     assets_required=parent_assets_required or item.get("format") == "post",
                 )
                 mark = self._subject_inputs(cur, tenant_id, client_id, item, shared, trusted, policy)
-                fingerprint = content_fingerprint(item, shared, mark)
-                self._store(cur, tenant_id, item_id, None, fingerprint, results, verdict)
+                ruleset = self._ruleset_for(shared)
+                fingerprint = content_fingerprint(item, shared, mark, ruleset=ruleset)
+                self._store(cur, tenant_id, item_id, None, fingerprint, results, verdict, ruleset)
                 current_level = self._higher_level(item.get("approval_level"), level)
                 self._raise_level(cur, tenant_id, item_id, item.get("approval_level"), current_level)
                 if item.get("ai_disclosure_required"):
@@ -306,8 +317,9 @@ class ContentCompliance:
                         cur, tenant_id, client_id, subject, assets, trusted, policy, v_mark, assets_required=True,
                     )
                     v_mark = self._subject_inputs(cur, tenant_id, client_id, subject, assets, trusted, policy)
-                    v_print = content_fingerprint(subject, assets, v_mark)
-                    self._store(cur, tenant_id, item_id, variant["id"], v_print, v_results, v_verdict)
+                    v_ruleset = self._ruleset_for(assets)
+                    v_print = content_fingerprint(subject, assets, v_mark, ruleset=v_ruleset)
+                    self._store(cur, tenant_id, item_id, variant["id"], v_print, v_results, v_verdict, v_ruleset)
                     current_level = self._higher_level(current_level, v_level)
                     self._raise_level(cur, tenant_id, item_id, item.get("approval_level"), current_level)
                     if subject.get("ai_disclosure_required"):
@@ -499,6 +511,12 @@ class ContentCompliance:
         )
         assets = []
         rows = cur.fetchall()
+        cur.execute(
+            "SELECT client_id::text FROM content_items WHERE tenant_id = %s::uuid AND id = %s::uuid",
+            (tenant, item_id),
+        )
+        item_client = cur.fetchone()
+        client_id = None if item_client is None else item_client[0]
         cur.execute("SELECT to_regclass('public.asset_reviews')")
         review_table = cur.fetchone()[0] is not None
         for row in rows:
@@ -506,10 +524,11 @@ class ContentCompliance:
             if isinstance(params, str):
                 params = json.loads(params or "{}")
             review_passed = None
+            review_text_ok = None
             if review_table and row[4] in {"ai_generated", "ai_edited"} and row[9]:
                 cur.execute(
                     """
-                    SELECT passed FROM asset_reviews
+                    SELECT passed, text_ok FROM asset_reviews
                     WHERE tenant_id = %s::uuid AND asset_id = %s::uuid AND content_sha256 = %s
                     ORDER BY reviewed_at DESC LIMIT 1
                     """,
@@ -517,23 +536,36 @@ class ContentCompliance:
                 )
                 found = cur.fetchone()
                 review_passed = bool(found and found[0])
+                review_text_ok = None if found is None else bool(found[1])
+            elif review_table and row[9]:
+                cur.execute(
+                    """
+                    SELECT text_ok FROM asset_reviews
+                    WHERE tenant_id = %s::uuid AND asset_id = %s::uuid AND content_sha256 = %s
+                    ORDER BY reviewed_at DESC LIMIT 1
+                    """,
+                    (tenant, row[0], row[9]),
+                )
+                found = cur.fetchone()
+                review_text_ok = None if found is None else bool(found[0])
             assets.append({
                 "id": row[0], "aspect_ratio": row[1], "mime": row[2], "bytes": row[3], "origin": row[4],
                 "storage_ref": row[5], "params": params, "talent_release": row[7], "variant_id": row[8],
-                "content_sha256": row[9], "review_passed": review_passed, "selected": True,
+                "content_sha256": row[9], "review_passed": review_passed, "review_text_ok": review_text_ok,
+                "selected": True, "tenant_id": tenant, "client_id": client_id,
             })
         return assets
 
     def _store(self, cur: Any, tenant: str, item_id: str, variant_id: str | None, fingerprint: str,
-               results: list[dict[str, Any]], verdict: str) -> None:
+               results: list[dict[str, Any]], verdict: str, ruleset: str | None = None) -> None:
         cur.execute(
             """
             INSERT INTO content_compliance_checks (
                 tenant_id, content_item_id, variant_id, ruleset_version, results, verdict
             ) VALUES (%s::uuid, %s::uuid, %s::uuid, %s, %s::jsonb, %s)
             """,
-            (tenant, item_id, variant_id, RULESET, json.dumps({"fingerprint": fingerprint, "rules": results},
-                                                             ensure_ascii=False), verdict),
+            (tenant, item_id, variant_id, RULESET if ruleset is None else ruleset,
+             json.dumps({"fingerprint": fingerprint, "rules": results}, ensure_ascii=False), verdict),
         )
 
     def _latest_row(self, cur: Any, tenant: str, item_id: str, variant_id: str | None) -> Any:
@@ -552,11 +584,13 @@ class ContentCompliance:
 
     def _view(self, cur: Any, tenant: str, client: str, subject: Mapping[str, Any], assets: list[dict[str, Any]],
               mark: Mapping[str, Any], row: Any) -> dict[str, Any]:
-        current = content_fingerprint(subject, assets, mark)
+        ruleset = self._ruleset_for(assets)
+        current = content_fingerprint(subject, assets, mark, ruleset=ruleset)
         stored = None if row is None else (row[1] or {}).get("fingerprint")
-        ruleset_ok = row is not None and row[2] == RULESET
+        ruleset_ok = row is not None and row[2] == ruleset
         claim_ok = self._claims_still_pass(cur, tenant, client, subject)
-        stale = row is None or stored != current or not ruleset_ok or not claim_ok
+        image_ok = self._image_claims_still_pass(cur, tenant, client, subject, assets, None if row is None else row[1])
+        stale = row is None or stored != current or not ruleset_ok or not claim_ok or not image_ok
         return {
             "verdict": None if row is None else row[0],
             "results": None if row is None else row[1],
@@ -574,6 +608,61 @@ class ContentCompliance:
 
     def _claims_still_pass(self, cur: Any, tenant: str, client: str, subject: Mapping[str, Any]) -> bool:
         return self._verify_claims(cur, tenant, client, subject)["verdict"] == PASS
+
+    def _ruleset_for(self, assets: list[Mapping[str, Any]]) -> str:
+        from ptt_meta.content_image_checks import active_ruleset
+
+        return active_ruleset(assets)
+
+    def _image_evidence(self, stored: Any) -> list[dict[str, Any]] | None:
+        if not isinstance(stored, dict):
+            return None
+        rules = stored.get("rules")
+        if not isinstance(rules, list):
+            return None
+        for row in rules:
+            if isinstance(row, dict) and row.get("code") == "FR-17.13" and "image_checks" in row:
+                evidence = row.get("image_checks")
+                if not isinstance(evidence, list):
+                    return None
+                return [item for item in evidence if isinstance(item, dict)]
+        return None
+
+    def _image_claims_still_pass(self, cur: Any, tenant: str, client: str, subject: Mapping[str, Any],
+                                 assets: list[dict[str, Any]], stored: Any) -> bool:
+        from ptt_meta.content_image_checks import claim_verifier_enabled, image_check_real_enabled
+
+        images = [asset for asset in assets if str(asset.get("mime") or "").startswith("image/")]
+        videos = [asset for asset in assets if str(asset.get("mime") or "").startswith("video/")]
+        if not image_check_real_enabled():
+            return True
+        if videos:
+            return False
+        if not images:
+            return True
+        if not claim_verifier_enabled():
+            return False
+        evidence = self._image_evidence(stored)
+        if evidence is None or len(evidence) != len(images):
+            return False
+        by_id = {str(item.get("asset_id")): item for item in evidence}
+        planned = _as_of(subject.get("planned_at"))
+        valid, stale = load_claim_sets(cur, tenant_id=tenant, client_id=client, as_of=planned)
+        for asset in images:
+            row = by_id.get(str(asset.get("id")))
+            if row is None:
+                return False
+            text = row.get("ocr_text")
+            digest = row.get("content_sha256")
+            if not isinstance(text, str) or not isinstance(digest, str):
+                return False
+            if digest != str(asset.get("content_sha256") or ""):
+                return False
+            checked = verify_text(text, claims=valid, stale_claims=stale,
+                                  claims_used=subject.get("claims_used") or [], planned_on=planned)
+            if checked.get("verdict") != PASS:
+                return False
+        return True
 
     def _evaluate(self, cur: Any, tenant: str, client: str, item: dict[str, Any], assets: list[dict[str, Any]],
                   trusted: TrustedConfig, policy: Mapping[str, Any], mark: Mapping[str, Any],
@@ -620,16 +709,90 @@ class ContentCompliance:
         label_position = str(policy.get("ai_disclosure.real_estate_ai_label_position") or "bottom_left")
         label_size = str(policy.get("ai_disclosure.real_estate_ai_label_size") or "readable")
         image_assets = [asset for asset in assets if str(asset.get("mime") or "").startswith("image/")]
+        video_assets = [asset for asset in assets if str(asset.get("mime") or "").startswith("video/")]
+        image_checks: list[dict[str, Any]] = []
+        ocr_cache: dict[str, str | None] = {}
+        from ptt_meta.content_image_checks import (
+            CHECKER_VERSION,
+            SafeAssetReader,
+            claim_verifier_enabled,
+            image_check_real_enabled,
+            ocr_text_max,
+        )
+        real_images = image_check_real_enabled()
+        if real_images and video_assets:
+            results.append(_result("FR-17.13", NEEDS_EDIT, "Video chưa được OCR khung hình.",
+                                   asset_ids=[asset["id"] for asset in video_assets]))
+            verdict = _worse(verdict, NEEDS_EDIT)
         if image_assets and self._ocr is None:
             results.append(_result("FR-17.13", NEEDS_EDIT, "Chưa có bộ đọc chữ trên hình."))
             verdict = _worse(verdict, NEEDS_EDIT)
         elif image_assets:
-            unread = [asset["id"] for asset in image_assets if self._ocr.read_text(asset) is None]
-            if unread:
-                results.append(_result("FR-17.13", NEEDS_EDIT, "Không đọc được chữ trên hình.", asset_ids=unread))
+            unread = []
+            low_conf = []
+            over_limit = []
+            file_bad = []
+            reader = SafeAssetReader() if real_images else None
+            for asset in image_assets:
+                if real_images and reader is not None:
+                    try:
+                        reader.read_bytes(asset)
+                    except Exception:
+                        file_bad.append(asset["id"])
+                        ocr_cache[asset["id"]] = None
+                        image_checks.append({
+                            "asset_id": asset["id"], "content_sha256": asset.get("content_sha256"),
+                            "ocr_text": None, "checker": CHECKER_VERSION, "unread": True,
+                        })
+                        continue
+                on_image = self._ocr.read_text(asset)
+                ocr_cache[asset["id"]] = on_image
+                detail = getattr(self._ocr, "last_detail", None)
+                stored_text = on_image
+                too_long = False
+                low = False
+                if isinstance(detail, dict):
+                    too_long = bool(detail.get("over_limit"))
+                    low = bool(detail.get("low_confidence"))
+                    if isinstance(detail.get("text"), str):
+                        stored_text = detail.get("text")
+                if on_image is None:
+                    unread.append(asset["id"])
+                elif real_images:
+                    try:
+                        limit = ocr_text_max()
+                    except Exception:
+                        limit = 0
+                    if stored_text is not None and limit and len(stored_text) > limit:
+                        too_long = True
+                    if too_long:
+                        over_limit.append(asset["id"])
+                    if low:
+                        low_conf.append(asset["id"])
+                image_checks.append({
+                    "asset_id": asset["id"],
+                    "content_sha256": asset.get("content_sha256"),
+                    "ocr_text": None if stored_text is None else stored_text,
+                    "checker": CHECKER_VERSION if real_images else None,
+                    "unread": on_image is None,
+                    "low_confidence": low,
+                    "over_limit": too_long,
+                })
+            if unread or file_bad:
+                results.append(_result("FR-17.13", NEEDS_EDIT, "Không đọc được chữ trên hình.",
+                                       asset_ids=unread + file_bad, image_checks=image_checks))
+                verdict = _worse(verdict, NEEDS_EDIT)
+            elif over_limit:
+                results.append(_result("FR-17.13", NEEDS_EDIT, "Chữ OCR vượt giới hạn lưu.",
+                                       asset_ids=over_limit, image_checks=image_checks))
+                verdict = _worse(verdict, NEEDS_EDIT)
+            elif low_conf:
+                results.append(_result("FR-17.13", NEEDS_EDIT, "Độ tin cậy OCR thấp; cần người duyệt xem lại.",
+                                       asset_ids=low_conf, image_checks=image_checks))
                 verdict = _worse(verdict, NEEDS_EDIT)
             else:
-                results.append(_result("FR-17.13", PASS, "Đã đọc chữ trên hình."))
+                extra = {"image_checks": image_checks} if real_images else {}
+                results.append(_result("FR-17.13", PASS, "Đã đọc chữ trên hình.", **extra))
         else:
             results.append(_result("FR-17.13", PASS, "Bài không có hình; luật chữ trên hình không áp dụng."))
 
@@ -661,7 +824,10 @@ class ContentCompliance:
             visual = origin in {"ai_generated", "ai_edited"} or (origin == "designer" and _truthy(params.get("designer_3d")))
             if project and visual:
                 real_estate_asset = True
-                on_image = None if self._ocr is None else self._ocr.read_text(asset)
+                if asset["id"] in ocr_cache:
+                    on_image = ocr_cache[asset["id"]]
+                else:
+                    on_image = None if self._ocr is None else self._ocr.read_text(asset)
                 caption_ok = _nfc(label) in _nfc(item.get("caption") or "")
                 if on_image is None:
                     results.append(_result("FR-17.30", NEEDS_EDIT, "Chưa đọc được chữ trên hình để kiểm nhãn ảnh minh họa.",
@@ -675,6 +841,10 @@ class ContentCompliance:
                     results.append(_result("FR-17.30", PASS, "Đã có chữ ảnh minh họa trên hình và trong caption.",
                                            asset_id=asset["id"], position=label_position, size=label_size))
             if asset.get("origin") in {"ai_generated", "ai_edited"} and asset.get("review_passed") is False:
+                results.append(_result("FR-17.14", NEEDS_EDIT, "Asset AI chưa có checklist duyệt đạt cho đúng file.",
+                                       asset_id=asset["id"]))
+                verdict = _worse(verdict, NEEDS_EDIT)
+            elif real_images and asset.get("origin") in {"ai_generated", "ai_edited"} and asset.get("review_passed") is not True:
                 results.append(_result("FR-17.14", NEEDS_EDIT, "Asset AI chưa có checklist duyệt đạt cho đúng file.",
                                        asset_id=asset["id"]))
                 verdict = _worse(verdict, NEEDS_EDIT)
@@ -700,6 +870,13 @@ class ContentCompliance:
             results.append(_result("FR-17.27", PASS, "Cờ khai báo AI đang bật. E4 không tự tắt cờ."))
         else:
             results.append(_result("FR-17.27", PASS, "Không có asset cần khai báo AI."))
+
+        if real_images and image_assets:
+            image_rows, image_verdict = self._image_text_rules(
+                cur, tenant, client, item, image_assets, trusted, ocr_cache, label,
+            )
+            results.extend(image_rows)
+            verdict = _worse(verdict, image_verdict)
 
         brand_row = self._brand_rule(cur, tenant, client, text, trusted)
         results.append(brand_row)
@@ -995,6 +1172,62 @@ class ContentCompliance:
             return _result("FR-17.9", NEEDS_EDIT, "Stories phải là 9:16.", asset_id=asset_id)
         return None
 
+    def _image_text_rules(self, cur: Any, tenant: str, client: str, item: Mapping[str, Any],
+                          image_assets: list[dict[str, Any]], trusted: TrustedConfig,
+                          ocr_cache: Mapping[str, str | None], label: str) -> tuple[list[dict[str, Any]], str]:
+        from ptt_meta.content_image_checks import claim_verifier_enabled
+
+        rows: list[dict[str, Any]] = []
+        verdict = PASS
+        planned = _as_of(item.get("planned_at"))
+        valid, stale = load_claim_sets(cur, tenant_id=tenant, client_id=client, as_of=planned)
+        verifier_on = claim_verifier_enabled()
+        for asset in image_assets:
+            text = ocr_cache.get(asset["id"])
+            if text is None:
+                continue
+            params = _params(asset)
+            expects_text = _truthy(params.get("has_text") or params.get("text_on_image") or params.get("requires_text"))
+            if expects_text and text == "":
+                rows.append(_result("FR-17.13", NEEDS_EDIT,
+                                    "Ảnh được đánh dấu phải có chữ nhưng OCR không thấy chữ.",
+                                    asset_id=asset["id"]))
+                verdict = _worse(verdict, NEEDS_EDIT)
+            if text:
+                if asset.get("review_text_ok") is not True:
+                    rows.append(_result("FR-17.16", NEEDS_EDIT,
+                                        "Chưa có bằng chứng người duyệt kiểm chính tả cho đúng hash ảnh.",
+                                        asset_id=asset["id"]))
+                    verdict = _worse(verdict, NEEDS_EDIT)
+                if trusted.loaded and trusted.dictionary is not None:
+                    checked = _terms({"text": text}, trusted)
+                    mapped = _map_preflight(str(checked.get("verdict")))
+                    if mapped != PASS:
+                        rows.append(_result("FR-10.10", mapped, "Chữ trên hình chứa từ trong từ điển pre-flight.",
+                                            asset_id=asset["id"]))
+                        verdict = _worse(verdict, mapped)
+                brand = self._brand_rule(cur, tenant, client, text, trusted)
+                if brand["verdict"] != PASS:
+                    rows.append(_result("FR-17.18", brand["verdict"], "Chữ trên hình chứa từ cấm của Brand Kit.",
+                                        asset_id=asset["id"], term=brand.get("term")))
+                    verdict = _worse(verdict, brand["verdict"])
+            if not verifier_on:
+                rows.append(_result("FR-17.22", NEEDS_EDIT, "Cờ đối chiếu claim đang tắt; chữ trên ảnh chưa được kiểm.",
+                                    asset_id=asset["id"]))
+                verdict = _worse(verdict, NEEDS_EDIT)
+            else:
+                checked = verify_text(text, claims=valid, stale_claims=stale,
+                                      claims_used=item.get("claims_used") or [], planned_on=planned)
+                claim_verdict = str(checked.get("verdict") or NEEDS_EDIT)
+                if claim_verdict != PASS:
+                    rows.append(_result("FR-17.22", claim_verdict, "Claim trên ảnh không khớp KB còn hiệu lực.",
+                                        asset_id=asset["id"]))
+                    verdict = _worse(verdict, claim_verdict)
+                else:
+                    rows.append(_result("FR-17.22", PASS, "Claim trên ảnh khớp KB còn hiệu lực.", asset_id=asset["id"]))
+        del label
+        return rows, verdict
+
     def _brand_rule(self, cur: Any, tenant: str, client: str, text: str, trusted: TrustedConfig) -> dict[str, Any]:
         cur.execute(
             """
@@ -1243,11 +1476,13 @@ def _as_list(value: Any) -> list[str] | None:
 
 
 def content_compliance_gate(conn: Any, *, tenant_id: str, client_id: str, item_id: str,
-                            variant_id: str | None = None) -> dict[str, Any]:
+                            variant_id: str | None = None, require_image_files: bool = False) -> dict[str, Any]:
     """Single schedule gate. Refuses when compliance is off, missing, stale, BLOCK, or NEEDS_EDIT."""
     if not compliance_enabled():
         return {"allowed": False, "reason": "content_compliance_disabled"}
-    checker = ContentCompliance(lambda: conn)
+    from ptt_meta.content_image_checks import build_content_compliance, file_hash_matches, image_check_real_enabled
+
+    checker = build_content_compliance(lambda: conn)
     with conn.cursor() as cur:
         checker._scope(cur, tenant_id, client_id)
         try:
@@ -1275,10 +1510,31 @@ def content_compliance_gate(conn: Any, *, tenant_id: str, client_id: str, item_i
             if check is None:
                 return {"allowed": False, "reason": "compliance_missing", "variant_id": current_variant}
             mark = checker._subject_inputs(cur, tenant_id, client_id, subject, assets, trusted, policy)
-            if check[2] != RULESET or (check[1] or {}).get("fingerprint") != content_fingerprint(subject, assets, mark):
+            ruleset = checker._ruleset_for(assets)
+            if check[2] != ruleset or (check[1] or {}).get("fingerprint") != content_fingerprint(
+                    subject, assets, mark, ruleset=ruleset):
                 return {"allowed": False, "reason": "compliance_stale", "variant_id": current_variant}
             if not checker._claims_still_pass(cur, tenant_id, client_id, subject):
                 return {"allowed": False, "reason": "claim_no_longer_valid", "variant_id": current_variant}
+            if not checker._image_claims_still_pass(cur, tenant_id, client_id, subject, assets, check[1]):
+                return {"allowed": False, "reason": "claim_no_longer_valid", "variant_id": current_variant}
             if check[0] != PASS:
                 return {"allowed": False, "reason": "compliance_not_pass", "verdict": check[0], "variant_id": current_variant}
+            real_publish = require_image_files or content_flag_enabled(
+                "PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED",
+            )
+            if real_publish:
+                images = [asset for asset in assets if str(asset.get("mime") or "").startswith(("image/", "video/"))]
+                if images and not image_check_real_enabled():
+                    return {"allowed": False, "reason": "image_check_2b_required", "variant_id": current_variant}
+                evidence = checker._image_evidence(check[1])
+                if any(str(asset.get("mime") or "").startswith("image/") for asset in assets):
+                    if not evidence:
+                        return {"allowed": False, "reason": "image_check_2b_required", "variant_id": current_variant}
+                for asset in assets:
+                    mime = str(asset.get("mime") or "")
+                    if mime.startswith("video/"):
+                        return {"allowed": False, "reason": "video_frames_unchecked", "variant_id": current_variant}
+                    if mime.startswith("image/") and not file_hash_matches(asset):
+                        return {"allowed": False, "reason": "image_file_changed", "variant_id": current_variant}
     return {"allowed": True, "reason": "pass"}
