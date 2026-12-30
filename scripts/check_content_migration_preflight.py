@@ -220,14 +220,16 @@ def check_k0(cur: Any, role: str | None) -> list[str]:
     return problems
 
 
-def e1_prereq_problems(cur: Any, applied: set[str]) -> list[str]:
+def e1_prereq_problems(cur: Any, applied: set[str], *, applied_now: bool = True, mode: str = "post") -> list[str]:
     problems = []
     for version in ("b3-tenant-nullable", "b3-tenant-notnull", "b4-tenant-rbac", "b15-brand-kb", "b16-sac"):
         if version not in applied:
             problems.append(f"missing prerequisite {version}")
-    for table in E1_TABLES:
-        if not table_exists(cur, table):
-            problems.append(f"missing table {table}")
+    require_tables = applied_now or mode == "post"
+    if require_tables:
+        for table in E1_TABLES:
+            if not table_exists(cur, table):
+                problems.append(f"missing table {table}")
     cur.execute(
         """
         SELECT is_nullable FROM information_schema.columns
@@ -296,23 +298,35 @@ def run(args: argparse.Namespace) -> int:
                 print("note: VARCHAR(32) still fits current Content/GĐ4 versions; G-C2 recorded a widen to 64 for a longer v9 name")
 
             print("migrations:")
+            planned_names = {row["expected"] for row in planned}
             for row in planned:
                 version = row["expected"]
+                applied_now = version in applied
                 prereq_missing = [name for name in row["prereq"] if name not in applied]
                 extra = []
                 if version == "content-gd1-schema":
-                    extra = e1_prereq_problems(cur, applied)
-                status = "applied" if version in applied else "missing"
+                    extra = e1_prereq_problems(cur, applied, applied_now=applied_now, mode=args.mode)
+                planned_deps = []
+                hard_missing = []
+                if args.mode == "pre" and not applied_now:
+                    for name in prereq_missing:
+                        if name in planned_names:
+                            planned_deps.append(name)
+                        else:
+                            hard_missing.append(name)
+                else:
+                    hard_missing = prereq_missing
+                status = "applied" if applied_now else "missing"
                 print(f"  {row['label']} {version} {status}")
-                if prereq_missing or extra:
-                    for item in prereq_missing:
-                        print(f"    missing_prereq {item}")
-                    for item in extra:
-                        print(f"    {item}")
-                    if args.mode == "pre" or version in applied or prereq_missing or extra:
-                        if args.mode == "post" or prereq_missing or extra:
-                            failed = True
-                if args.mode == "post" and version not in applied:
+                for item in planned_deps:
+                    print(f"    planned_prereq {item}")
+                for item in hard_missing:
+                    print(f"    missing_prereq {item}")
+                for item in extra:
+                    print(f"    {item}")
+                if hard_missing or extra:
+                    failed = True
+                if args.mode == "post" and not applied_now:
                     failed = True
 
             if args.mode == "post":

@@ -55,4 +55,8 @@ python3 scripts/check_content_migration_preflight.py --dsn "$DATABASE_URL" --gro
 
 Không truyền `--dsn` thì đọc `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`. Script không đọc `.env*` và không in chuỗi kết nối.
 
+Ở chế độ `--mode pre`, migration cùng nhóm chưa áp dụng không bị coi là thiếu điều kiện nếu bước đứng trước trong cùng lần kiểm tra sẽ tạo ra nó. Script vẫn in `planned_prereq` cho các bước đó. Thiếu điều kiện nền ngoài nhóm (`B3`, `B4`, `B15`, `B16`, `c18-utm`) vẫn FAIL. Migration đã áp dụng mà thiếu điều kiện cũng FAIL. Chế độ `--mode post` giữ nguyên: thiếu migration là lỗi.
+
+Khi bật 2B, fingerprint gồm `review_text_ok` của lần duyệt mới nhất cho đúng hash. Ảnh designer có chữ mà lần duyệt sau đổi `text_ok` thành false thì kết quả cũ thành stale; cổng đăng thật chặn và kiểm tra lại trả `NEEDS_EDIT`. Cờ 2B tắt và bài không có ảnh giữ fingerprint cũ.
+
 Nếu `schema_migrations.version` còn `VARCHAR(32)` và có version dài hơn 32, vận hành nới cột lên `VARCHAR(64)` sau khi được duyệt. Script không tự `ALTER`. Nếu role ứng dụng thiếu `EXECUTE` trên `public.ptt_meta_k0_active()`, vận hành `GRANT` sau khi được duyệt. Script không tự `GRANT`.

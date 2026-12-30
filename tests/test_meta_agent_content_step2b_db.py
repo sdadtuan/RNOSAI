@@ -382,6 +382,54 @@ class TestImageCompliance(_Base):
             view = self.checker({asset: "ổn"}).check_item(TENANT_A, CLIENT_A, item)
         self.assertEqual(view["verdict"], NEEDS_EDIT, view["results"])
 
+    def test_designer_text_ok_false_after_pass_blocks_real_publish(self) -> None:
+        item = self._item(caption="Bài giới thiệu.")
+        asset, _ = self._asset(item, origin="designer", text_ok=True)
+        view = self.checker({asset: "ổn"}).check_item(TENANT_A, CLIENT_A, item)
+        self.assertEqual(view["verdict"], PASS, view["results"])
+        conn = self.app_connect()
+        try:
+            allowed = content_compliance_gate(
+                conn, tenant_id=TENANT_A, client_id=CLIENT_A, item_id=item, require_image_files=True,
+            )
+        finally:
+            conn.close()
+        self.assertTrue(allowed["allowed"], allowed)
+        with self.admin.cursor() as cur:
+            cur.execute("SELECT content_sha256 FROM content_assets WHERE id = %s", (asset,))
+            digest = cur.fetchone()[0]
+            cur.execute(
+                """
+                INSERT INTO asset_reviews (
+                  tenant_id, client_id, asset_id, content_sha256, reviewed_by,
+                  hands_face_ok, text_ok, logo_ok, figures_ok, identifiable_real_person, passed
+                ) VALUES (%s, %s, %s, %s, '2b-recheck', true, false, true, true, false, false)
+                """,
+                (TENANT_A, CLIENT_A, asset, digest),
+            )
+        latest = self.checker({asset: "ổn"}).latest(TENANT_A, CLIENT_A, item)
+        self.assertTrue(latest["stale"], latest)
+        self.assertFalse(latest["schedule_allowed"], latest)
+        conn = self.app_connect()
+        try:
+            gate = content_compliance_gate(
+                conn, tenant_id=TENANT_A, client_id=CLIENT_A, item_id=item, require_image_files=True,
+            )
+        finally:
+            conn.close()
+        self.assertFalse(gate["allowed"], gate)
+        approval = ContentApproval(self.app_connect, environ={
+            "PTT_META_AGENT_CONTENT_APPROVAL_ENABLED": "1", FLAG: "1", REAL_FLAG: "1",
+        })
+        conn = self.app_connect()
+        try:
+            with self.assertRaises(ApprovalError):
+                approval._gate_version(conn, TENANT_A, CLIENT_A, item, None)
+        finally:
+            conn.close()
+        again = self.checker({asset: "ổn"}).check_item(TENANT_A, CLIENT_A, item)
+        self.assertEqual(again["verdict"], NEEDS_EDIT, again["results"])
+
 
 class TakedownGraph:
     def __init__(self, object_id: str) -> None:

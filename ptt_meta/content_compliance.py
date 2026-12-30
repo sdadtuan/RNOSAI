@@ -167,6 +167,27 @@ def project_context(cur: Any, tenant: str, client: str, item_id: str, variant_id
     return housing, project
 
 
+def _fingerprint_asset(asset: Mapping[str, Any]) -> dict[str, Any]:
+    row = {
+        "id": asset.get("id"),
+        "aspect_ratio": asset.get("aspect_ratio"),
+        "mime": asset.get("mime"),
+        "bytes": asset.get("bytes"),
+        "origin": asset.get("origin"),
+        "storage_ref": asset.get("storage_ref"),
+        "params": asset.get("params") or {},
+        "talent_release": asset.get("talent_release"),
+        "content_sha256": asset.get("content_sha256"),
+        "review_passed": asset.get("review_passed"),
+        "selected": asset.get("selected", True),
+    }
+    from ptt_meta.content_image_checks import image_check_real_enabled
+
+    if image_check_real_enabled():
+        row["review_text_ok"] = asset.get("review_text_ok")
+    return row
+
+
 def content_fingerprint(item: Mapping[str, Any], assets: list[Mapping[str, Any]],
                         trusted: Mapping[str, Any] | None = None, *,
                         ruleset: str | None = None) -> str:
@@ -186,19 +207,7 @@ def content_fingerprint(item: Mapping[str, Any], assets: list[Mapping[str, Any]]
         "adset_ref": item.get("adset_ref"),
         "trusted": trusted or {},
         "assets": [
-            {
-                "id": asset.get("id"),
-                "aspect_ratio": asset.get("aspect_ratio"),
-                "mime": asset.get("mime"),
-                "bytes": asset.get("bytes"),
-                "origin": asset.get("origin"),
-                "storage_ref": asset.get("storage_ref"),
-                "params": asset.get("params") or {},
-                "talent_release": asset.get("talent_release"),
-                "content_sha256": asset.get("content_sha256"),
-                "review_passed": asset.get("review_passed"),
-                "selected": asset.get("selected", True),
-            }
+            _fingerprint_asset(asset)
             for asset in assets
         ],
     }

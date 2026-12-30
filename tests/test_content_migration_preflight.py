@@ -73,14 +73,14 @@ class TestPreflightDb(unittest.TestCase):
         if kind == "character varying":
             self.assertIn(length, {64, None})
         code = main(["--dsn", self.url, "--group", "content", "--mode", "pre"])
-        self.assertIn(code, {0, 1})
+        self.assertEqual(code, 0)
         with self.admin.cursor() as cur:
             cur.execute("ALTER TABLE schema_migrations ALTER COLUMN version TYPE TEXT")
         try:
             kind, _length = self._column()
             self.assertEqual(kind, "text")
             text_code = main(["--dsn", self.url, "--group", "content", "--mode", "pre"])
-            self.assertIn(text_code, {0, 1})
+            self.assertEqual(text_code, 0)
         finally:
             with self.admin.cursor() as cur:
                 cur.execute("ALTER TABLE schema_migrations ALTER COLUMN version TYPE VARCHAR(64)")
@@ -121,6 +121,61 @@ class TestPreflightDb(unittest.TestCase):
                 cur.execute(
                     "INSERT INTO schema_migrations (version, description) VALUES ('b15-brand-kb', 'restore') "
                     "ON CONFLICT DO NOTHING"
+                )
+
+    def _core_url(self) -> str:
+        parsed = urlparse(self.url)
+        user = parsed.username or "postgres"
+        host = parsed.hostname or "127.0.0.1"
+        return f"postgresql://{user}@{host}:{parsed.port}/rnosai_c2b_pre_core_test"
+
+    def test_pre_mode_passes_when_baseline_ready_and_group_not_applied(self) -> None:
+        core = _connect(self._core_url())
+        try:
+            with core.cursor() as cur:
+                cur.execute(
+                    "SELECT count(*) FROM schema_migrations WHERE version LIKE 'content-%' OR version LIKE 'gd4-%'"
+                )
+                self.assertEqual(cur.fetchone()[0], 0)
+                cur.execute(
+                    """
+                    SELECT count(*) FROM schema_migrations
+                    WHERE version IN ('b3-tenant-notnull', 'b4-tenant-rbac', 'b15-brand-kb', 'b16-sac', 'c18-utm')
+                    """
+                )
+                self.assertEqual(cur.fetchone()[0], 5)
+        finally:
+            core.close()
+        code = main(["--dsn", self._core_url(), "--group", "all", "--mode", "pre"])
+        self.assertEqual(code, 0)
+
+    def test_pre_mode_fails_when_baseline_prerequisite_missing_and_group_not_applied(self) -> None:
+        core_url = self._core_url()
+        core = _connect(core_url)
+        try:
+            with core.cursor() as cur:
+                cur.execute("DELETE FROM schema_migrations WHERE version = 'b15-brand-kb'")
+            code = main(["--dsn", core_url, "--group", "all", "--mode", "pre"])
+            self.assertEqual(code, 1)
+        finally:
+            with core.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO schema_migrations (version, description) VALUES ('b15-brand-kb', 'restore') "
+                    "ON CONFLICT DO NOTHING"
+                )
+            core.close()
+
+    def test_pre_mode_fails_when_applied_migration_is_missing_prerequisite(self) -> None:
+        with self.admin.cursor() as cur:
+            cur.execute("DELETE FROM schema_migrations WHERE version = 'content-gd1-schema'")
+        try:
+            code = main(["--dsn", self.url, "--group", "content", "--mode", "pre"])
+            self.assertEqual(code, 1)
+        finally:
+            with self.admin.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO schema_migrations (version, description) VALUES "
+                    "('content-gd1-schema', 'restore') ON CONFLICT DO NOTHING"
                 )
 
     def test_missing_execute_fails_in_post_mode(self) -> None:
@@ -175,12 +230,13 @@ class TestPreflightDb(unittest.TestCase):
             cur.execute(f"GRANT CONNECT ON DATABASE {urlparse(self.url).path.lstrip('/')} TO {role}")
             cur.execute(f"GRANT USAGE ON SCHEMA public TO {role}")
             cur.execute(f"GRANT SELECT ON schema_migrations TO {role}")
+            cur.execute(f"GRANT SELECT ON clients TO {role}")
             cur.execute("SELECT count(*) FROM schema_migrations")
             before = cur.fetchone()[0]
         parsed = urlparse(self.url)
         ro_dsn = f"postgresql://{role}@{parsed.hostname}:{parsed.port}{parsed.path}"
         code = main(["--dsn", ro_dsn, "--group", "content", "--mode", "pre"])
-        self.assertIn(code, {0, 1})
+        self.assertEqual(code, 0)
         with self.admin.cursor() as cur:
             cur.execute("SELECT count(*) FROM schema_migrations")
             self.assertEqual(cur.fetchone()[0], before)
