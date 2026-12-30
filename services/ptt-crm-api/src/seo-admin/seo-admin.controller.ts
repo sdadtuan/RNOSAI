@@ -5,6 +5,7 @@ import {
   Param,
   ParseIntPipe,
   Post,
+  Patch,
   Put,
   Query,
   UseGuards,
@@ -17,6 +18,7 @@ import {
   SeoClientWorkspaceResponse,
   SeoClientsListResponse,
   SeoHubResponse,
+  SeoClientSiteUpdateBody,
   SeoSettingsUpdateBody,
   SeoSyncTriggerResponse,
 } from './seo-admin.types';
@@ -65,6 +67,16 @@ export class SeoAdminController {
   @Get('clients/:id/settings')
   async clientSettings(@Param('id', ParseIntPipe) id: number) {
     return this.seo.getSettings(id);
+  }
+
+  @Patch('clients/:id/sites/:siteId')
+  @UseGuards(StaffSeoSettingsGuard)
+  async updateClientSite(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('siteId') siteId: string,
+    @Body() body: SeoClientSiteUpdateBody,
+  ) {
+    return this.seo.updateClientSite(id, siteId, body);
   }
 
   @Put('clients/:id/settings')

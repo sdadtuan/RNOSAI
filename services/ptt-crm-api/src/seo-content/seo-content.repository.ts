@@ -10,6 +10,8 @@ import {
   canTransition,
   opportunityScore,
 } from './seo-content.constants';
+import { generateTopicBrief, likeContains } from '../seo-common/seo-uat-consolidated';
+import { fetchSerpResults } from '../seo-ranks/seo-serp.util';
 import {
   SeoAeoChecklistResponse,
   SeoApprovalAuditRow,
@@ -159,8 +161,8 @@ export class SeoContentRepository implements OnModuleDestroy {
       sql += ` AND k.cluster_id = $${values.length}`;
     }
     if (params?.q) {
-      values.push(`%${params.q}%`);
-      sql += ` AND k.phrase ILIKE $${values.length}`;
+      values.push(likeContains(params.q));
+      sql += ` AND k.phrase ILIKE $${values.length} ESCAPE '\\'`;
     }
     values.push(limit);
     sql += ` ORDER BY COALESCE(k.opportunity_score, 0) DESC, k.id DESC LIMIT $${values.length}`;
@@ -261,8 +263,8 @@ export class SeoContentRepository implements OnModuleDestroy {
     const values: unknown[] = [customerId];
     let sql = `SELECT * FROM ${SCHEMA}.seo_questions WHERE customer_id = $1 AND status = 'active'`;
     if (params?.q) {
-      values.push(`%${params.q}%`);
-      sql += ` AND question_text ILIKE $${values.length}`;
+      values.push(likeContains(params.q));
+      sql += ` AND question_text ILIKE $${values.length} ESCAPE '\\'`;
     }
     values.push(limit);
     sql += ` ORDER BY id DESC LIMIT $${values.length}`;
@@ -449,26 +451,45 @@ export class SeoContentRepository implements OnModuleDestroy {
     return found;
   }
 
-  generateBriefTemplate(keyword?: SeoKeywordRow | null, question?: SeoQuestionRow | null): Record<string, unknown> {
+  generateBriefTemplate(
+    keyword?: SeoKeywordRow | null,
+    question?: SeoQuestionRow | null,
+    context?: { industry?: string; projectName?: string; competitors?: string[]; targetUrl?: string },
+  ): Record<string, unknown> {
     const primary = keyword?.phrase ?? question?.question_text ?? '';
-    return {
-      primary_topic: primary,
-      objective: 'Tăng visibility organic và AEO coverage',
-      target_audience: 'Người tìm kiếm có intent liên quan',
-      sections: [
-        'Answer-first intro',
-        'Core content blocks',
-        'FAQ / schema block',
-        'Internal links',
-        'CTA',
-      ],
-      checklist: [
-        'Target keyword/question rõ ràng',
-        'Heading theo câu hỏi',
-        'Schema phù hợp',
-        'AEO answer-first paragraph',
-      ],
-    };
+    return generateTopicBrief({
+      keyword: primary,
+      intent: keyword?.intent ?? question?.intent ?? 'informational',
+      secondary: [],
+      targetUrl: context?.targetUrl ?? '',
+      competitors: context?.competitors ?? [],
+      industry: context?.industry ?? '',
+      projectName: context?.projectName ?? '',
+    });
+  }
+
+  private async briefContext(customerId: number): Promise<{ industry: string; projectName: string; competitors: string[]; targetUrl: string }> {
+    try {
+      const site = await this.db.query(
+        `SELECT project_name, industry, competitors, base_url
+           FROM seo_agent_sites
+          WHERE customer_id = $1 AND active IS TRUE
+          ORDER BY id DESC LIMIT 1`,
+        [customerId],
+      );
+      const row = site.rows[0] ?? {};
+      const competitors = Array.isArray(row.competitors)
+        ? row.competitors.map((item: unknown) => (typeof item === 'string' ? item : String((item as { domain?: string }).domain ?? ''))).filter(Boolean)
+        : [];
+      return {
+        industry: String(row.industry ?? ''),
+        projectName: String(row.project_name ?? ''),
+        competitors,
+        targetUrl: String(row.base_url ?? ''),
+      };
+    } catch {
+      return { industry: '', projectName: '', competitors: [], targetUrl: '' };
+    }
   }
 
   async previewBrief(params: {
@@ -496,7 +517,7 @@ export class SeoContentRepository implements OnModuleDestroy {
     }
     return {
       title,
-      brief: this.generateBriefTemplate(keyword, question),
+      brief: this.generateBriefTemplate(keyword, question, await this.briefContext(params.customerId)),
       source: 'template',
       keyword_id: params.keywordId ?? null,
       question_id: params.questionId ?? null,
@@ -706,10 +727,22 @@ export class SeoContentRepository implements OnModuleDestroy {
       }
     }
     if (!title) title = 'Untitled content';
+    if (params.keywordId) {
+      const existing = await this.db.query(
+        `SELECT id FROM ${SCHEMA}.seo_content
+          WHERE customer_id = $1 AND target_keyword_id = $2 AND workflow_status <> 'archived'
+          ORDER BY id DESC LIMIT 1`,
+        [params.customerId, params.keywordId],
+      );
+      if (existing.rows[0]) {
+        const detail = await this.getContentDetail(Number(existing.rows[0].id));
+        if (detail) return detail;
+      }
+    }
     const brief =
       params.brief && Object.keys(params.brief).length
         ? params.brief
-        : this.generateBriefTemplate(keyword, question);
+        : this.generateBriefTemplate(keyword, question, await this.briefContext(params.customerId));
     return this.createContent({
       customer_id: params.customerId,
       lifecycle_id: params.lifecycleId,
@@ -814,6 +847,22 @@ export class SeoContentRepository implements OnModuleDestroy {
       `UPDATE ${SCHEMA}.seo_content SET workflow_status = $2, updated_at = NOW() WHERE id = $1`,
       [contentId, targetStatus],
     );
+    if (['in_writing', 'brief_ready', 'researching'].includes(targetStatus)) {
+      try {
+        await this.db.query(
+          `UPDATE ${SCHEMA}.seo_content SET needs_reapproval = TRUE, updated_at = NOW() WHERE id = $1`,
+          [contentId],
+        );
+        await this.db.query(
+          `UPDATE ${SCHEMA}.seo_content_approvals
+              SET status = 'superseded'
+            WHERE content_id = $1 AND status = 'approved'`,
+          [contentId],
+        );
+      } catch {
+        /* approval history columns may be absent before batch 4 */
+      }
+    }
     await this.logAudit(this.db, {
       customerId: existing.customer_id,
       entityType: 'content',
@@ -840,6 +889,12 @@ export class SeoContentRepository implements OnModuleDestroy {
   }): Promise<SeoContentRow> {
     const existing = await this.getContentDetail(params.contentId);
     if (!existing) throw new NotFoundException({ error: 'content_not_found' });
+    if (existing.workflow_status !== params.stage) {
+      throw new BadRequestException({
+        error: 'wrong_stage',
+        message: `Chỉ duyệt được giai đoạn hiện tại (${existing.workflow_status}). Không duyệt ${params.stage} khi bài đang ở ${existing.workflow_status}.`,
+      });
+    }
     const latest = await this.latestVersionMeta(params.contentId);
     const client = await this.db.connect();
     try {
@@ -897,6 +952,20 @@ export class SeoContentRepository implements OnModuleDestroy {
           `UPDATE ${SCHEMA}.seo_content SET workflow_status = 'in_writing', updated_at = NOW() WHERE id = $1`,
           [params.contentId],
         );
+        try {
+          await client.query(
+            `UPDATE ${SCHEMA}.seo_content SET needs_reapproval = TRUE, updated_at = NOW() WHERE id = $1`,
+            [params.contentId],
+          );
+          await client.query(
+            `UPDATE ${SCHEMA}.seo_content_approvals
+                SET status = 'superseded'
+              WHERE content_id = $1 AND status = 'approved'`,
+            [params.contentId],
+          );
+        } catch {
+          /* approval history columns may be absent before batch 4 */
+        }
       }
       await this.logAudit(client, {
         customerId: existing.customer_id,
@@ -1287,21 +1356,13 @@ export class SeoContentRepository implements OnModuleDestroy {
   ): Promise<Record<string, unknown>> {
     const phrase = String(payload.phrase ?? '').trim();
     if (!phrase) throw new BadRequestException({ error: 'missing_phrase' });
-    const provider = (process.env.PTT_SERP_PROVIDER ?? 'stub').trim().toLowerCase();
-    const serpapiKey = (process.env.SERPAPI_API_KEY ?? process.env.PTT_SERPAPI_API_KEY ?? '').trim();
-    const dfsLogin = (process.env.DATAFORSEO_LOGIN ?? process.env.PTT_DATAFORSEO_LOGIN ?? '').trim();
-    const dfsPass = (process.env.DATAFORSEO_PASSWORD ?? process.env.PTT_DATAFORSEO_PASSWORD ?? '').trim();
-    let source = 'stub';
-    if (provider === 'serpapi' && serpapiKey) source = 'serpapi';
-    else if (provider === 'dataforseo' && dfsLogin && dfsPass) source = 'dataforseo';
-    else source = 'stub';
-
-    const domainHint = String(payload.domain_hint ?? 'example.com').trim() || 'example.com';
-    const results = [
-      { position: 1, title: `${phrase} — Top result`, url: `https://${domainHint}/`, snippet: 'Stub SERP #1' },
-      { position: 2, title: `Guide: ${phrase}`, url: 'https://competitor-a.com/p', snippet: 'Stub SERP #2' },
-      { position: 3, title: `${phrase} FAQ`, url: 'https://competitor-b.com/faq', snippet: 'Stub SERP #3' },
-    ];
+    const domainHint = String(payload.domain_hint ?? '').trim();
+    const fetched = await fetchSerpResults(phrase, domainHint);
+    if (fetched.source === 'unconfigured' || fetched.source === 'stub') {
+      throw new BadRequestException({ error: 'serp_unconfigured', message: fetched.error || 'Chưa cấu hình nguồn SERP' });
+    }
+    const source = fetched.source;
+    const results = fetched.results;
     const snapDate = new Date().toISOString().slice(0, 10);
     const result = await this.db.query<{ id: string }>(
       `INSERT INTO ${SCHEMA}.seo_serp_snapshots

@@ -53,6 +53,11 @@ export interface SeoItem {
   payload_json: Record<string, unknown>;
   evidence_json: Record<string, unknown>;
   domain: string | null;
+  customer_name?: string | null;
+  customer_code?: string | null;
+  customer_label?: string | null;
+  customer_project_name?: string | null;
+  customer_link_status?: 'ok' | 'missing' | 'mismatch' | string | null;
 }
 
 export interface ItemListMeta {

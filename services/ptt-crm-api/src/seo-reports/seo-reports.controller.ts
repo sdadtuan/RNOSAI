@@ -65,8 +65,9 @@ export class SeoReportsController {
   }
 
   @Get('alerts')
-  async alerts(@Query('status') status?: string) {
-    const items = await this.reports.listAlerts(status);
+  async alerts(@Query('status') status?: string, @Query('customer_id') customerId?: string) {
+    const cid = customerId && /^[1-9]\d*$/.test(customerId) ? Number(customerId) : null;
+    const items = await this.reports.listAlerts(status, cid);
     return { ok: true, alerts: items };
   }
 

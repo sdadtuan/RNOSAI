@@ -30,6 +30,7 @@ import { findSeoTemplate, instantiateSeoTemplate, SEO_TEMPLATES } from './seo-te
 import { BudgetCap, BudgetProvider, BudgetScope } from '../automation-engine/budget-guard.util';
 import { decideTestRun, requireOnboardingProject, workerEnabledFromEnv } from './seo-onboarding.util';
 import { mapSeoItemQuery } from './seo-item-query';
+import { attachSeoItemCustomers, siteFilterLabel } from './seo-item-customer';
 import { normalizeGeoIndustry } from './geo-industry';
 
 function missingTable(err: unknown): boolean {
@@ -64,6 +65,65 @@ export class SeoAgentService {
     throw err;
   }
 
+  private async customerLookup(ids: string[]): Promise<Map<string, { name: string; code: string | null }>> {
+    const rows = typeof this.repo.customersByIds === 'function'
+      ? await this.repo.customersByIds(ids)
+      : [];
+    return new Map(rows.map((row) => [row.id, { name: row.name, code: row.code }]));
+  }
+
+  private async enrichItems<T extends object>(rows: T[]): Promise<Array<T & {
+    customer_name: string | null;
+    customer_code: string | null;
+    customer_label: string;
+    customer_project_name: string | null;
+    customer_link_status: 'ok' | 'missing' | 'mismatch';
+    site_customer_id: string | null;
+  }>> {
+    if (!rows.length) return [];
+    const view = (row: T) => row as T & Record<string, unknown>;
+    const siteIds = rows.map((row) => {
+      const item = view(row);
+      const site = item.site && typeof item.site === 'object' ? item.site as { id?: string } : null;
+      return String(item.site_id ?? site?.id ?? '');
+    }).filter(Boolean);
+    const sites = typeof this.repo.sitesByIds === 'function' ? await this.repo.sitesByIds(siteIds) : [];
+    const siteMap = new Map(sites.map((site) => [site.id, site]));
+    const projectIds = rows.map((row) => {
+      const item = view(row);
+      const site = item.site && typeof item.site === 'object' ? item.site as { id?: string; seo_project_id?: string } : null;
+      const siteId = String(item.site_id ?? site?.id ?? '');
+      return String(item.seo_project_id ?? site?.seo_project_id ?? siteMap.get(siteId)?.seo_project_id ?? '');
+    }).filter(Boolean);
+    const projects = typeof this.repo.projectsByIds === 'function' ? await this.repo.projectsByIds(projectIds) : [];
+    const customerIds = [
+      ...rows.map((row) => String(view(row).customer_id ?? '')),
+      ...sites.map((site) => String(site.customer_id ?? '')),
+      ...projects.map((project) => project.customer_id),
+    ];
+    const customers = await this.customerLookup(customerIds);
+    return attachSeoItemCustomers(
+      rows.map((row) => {
+        const item = view(row);
+        const site = item.site && typeof item.site === 'object' ? item.site as Record<string, unknown> : null;
+        const siteId = String(item.site_id ?? site?.id ?? '');
+        const stored = siteMap.get(siteId);
+        return {
+          ...row,
+          site_id: siteId || item.site_id,
+          site_customer_id: item.site_customer_id ?? stored?.customer_id ?? null,
+          seo_project_id: item.seo_project_id ?? stored?.seo_project_id ?? null,
+          project_name: item.project_name ?? stored?.project_name ?? site?.project_name ?? null,
+        };
+      }),
+      {
+        customers,
+        projects: new Map(projects.map((project) => [project.id, { customerId: project.customer_id, name: project.name }])),
+        sites: new Map(sites.map((site) => [site.id, { customerId: site.customer_id }])),
+      },
+    );
+  }
+
   templates() {
     return SEO_TEMPLATES.map((template) => ({
       code: template.code,
@@ -92,7 +152,7 @@ export class SeoAgentService {
       if (query.customer_id && !/^\d+$/.test(query.customer_id)) throw new BadRequestException({ error: 'invalid_customer_id' });
       if (!this.links) {
         await this.repo.expireDue(ids);
-        const rows = await this.repo.listItems(ids, query.status || null);
+        const rows = await this.enrichItems(await this.repo.listItems(ids, query.status || null));
         const counts = await this.repo.itemCounts(ids);
         return { rows, counts, total: rows.length, limit: 25, offset: 0 };
       }
@@ -118,7 +178,7 @@ export class SeoAgentService {
         offset,
       });
       const counts = await this.repo.itemCounts(ids);
-      return { rows: listed.rows, counts, total: listed.total, limit, offset };
+      return { rows: await this.enrichItems(listed.rows), counts, total: listed.total, limit, offset };
     } catch (err) { this.unavailable(err); }
   }
 
@@ -163,8 +223,10 @@ export class SeoAgentService {
         severity: item.severity,
         payload: item.payload_json,
       });
+      const [enriched] = await this.enrichItems([item as unknown as Record<string, unknown>]);
       return {
         ...item,
+        ...enriched,
         escalation_required: Boolean(item.escalation_required) || escalation.required,
         escalation_reason: item.escalation_reason || escalation.reasons.join('; '),
       };
@@ -568,7 +630,7 @@ export class SeoAgentService {
       from: filter.from || null,
       to: filter.to || null,
     });
-    const rows = queried.filter((row) => itemMatchesExport(row, {
+    const rows = (await this.enrichItems(queried)).filter((row) => itemMatchesExport(row, {
       customerId: filter.customerId,
       siteId: filter.siteId,
       seoProjectIds: filter.seoProjectIds,
@@ -586,8 +648,8 @@ export class SeoAgentService {
     };
     const proposals = rows.filter((row) => types.includes('proposals') && row.proposal_type !== 'alert' && row.proposal_type !== 'report' && row.proposal_type !== 'report_narrative').map((row) => ({
       client_id: row.client_id ?? '',
-      khach_hang: customerName,
-      du_an: row.project_name || blank,
+      khach_hang: String(row.customer_label || customerName),
+      du_an: String(row.customer_project_name || row.project_name || blank),
       external_ref: row.id,
       workflow: row.workflow_code ?? '',
       loai: typeName[row.proposal_type] ?? 'Đề xuất',
@@ -602,8 +664,8 @@ export class SeoAgentService {
     }));
     const alerts = rows.filter((row) => types.includes('alerts') && (row.proposal_type === 'alert' || row.kind === 'alert')).map((row) => ({
       client_id: row.client_id ?? '',
-      khach_hang: customerName,
-      du_an: row.project_name || blank,
+      khach_hang: String(row.customer_label || customerName),
+      du_an: String(row.customer_project_name || row.project_name || blank),
       external_ref: row.id,
       workflow: row.workflow_code ?? '',
       site: row.domain ?? '',
@@ -632,8 +694,8 @@ export class SeoAgentService {
         const suggestions = (row.payload_json.suggestions as Array<Record<string, unknown>>) || [];
         return suggestions.map((item) => ({
           client_id: row.client_id ?? '',
-          khach_hang: customerName,
-          du_an: row.project_name || blank,
+          khach_hang: String(row.customer_label || customerName),
+          du_an: String(row.customer_project_name || row.project_name || blank),
           'trang_mo_coi (dich)': String(item.orphanUrl ?? item.target_url ?? ''),
           trang_nguon_de_xuat: String(item.sourceUrl ?? item.source_url ?? ''),
           anchor_text: String(item.anchorText ?? item.anchor_text ?? ''),
@@ -643,11 +705,25 @@ export class SeoAgentService {
           ghi_chu_mau: '',
         }));
       }),
-      history: [],
+      history: filter.includeHistory === false || typeof this.repo.listExportHistory !== 'function'
+        ? []
+        : (await this.repo.listExportHistory(rows.map((row) => row.id))).map((event) => ({
+        client_id: String(event.client_id ?? ''),
+        khach_hang: customerName,
+        du_an: String(event.project_name || blank),
+        external_ref: String(event.item_id ?? event.external_ref ?? ''),
+        su_kien: String(event.action ?? ''),
+        nguoi_thuc_hien: String(event.actor ?? ''),
+        thoi_gian: event.created_at != null ? String(event.created_at) : '',
+        ghi_chu_quyet_dinh: String(event.note ?? ''),
+        ghi_chu_mau: '',
+      })),
       weekly: types.includes('weekly') ? await this.weeklyExportRows(scope, filter, customerName) : [],
       summaryMetrics: [
         { label: 'Đề xuất chờ duyệt', value: String(proposals.filter((row) => row.trang_thai === 'Chờ duyệt').length), delta: blank },
         { label: 'Đề xuất đã duyệt', value: String(proposals.filter((row) => row.trang_thai === 'Đã duyệt').length), delta: blank },
+        { label: 'Đề xuất từ chối', value: String(proposals.filter((row) => row.trang_thai === 'Từ chối').length), delta: blank },
+        { label: 'Đề xuất hết hạn', value: String(proposals.filter((row) => row.trang_thai === 'Hết hạn').length), delta: blank },
         { label: 'Cảnh báo', value: String(alerts.length), delta: blank },
         { label: 'Lượt click', value: blank, delta: blank },
       ],
@@ -671,8 +747,34 @@ export class SeoAgentService {
     } catch (err) { this.unavailable(err); }
   }
 
+  async siteStore(siteId: string, scope: ClientScope) {
+    try {
+      await this.requireSite(siteId, scope);
+      return await this.repo.loadStore(siteId);
+    } catch (err) { this.unavailable(err); }
+  }
+
   async listSites(scope: ClientScope) {
-    try { return await this.repo.listSites(scope.restricted ? scope.allowedClientIds : null); }
+    try {
+      const rows = await this.repo.listSites(scope.restricted ? scope.allowedClientIds : null);
+      const customers = await this.customerLookup(rows.map((row) => String(row.customer_id ?? '')));
+      return rows.map((row) => {
+        const customerId = String(row.customer_id ?? '');
+        const customer = customers.get(customerId);
+        return {
+          ...row,
+          customer_name: customer?.name ?? null,
+          customer_code: customer?.code ?? null,
+          site_label: siteFilterLabel({
+            domain: String(row.domain ?? ''),
+            customerId,
+            customerName: customer?.name ?? null,
+            projectName: row.project_name ? String(row.project_name) : null,
+            siteId: row.id ? String(row.id) : null,
+          }),
+        };
+      });
+    }
     catch (err) { this.unavailable(err); }
   }
 

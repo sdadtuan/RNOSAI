@@ -29,6 +29,7 @@ export interface SeoHubAlert {
   message: string;
   link: string;
   link_label: string;
+  customer_id?: number | null;
 }
 
 export interface SeoHubSummaryBlock {
@@ -118,10 +119,25 @@ export interface SeoSyncRunRow {
   error_message: string;
 }
 
+export interface SeoClientSiteIdentity {
+  id: string;
+  project_name: string;
+  domain: string;
+  industry: string;
+}
+
+export interface SeoClientSiteUpdateBody {
+  project_name?: string;
+  domain?: string;
+  industry?: string;
+  confirm_domain_change?: boolean;
+}
+
 export interface SeoClientWorkspaceResponse {
   ok: boolean;
   client: SeoHubClientRow;
   settings: SeoClientSettings;
+  sites: SeoClientSiteIdentity[];
   integrations: {
     gsc: SeoIntegrationPublicStatus;
     ga4: SeoIntegrationPublicStatus;

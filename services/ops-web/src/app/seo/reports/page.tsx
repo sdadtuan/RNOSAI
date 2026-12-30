@@ -156,7 +156,7 @@ function SeoReportsContent() {
         const [dashOut, schedOut, alertsOut, attrOut] = await Promise.all([
           fetchSeoDashboard(access, cid, type),
           fetchSeoReportSchedules(access, cid),
-          fetchSeoAlerts(access, 'open'),
+          fetchSeoAlerts(access, 'open', cid),
           fetchSeoAttribution(access, cid, 28),
         ]);
         setDashboard(dashOut.dashboard);
@@ -214,15 +214,16 @@ function SeoReportsContent() {
     if (!dashboard) return [];
     const cards: Array<{ label: string; value: string }> = [];
     const gsc = dashboard.gsc ?? {};
-    if (gsc.clicks != null) cards.push({ label: 'GSC Clicks (28d)', value: String(gsc.clicks) });
-    if (gsc.impressions != null) cards.push({ label: 'Impressions', value: String(gsc.impressions) });
-    if (gsc.avg_ctr != null) cards.push({ label: 'Avg CTR', value: formatAvgCtr(gsc.avg_ctr) });
+    if (gsc.clicks != null) cards.push({ label: 'GSC Clicks (28d) · nguồn GSC', value: String(gsc.clicks) });
+    if (gsc.impressions != null) cards.push({ label: 'Impressions · nguồn GSC', value: String(gsc.impressions) });
+    if (gsc.avg_ctr != null) cards.push({ label: 'Avg CTR · nguồn GSC', value: formatAvgCtr(gsc.avg_ctr) });
+    if (dashboard.avg_position != null) cards.push({ label: 'Vị trí TB · nguồn GSC', value: String(dashboard.avg_position) });
     if (dashboard.critical_issues != null) {
-      cards.push({ label: 'Critical issues', value: String(dashboard.critical_issues) });
+      cards.push({ label: 'Critical issues (lỗi kỹ thuật severity=critical, chưa đóng)', value: String(dashboard.critical_issues) });
     }
     const aeo = dashboard.aeo ?? {};
     if (aeo.coverage_pct != null) cards.push({ label: 'AEO coverage', value: `${aeo.coverage_pct}%` });
-    if (dashboard.open_alerts != null) cards.push({ label: 'Open alerts', value: String(dashboard.open_alerts) });
+    if (dashboard.open_alerts != null) cards.push({ label: 'Open alerts (seo_alerts status=open của client)', value: String(dashboard.open_alerts) });
     if (dashboard.content_by_status) {
       const total = Object.values(dashboard.content_by_status).reduce((s, v) => s + v, 0);
       cards.push({ label: 'Content items', value: String(total) });
@@ -346,8 +347,37 @@ function SeoReportsContent() {
 
             {gscTrendPoints.length > 0 && (
               <div className="page-card stack-gap">
-                <h2 style={{ marginTop: 0, fontSize: '1.1rem' }}>GSC trend</h2>
+                <h2 style={{ marginTop: 0, fontSize: '1.1rem' }}>GSC trend · nguồn Google Search Console</h2>
                 <SeoGscTrendChart points={gscTrendPoints} days={dashboard?.days ?? 28} />
+              </div>
+            )}
+
+            {dashboardType === 'seo' && (
+              <div className="page-card stack-gap">
+                <h2 style={{ marginTop: 0, fontSize: '1.1rem' }}>SEO · top query / page / vị trí</h2>
+                <p className="muted">Kỳ trước: clicks {String(dashboard?.previous_gsc?.clicks ?? 'N/A')} · impressions {String(dashboard?.previous_gsc?.impressions ?? 'N/A')}</p>
+                <div className="data-table-wrap">
+                  <table className="data-table">
+                    <thead><tr><th>Query</th><th>Clicks</th><th>Impressions</th><th>Vị trí</th></tr></thead>
+                    <tbody>
+                      {(dashboard?.top_queries ?? []).map((row) => (
+                        <tr key={String(row.query)}><td>{String(row.query)}</td><td>{String(row.clicks ?? 0)}</td><td>{String(row.impressions ?? 0)}</td><td>{String(row.position ?? 'N/A')}</td></tr>
+                      ))}
+                      {!(dashboard?.top_queries ?? []).length && <tr><td colSpan={4} className="muted">Chưa có query GSC.</td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="data-table-wrap">
+                  <table className="data-table">
+                    <thead><tr><th>Page</th><th>Clicks</th><th>Impressions</th></tr></thead>
+                    <tbody>
+                      {(dashboard?.top_pages ?? []).map((row) => (
+                        <tr key={String(row.page)}><td>{String(row.page)}</td><td>{String(row.clicks ?? 0)}</td><td>{String(row.impressions ?? 0)}</td></tr>
+                      ))}
+                      {!(dashboard?.top_pages ?? []).length && <tr><td colSpan={3} className="muted">Chưa có page GSC.</td></tr>}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
 
@@ -361,7 +391,8 @@ function SeoReportsContent() {
 
             {attribution && (
               <div className="page-card stack-gap">
-                <h2 style={{ marginTop: 0, fontSize: '1.1rem' }}>Organic attribution (28 ngày)</h2>
+                <h2 style={{ marginTop: 0, fontSize: '1.1rem' }}>Organic attribution (28 ngày) · nguồn GA4</h2>
+                {attribution.summary.synced === false ? <p className="muted">GA4 chưa đồng bộ — số liệu hiện N/A, không hiện 0 giả.</p> : null}
                 <div
                   style={{
                     display: 'grid',
@@ -382,7 +413,7 @@ function SeoReportsContent() {
                       <p className="muted" style={{ margin: 0 }}>
                         {item.label}
                       </p>
-                      <strong>{String(item.value ?? '—')}</strong>
+                      <strong>{attribution.summary.synced === false ? 'Chưa đồng bộ' : String(item.value ?? 'N/A')}</strong>
                     </div>
                   ))}
                 </div>
@@ -453,6 +484,7 @@ function SeoReportsContent() {
 
             <div className="page-card stack-gap">
               <h2 style={{ marginTop: 0, fontSize: '1.1rem' }}>Open alerts</h2>
+              <p className="muted">Open alerts = bản ghi seo_alerts status=open của client đang chọn. Critical issues = lỗi kỹ thuật severity critical chưa đóng.</p>
               {alerts.length > 0 ? (
                 <ul style={{ margin: 0, paddingLeft: '1.2rem' }}>
                   {alerts.map((alert) => (
@@ -463,7 +495,7 @@ function SeoReportsContent() {
                       {alert.link ? (
                         <>
                           {' '}
-                          <Link href={withSeoCustomerHref(String(alert.link).replace('/crm/seo', '/seo'), { customerId })} className="nav-link">
+                          <Link href={withSeoCustomerHref(String(alert.link).replace('/crm/seo', '/seo'), { customerId: String(alert.customer_id ?? customerId) })} className="nav-link">
                             Xem
                           </Link>
                         </>

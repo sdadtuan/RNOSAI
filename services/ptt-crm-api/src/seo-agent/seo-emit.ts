@@ -1,3 +1,5 @@
+import { issueSuggestion } from '../seo-common/seo-uat-consolidated';
+
 export type ItemKind = 'proposal' | 'alert' | 'report';
 export type ItemSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
 
@@ -116,14 +118,15 @@ function emitCrawl(domain: string, input: EmitContext, output: Record<string, un
       });
     }
   }
-  const groups = new Map<string, { code: string; severity: ItemSeverity; count: number; urls: string[] }>();
+  const groups = new Map<string, { code: string; severity: ItemSeverity; count: number; urls: string[]; suggestion: string }>();
   for (const issue of issues) {
     const severity = String(issue.severity);
     if (severity !== 'critical' && severity !== 'high') continue;
     const code = String(issue.code || '');
-    const bucket = groups.get(code) || { code, severity: severity as ItemSeverity, count: 0, urls: [] };
+    const bucket = groups.get(code) || { code, severity: severity as ItemSeverity, count: 0, urls: [], suggestion: '' };
     bucket.count += 1;
     if (issue.url) bucket.urls.push(String(issue.url));
+    if (!bucket.suggestion) bucket.suggestion = issueSuggestion(code, issue.suggestion != null ? String(issue.suggestion) : '');
     if (severity === 'critical') bucket.severity = 'critical';
     groups.set(code, bucket);
   }
@@ -142,7 +145,8 @@ function emitCrawl(domain: string, input: EmitContext, output: Record<string, un
           severity: group.severity,
           count: group.count,
           sample_urls: group.urls.slice(0, 5),
-          suggestion: '',
+          urls: group.urls,
+          suggestion: issueSuggestion(group.code, group.suggestion),
         })),
       },
     });

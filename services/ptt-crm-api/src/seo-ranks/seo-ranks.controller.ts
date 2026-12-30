@@ -53,4 +53,21 @@ export class SeoRanksController {
     const sov = await this.ranks.shareOfVoice(id, Number.isNaN(n) ? 10 : n);
     return { ok: true, sov };
   }
+
+  @Get('clients/:id/ranks/history')
+  async history(
+    @Param('id', ParseIntPipe) id: number,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('device') device?: string,
+    @Query('market') market?: string,
+  ) {
+    return this.ranks.listSnapshots(id, { from, to, device, market });
+  }
+
+  @Post('clients/:id/ranks/sync-onboarding')
+  @UseGuards(StaffSeoWriteGuard)
+  async syncOnboarding(@Param('id', ParseIntPipe) id: number) {
+    return this.ranks.syncOnboardingKeywords(id);
+  }
 }

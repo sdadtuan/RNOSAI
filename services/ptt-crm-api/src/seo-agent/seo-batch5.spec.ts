@@ -120,7 +120,8 @@ describe('WF01 crawl', () => {
     expect(slow).toMatchObject({ statusCode: 0, fetchError: 'timeout' });
     expect(persist.pages.some((page) => page.url.endsWith('/ok') && page.statusCode === 200)).toBe(true);
     const issues = result.output.issues as Array<{ code: string; url: string }>;
-    expect(issues.some((issue) => issue.code === 'HTTP_5XX' && issue.url.endsWith('/slow'))).toBe(true);
+    expect(issues.some((issue) => issue.code === 'HTTP_NO_RESPONSE' && issue.url.endsWith('/slow'))).toBe(true);
+    expect(issues.some((issue) => issue.code === 'HTTP_5XX' && issue.url.endsWith('/slow'))).toBe(false);
   });
 
   it('skips a child sitemap on a foreign host and keeps a stored extra host', async () => {

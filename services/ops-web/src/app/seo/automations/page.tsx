@@ -171,7 +171,7 @@ function SeoAutomationsContent() {
               <strong>{String(summary.failed_sync_runs_7d ?? 0)}</strong>
             </div>
             <div className="summary-card">
-              <span className="muted">Open alerts</span>
+              <span className="muted">Open alerts (seo_alerts status=open của client)</span>
               <strong>{String(summary.open_alerts ?? 0)}</strong>
             </div>
             <div className="summary-card">
@@ -196,24 +196,32 @@ function SeoAutomationsContent() {
                 <table className="data-table">
                   <thead>
                     <tr>
+                      <th>Run ID</th>
+                      <th>Client</th>
                       <th>Source</th>
                       <th>Status</th>
                       <th>Started</th>
                       <th>Rows</th>
+                      <th>Error</th>
+                      <th>Cost</th>
                     </tr>
                   </thead>
                   <tbody>
                     {syncRuns.map((r) => (
                       <tr key={String(r.id)}>
+                        <td>{String(r.id ?? '—')}</td>
+                        <td>{String(r.customer_id ?? customerId ?? '—')}</td>
                         <td>{String(r.source)}</td>
                         <td>{String(r.status)}</td>
                         <td className="muted">{formatIctDateTime(r.started_at != null ? String(r.started_at) : null)}</td>
                         <td>{String(r.rows_imported ?? 0)}</td>
+                        <td>{String(r.error ?? r.error_message ?? '—')}</td>
+                        <td>{r.cost_usd != null ? String(r.cost_usd) : '—'}</td>
                       </tr>
                     ))}
                     {!syncRuns.length && (
                       <tr>
-                        <td colSpan={4} className="muted">
+                        <td colSpan={8} className="muted">
                           Chưa có sync run.
                         </td>
                       </tr>
@@ -229,22 +237,30 @@ function SeoAutomationsContent() {
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>Type</th>
+                      <th>Run ID</th>
+                      <th>Client</th>
+                      <th>Workflow</th>
                       <th>Status</th>
                       <th>Created</th>
+                      <th>Error</th>
+                      <th>Cost</th>
                     </tr>
                   </thead>
                   <tbody>
                     {recentJobs.map((j) => (
                       <tr key={String(j.id)}>
-                        <td>{String(j.job_type)}</td>
+                        <td>{String(j.id ?? '—')}</td>
+                        <td>{String(j.customer_id ?? customerId ?? '—')}</td>
+                        <td>{String(j.job_type ?? j.workflow_code ?? '—')}</td>
                         <td>{String(j.status)}</td>
                         <td className="muted">{formatIctDateTime(j.created_at != null ? String(j.created_at) : null)}</td>
+                        <td>{String(j.error ?? j.error_message ?? '—')}</td>
+                        <td>{j.cost_usd != null ? String(j.cost_usd) : '—'}</td>
                       </tr>
                     ))}
                     {!recentJobs.length && (
                       <tr>
-                        <td colSpan={3} className="muted">
+                        <td colSpan={7} className="muted">
                           Chưa có job.
                         </td>
                       </tr>
@@ -259,7 +275,13 @@ function SeoAutomationsContent() {
               <ul style={{ margin: 0, paddingLeft: '1.25rem' }}>
                 {openAlerts.map((a) => (
                   <li key={String(a.id)}>
-                    {String(a.message)} <span className="muted">({String(a.alert_type)})</span>
+                    {String(a.message)} <span className="muted">({String(a.alert_type)} · client {String(a.customer_id ?? '—')})</span>
+                    {a.link ? (
+                      <>
+                        {' '}
+                        <Link href={withSeoCustomerHref(String(a.link).replace('/crm/seo', '/seo'), { customerId: String(a.customer_id ?? customerId) })} className="nav-link">Xem</Link>
+                      </>
+                    ) : null}
                   </li>
                 ))}
                 {!openAlerts.length && <li className="muted">Không có alert mở.</li>}

@@ -52,6 +52,9 @@ export interface SeoImportBundle {
   projectKind?: string | null;
   /** SERIAL id from seo_aeo.seo_projects. Not the spend-scope project_id UUID. */
   seoProjectId?: string | null;
+  /** Existing SEO Agent site. When set, onboarding updates this site instead of inserting another website. */
+  siteId?: string | null;
+  confirmDomainChange?: boolean;
   channel?: 'crm' | 'pdf' | null;
   instantiateWorkflows?: boolean;
   aiDailyCapUsd?: number | null;

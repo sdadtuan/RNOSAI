@@ -44,7 +44,7 @@ export function ExportDialog({ token, open, onClose, initialCustomerId = '', sit
   const [from, setFrom] = useState(shiftIsoDate(today, -7));
   const [to, setTo] = useState(today);
   const [types, setTypes] = useState<string[]>(TYPES.map((item) => item.id));
-  const [statuses, setStatuses] = useState<string[]>(['pending', 'approved', 'rejected', 'open']);
+  const [statuses, setStatuses] = useState<string[]>(['pending', 'approved', 'rejected', 'expired', 'open']);
   const [history, setHistory] = useState(true);
   const [chart, setChart] = useState(true);
   const [adding, setAdding] = useState(false);

@@ -65,7 +65,12 @@ export function parseRankCsv(csvText: string, today = new Date().toISOString().s
     headers.forEach((h, idx) => {
       row[h] = cols[idx] ?? '';
     });
-    const phrase = (row.phrase || row.keyword || '').trim();
+    const phrase = String(row.phrase || row.keyword || '')
+      .normalize('NFC')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/[.,;:!?…]+$/g, '')
+      .trim();
     if (!phrase) {
       errors.push({ line: lineNo, error: 'Thiếu phrase/keyword.' });
       continue;

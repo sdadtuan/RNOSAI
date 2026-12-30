@@ -49,6 +49,7 @@ export class SeoTechnicalRepository implements OnModuleDestroy {
       impact_notes: String(row.impact_notes ?? ''),
       assignee_id: row.assignee_id != null ? Number(row.assignee_id) : null,
       discovered_at: row.discovered_at != null ? String(row.discovered_at) : null,
+      last_checked_at: row.last_checked_at != null ? String(row.last_checked_at) : (row.discovered_at != null ? String(row.discovered_at) : null),
       resolved_at: row.resolved_at != null ? String(row.resolved_at) : null,
       crm_task_id: row.crm_task_id != null ? Number(row.crm_task_id) : null,
       lifecycle_id: row.lifecycle_id != null ? Number(row.lifecycle_id) : null,
@@ -205,6 +206,20 @@ export class SeoTechnicalRepository implements OnModuleDestroy {
     );
     const urls = pages.rows.map((r) => r.url).filter(Boolean);
     if (urls.length) return urls;
+    const sites = await this.db.query<{ domain: string }>(
+      `SELECT domain FROM seo_agent_sites
+       WHERE customer_id = $1 AND COALESCE(domain, '') <> ''
+       ORDER BY domain ASC`,
+      [customerId],
+    );
+    const siteDomains = sites.rows.map((row) => String(row.domain ?? '')).filter(Boolean);
+    if (siteDomains.length) {
+      return siteDomains.slice(0, limit).map((d) => {
+        let url = d.trim();
+        if (!url.startsWith('http')) url = `https://${url}`;
+        return `${url.replace(/\/$/, '')}/`;
+      });
+    }
     const settings = await this.db.query<{ domains_json: unknown }>(
       `SELECT domains_json FROM ${SCHEMA}.seo_client_settings WHERE customer_id = $1`,
       [customerId],
@@ -251,22 +266,42 @@ export class SeoTechnicalRepository implements OnModuleDestroy {
     const result = await this.db.query(
       `SELECT
          COUNT(*) AS snapshot_count,
+         COUNT(DISTINCT url) AS url_count,
          AVG(lcp_ms) AS avg_lcp_ms,
          AVG(cls) AS avg_cls,
+         AVG(inp_ms) AS avg_inp_ms,
          AVG(performance_score) AS avg_performance_score,
-         SUM(CASE WHEN cwv_rating = 'pass' THEN 1 ELSE 0 END) * 100.0 / NULLIF(COUNT(*), 0) AS pass_rate_pct
+         SUM(CASE WHEN cwv_rating = 'pass' THEN 1 ELSE 0 END) AS pass_count,
+         SUM(CASE WHEN cwv_rating = 'incomplete' OR inp_ms IS NULL THEN 1 ELSE 0 END) AS incomplete_count,
+         SUM(CASE WHEN cwv_rating = 'pass' THEN 1 ELSE 0 END) * 100.0 / NULLIF(COUNT(*) FILTER (WHERE cwv_rating <> 'incomplete' AND inp_ms IS NOT NULL), 0) AS pass_rate_pct,
+         MAX(checked_at) AS checked_at,
+         MAX(source) AS source
        FROM ${SCHEMA}.seo_cwv_snapshots
        WHERE customer_id = $1 AND checked_at >= NOW() - ($2 || ' days')::interval`,
       [customerId, String(days)],
     );
     const row = result.rows[0] ?? {};
+    const snapshotCount = Number(row.snapshot_count ?? 0);
+    const incomplete = Number(row.incomplete_count ?? 0);
+    const passCount = Number(row.pass_count ?? 0);
+    const measured = Math.max(0, snapshotCount - incomplete);
     return {
-      pass_rate_pct: Math.round(Number(row.pass_rate_pct ?? 0) * 10) / 10,
+      pass_rate_pct: measured ? Math.round(Number(row.pass_rate_pct ?? 0) * 10) / 10 : null,
       avg_lcp_ms: row.avg_lcp_ms != null ? Math.round(Number(row.avg_lcp_ms)) : null,
       avg_cls: row.avg_cls != null ? Math.round(Number(row.avg_cls) * 1000) / 1000 : null,
+      avg_inp_ms: row.avg_inp_ms != null ? Math.round(Number(row.avg_inp_ms)) : null,
       avg_performance_score:
         row.avg_performance_score != null ? Math.round(Number(row.avg_performance_score) * 10) / 10 : null,
-      snapshot_count: Number(row.snapshot_count ?? 0),
+      snapshot_count: snapshotCount,
+      pass_count: passCount,
+      incomplete_count: incomplete,
+      url_count: Number(row.url_count ?? 0),
+      device: 'mobile',
+      source: String(row.source ?? 'pagespeed'),
+      checked_at: row.checked_at != null ? String(row.checked_at) : null,
+      formula: measured
+        ? `Tỷ lệ đạt = ${passCount}/${measured} snapshot đủ LCP+INP+CLS. Snapshot thiếu INP = incomplete, không tính đạt.`
+        : 'N/A – chưa đủ INP để tính tỷ lệ đạt',
     };
   }
 

@@ -44,6 +44,10 @@ export interface SeoDashboardResponse {
   sync_runs?: Array<Record<string, unknown>>;
   sync_runs_recent?: Array<Record<string, unknown>>;
   open_alerts?: number;
+  top_queries?: Array<Record<string, unknown>>;
+  top_pages?: Array<Record<string, unknown>>;
+  avg_position?: number | null;
+  previous_gsc?: Record<string, unknown>;
   /** Sections left at their default because a seo_aeo table or column is missing (42P01/42703). */
   degraded?: SeoDegradedSection[];
 }

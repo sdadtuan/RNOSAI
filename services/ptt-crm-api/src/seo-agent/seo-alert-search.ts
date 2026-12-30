@@ -20,10 +20,15 @@ export function foldVietnamese(raw: string): string {
 
 export function alertTitleSearchSql(paramIndex: number, foldedIndex: number): string {
   return `(
-    regexp_replace(i.title, '\\s+', ' ', 'g') ILIKE $${paramIndex}
-    OR translate(lower(regexp_replace(i.title, '\\s+', ' ', 'g')), '${VI_FROM}', '${VI_TO}') ILIKE $${foldedIndex}
-    OR COALESCE(i.external_ref, '') ILIKE $${paramIndex}
-    OR COALESCE(s.domain, '') ILIKE $${paramIndex}
+    regexp_replace(i.title, '\\s+', ' ', 'g') ILIKE $${paramIndex} ESCAPE '\\'
+    OR translate(lower(regexp_replace(i.title, '\\s+', ' ', 'g')), '${VI_FROM}', '${VI_TO}') ILIKE $${foldedIndex} ESCAPE '\\'
+    OR COALESCE(i.external_ref, '') ILIKE $${paramIndex} ESCAPE '\\'
+    OR COALESCE(s.domain, '') ILIKE $${paramIndex} ESCAPE '\\'
+    OR COALESCE(i.workflow_code, '') ILIKE $${paramIndex} ESCAPE '\\'
+    OR COALESCE(i.summary, '') ILIKE $${paramIndex} ESCAPE '\\'
+    OR COALESCE(i.payload_json->>'detail', '') ILIKE $${paramIndex} ESCAPE '\\'
+    OR COALESCE(i.payload_json::text, '') ILIKE $${paramIndex} ESCAPE '\\'
+    OR regexp_replace(i.title, '\\s+', ' ', 'g') ILIKE $${paramIndex} ESCAPE '\\'
   )`;
 }
 
