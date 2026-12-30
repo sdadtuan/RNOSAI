@@ -99,6 +99,7 @@ Các cờ này nằm ở `CONTENT_CATALOG` (Python) / `META_AGENT_CONTENT_FLAG_C
 | `PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED` | OFF | TC.5 | Đã gắn ở E3: verifier claim bằng code (FR-17.22, FR-A.6b) và nối job hết hạn KB |
 | `PTT_META_AGENT_ASSET_GENERATION_ENABLED` | OFF | TC.3 | `AssetGenerator` sinh ảnh/video, provenance, trần chi phí |
 | `PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED` | OFF | TC.4 | Đã gắn ở E4: Compliance Checker bằng code. Không cần cờ LLM. Tắt thì route trả 404 và cổng lên lịch từ chối |
+| `PTT_META_AGENT_CONTENT_IMAGE_CHECK_REAL_ENABLED` | OFF | TC.4 / Đợt 2B | OCR Tesseract cục bộ và kiểm tra ảnh. Chỉ chạy khi `PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED` cũng bật. Đối chiếu claim trên ảnh cần thêm `PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED`. Tắt thì giữ luồng mock và cho test tiêm bộ đọc giả |
 | `PTT_META_AGENT_CONTENT_APPROVAL_ENABLED` | OFF | TC.6 | Đã gắn ở E6: duyệt CA1–CA3, uỷ quyền, SLA giờ làm việc, khủng hoảng, shadow CA1, xuất bài. Không tự duyệt |
 | `PTT_META_AGENT_CONTENT_CHANNEL_CONNECT_ENABLED` | OFF | TC.7 | Kết nối kênh FB Page/IG, quyền, PPA |
 | `PTT_META_AGENT_CONTENT_PUBLISH_ENABLED` | OFF | TC.8 | Hàng đợi đăng bài (chưa gọi Meta thật) |
@@ -111,7 +112,7 @@ Các cờ này nằm ở `CONTENT_CATALOG` (Python) / `META_AGENT_CONTENT_FLAG_C
 | `PTT_META_AGENT_CONTENT_AUTO_REPLY_ENABLED` | OFF | TC.12 | Tự gửi trả lời có allowlist, cửa sổ 24 giờ |
 | `NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED` | OFF | E0, gắn ở E2 | Cờ trang ops-web và portal-web. E2: pillar và lịch. E6: `/meta/agent/content-approvals` và portal `/meta/content-approvals` |
 
-Python liệt kê 15 tên qua `content_flag_names()`, Nest qua `contentFlagNames()`.
+Python liệt kê 16 tên qua `content_flag_names()`, Nest qua `contentFlagNames()`. Đợt 2B thêm `PTT_META_AGENT_CONTENT_IMAGE_CHECK_REAL_ENABLED`, mặc định OFF.
 
 ## Cờ GĐ4 CRM (W4.1–W4.7)
 

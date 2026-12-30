@@ -956,6 +956,9 @@ def _evaluate(approval: ContentApproval, cur: Any, tenant: str, client: str, cyc
         gate = content_compliance_gate(
             cur.connection, tenant_id=tenant, client_id=client,
             item_id=str(cycle["content_item_id"]), variant_id=cycle.get("variant_id"),
+            require_image_files=content_flag_enabled(
+                "PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED",
+            ),
         )
     except Exception:
         gate = {"allowed": False}

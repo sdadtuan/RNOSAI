@@ -9,7 +9,8 @@ import json
 import re
 from typing import Any, Mapping
 
-from ptt_meta.content_compliance import ComplianceError, ContentCompliance, compliance_enabled
+from ptt_meta.content_compliance import ComplianceError, compliance_enabled
+from ptt_meta.content_image_checks import build_content_compliance
 
 _ITEM = r"[0-9a-fA-F-]{36}"
 ROUTES = (
@@ -71,7 +72,7 @@ def dispatch_compliance(deps: Any, who: Any, method: str, path: str, query: Mapp
         return 400, {"error": "client_id_required"}
     if not _scope_ok(who, client_id):
         return 403, {"error": "client_scope_denied"}
-    service = ContentCompliance(deps.connect)
+    service = build_content_compliance(deps.connect)
     item_id = params.get("item_id") or ""
     try:
         if path.endswith("/check"):

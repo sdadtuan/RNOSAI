@@ -31,6 +31,7 @@ SERVER = (
     "PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED",
     "PTT_META_AGENT_ASSET_GENERATION_ENABLED",
     "PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED",
+    "PTT_META_AGENT_CONTENT_IMAGE_CHECK_REAL_ENABLED",
     "PTT_META_AGENT_CONTENT_APPROVAL_ENABLED",
     "PTT_META_AGENT_CONTENT_CHANNEL_CONNECT_ENABLED",
     "PTT_META_AGENT_CONTENT_PUBLISH_ENABLED",
@@ -48,7 +49,7 @@ _TS_ENTRY = re.compile(r'\{\s*name:\s*"(PTT_META_AGENT_[A-Z0-9_]+_ENABLED)"\s*,\
 class TestContentFlags(unittest.TestCase):
     def test_exactly_the_14_server_names_and_one_page_flag(self) -> None:
         self.assertEqual(tuple(flag.name for flag in CONTENT_CATALOG), SERVER)
-        self.assertEqual(len(set(SERVER)), 14)
+        self.assertEqual(len(set(SERVER)), 15)
         self.assertEqual(CONTENT_UI_FLAGS, (UI,))
         self.assertEqual(content_flag_names(), SERVER + (UI,))
         for flag in CONTENT_CATALOG:
@@ -166,6 +167,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "ptt_meta/content_compliance_api.py",
             "ptt_meta/content_generation.py",
             "ptt_meta/content_graph_http.py",
+            "ptt_meta/content_image_checks.py",
             "ptt_meta/content_insights.py",
             "ptt_meta/content_kill.py",
             "ptt_meta/content_planning.py",
@@ -201,6 +203,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "PTT_META_AGENT_CONTENT_GENERATION_ENABLED",
             "PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED",
             "PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED",
+            "PTT_META_AGENT_CONTENT_IMAGE_CHECK_REAL_ENABLED",
             "PTT_META_AGENT_ASSET_GENERATION_ENABLED",
             "PTT_META_AGENT_CONTENT_APPROVAL_ENABLED",
             "PTT_META_AGENT_CONTENT_CHANNEL_CONNECT_ENABLED",
