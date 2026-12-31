@@ -23,6 +23,7 @@ const CLIENT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   beforeAll(async () => {
     pool = new Pool({ connectionString: url, max: 2 });
     await q(`DELETE FROM seo_gsc_url_inspections WHERE customer_id = 5`);
+    await q(`DELETE FROM seo_gsc_sitemap_urls WHERE customer_id = 5`);
     await q(`DELETE FROM seo_gsc_sitemap_snapshots WHERE customer_id = 5`);
     await q(`DELETE FROM seo_agent_pages WHERE site_id IN (SELECT id FROM seo_agent_sites WHERE customer_id = 5 AND domain = 'index-gd1b.example')`);
     await q(`DELETE FROM seo_agent_sites WHERE customer_id = 5 AND domain = 'index-gd1b.example'`);
@@ -40,8 +41,15 @@ const CLIENT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
       [site],
     );
     await q(
-      `INSERT INTO seo_gsc_sitemap_snapshots (customer_id, site_id, sitemap_path, submitted_urls, fetched_at)
-       VALUES (5, $1::uuid, 'https://index-gd1b.example/sitemap.xml', 2, '2026-12-03T03:00:00Z')`,
+      `INSERT INTO seo_gsc_sitemap_urls (customer_id, site_id, sitemap_url, url, lastmod, fetched_at) VALUES
+       (5, $1::uuid, 'https://index-gd1b.example/sitemap.xml', 'https://index-gd1b.example/a', '2026-12-01', '2026-12-03T03:00:00Z'),
+       (5, $1::uuid, 'https://index-gd1b.example/sitemap.xml', 'https://index-gd1b.example/b', NULL, '2026-12-03T03:00:00Z')`,
+      [site],
+    );
+    await q(
+      `INSERT INTO seo_gsc_url_inspections
+         (customer_id, site_id, url, inspected_at, verdict, coverage_state, indexed)
+       VALUES (5, $1::uuid, 'https://index-gd1b.example/crawl-only', '2026-12-04T03:00:00Z', 'PASS', 'Submitted and indexed', TRUE)`,
       [site],
     );
     await q(
@@ -61,6 +69,7 @@ const CLIENT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     if (previous === undefined) delete process.env.SEO_GSC_INDEX_ENABLED;
     else process.env.SEO_GSC_INDEX_ENABLED = previous;
     await q(`DELETE FROM seo_gsc_url_inspections WHERE site_id = $1::uuid`, [site]);
+    await q(`DELETE FROM seo_gsc_sitemap_urls WHERE site_id = $1::uuid`, [site]);
     await q(`DELETE FROM seo_gsc_sitemap_snapshots WHERE site_id = $1::uuid`, [site]);
     await q(`DELETE FROM seo_gsc_inspection_jobs WHERE site_id = $1::uuid`, [site]);
     await q(`DELETE FROM seo_agent_pages WHERE site_id = $1::uuid`, [site]);
@@ -76,10 +85,17 @@ const CLIENT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     try {
       const screen = await service.readForCustomer('5', '2026-12');
       const kpis = await service.reportKpis('5', '2026-12');
-      expect(screen.sitemapUrlCount).toBe(2);
+      expect(screen.sitemapUrlCount).toBeNull();
+      expect(screen.sitemapUrlReason).toBe('Chưa có dữ liệu. Lý do: chưa đồng bộ Sitemaps.');
       expect(screen.indexedUrlCount).toBe(1);
+      expect(screen.inspectionProgress).toBe('đã kiểm 2/2 URL sitemap');
+      expect(screen.rows.map((row) => row.url).sort()).toEqual([
+        'https://index-gd1b.example/a',
+        'https://index-gd1b.example/b',
+      ]);
       expect(screen.notIndexedByReason['Crawled - currently not indexed']).toBe(1);
-      expect(kpis).toEqual({ sitemapPages: screen.sitemapUrlCount, indexedPages: screen.indexedUrlCount });
+      expect(kpis.sitemapPages).toBe(screen.sitemapUrlCount);
+      expect(kpis.indexedPages).toBe(screen.indexedUrlCount);
       const month: MonthData = {
         cwv: [], gscDaily: [], gscWindows: [], gscQueries: [], gscPages: [], issues: [],
         technicalAudit: null, geoAudit: null, geo: [], proposals: [], approvals: [],
@@ -94,6 +110,21 @@ const CLIENT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     }
   });
 
+  it('uses the Sitemaps API snapshot for KPI 11 and does not count crawl-only inspections', async () => {
+    process.env.SEO_GSC_INDEX_ENABLED = '1';
+    await q(
+      `INSERT INTO seo_gsc_sitemap_snapshots (customer_id, site_id, sitemap_path, submitted_urls, fetched_at)
+       VALUES (5, $1::uuid, 'https://index-gd1b.example/sitemap.xml', 2, '2026-12-03T03:00:00Z')`,
+      [site],
+    );
+    const screen = await service.readForCustomer('5', '2026-12');
+    const kpis = await service.reportKpis('5', '2026-12');
+    expect(screen.sitemapUrlCount).toBe(2);
+    expect(screen.indexedUrlCount).toBe(1);
+    expect(kpis.sitemapPages).toBe(2);
+    expect(kpis.indexedPages).toBe(1);
+  });
+
   it('returns Chưa có dữ liệu for KPI 11 and 12 when the flag is off', async () => {
     delete process.env.SEO_GSC_INDEX_ENABLED;
     const screen = await service.readForCustomer('5', '2026-12');
@@ -101,6 +132,9 @@ const CLIENT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     expect(screen.sitemapUrlCount).toBeNull();
     expect(screen.indexedUrlCount).toBeNull();
     expect(screen.sourceStatus).toBe('tắt cờ');
-    expect(kpis).toEqual({ sitemapPages: null, indexedPages: null });
+    expect(kpis.sitemapPages).toBeNull();
+    expect(kpis.indexedPages).toBeNull();
+    expect(kpis.sitemapReason).toBeNull();
+    expect(kpis.indexedReason).toBeNull();
   });
 });

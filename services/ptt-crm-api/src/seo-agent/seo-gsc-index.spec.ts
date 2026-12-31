@@ -1,6 +1,11 @@
+import { generateKeyPairSync } from 'crypto';
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { resetGscTokenCache } from './seo-gsc';
 import { parseSitemapList, submittedFromContents } from './seo-gsc-sitemaps';
+import { collectSitemapUrls, parseSitemapXml, SITEMAP_XML_TIMEOUT_MS } from './seo-sitemap-xml';
+import { buildFieldValues } from './seo-monthly-report.fields';
+import { emptySnapshot } from './seo-monthly-report.fixtures';
 import {
   GSC_INSPECT_DAILY_QUOTA,
   GSC_INSPECT_PER_MINUTE,
@@ -120,9 +125,11 @@ describe('GĐ1-B GSC index', () => {
       const repo = {
         inspectionsForPeriod: async () => ([
           { url: 'https://example.test/a', indexed: true, coverageState: 'Submitted and indexed', inspectedAt: '2026-12-02T17:00:00.000Z', siteId: 's1' },
+          { url: 'https://example.test/outside', indexed: true, coverageState: 'Submitted and indexed', inspectedAt: '2026-12-02T17:00:00.000Z', siteId: 's1' },
         ]),
         latestSitemaps: async () => ([{ path: 'https://example.test/sitemap.xml', submittedUrls: 4, fetchedAt: '2026-12-02T00:00:00.000Z' }]),
-        crawlUrlCount: async () => ({ count: 4, asOf: '2026-12-01T00:00:00.000Z' }),
+        latestSitemapUrls: async () => ({ urls: ['https://example.test/a', 'https://example.test/b'], asOf: '2026-12-02T00:00:00.000Z' }),
+        crawlUrlCount: async () => ({ count: 9, asOf: '2026-12-01T00:00:00.000Z' }),
       };
       const inputs = {
         listManualInputs: async () => [],
@@ -133,13 +140,147 @@ describe('GĐ1-B GSC index', () => {
       const kpis = await service.reportKpis('5', '2026-12');
       expect(screen.sitemapUrlCount).toBe(4);
       expect(screen.indexedUrlCount).toBe(1);
-      expect(kpis).toEqual({ sitemapPages: screen.sitemapUrlCount, indexedPages: screen.indexedUrlCount });
+      expect(screen.inspectionProgress).toBe('đã kiểm 1/2 URL sitemap');
+      expect(kpis.sitemapPages).toBe(screen.sitemapUrlCount);
+      expect(kpis.indexedPages).toBe(screen.indexedUrlCount);
       expect(screen.daily[0]?.day).toBe('2026-12-03');
+      expect(screen.sitemapCompare.find((row) => row.source === 'XML sitemap (WF01 crawl)')?.urlCount).toBe(9);
     } finally {
       globalThis.fetch = blocked;
       if (previous === undefined) delete process.env.SEO_GSC_INDEX_ENABLED;
       else process.env.SEO_GSC_INDEX_ENABLED = previous;
     }
+  });
+
+  it('does not fall KPI 11 back to the crawl URL count', async () => {
+    const previous = process.env.SEO_GSC_INDEX_ENABLED;
+    process.env.SEO_GSC_INDEX_ENABLED = '1';
+    try {
+      const { SeoGscIndexService } = await import('./seo-gsc-index.service');
+      const repo = {
+        inspectionsForPeriod: async () => [],
+        latestSitemaps: async () => [],
+        latestSitemapUrls: async () => ({ urls: [], asOf: null }),
+        crawlUrlCount: async () => ({ count: 9, asOf: '2026-12-01T00:00:00.000Z' }),
+      };
+      const service = new SeoGscIndexService(repo as never, { listManualInputs: async () => [], listSourceStatus: async () => [] } as never);
+      const screen = await service.readForCustomer('5', '2026-12');
+      const kpis = await service.reportKpis('5', '2026-12');
+      expect(screen.sitemapUrlCount).toBeNull();
+      expect(screen.sitemapUrlReason).toBe('Chưa có dữ liệu. Lý do: chưa đồng bộ Sitemaps.');
+      expect(kpis.sitemapPages).toBeNull();
+      expect(screen.sitemapCompare.find((row) => row.source === 'XML sitemap (WF01 crawl)')).toEqual({
+        source: 'XML sitemap (WF01 crawl)',
+        urlCount: 9,
+        asOf: '2026-12-01T00:00:00.000Z',
+      });
+    } finally {
+      if (previous === undefined) delete process.env.SEO_GSC_INDEX_ENABLED;
+      else process.env.SEO_GSC_INDEX_ENABLED = previous;
+    }
+  });
+
+  it('parses a sitemap index and a urlset, and fetches with the configured timeout', async () => {
+    expect(parseSitemapXml('<sitemapindex><sitemap><loc>https://example.test/child.xml</loc></sitemap></sitemapindex>').index).toBe(true);
+    const parsed = parseSitemapXml('<urlset><url><loc>https://example.test/a</loc><lastmod>2026-12-01</lastmod></url></urlset>');
+    expect(parsed.entries).toEqual([{ url: 'https://example.test/a', lastmod: '2026-12-01' }]);
+    const calls: Array<{ url: string; timeoutMs: number }> = [];
+    const collected = await collectSitemapUrls({
+      baseUrl: 'https://example.test/',
+      startUrl: 'https://example.test/sitemap.xml',
+      http: async (req) => {
+        calls.push({ url: req.url, timeoutMs: req.timeoutMs });
+        if (req.url.endsWith('/sitemap.xml')) {
+          return { status: 200, headers: {}, body: '<sitemapindex><sitemap><loc>https://example.test/child.xml</loc></sitemap></sitemapindex>' };
+        }
+        return { status: 200, headers: {}, body: '<urlset><url><loc>https://example.test/a</loc><lastmod>2026-12-02</lastmod></url><url><loc>https://example.test/b</loc></url></urlset>' };
+      },
+    });
+    expect(collected.urls.map((row) => row.url)).toEqual(['https://example.test/a', 'https://example.test/b']);
+    expect(calls.every((call) => call.timeoutMs === SITEMAP_XML_TIMEOUT_MS)).toBe(true);
+  });
+
+  it('rejects an oversized sitemap and truncates at the URL cap', async () => {
+    await expect(collectSitemapUrls({
+      baseUrl: 'https://example.test/',
+      startUrl: 'https://example.test/sitemap.xml',
+      maxBytes: 20,
+      http: async () => ({ status: 200, headers: {}, body: '<urlset><url><loc>https://example.test/a</loc></url></urlset>' }),
+    })).rejects.toThrow('sitemap_xml_too_large');
+    const collected = await collectSitemapUrls({
+      baseUrl: 'https://example.test/',
+      startUrl: 'https://example.test/sitemap.xml',
+      maxUrls: 1,
+      http: async () => ({
+        status: 200,
+        headers: {},
+        body: '<urlset><url><loc>https://example.test/a</loc></url><url><loc>https://other.test/x</loc></url><url><loc>https://example.test/b</loc></url></urlset>',
+      }),
+    });
+    expect(collected.urls.map((row) => row.url)).toEqual(['https://example.test/a']);
+    expect(collected.truncated).toBe(true);
+  });
+
+  it('inspects the sitemap XML URL set and not the crawl set', async () => {
+    const previous = process.env.SEO_GSC_INDEX_ENABLED;
+    process.env.SEO_GSC_INDEX_ENABLED = '1';
+    const inspected: string[] = [];
+    resetGscTokenCache();
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    try {
+      const { SeoGscIndexService } = await import('./seo-gsc-index.service');
+      const saved: string[] = [];
+      const repo = {
+        siteForCustomer: async () => ({ siteId: 's1', gscProperty: 'sc-domain:example.test', sitemapUrl: 'https://example.test/sitemap.xml', baseUrl: 'https://example.test/' }),
+        saveSitemaps: async () => undefined,
+        replaceSitemapUrls: async (_c: string, _s: string, _m: string, rows: Array<{ url: string }>) => { saved.push(...rows.map((row) => row.url)); },
+        loadJob: async () => null,
+        saveJob: async () => undefined,
+        saveInspections: async () => undefined,
+        sitemapUrlsFromCrawl: async () => ['https://example.test/crawl-only'],
+      };
+      const service = new SeoGscIndexService(repo as never, { upsertSourceStatus: async () => ({}) } as never);
+      const result = await service.runJob({
+        customerId: '5',
+        period: '2026-12',
+        env: { SEO_GSC_SERVICE_ACCOUNT_JSON: JSON.stringify({ client_email: 'gsc@example.test', private_key: pem }) },
+        now: new Date('2026-12-15T03:00:00Z'),
+        http: async (req) => {
+          if (req.url.includes('/sitemaps')) return { status: 200, headers: {}, body: JSON.stringify({ sitemap: [{ path: 'https://example.test/sitemap.xml', contents: [{ submitted: 2 }] }] }) };
+          if (req.url.includes('oauth2') || req.url.includes('token')) return { status: 200, headers: {}, body: JSON.stringify({ access_token: 't', expires_in: 3600 }) };
+          if (req.url.endsWith('/sitemap.xml')) {
+            return { status: 200, headers: {}, body: '<urlset><url><loc>https://example.test/a</loc></url><url><loc>https://example.test/b</loc></url></urlset>' };
+          }
+          if (req.url.includes('urlInspection')) {
+            const body = JSON.parse(String(req.body)) as { inspectionUrl: string };
+            inspected.push(body.inspectionUrl);
+            return { status: 200, headers: {}, body: JSON.stringify({ inspectionResult: { indexStatusResult: { verdict: 'PASS', coverageState: 'Submitted and indexed' } } }) };
+          }
+          return { status: 404, headers: {}, body: '' };
+        },
+      });
+      expect(saved).toEqual(['https://example.test/a', 'https://example.test/b']);
+      expect(inspected).toEqual(['https://example.test/a', 'https://example.test/b']);
+      expect(inspected).not.toContain('https://example.test/crawl-only');
+      expect(result.inspected).toBe(2);
+    } finally {
+      if (previous === undefined) delete process.env.SEO_GSC_INDEX_ENABLED;
+      else process.env.SEO_GSC_INDEX_ENABLED = previous;
+    }
+  });
+
+  it('writes the Sitemaps missing reason on the report when KPI 11 is empty, and keeps the old note when no reason is set', () => {
+    const ctx = { preparedBy: 'A', generatedAt: new Date('2026-12-31T00:00:00Z') };
+    const plain = buildFieldValues(emptySnapshot(), { kind: 'none' }, ctx);
+    expect((plain.t_kpi_notes as { rows: Array<{ note: string | null }> }).rows[10]?.note).toBe('Chưa có nguồn dữ liệu sitemap');
+    const missing = emptySnapshot();
+    missing.kpi11Note = 'Chưa có dữ liệu. Lý do: chưa đồng bộ Sitemaps.';
+    missing.kpi12Note = 'Chưa có dữ liệu. Lý do: Chưa có kết quả URL Inspection trong kỳ.';
+    const noted = buildFieldValues(missing, { kind: 'none' }, ctx);
+    const notes = (noted.t_kpi_notes as { rows: Array<{ note: string | null }> }).rows;
+    expect(notes[10]?.note).toBe('Chưa có dữ liệu. Lý do: chưa đồng bộ Sitemaps.');
+    expect(notes[11]?.note).toBe('Chưa có dữ liệu. Lý do: Chưa có kết quả URL Inspection trong kỳ.');
   });
 
   it('keeps the monthly report reader free of GSC, GA4, PSI, and LLM imports', () => {

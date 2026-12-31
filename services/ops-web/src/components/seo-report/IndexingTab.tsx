@@ -61,9 +61,10 @@ export function IndexingTab({
         </select>
       </label>
       <ul>
-        <li>URL sitemap: {show(data.sitemapUrlCount, reason)}</li>
-        <li>URL đã gửi (Sitemaps API): {show(data.submittedUrlCount, reason)}</li>
-        <li>URL đã kiểm: {show(data.inspectedUrlCount, reason)}</li>
+        <li>URL sitemap (Sitemaps API): {data.sitemapUrlCount == null ? (data.sitemapUrlReason || 'Chưa có dữ liệu. Lý do: chưa đồng bộ Sitemaps.') : data.sitemapUrlCount}</li>
+        <li>URL đã gửi (Sitemaps API): {data.submittedUrlCount == null ? (data.sitemapUrlReason || 'Chưa có dữ liệu. Lý do: chưa đồng bộ Sitemaps.') : data.submittedUrlCount}</li>
+        <li>URL sitemap XML: {show(data.sitemapXmlUrlCount, 'chưa tải sitemap XML')}</li>
+        <li>{data.inspectionProgress || show(data.inspectedUrlCount, reason)}</li>
         <li>Tỷ lệ URL đã kiểm: {data.inspectionRatio == null ? show(null, reason) : `${Math.round(data.inspectionRatio * 1000) / 10}%`}</li>
         <li>URL đã index: {show(data.indexedUrlCount, reason)}</li>
         <li>Tỷ lệ index: {data.indexRate == null ? show(null, reason) : `${Math.round(data.indexRate * 1000) / 10}%`}</li>

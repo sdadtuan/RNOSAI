@@ -210,6 +210,8 @@ export function buildSnapshot(input: SnapshotInput): MonthlySnapshot {
     approvals: [...current.approvals].sort((a, b) => a.at.localeCompare(b.at)).slice(0, LIMITS.approvals),
     kpis: computeKpis(current),
     previousKpis: previous ? computeKpis(previous) : Object.fromEntries(Array.from({ length: 20 }, (_, i) => [String(i + 1), null])),
+    kpi11Note: current.kpi11Note ?? null,
+    kpi12Note: current.kpi12Note ?? null,
   };
 }
 

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { saigonDate } from './seo-gsc';
 import { GSC_INSPECT_PACE_MS, inspectGscUrl, runInspectionBatch, summarizeInspections } from './seo-gsc-inspection';
 import { listGscSitemaps } from './seo-gsc-sitemaps';
+import { collectSitemapUrls } from './seo-sitemap-xml';
 import { SeoGscIndexRepository } from './seo-gsc-index.repository';
 import { SeoHttp } from './seo-http';
 import { ictDate, parseMonth } from './seo-monthly-report.util';
@@ -14,11 +15,14 @@ export interface IndexingScreen {
   period: string;
   flagOn: boolean;
   sitemapUrlCount: number | null;
+  sitemapUrlReason: string | null;
   submittedUrlCount: number | null;
+  sitemapXmlUrlCount: number | null;
   inspectedUrlCount: number | null;
   indexedUrlCount: number | null;
   indexRate: number | null;
   inspectionRatio: number | null;
+  inspectionProgress: string | null;
   notIndexedByReason: Record<string, number>;
   knownUrlCount: number | null;
   knownUrlReason: string | null;
@@ -45,39 +49,45 @@ export class SeoGscIndexService {
       return emptyScreen(customerId, period, 'tắt cờ', 'tắt cờ');
     }
     const inspections = await this.repo.inspectionsForPeriod(customerId, month.fromDate, month.toDate);
-    const summary = summarizeInspections(inspections);
     const sitemaps = await this.repo.latestSitemaps(customerId, month.toDate);
     const submitted = sitemaps.reduce<number | null>((sum, row) => {
       if (row.submittedUrls == null) return sum;
       return (sum ?? 0) + row.submittedUrls;
     }, null);
+    const sitemapXml = await this.repo.latestSitemapUrls(customerId, month.toDate);
+    const sitemapSet = new Set(sitemapXml.urls);
+    const inSitemap = inspections.filter((row) => sitemapSet.has(row.url));
+    const summary = summarizeInspections(inSitemap);
     const crawl = await this.repo.crawlUrlCount(customerId);
     const crawlCount = crawl.count;
     const approved = await this.approvedKnownUrls(customerId, period);
     const stored = (await this.inputs.listSourceStatus(customerId, period)).find((row) => row.source === 'gsc_url_inspection');
     const dailyMap = new Map<string, { inspected: number; indexed: number }>();
-    for (const row of inspections) {
+    for (const row of inSitemap) {
       const day = ictDate(row.inspectedAt);
       const current = dailyMap.get(day) ?? { inspected: 0, indexed: 0 };
       current.inspected += 1;
       if (row.indexed) current.indexed += 1;
       dailyMap.set(day, current);
     }
-    const rows = inspections
+    const rows = inSitemap
       .filter((row) => !status || (status === 'indexed' ? row.indexed : !row.indexed))
       .map((row) => ({ url: row.url, coverageState: row.coverageState, indexed: row.indexed, inspectedAt: row.inspectedAt }));
     const missing = summary.inspected === 0;
-    const sitemapUrlCount = submitted ?? (crawlCount > 0 ? crawlCount : null);
+    const xmlCount = sitemapXml.urls.length;
     return {
       customerId,
       period,
       flagOn: true,
-      sitemapUrlCount,
+      sitemapUrlCount: submitted,
+      sitemapUrlReason: submitted == null ? 'Chưa có dữ liệu. Lý do: chưa đồng bộ Sitemaps.' : null,
       submittedUrlCount: submitted,
+      sitemapXmlUrlCount: xmlCount > 0 ? xmlCount : null,
       inspectedUrlCount: missing ? null : summary.inspected,
       indexedUrlCount: missing ? null : summary.indexed,
       indexRate: missing ? null : summary.indexRate,
-      inspectionRatio: missing || crawlCount <= 0 ? null : summary.inspected / crawlCount,
+      inspectionRatio: missing || xmlCount <= 0 ? null : summary.inspected / xmlCount,
+      inspectionProgress: xmlCount > 0 ? `đã kiểm ${missing ? 0 : summary.inspected}/${xmlCount} URL sitemap` : null,
       notIndexedByReason: summary.byReason,
       knownUrlCount: approved,
       knownUrlReason: approved == null ? 'Chưa có dữ liệu. Lý do: chưa nhập file Page indexing đã duyệt.' : null,
@@ -86,17 +96,30 @@ export class SeoGscIndexService {
       daily: [...dailyMap.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([day, value]) => ({ day, ...value })),
       rows,
       sitemapCompare: [
-        { source: 'XML sitemap (WF01)', urlCount: crawlCount > 0 ? crawlCount : null, asOf: crawl.asOf },
+        { source: 'XML sitemap (WF01 crawl)', urlCount: crawlCount > 0 ? crawlCount : null, asOf: crawl.asOf },
+        { source: 'Sitemap XML đã tải', urlCount: xmlCount > 0 ? xmlCount : null, asOf: sitemapXml.asOf },
         { source: 'Sitemaps API', urlCount: submitted, asOf: sitemaps[0]?.fetchedAt ?? null },
-        { source: 'URL Inspection', urlCount: missing ? null : summary.inspected, asOf: inspections.at(-1)?.inspectedAt ?? null },
+        { source: 'URL Inspection', urlCount: missing ? null : summary.inspected, asOf: inSitemap.at(-1)?.inspectedAt ?? null },
       ],
     };
   }
 
   /** Same numbers the monthly report uses for KPI 11 and KPI 12. Reads CRM only. */
-  async reportKpis(customerId: string, period: string): Promise<{ sitemapPages: number | null; indexedPages: number | null }> {
+  async reportKpis(customerId: string, period: string): Promise<{
+    sitemapPages: number | null;
+    indexedPages: number | null;
+    sitemapReason: string | null;
+    indexedReason: string | null;
+  }> {
     const screen = await this.readForCustomer(customerId, period);
-    return { sitemapPages: screen.sitemapUrlCount, indexedPages: screen.indexedUrlCount };
+    return {
+      sitemapPages: screen.sitemapUrlCount,
+      indexedPages: screen.indexedUrlCount,
+      sitemapReason: screen.flagOn ? screen.sitemapUrlReason : null,
+      indexedReason: screen.flagOn && screen.indexedUrlCount == null
+        ? `Chưa có dữ liệu. Lý do: ${screen.sourceReason || 'chưa đồng bộ URL Inspection'}.`
+        : null,
+    };
   }
 
   async runJob(input: {
@@ -119,13 +142,28 @@ export class SeoGscIndexService {
       await this.writeSource(input.customerId, input.period, 'lỗi nguồn', reason);
       return { status: 'lỗi nguồn', inspected: 0, reason };
     }
-    const crawled = await this.repo.sitemapUrlsFromCrawl(site.siteId);
+    const startUrl = site.sitemapUrl || `${site.baseUrl.replace(/\/$/, '')}/sitemap.xml`;
+    let sitemapUrls: string[] = [];
+    try {
+      const collected = await collectSitemapUrls({ http: input.http, startUrl, baseUrl: site.baseUrl });
+      await this.repo.replaceSitemapUrls(input.customerId, site.siteId, startUrl, collected.urls, now);
+      sitemapUrls = collected.urls.map((row) => row.url);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'sitemap_xml_failed';
+      await this.writeSource(input.customerId, input.period, 'lỗi nguồn', reason);
+      return { status: 'lỗi nguồn', inspected: 0, reason };
+    }
+    if (!sitemapUrls.length) {
+      await this.writeSource(input.customerId, input.period, 'chưa đồng bộ', 'Sitemap XML không có URL.');
+      return { status: 'chưa đồng bộ', inspected: 0, reason: 'Sitemap XML không có URL.' };
+    }
     let job = await this.repo.loadJob(site.siteId);
-    if (!job || job.period !== input.period || job.status === 'done') {
+    const sameUrls = job && job.urls.length === sitemapUrls.length && job.urls.every((url, index) => url === sitemapUrls[index]);
+    if (!job || job.period !== input.period || job.status === 'done' || !sameUrls) {
       job = {
         customerId: input.customerId,
         period: input.period,
-        urls: crawled,
+        urls: sitemapUrls,
         nextIndex: 0,
         usedOnQuotaDate: 0,
         quotaDate,
@@ -175,11 +213,14 @@ function emptyScreen(customerId: string, period: string, reason: string, status 
     period,
     flagOn: seoGscIndexEnabled(),
     sitemapUrlCount: null,
+    sitemapUrlReason: status === 'tắt cờ' ? null : 'Chưa có dữ liệu. Lý do: chưa đồng bộ Sitemaps.',
     submittedUrlCount: null,
+    sitemapXmlUrlCount: null,
     inspectedUrlCount: null,
     indexedUrlCount: null,
     indexRate: null,
     inspectionRatio: null,
+    inspectionProgress: null,
     notIndexedByReason: {},
     knownUrlCount: null,
     knownUrlReason: `Chưa có dữ liệu. Lý do: ${reason}.`,

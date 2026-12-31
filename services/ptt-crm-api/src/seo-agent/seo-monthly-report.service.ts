@@ -93,6 +93,8 @@ export class SeoMonthlyReportService {
       const previousIndex = await this.indexing.reportKpis(customerId, previousPeriod.month);
       current.sitemapPages = currentIndex.sitemapPages;
       current.indexedPages = currentIndex.indexedPages;
+      current.kpi11Note = currentIndex.sitemapReason;
+      current.kpi12Note = currentIndex.indexedReason;
       previous.sitemapPages = previousIndex.sitemapPages;
       previous.indexedPages = previousIndex.indexedPages;
     }

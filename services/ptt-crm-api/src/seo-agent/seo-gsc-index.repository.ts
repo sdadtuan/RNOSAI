@@ -3,6 +3,7 @@ import { Pool } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { GscSitemap } from './seo-gsc-sitemaps';
 import { InspectionJobState, UrlInspection } from './seo-gsc-inspection';
+import { SitemapXmlEntry } from './seo-sitemap-xml';
 
 @Injectable()
 export class SeoGscIndexRepository implements OnModuleDestroy {
@@ -20,9 +21,9 @@ export class SeoGscIndexRepository implements OnModuleDestroy {
     this.pool = null;
   }
 
-  async siteForCustomer(customerId: string): Promise<{ siteId: string; gscProperty: string | null; sitemapUrl: string | null } | null> {
+  async siteForCustomer(customerId: string): Promise<{ siteId: string; gscProperty: string | null; sitemapUrl: string | null; baseUrl: string } | null> {
     const result = await this.db().query(
-      `SELECT id::text, gsc_property, sitemap_url
+      `SELECT id::text, gsc_property, sitemap_url, base_url
          FROM seo_agent_sites
         WHERE customer_id = $1::bigint AND active
         ORDER BY created_at
@@ -35,6 +36,7 @@ export class SeoGscIndexRepository implements OnModuleDestroy {
       siteId: String(row.id),
       gscProperty: row.gsc_property ? String(row.gsc_property) : null,
       sitemapUrl: row.sitemap_url ? String(row.sitemap_url) : null,
+      baseUrl: String(row.base_url),
     };
   }
 
@@ -147,6 +149,36 @@ export class SeoGscIndexRepository implements OnModuleDestroy {
       submittedUrls: row.submitted_urls == null ? null : Number(row.submitted_urls),
       fetchedAt: new Date(String(row.fetched_at)).toISOString(),
     }));
+  }
+
+  async replaceSitemapUrls(customerId: string, siteId: string, sitemapUrl: string, rows: SitemapXmlEntry[], fetchedAt: Date): Promise<void> {
+    await this.db().query(`DELETE FROM seo_gsc_sitemap_urls WHERE site_id = $1::uuid`, [siteId]);
+    for (const row of rows) {
+      await this.db().query(
+        `INSERT INTO seo_gsc_sitemap_urls (customer_id, site_id, sitemap_url, url, lastmod, fetched_at)
+         VALUES ($1::bigint, $2::uuid, $3, $4, $5, $6::timestamptz)`,
+        [customerId, siteId, sitemapUrl, row.url, row.lastmod, fetchedAt.toISOString()],
+      );
+    }
+  }
+
+  async latestSitemapUrls(customerId: string, toDate: string): Promise<{ urls: string[]; asOf: string | null }> {
+    const latest = await this.db().query(
+      `SELECT MAX(fetched_at) AS as_of
+         FROM seo_gsc_sitemap_urls
+        WHERE customer_id = $1::bigint
+          AND (fetched_at AT TIME ZONE 'Asia/Saigon')::date <= $2::date`,
+      [customerId, toDate],
+    );
+    const asOfRaw = latest.rows[0]?.as_of;
+    if (!asOfRaw) return { urls: [], asOf: null };
+    const result = await this.db().query(
+      `SELECT url FROM seo_gsc_sitemap_urls
+        WHERE customer_id = $1::bigint AND fetched_at = $2::timestamptz
+        ORDER BY url`,
+      [customerId, asOfRaw],
+    );
+    return { urls: result.rows.map((row) => String(row.url)), asOf: new Date(String(asOfRaw)).toISOString() };
   }
 
   async crawlUrlCount(customerId: string): Promise<{ count: number; asOf: string | null }> {

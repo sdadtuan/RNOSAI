@@ -330,11 +330,14 @@ export interface IndexingReport {
   period: string;
   flagOn: boolean;
   sitemapUrlCount: number | null;
+  sitemapUrlReason: string | null;
   submittedUrlCount: number | null;
+  sitemapXmlUrlCount: number | null;
   inspectedUrlCount: number | null;
   indexedUrlCount: number | null;
   indexRate: number | null;
   inspectionRatio: number | null;
+  inspectionProgress: string | null;
   notIndexedByReason: Record<string, number>;
   knownUrlCount: number | null;
   knownUrlReason: string | null;

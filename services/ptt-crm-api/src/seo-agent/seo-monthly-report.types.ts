@@ -120,10 +120,12 @@ export interface MonthData {
   geo: GeoRow[];
   proposals: ProposalRow[];
   approvals: ApprovalLogRow[];
-  /** KPI 11. null when the index flag is off or CRM has no sitemap URL count. */
+  /** KPI 11. null when the index flag is off or CRM has no Sitemaps API snapshot. */
   sitemapPages?: number | null;
-  /** KPI 12. null when the index flag is off or CRM has no inspection rows. */
+  /** KPI 12. null when the index flag is off or CRM has no inspection rows in the sitemap URL set. */
   indexedPages?: number | null;
+  kpi11Note?: string | null;
+  kpi12Note?: string | null;
 }
 
 export interface MonthlySnapshot {
@@ -146,6 +148,8 @@ export interface MonthlySnapshot {
   /** Number of the KPI row (1..20) to its value. null = no data. */
   kpis: Record<string, number | null>;
   previousKpis: Record<string, number | null>;
+  kpi11Note?: string | null;
+  kpi12Note?: string | null;
 }
 
 export interface NarrativePlanRow {

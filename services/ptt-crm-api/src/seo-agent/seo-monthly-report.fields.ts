@@ -75,6 +75,8 @@ export function buildFieldValues(snapshot: MonthlySnapshot, narrative: Narrative
     Array.from({ length: 20 }, (_, i) => {
       const n = i + 1;
       if ((n === 11 || n === 12) && snapshot.kpis[String(n)] != null) return { note: null };
+      if (n === 11 && snapshot.kpi11Note) return { note: snapshot.kpi11Note };
+      if (n === 12 && snapshot.kpi12Note) return { note: snapshot.kpi12Note };
       return { note: KPI_NOTES[n] ?? null };
     }),
   );
