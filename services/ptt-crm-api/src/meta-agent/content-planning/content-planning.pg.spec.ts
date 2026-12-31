@@ -13,6 +13,22 @@ import { ContentPlanningService } from './content-planning.service';
 const DB_URL = (process.env.PTT_META_CONTENT_E2_TEST_DATABASE_URL ?? '').trim();
 const describeDb = DB_URL ? describe : describe.skip;
 const FLAG = 'PTT_META_AGENT_CONTENT_PLANNING_ENABLED';
+async function withTenant(pool: Pool, tenant: string, sql: string, values: unknown[] = []) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`SELECT set_config('app.tenant_id', $1, true)`, [tenant]);
+    const result = await client.query(sql, values);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 const PROPOSAL = {
   client_id: CLIENT_A1,
   date_from: '2027-03-01',
@@ -48,8 +64,8 @@ describeDb('content planning concurrent propose', () => {
   });
 
   afterAll(async () => {
-    await admin.query('DELETE FROM content_calendar WHERE tenant_id = $1', [TENANT_A]);
-    await admin.query('DELETE FROM content_pillars WHERE tenant_id = $1', [TENANT_A]);
+    await withTenant(admin, TENANT_A, 'DELETE FROM content_calendar WHERE tenant_id = $1', [TENANT_A]);
+    await withTenant(admin, TENANT_A, 'DELETE FROM content_pillars WHERE tenant_id = $1', [TENANT_A]);
     await admin.query('DELETE FROM clients WHERE id = $1', [CLIENT_A1]);
     await admin.query('DELETE FROM tenants WHERE id = $1', [TENANT_A]);
     await admin.end();
@@ -59,9 +75,11 @@ describeDb('content planning concurrent propose', () => {
 
   beforeEach(async () => {
     process.env[FLAG] = '1';
-    await admin.query('DELETE FROM content_calendar WHERE tenant_id = $1', [TENANT_A]);
-    await admin.query('DELETE FROM content_pillars WHERE tenant_id = $1', [TENANT_A]);
-    await admin.query(
+    await withTenant(admin, TENANT_A, 'DELETE FROM content_calendar WHERE tenant_id = $1', [TENANT_A]);
+    await withTenant(admin, TENANT_A, 'DELETE FROM content_pillars WHERE tenant_id = $1', [TENANT_A]);
+    await withTenant(
+      admin,
+      TENANT_A,
       `INSERT INTO content_pillars (tenant_id, client_id, name, objective, target_share)
        VALUES ($1, $2, 'FAKE A', 'awareness', 1)`,
       [TENANT_A, CLIENT_A1],
@@ -91,7 +109,9 @@ describeDb('content planning concurrent propose', () => {
       const code = item.reason?.code ?? item.reason?.response?.error ?? String(item.reason);
       expect(code).toBe('calendar_range_not_empty');
     }
-    const rows = await admin.query(
+    const rows = await withTenant(
+      admin,
+      TENANT_A,
       'SELECT channel, planned_at FROM content_calendar WHERE tenant_id = $1 AND client_id = $2',
       [TENANT_A, CLIENT_A1],
     );

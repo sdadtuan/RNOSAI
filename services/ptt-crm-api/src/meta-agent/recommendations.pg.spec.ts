@@ -24,6 +24,23 @@ const describeDb = SAFE ? describe : describe.skip;
 const SPECS = path.resolve(__dirname, '../../../../docs/specs');
 const ddl = (name: string) => fs.readFileSync(path.join(SPECS, name), 'utf8');
 
+/** FORCE RLS binds the table owner. Fixture writes and admin reads set the row tenant. */
+async function withTenant(pool: Pool, tenant: string, sql: string, values: unknown[] = []) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`SELECT set_config('app.tenant_id', $1, true)`, [tenant]);
+    const result = await client.query(sql, values);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 const ADMIN_A = 'aaaaaaaa-0000-4000-8000-000000000001';
 const APPROVER_A1 = 'aaaaaaaa-0000-4000-8000-000000000002';
 const NO_ASSIGNMENT = 'aaaaaaaa-0000-4000-8000-000000000003';
@@ -48,10 +65,12 @@ describeDb('recommendations API against real Postgres', () => {
   const saved: Record<string, string | undefined> = {};
 
   async function fresh() {
+    for (const tenant of [TENANT_A, TENANT_B]) {
+      await withTenant(admin, tenant, 'DELETE FROM meta_recommendation_feedback');
+      await withTenant(admin, tenant, 'DELETE FROM meta_policy_evaluations');
+      await withTenant(admin, tenant, 'DELETE FROM meta_recommendations');
+    }
     await admin.query(`
-      DELETE FROM meta_recommendation_feedback;
-      DELETE FROM meta_policy_evaluations;
-      DELETE FROM meta_recommendations;
       DELETE FROM staff_user_clients;
       DELETE FROM tenant_role_assignments;
       DELETE FROM staff_users;
@@ -90,7 +109,9 @@ describeDb('recommendations API against real Postgres', () => {
       await admin.query('INSERT INTO staff_user_clients (user_id, client_id) VALUES ($1, $2)', [user, client]);
     }
     const insertRec = (id: string, tenant: string, client: string, status: string, expiresSql: string, label: string) =>
-      admin.query(
+      withTenant(
+        admin,
+        tenant,
         `INSERT INTO meta_recommendations
            (id, tenant_id, client_id, ad_account_id, type, object_id, action, reason, evidence, expected_impact,
             confidence, measurement_method, risk_level, playbook_code, status, expires_at, idempotency_key, data_fingerprint)
@@ -106,7 +127,9 @@ describeDb('recommendations API against real Postgres', () => {
     await insertRec(R.a1Deny, TENANT_A, CLIENT_A1, 'chờ duyệt', future, 'cmp_a1_deny');
     await insertRec(R.a2Pending, TENANT_A, CLIENT_A2, 'chờ duyệt', future, 'cmp_a2');
     await insertRec(R.b1Pending, TENANT_B, CLIENT_B1, 'chờ duyệt', future, 'cmp_b1');
-    await admin.query(
+    await withTenant(
+      admin,
+      TENANT_A,
       `INSERT INTO meta_policy_evaluations (id, tenant_id, recommendation_id, decision, checks, explanation, stage)
        VALUES (gen_random_uuid(), $1, $2, 'DENY', '[]', 'Ad set đang học', 'simulate')`,
       [TENANT_A, R.a1Deny],
@@ -167,7 +190,7 @@ describeDb('recommendations API against real Postgres', () => {
     await expect(api.detail(as(ADMIN_A), R.b1Pending)).rejects.toMatchObject({ status: 404 });
     await expect(api.feedback(as(ADMIN_A), R.b1Pending, { decision: 'accept' })).rejects.toMatchObject({ status: 404 });
     await expect(api.list(as(ADMIN_A), { client_id: CLIENT_B1 })).rejects.toMatchObject({ status: 403 });
-    const row = await admin.query('SELECT status FROM meta_recommendations WHERE id = $1', [R.b1Pending]);
+    const row = await withTenant(admin, TENANT_B, 'SELECT status FROM meta_recommendations WHERE id = $1', [R.b1Pending]);
     expect(row.rows[0].status).toBe('chờ duyệt');
   });
 
@@ -178,7 +201,7 @@ describeDb('recommendations API against real Postgres', () => {
     await expect(api.list(as(APPROVER_A1), { client_id: CLIENT_A2 })).rejects.toMatchObject({ status: 403 });
     await expect(api.detail(as(APPROVER_A1), R.a2Pending)).rejects.toMatchObject({ status: 404 });
     await expect(api.feedback(as(APPROVER_A1), R.a2Pending, { decision: 'accept' })).rejects.toMatchObject({ status: 404 });
-    expect((await admin.query('SELECT status FROM meta_recommendations WHERE id = $1', [R.a2Pending])).rows[0].status).toBe('chờ duyệt');
+    expect((await withTenant(admin, TENANT_A, 'SELECT status FROM meta_recommendations WHERE id = $1', [R.a2Pending])).rows[0].status).toBe('chờ duyệt');
     expect((await api.detail(as(APPROVER_A1), R.a1Pending)).row).toMatchObject({ id: R.a1Pending, client_name: 'Khách mẫu A1' });
   });
 
@@ -210,11 +233,11 @@ describeDb('recommendations API against real Postgres', () => {
   it('feedback is atomic, uses the authenticated user as decided_by and cannot be repeated', async () => {
     const out = await api.feedback(as(APPROVER_A1), R.a1Pending, { decision: 'accept', decided_by: 'someone-else' } as never);
     expect(out).toEqual({ ok: true, status: 'accepted_manual' });
-    const rows = await admin.query('SELECT decided_by, decision FROM meta_recommendation_feedback WHERE recommendation_id = $1', [R.a1Pending]);
+    const rows = await withTenant(admin, TENANT_A, 'SELECT decided_by, decision FROM meta_recommendation_feedback WHERE recommendation_id = $1', [R.a1Pending]);
     expect(rows.rows).toEqual([{ decided_by: APPROVER_A1, decision: 'accept' }]);
-    expect((await admin.query('SELECT status FROM meta_recommendations WHERE id = $1', [R.a1Pending])).rows[0].status).toBe('accepted_manual');
+    expect((await withTenant(admin, TENANT_A, 'SELECT status FROM meta_recommendations WHERE id = $1', [R.a1Pending])).rows[0].status).toBe('accepted_manual');
     await expect(api.feedback(as(APPROVER_A1), R.a1Pending, { decision: 'postpone' })).rejects.toMatchObject({ status: 409 });
-    expect((await admin.query('SELECT count(*)::int AS n FROM meta_recommendation_feedback')).rows[0].n).toBe(1);
+    expect((await withTenant(admin, TENANT_A, 'SELECT count(*)::int AS n FROM meta_recommendation_feedback')).rows[0].n).toBe(1);
   });
 
   it('an expired recommendation cannot be decided (409) and stays unchanged', async () => {
@@ -222,8 +245,8 @@ describeDb('recommendations API against real Postgres', () => {
       status: 409,
       response: { error: 'recommendation_expired' },
     });
-    expect((await admin.query('SELECT status FROM meta_recommendations WHERE id = $1', [R.a1Expired])).rows[0].status).toBe('chờ duyệt');
-    expect((await admin.query('SELECT count(*)::int AS n FROM meta_recommendation_feedback')).rows[0].n).toBe(0);
+    expect((await withTenant(admin, TENANT_A, 'SELECT status FROM meta_recommendations WHERE id = $1', [R.a1Expired])).rows[0].status).toBe('chờ duyệt');
+    expect((await withTenant(admin, TENANT_A, 'SELECT count(*)::int AS n FROM meta_recommendation_feedback')).rows[0].n).toBe(0);
   });
 
   it('a policy DENY row cannot be accepted or postponed, but can be rejected (can_decide stays true for the reject)', async () => {
@@ -263,7 +286,7 @@ describeDb('recommendations API against real Postgres', () => {
     ]);
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
     expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
-    expect((await admin.query('SELECT count(*)::int AS n FROM meta_recommendation_feedback WHERE recommendation_id = $1', [R.a1Pending])).rows[0].n).toBe(1);
+    expect((await withTenant(admin, TENANT_A, 'SELECT count(*)::int AS n FROM meta_recommendation_feedback WHERE recommendation_id = $1', [R.a1Pending])).rows[0].n).toBe(1);
   });
 
   /**
@@ -310,7 +333,11 @@ describeDb('recommendations API against real Postgres', () => {
       );
       expect(who.rows[0]).toEqual({ u: ROLE, rolsuper: false, rolbypassrls: false });
       expect((await rolePool.query('SELECT count(*)::int AS n FROM meta_recommendations')).rows[0].n).toBe(0);
-      expect((await admin.query('SELECT count(*)::int AS n FROM meta_recommendations')).rows[0].n).toBe(6);
+      // FORCE RLS binds this NOSUPERUSER owner too. Without app.tenant_id the owner sees no recommendation row.
+      expect((await admin.query('SELECT count(*)::int AS n FROM meta_recommendations')).rows[0].n).toBe(0);
+      const visibleA = await withTenant(admin, TENANT_A, 'SELECT count(*)::int AS n FROM meta_recommendations');
+      const visibleB = await withTenant(admin, TENANT_B, 'SELECT count(*)::int AS n FROM meta_recommendations');
+      expect(visibleA.rows[0].n + visibleB.rows[0].n).toBe(6);
     });
 
     it('list / detail / kpi / feedback still work per tenant, and never cross tenants', async () => {
@@ -323,7 +350,7 @@ describeDb('recommendations API against real Postgres', () => {
       await expect(roleApi.feedback(as(ADMIN_A), R.b1Pending, { decision: 'accept' })).rejects.toMatchObject({ status: 404 });
       expect((await roleApi.kpi(as(ADMIN_A))).rows).toEqual([{ decision: 'accept', n: 1 }]);
       expect((await roleApi.kpi(as(ADMIN_B))).rows).toEqual([]);
-      expect((await admin.query('SELECT status FROM meta_recommendations WHERE id = $1', [R.b1Pending])).rows[0].status).toBe('chờ duyệt');
+      expect((await withTenant(admin, TENANT_B, 'SELECT status FROM meta_recommendations WHERE id = $1', [R.b1Pending])).rows[0].status).toBe('chờ duyệt');
     });
   });
 });
