@@ -1,7 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { Pool } from 'pg';
+import { FeatureFlagsRuntimeService } from '../../feature-flags/feature-flags.runtime';
 import { withMetaTenantTransaction } from '../../meta-alerts/meta-tenant-scope';
 import { assetGenerationEnabled } from './content-assets.rules';
 import { verifyAssetSignature } from './content-assets.sign';
@@ -14,13 +15,14 @@ const KEY = /^tenant\/[0-9a-f-]{36}\/client\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(jpg|
 export class ContentAssetsFileService {
   private pool: Pool | null = null;
 
+  constructor(@Optional() private readonly runtime?: FeatureFlagsRuntimeService) {}
+
   private get db(): Pool {
     if (!this.pool) this.pool = new Pool({ connectionString: process.env.DATABASE_URL });
     return this.pool;
   }
 
   async open(query: Record<string, unknown>): Promise<{ bytes: Buffer; mime: string }> {
-    if (!assetGenerationEnabled()) throw new NotFoundException({ error: 'asset_generation_disabled' });
     const tenantId = String(query.tenant_id ?? '');
     const clientId = String(query.client_id ?? '');
     const assetId = String(query.asset_id ?? '');
@@ -32,6 +34,13 @@ export class ContentAssetsFileService {
       sig: String(query.sig ?? ''),
     });
     if (!ok) throw new NotFoundException({ error: 'not_found' });
+    if (this.runtime) {
+      await this.runtime.primeTenant(tenantId);
+      const enabled = this.runtime.runWithTenant(tenantId, () => assetGenerationEnabled());
+      if (!enabled) throw new NotFoundException({ error: 'asset_generation_disabled' });
+    } else if (!assetGenerationEnabled()) {
+      throw new NotFoundException({ error: 'asset_generation_disabled' });
+    }
     const row = await withMetaTenantTransaction(this.db, tenantId, async (client) => {
       const found = await client.query(
         `SELECT mime, storage_ref FROM content_assets

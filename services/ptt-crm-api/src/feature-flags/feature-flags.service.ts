@@ -15,6 +15,7 @@ import type { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import {
   ALL_META_FLAGS,
   DANGEROUS_FLAGS,
+  DEFAULT_TENANT_WRITE_FLAGS,
   FLAG_DEPENDS_ON,
   FLAG_LABELS,
   SYSTEM_FLAG_GROUPS,
@@ -47,9 +48,17 @@ export type FlagWriteBody = {
   attestation?: { key?: string; note?: string };
 };
 
+type PrereqContext = {
+  versions: Set<string>;
+  token: boolean;
+  langs: Set<string>;
+  maturity: { cpql: number; roas: number };
+};
+
 @Injectable()
 export class FeatureFlagsService implements OnModuleDestroy {
   private pool: Pool | null = null;
+  private langsCache: { at: number; langs: Set<string> } | null = null;
 
   constructor(
     private readonly config: AppConfigService,
@@ -118,11 +127,12 @@ export class FeatureFlagsService implements OnModuleDestroy {
     await this.runtime.primeTenant(principal.tenantId);
     const rows = await this.loadStates(principal.tenantId);
     const safety = await this.safety(principal.tenantId);
+    const context = await this.prerequisiteContext(principal.tenantId, rows);
     const flags = [];
     for (const name of ALL_META_FLAGS) {
       const effective = this.runtime.runWithTenant(principal.tenantId, () => this.runtime.effectiveSync(name));
       const state = rows.get(name);
-      const checks = await this.prerequisites(principal.tenantId, name, rows, safety);
+      const checks = this.prerequisites(principal.tenantId, name, rows, safety, context);
       flags.push({
         name,
         label: FLAG_LABELS[name] ?? name,
@@ -173,6 +183,12 @@ export class FeatureFlagsService implements OnModuleDestroy {
     const { principal, canWrite } = await this.access(staff);
     if (!canWrite) throw new ForbiddenException({ error: 'feature_flags_write_forbidden' });
     if (!ALL_META_FLAGS.includes(flagName)) throw new BadRequestException({ error: 'unknown_flag' });
+    if (DEFAULT_TENANT_WRITE_FLAGS.has(flagName)) {
+      const allowed = (process.env.PTT_META_AGENT_DEFAULT_TENANT_ID ?? '').trim();
+      if (!allowed || allowed !== principal.tenantId) {
+        throw new ForbiddenException({ error: 'feature_flags_default_tenant_required' });
+      }
+    }
     const reason = String(body.reason ?? '').trim();
     if (reason.length < 5) throw new BadRequestException({ error: 'reason_required' });
     if (body.config && Object.prototype.hasOwnProperty.call(body.config, 'pilot_target_ids')) {
@@ -194,11 +210,12 @@ export class FeatureFlagsService implements OnModuleDestroy {
     await this.runtime.primeTenant(principal.tenantId);
     const rows = await this.loadStates(principal.tenantId);
     const safety = await this.safety(principal.tenantId);
+    const context = await this.prerequisiteContext(principal.tenantId, rows);
     const turningOn = body.enabled === true;
     const turningOff = body.enabled === false;
 
     if (turningOn) {
-      const checks = await this.prerequisites(principal.tenantId, flagName, rows, safety);
+      const checks = this.prerequisites(principal.tenantId, flagName, rows, safety, context);
       const failed = checks.filter((item) => item.blocking && !item.ok);
       if (failed.length) throw new ConflictException({ error: 'prerequisites_failed', checks: failed });
       if (DANGEROUS_FLAGS.has(flagName) && String(body.typed_confirmation ?? '') !== flagName) {
@@ -218,6 +235,7 @@ export class FeatureFlagsService implements OnModuleDestroy {
     }
 
     const actor = staff?.sub ? String(staff.sub) : principal.userId;
+    const actorEmail = staff?.email ? String(staff.email) : null;
     await this.withTenant(principal.tenantId, async (client) => {
       const names = turningOff ? [flagName, ...cascade] : [flagName];
       for (const name of names) {
@@ -245,17 +263,27 @@ export class FeatureFlagsService implements OnModuleDestroy {
              last_reason = EXCLUDED.last_reason`,
           [principal.tenantId, name, nextEnabled, JSON.stringify(config), JSON.stringify(attestations), actor, reason],
         );
+        const action = body.attestation?.key ? 'attestation' : body.config ? 'config_update' : 'toggle';
+        const oldState: Record<string, unknown> = { enabled: previous?.enabled ?? false };
+        const newState: Record<string, unknown> = { enabled: nextEnabled };
+        if (action !== 'toggle') {
+          oldState.config = this.publicConfig(previous?.config_json);
+          oldState.attestations = previous?.attestations_json ?? {};
+          newState.config = this.publicConfig(config);
+          newState.attestations = attestations;
+        }
         await client.query(
           `INSERT INTO feature_flag_audit_log
-             (tenant_id, flag_name, action, old_state, new_state, actor_user_id, reason, typed_confirmation, prerequisites_snapshot)
-           VALUES ($1::uuid, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, $9::jsonb)`,
+             (tenant_id, flag_name, action, old_state, new_state, actor_user_id, actor_email, reason, typed_confirmation, prerequisites_snapshot)
+           VALUES ($1::uuid, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, $9, $10::jsonb)`,
           [
             principal.tenantId,
             name,
-            body.attestation?.key ? 'attestation' : body.config ? 'config_update' : 'toggle',
-            JSON.stringify({ enabled: previous?.enabled ?? false }),
-            JSON.stringify({ enabled: nextEnabled }),
+            action,
+            JSON.stringify(oldState),
+            JSON.stringify(newState),
             actor,
+            actorEmail,
             reason,
             body.typed_confirmation ?? null,
             JSON.stringify({ cascade }),
@@ -277,8 +305,9 @@ export class FeatureFlagsService implements OnModuleDestroy {
   }
 
   private pilotIds(rows: Map<string, StateRow>): string[] {
-    const envRaw = process.env.PTT_META_CONTENT_PILOT_TARGET_IDS;
-    if (typeof envRaw === 'string' && envRaw.trim()) {
+    if (Object.prototype.hasOwnProperty.call(process.env, 'PTT_META_CONTENT_PILOT_TARGET_IDS')) {
+      const envRaw = process.env.PTT_META_CONTENT_PILOT_TARGET_IDS ?? '';
+      if (!envRaw.trim()) return [];
       return envRaw.split(',').map((item) => item.trim()).filter(Boolean);
     }
     const stored = rows.get('PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED')?.config_json?.pilot_target_ids;
@@ -315,63 +344,95 @@ export class FeatureFlagsService implements OnModuleDestroy {
 
   private async safety(tenantId: string): Promise<Record<string, unknown>> {
     const k0Env = ['1', 'true', 'yes', 'on'].includes((process.env.PTT_META_AGENT_KILL_K0 ?? '').trim().toLowerCase());
-    let k0Db = false;
+    let k0Db = true;
     let k6 = false;
     let breakers: unknown[] = [];
     try {
-      await this.withTenant(tenantId, async (client) => {
-        const k0 = await client.query(`SELECT public.ptt_meta_k0_active() AS active`).catch(() => ({ rows: [{ active: false }] }));
-        k0Db = Boolean(k0.rows[0]?.active);
-        const k6row = await client
-          .query(
-            `SELECT 1 FROM meta_kill_switches WHERE tenant_id = $1::uuid AND switch_code = 'K6' AND active IS TRUE LIMIT 1`,
-            [tenantId],
-          )
-          .catch(() => ({ rows: [] }));
-        k6 = (k6row.rows as unknown[]).length > 0;
-        const br = await client
-          .query(
-            `SELECT breaker_code, scope, active FROM meta_circuit_breakers
-             WHERE tenant_id = $1::uuid AND active IS TRUE`,
-            [tenantId],
-          )
-          .catch(() => ({ rows: [] }));
-        breakers = br.rows;
+      k0Db = await this.withTenant(tenantId, async (client) => {
+        const fn = await client.query(`SELECT to_regprocedure('public.ptt_meta_k0_active()') IS NOT NULL AS ok`);
+        if (!fn.rows[0]?.ok) return true;
+        const k0 = await client.query(`SELECT public.ptt_meta_k0_active() AS active`);
+        return Boolean(k0.rows[0]?.active);
       });
     } catch {
       k0Db = true;
+    }
+    try {
+      const safetyRows = await this.withTenant(tenantId, async (client) => {
+        const switches = await client.query(`SELECT to_regclass('public.meta_kill_switches') IS NOT NULL AS ok`);
+        let k6On = false;
+        if (switches.rows[0]?.ok) {
+          const k6row = await client.query(
+            `SELECT 1 FROM meta_kill_switches WHERE tenant_id = $1::uuid AND level = 'K6' AND active IS TRUE LIMIT 1`,
+            [tenantId],
+          );
+          k6On = (k6row.rows as unknown[]).length > 0;
+        }
+        const breakerTable = await client.query(`SELECT to_regclass('public.meta_circuit_breakers') IS NOT NULL AS ok`);
+        let open: unknown[] = [];
+        if (breakerTable.rows[0]?.ok) {
+          const br = await client.query(
+            `SELECT breaker_code, scope, state FROM meta_circuit_breakers
+             WHERE tenant_id = $1::uuid AND state = 'open'`,
+            [tenantId],
+          );
+          open = br.rows;
+        }
+        return { k6On, open };
+      });
+      k6 = safetyRows.k6On;
+      breakers = safetyRows.open;
+    } catch {
+      k6 = true;
+      breakers = [];
     }
     return { k0_env: k0Env, k0_db: k0Db, k0_active: k0Env || k0Db, k6_active: k6, breakers };
   }
 
   private tesseractLangs(): Set<string> {
+    if (this.langsCache && Date.now() - this.langsCache.at < 300_000) return this.langsCache.langs;
     try {
       const result = spawnSync('tesseract', ['--list-langs'], { timeout: 2000, encoding: 'utf8', shell: false });
       const text = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
-      return new Set(
+      const langs = new Set(
         text
           .split(/\s+/)
           .map((item) => item.trim().toLowerCase())
           .filter(Boolean),
       );
+      this.langsCache = { at: Date.now(), langs };
+      return langs;
     } catch {
-      return new Set();
+      const langs = new Set<string>();
+      this.langsCache = { at: Date.now(), langs };
+      return langs;
     }
   }
 
-  private async prerequisites(
+  private async prerequisiteContext(tenantId: string, rows: Map<string, StateRow>): Promise<PrereqContext> {
+    void rows;
+    return {
+      versions: await this.migrationSet(),
+      token: await this.tokenPresent(tenantId),
+      langs: this.tesseractLangs(),
+      maturity: await this.maturityDays(tenantId),
+    };
+  }
+
+  private prerequisites(
     tenantId: string,
     flagName: string,
     rows: Map<string, StateRow>,
     safety: Record<string, unknown>,
-  ): Promise<Array<{ id: string; ok: boolean; blocking: boolean; hint: string }>> {
+    context: PrereqContext,
+  ): Array<{ id: string; ok: boolean; blocking: boolean; hint: string }> {
     const checks: Array<{ id: string; ok: boolean; blocking: boolean; hint: string }> = [];
     const on = (name: string) =>
       this.runtime.runWithTenant(tenantId, () => this.runtime.effectiveSync(name).enabled);
     for (const dep of FLAG_DEPENDS_ON[flagName] ?? []) {
       checks.push({ id: `flag:${dep}`, ok: on(dep), blocking: true, hint: `Bật ${dep} trước` });
     }
-    const versions = await this.migrationSet();
+    const versions = context.versions;
     const needed = flagName.includes('CONTENT_') || flagName.includes('ASSET_')
       ? CONTENT_MIGRATIONS
       : flagName.includes('CRM_')
@@ -399,13 +460,13 @@ export class FeatureFlagsService implements OnModuleDestroy {
       });
       checks.push({
         id: 'secret:page_token',
-        ok: await this.tokenPresent(tenantId),
+        ok: context.token,
         blocking: true,
         hint: 'Chưa có token Page/IG',
       });
     }
     if (flagName.includes('IMAGE_CHECK_REAL')) {
-      const langs = this.tesseractLangs();
+      const langs = context.langs;
       checks.push({
         id: 'tesseract_vie_eng',
         ok: langs.has('vie') && langs.has('eng'),
@@ -449,7 +510,7 @@ export class FeatureFlagsService implements OnModuleDestroy {
       });
     }
     if (flagName.includes('CRM_KPI_RECOMMEND')) {
-      const maturity = await this.maturityDays(tenantId);
+      const maturity = context.maturity;
       checks.push({ id: 'cpql_maturity_7', ok: maturity.cpql >= 7, blocking: true, hint: 'Cần 7 ngày CPQL' });
       checks.push({ id: 'roas_maturity_30', ok: maturity.roas >= 30, blocking: true, hint: 'Cần 30 ngày ROAS' });
     }
@@ -483,19 +544,25 @@ export class FeatureFlagsService implements OnModuleDestroy {
   private async tokenPresent(tenantId: string): Promise<boolean> {
     try {
       return await this.withTenant(tenantId, async (client) => {
-        const page = await client
-          .query(
+        const pageTable = await client.query(`SELECT to_regclass('public.publish_targets') IS NOT NULL AS ok`);
+        let page = false;
+        if (pageTable.rows[0]?.ok) {
+          const found = await client.query(
             `SELECT 1 FROM publish_targets WHERE tenant_id = $1::uuid AND page_token_encrypted IS NOT NULL LIMIT 1`,
             [tenantId],
-          )
-          .catch(() => ({ rowCount: 0 }));
-        const conn = await client
-          .query(
+          );
+          page = (found.rowCount ?? 0) > 0;
+        }
+        const connTable = await client.query(`SELECT to_regclass('public.meta_connections') IS NOT NULL AS ok`);
+        let conn = false;
+        if (connTable.rows[0]?.ok) {
+          const found = await client.query(
             `SELECT 1 FROM meta_connections WHERE tenant_id = $1::uuid AND token_encrypted IS NOT NULL LIMIT 1`,
             [tenantId],
-          )
-          .catch(() => ({ rowCount: 0 }));
-        return (page.rowCount ?? 0) > 0 || (conn.rowCount ?? 0) > 0;
+          );
+          conn = (found.rowCount ?? 0) > 0;
+        }
+        return page || conn;
       });
     } catch {
       return false;
@@ -505,21 +572,27 @@ export class FeatureFlagsService implements OnModuleDestroy {
   private async maturityDays(tenantId: string): Promise<{ cpql: number; roas: number }> {
     try {
       return await this.withTenant(tenantId, async (client) => {
-        const cpql = await client
-          .query(
-            `SELECT COALESCE(EXTRACT(DAY FROM (max(created_at) - min(created_at))), 0) AS days
+        const cpqlTable = await client.query(`SELECT to_regclass('public.meta_lead_quality_snapshots') IS NOT NULL AS ok`);
+        let cpqlDays = 0;
+        if (cpqlTable.rows[0]?.ok) {
+          const cpql = await client.query(
+            `SELECT COALESCE(EXTRACT(DAY FROM (max(captured_at) - min(captured_at))), 0) AS days
              FROM meta_lead_quality_snapshots WHERE tenant_id = $1::uuid`,
             [tenantId],
-          )
-          .catch(() => ({ rows: [{ days: 0 }] }));
-        const roas = await client
-          .query(
-            `SELECT COALESCE(EXTRACT(DAY FROM (max(created_at) - min(created_at))), 0) AS days
+          );
+          cpqlDays = Number(cpql.rows[0]?.days ?? 0);
+        }
+        const roasTable = await client.query(`SELECT to_regclass('public.meta_revenue_attribution') IS NOT NULL AS ok`);
+        let roasDays = 0;
+        if (roasTable.rows[0]?.ok) {
+          const roas = await client.query(
+            `SELECT COALESCE(EXTRACT(DAY FROM (max(COALESCE(revenue_date::timestamptz, created_at)) - min(COALESCE(revenue_date::timestamptz, created_at)))), 0) AS days
              FROM meta_revenue_attribution WHERE tenant_id = $1::uuid`,
             [tenantId],
-          )
-          .catch(() => ({ rows: [{ days: 0 }] }));
-        return { cpql: Number(cpql.rows[0]?.days ?? 0), roas: Number(roas.rows[0]?.days ?? 0) };
+          );
+          roasDays = Number(roas.rows[0]?.days ?? 0);
+        }
+        return { cpql: cpqlDays, roas: roasDays };
       });
     } catch {
       return { cpql: 0, roas: 0 };

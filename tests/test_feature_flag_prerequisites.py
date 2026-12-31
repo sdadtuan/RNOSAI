@@ -123,6 +123,23 @@ class PrerequisiteEngineTest(unittest.TestCase):
         self.assertIn("PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED", dependents)
         self.assertIn("PTT_META_AGENT_CONTENT_INSIGHTS_ENABLED", dependents)
 
+    def test_cascade_is_transitive(self) -> None:
+        executor = flags_depending_on("PTT_META_AGENT_EXECUTOR_ENABLED")
+        self.assertIn("PTT_META_AGENT_L2_AUTO_ENABLED", executor)
+        self.assertIn("PTT_META_AGENT_L3_PLAYBOOKS_ENABLED", executor)
+        self.assertIn("PTT_META_AGENT_GD3_REAL_WRITE_ENABLED", executor)
+        compliance = flags_depending_on("PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED")
+        for name in (
+            "PTT_META_AGENT_CONTENT_APPROVAL_ENABLED",
+            "PTT_META_AGENT_CONTENT_IMAGE_CHECK_REAL_ENABLED",
+            "PTT_META_AGENT_CONTENT_PUBLISH_ENABLED",
+            "PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED",
+            "PTT_META_AGENT_CONTENT_INSIGHTS_ENABLED",
+            "PTT_META_AGENT_CONTENT_CA1_AUTO_ENABLED",
+            "PTT_META_AGENT_CONTENT_KILL_K6_ENABLED",
+        ):
+            self.assertIn(name, compliance)
+
 
 if __name__ == "__main__":
     unittest.main()

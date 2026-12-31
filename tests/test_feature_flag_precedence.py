@@ -63,7 +63,19 @@ class FeatureFlagPrecedenceTest(unittest.TestCase):
         self.assertEqual(env_decision("yes"), "on")
         self.assertEqual(env_decision(""), "unset")
         self.assertEqual(env_decision(None), "unset")
-        self.assertEqual(env_decision("maybe"), "unset")
+        self.assertEqual(env_decision("maybe"), "locked_off")
+        self.assertEqual(env_decision("disabled"), "locked_off")
+        self.assertEqual(env_decision("STOP"), "locked_off")
+        self.assertEqual(env_decision("falsee"), "locked_off")
+
+    def test_malformed_env_does_not_fall_through_to_db(self) -> None:
+        result = effective_flag(
+            "PTT_META_AGENT_CONTENT_PLANNING_ENABLED",
+            {"PTT_META_AGENT_CONTENT_PLANNING_ENABLED": "disabled"},
+            db_enabled=True,
+        )
+        self.assertFalse(result.enabled)
+        self.assertEqual(result.source, "env_locked_off")
 
 
 if __name__ == "__main__":

@@ -166,7 +166,7 @@ def _env_on(raw: str | None) -> bool:
 def _runtime_or_env(name: str, environ: Mapping[str, str] | None, env_on: bool) -> bool:
     """Env-only unless a process DB reader is installed. Unset env + no reader stays OFF."""
     try:
-        from ptt_meta.feature_flag_runtime import _READER, effective_flag_runtime, env_decision
+        from ptt_meta.feature_flag_runtime import current_flag_reader, effective_flag_runtime, env_decision
     except Exception:
         return env_on
     source = os.environ if environ is None else environ
@@ -176,7 +176,7 @@ def _runtime_or_env(name: str, environ: Mapping[str, str] | None, env_on: bool) 
         return False
     if decision == "on":
         return True
-    if _READER is None:
+    if current_flag_reader() is None:
         return env_on
     return effective_flag_runtime(name, source).enabled
 

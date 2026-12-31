@@ -43,14 +43,15 @@ def run_once(connect: Callable[[], Any], *, adapters: dict[str, Any] | None = No
         return 0
     done = 0
     reader_conn = None
+    tenants = []
     try:
-        reader_conn = connect()
-        install_flag_reader(pg_flag_reader(reader_conn))
-        tenants = list_active_tenants(connect)
-    except Exception:
-        log.exception("asset worker could not list tenants")
-        return 0
-    try:
+        try:
+            reader_conn = connect()
+            install_flag_reader(pg_flag_reader(reader_conn))
+            tenants = list_active_tenants(connect)
+        except Exception:
+            log.exception("asset worker could not list tenants")
+            return 0
         for tenant in tenants:
             try:
                 set_runtime_tenant(tenant)

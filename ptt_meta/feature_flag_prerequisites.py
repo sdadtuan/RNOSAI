@@ -90,7 +90,14 @@ GD3_MIGRATIONS = ("gd3-d1-workflow", "gd3-d1-risk-controls", "gd3-d1-cr-core", "
 
 
 def flags_depending_on(flag_name: str) -> tuple[str, ...]:
-    found = [name for name, deps in DEPENDS_ON.items() if flag_name in deps]
+    found: set[str] = set()
+    stack = [flag_name]
+    while stack:
+        current = stack.pop()
+        for name, deps in DEPENDS_ON.items():
+            if current in deps and name not in found:
+                found.add(name)
+                stack.append(name)
     return tuple(sorted(found))
 
 

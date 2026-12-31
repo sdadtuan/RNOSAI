@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   canEnable,
   confirmReady,
@@ -41,6 +41,9 @@ export function FeatureFlagAdminView(props: {
   const [pilotText, setPilotText] = useState((props.pilotTargetIds ?? []).join(', '));
   const [mediaUrl, setMediaUrl] = useState('');
   const [ownerId, setOwnerId] = useState('');
+  useEffect(() => {
+    setPilotText((props.pilotTargetIds ?? []).join(', '));
+  }, [props.pilotTargetIds]);
   const visible = useMemo(() => filterFlags(props.flags, query, group, mode), [props.flags, query, group, mode]);
   const cascade = pending && pending.enabled ? enabledDependents(pending, props.flags) : [];
   const breakers = props.safety.breakers ?? [];

@@ -24,7 +24,7 @@ export function envFlagDecision(raw: string | undefined): 'locked_off' | 'on' | 
   if (!text) return 'unset';
   if (LOCKED_OFF.has(text)) return 'locked_off';
   if (ON.has(text)) return 'on';
-  return 'unset';
+  return 'locked_off';
 }
 
 /** Env lock/override, then overlay when the caller is reading process.env. Custom env objects stay env-only. */

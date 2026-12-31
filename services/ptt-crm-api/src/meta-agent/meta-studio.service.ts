@@ -1,4 +1,5 @@
-import { ForbiddenException, Injectable, NotFoundException, OnModuleDestroy } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException, OnModuleDestroy, Optional } from '@nestjs/common';
+import { FeatureFlagsRuntimeService } from '../feature-flags/feature-flags.runtime';
 import { Pool } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import type { PortalJwtPayload } from '../portal/portal-jwt.util';
@@ -55,6 +56,7 @@ export class MetaStudioService implements OnModuleDestroy {
     private readonly principals: MetaPrincipalService,
     private readonly staffAuth: StaffAuthService,
     private readonly config: AppConfigService,
+    @Optional() private readonly runtime?: FeatureFlagsRuntimeService,
   ) {}
 
   get db(): Pool {
@@ -68,6 +70,7 @@ export class MetaStudioService implements OnModuleDestroy {
   }
 
   async forStaff(staff: StaffJwtPayload | undefined, method: 'GET' | 'POST', screen: string, itemId: string | null, body: unknown): Promise<StudioReply> {
+    if (!metaStudioEnabled()) throw new NotFoundException({ error: 'meta_studio_disabled' });
     if (!STAFF_STUDIO_SCREENS.has(screen)) throw new NotFoundException({ error: 'unknown_screen' });
     const principal = await this.principals.resolve(staff);
     const me = await this.staffAuth.me(staff as StaffJwtPayload);
@@ -94,6 +97,13 @@ export class MetaStudioService implements OnModuleDestroy {
     const owner = await this.db.query(`SELECT tenant_id::text AS tenant_id FROM clients WHERE id = $1::uuid`, [clientId]);
     const tenantId = (owner.rows[0] as { tenant_id?: string } | undefined)?.tenant_id ?? '';
     if (!tenantId) throw new ForbiddenException({ error: 'client_scope_denied' });
+    if (this.runtime) {
+      await this.runtime.primeTenant(tenantId);
+      const on = this.runtime.runWithTenant(tenantId, () => metaStudioEnabled());
+      if (!on) throw new NotFoundException({ error: 'meta_studio_disabled' });
+    } else if (!metaStudioEnabled()) {
+      throw new NotFoundException({ error: 'meta_studio_disabled' });
+    }
     return this.forward(method, 'portal-kb', itemId, body, {
       tenant: tenantId,
       client: clientId,

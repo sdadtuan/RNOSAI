@@ -88,11 +88,12 @@ def pilot_target_ids(environ: Mapping[str, str] | None) -> frozenset[str]:
     if isinstance(raw, str) and raw.strip() == "" and PILOT_TARGETS_ENV in env:
         return frozenset()
     try:
-        from ptt_meta.feature_flag_runtime import current_runtime_tenant, pg_config_value, _READER
+        from ptt_meta.feature_flag_runtime import current_flag_reader, current_runtime_tenant, pg_config_value
     except Exception:
         return frozenset()
     tenant = current_runtime_tenant()
-    conn = getattr(_READER, "conn", None) if _READER is not None else None
+    reader = current_flag_reader()
+    conn = getattr(reader, "conn", None) if reader is not None else None
     if not tenant or conn is None:
         return frozenset()
     try:

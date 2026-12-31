@@ -30,8 +30,28 @@ describeDb('feature flags service on throwaway Postgres', () => {
     );
     await pool.query(
       `INSERT INTO schema_migrations (version, description)
-       VALUES ('s2-4-schema-rls', 'throwaway prerequisite marker')
+       SELECT version, 'throwaway prerequisite marker'
+         FROM unnest($1::text[]) AS version
        ON CONFLICT (version) DO NOTHING`,
+      [[
+        'content-gd1-schema',
+        'content-e2-planning',
+        'content-e3-generation',
+        'content-e4-compliance',
+        'content-e5-assets',
+        'content-e6-approval',
+        'content-e7-channels',
+        'content-e8-publish-queue',
+        'content-e9-safety-takedown',
+        'content-e10-insights-boost',
+        'content-e11-ca1-auto',
+        'gd3-d1-workflow',
+        'gd3-d2-cr-workflow',
+        'gd3-d3-k0-function',
+        's2-4-schema-rls',
+        'gd4-4a-crm-attr',
+        'gd4-4b-cpql-rev',
+      ]],
     );
   });
 
@@ -42,6 +62,7 @@ describeDb('feature flags service on throwaway Postgres', () => {
   });
 
   beforeEach(() => {
+    process.env.PTT_META_AGENT_DEFAULT_TENANT_ID = TENANT_A;
     roles = ['admin_tenant'];
     ceo = true;
     const config = { databaseUrl: url } as AppConfigService;
@@ -125,6 +146,7 @@ describeDb('feature flags service on throwaway Postgres', () => {
        ON CONFLICT (tenant_id, flag_name, scope) DO UPDATE SET enabled = true`,
       [TENANT_A],
     );
+    runtime.invalidate(TENANT_A);
     await expect(
       service.write(staff, 'PTT_META_AGENT_CONTENT_PLANNING_ENABLED', {
         enabled: false,
@@ -152,5 +174,115 @@ describeDb('feature flags service on throwaway Postgres', () => {
       [TENANT_A],
     );
     expect(audit.rowCount).toBeGreaterThan(0);
+  });
+
+  it('reads K6, open breakers, and maturity days from the real columns', async () => {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS meta_kill_switches (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id UUID NOT NULL,
+        level VARCHAR(2) NOT NULL,
+        active BOOLEAN NOT NULL DEFAULT FALSE
+      )`);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS meta_circuit_breakers (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id UUID NOT NULL,
+        scope VARCHAR(32) NOT NULL,
+        breaker_code VARCHAR(8) NOT NULL,
+        state VARCHAR(16) NOT NULL
+      )`);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS meta_lead_quality_snapshots (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id UUID NOT NULL,
+        client_id UUID NOT NULL,
+        lead_id BIGINT NOT NULL,
+        captured_at TIMESTAMPTZ NOT NULL
+      )`);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS meta_revenue_attribution (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id UUID NOT NULL,
+        client_id UUID NOT NULL,
+        lead_id BIGINT NOT NULL,
+        revenue_date DATE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`);
+    const clientId = '00000000-0000-4000-8000-0000000000c1';
+    await pool.query(`DELETE FROM meta_kill_switches WHERE tenant_id = $1::uuid`, [TENANT_A]);
+    await pool.query(`DELETE FROM meta_circuit_breakers WHERE tenant_id = $1::uuid`, [TENANT_A]);
+    await pool.query(`DELETE FROM meta_lead_quality_snapshots WHERE tenant_id = $1::uuid`, [TENANT_A]);
+    await pool.query(`DELETE FROM meta_revenue_attribution WHERE tenant_id = $1::uuid`, [TENANT_A]);
+    await pool.query(
+      `INSERT INTO meta_kill_switches (tenant_id, level, active) VALUES ($1::uuid, 'K6', true)`,
+      [TENANT_A],
+    );
+    await pool.query(
+      `INSERT INTO meta_circuit_breakers (tenant_id, scope, breaker_code, state)
+       VALUES ($1::uuid, 'tenant', 'CB-12', 'open')`,
+      [TENANT_A],
+    );
+    await pool.query(
+      `INSERT INTO meta_lead_quality_snapshots (tenant_id, client_id, lead_id, captured_at) VALUES
+         ($1::uuid, $2::uuid, 1, now() - interval '8 days'),
+         ($1::uuid, $2::uuid, 2, now())`,
+      [TENANT_A, clientId],
+    );
+    await pool.query(
+      `INSERT INTO meta_revenue_attribution (tenant_id, client_id, lead_id, revenue_date) VALUES
+         ($1::uuid, $2::uuid, 1, CURRENT_DATE - 31),
+         ($1::uuid, $2::uuid, 2, CURRENT_DATE)`,
+      [TENANT_A, clientId],
+    );
+    const listed = await service.list(staff);
+    const safety = listed.safety as { k6_active: boolean; breakers: Array<{ breaker_code: string; state: string }> };
+    expect(safety.k6_active).toBe(true);
+    expect(safety.breakers).toEqual(expect.arrayContaining([expect.objectContaining({ breaker_code: 'CB-12', state: 'open' })]));
+    const publish = (listed.flags as Array<{ name: string; prerequisites: Array<{ id: string; ok: boolean }> }>).find(
+      (flag) => flag.name === 'PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED',
+    );
+    expect(publish?.prerequisites.find((item) => item.id === 'k6_clear')?.ok).toBe(false);
+    const kpi = (listed.flags as Array<{ name: string; prerequisites: Array<{ id: string; ok: boolean }> }>).find(
+      (flag) => flag.name === 'PTT_META_AGENT_CRM_KPI_RECOMMEND_ENABLED',
+    );
+    expect(kpi?.prerequisites.find((item) => item.id === 'cpql_maturity_7')?.ok).toBe(true);
+    expect(kpi?.prerequisites.find((item) => item.id === 'roas_maturity_30')?.ok).toBe(true);
+  });
+
+  it('treats an empty pilot env as a block and rejects a dangerous write outside the default tenant', async () => {
+    const previous = process.env.PTT_META_CONTENT_PILOT_TARGET_IDS;
+    process.env.PTT_META_CONTENT_PILOT_TARGET_IDS = '';
+    try {
+      const listed = await service.list(staff);
+      expect(listed.pilot_target_ids).toEqual([]);
+    } finally {
+      if (previous === undefined) delete process.env.PTT_META_CONTENT_PILOT_TARGET_IDS;
+      else process.env.PTT_META_CONTENT_PILOT_TARGET_IDS = previous;
+    }
+
+    process.env.PTT_META_AGENT_DEFAULT_TENANT_ID = '00000000-0000-4000-8000-0000000000bb';
+    await expect(
+      service.write(staffJwt(USER_A, { email: 'owner@example.test' }), 'PTT_META_AGENT_L2_AUTO_ENABLED', {
+        enabled: false,
+        reason: 'tat l2 auto',
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('records actor email and config values on a config update', async () => {
+    await service.write(staffJwt(USER_A, { email: 'owner@example.test' }), 'PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED', {
+      reason: 'luu pilot ids',
+      config: { pilot_target_ids: ['123'] },
+    });
+    const audit = await pool.query(
+      `SELECT actor_email, action, old_state, new_state
+         FROM feature_flag_audit_log
+        WHERE tenant_id = $1::uuid AND reason = 'luu pilot ids'`,
+      [TENANT_A],
+    );
+    expect(audit.rows[0].actor_email).toBe('owner@example.test');
+    expect(audit.rows[0].action).toBe('config_update');
+    expect(audit.rows[0].new_state.config.pilot_target_ids).toEqual(['123']);
   });
 });

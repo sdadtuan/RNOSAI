@@ -12,6 +12,7 @@ type CacheRow = { at: number; enabled: boolean | null; error: boolean };
 export class FeatureFlagsRuntimeService implements OnModuleInit, OnModuleDestroy {
   private pool: Pool | null = null;
   private readonly cache = new Map<string, CacheRow>();
+  private readonly primedAt = new Map<string, number>();
   private readonly als = new AsyncLocalStorage<{ tenantId: string }>();
 
   constructor(private readonly config: AppConfigService) {}
@@ -46,11 +47,18 @@ export class FeatureFlagsRuntimeService implements OnModuleInit, OnModuleDestroy
   invalidate(tenantId?: string): void {
     if (!tenantId) {
       this.cache.clear();
+      this.primedAt.clear();
       return;
     }
+    this.primedAt.delete(tenantId);
     for (const key of [...this.cache.keys()]) {
       if (key.startsWith(`${tenantId}:`)) this.cache.delete(key);
     }
+  }
+
+  async tenantForClient(clientId: string): Promise<string> {
+    const found = await this.db.query(`SELECT tenant_id::text AS tenant_id FROM clients WHERE id = $1::uuid`, [clientId]);
+    return String((found.rows[0] as { tenant_id?: string } | undefined)?.tenant_id ?? '');
   }
 
   effectiveSync(name: string, env: NodeJS.ProcessEnv = process.env): { enabled: boolean; source: FlagSource } {
@@ -67,6 +75,8 @@ export class FeatureFlagsRuntimeService implements OnModuleInit, OnModuleDestroy
   }
 
   async primeTenant(tenantId: string): Promise<void> {
+    const primed = this.primedAt.get(tenantId);
+    if (primed && Date.now() - primed <= TTL_MS) return;
     try {
       const client = await this.db.connect();
       try {
@@ -75,17 +85,18 @@ export class FeatureFlagsRuntimeService implements OnModuleInit, OnModuleDestroy
         const exists = await client.query(`SELECT to_regclass('public.feature_flag_states') IS NOT NULL AS ok`);
         if (!exists.rows[0]?.ok) {
           await client.query('ROLLBACK');
+          this.replaceTenantFlags(tenantId, []);
           return;
         }
         const rows = await client.query(
-          `SELECT flag_name, enabled FROM feature_flag_states WHERE tenant_id = $1::uuid`,
+          `SELECT DISTINCT ON (flag_name) flag_name, enabled
+             FROM feature_flag_states
+            WHERE tenant_id = $1::uuid
+            ORDER BY flag_name, CASE scope WHEN 'tenant' THEN 0 ELSE 1 END`,
           [tenantId],
         );
         await client.query('COMMIT');
-        const now = Date.now();
-        for (const row of rows.rows as Array<{ flag_name: string; enabled: boolean }>) {
-          this.cache.set(`${tenantId}:${row.flag_name}`, { at: now, enabled: Boolean(row.enabled), error: false });
-        }
+        this.replaceTenantFlags(tenantId, rows.rows as Array<{ flag_name: string; enabled: boolean }>);
       } catch (error) {
         try {
           await client.query('ROLLBACK');
@@ -97,7 +108,18 @@ export class FeatureFlagsRuntimeService implements OnModuleInit, OnModuleDestroy
         client.release();
       }
     } catch {
-      /* fail-closed: leave cache empty */
+      this.invalidate(tenantId);
     }
+  }
+
+  private replaceTenantFlags(tenantId: string, rows: Array<{ flag_name: string; enabled: boolean }>): void {
+    for (const key of [...this.cache.keys()]) {
+      if (key.startsWith(`${tenantId}:`)) this.cache.delete(key);
+    }
+    const now = Date.now();
+    for (const row of rows) {
+      this.cache.set(`${tenantId}:${row.flag_name}`, { at: now, enabled: Boolean(row.enabled), error: false });
+    }
+    this.primedAt.set(tenantId, now);
   }
 }

@@ -244,9 +244,9 @@ def run_once(repo: Any, *, environ: Mapping[str, str], tenants: Callable[[], lis
     run = WorkerRun(run_id=run_id or uuid.uuid4().hex)
     env = dict(environ)
     from ptt_meta.agent_flags import GD3_WORKER
-    from ptt_meta.feature_flag_runtime import _READER, env_decision
+    from ptt_meta.feature_flag_runtime import current_flag_reader, env_decision
 
-    if env_decision(env.get(GD3_WORKER)) == "locked_off" or (not worker_enabled(env) and _READER is None):
+    if env_decision(env.get(GD3_WORKER)) == "locked_off" or (not worker_enabled(env) and current_flag_reader() is None):
         run.outcome = "disabled"
         _log("disabled", run_id=run.run_id)
         return run
@@ -301,7 +301,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
     env = dict(os.environ)
     from ptt_meta.agent_flags import GD3_WORKER
-    from ptt_meta.feature_flag_runtime import env_decision, install_flag_reader, pg_flag_reader
+    from ptt_meta.feature_flag_runtime import env_decision, install_flag_reader, pg_flag_reader, set_runtime_tenant
 
     decision = env_decision(env.get(GD3_WORKER))
     db_configured = any(
@@ -309,7 +309,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         for name in ("PTT_META_GD3_API_DATABASE_URL", "DATABASE_URL", "PTT_META_TENANT_TEST_DATABASE_URL")
     )
     # Env unset may read the DB. Without a database URL the old fail-closed path stays: disabled, no connection.
-    if decision == "locked_off" or (decision != "on" and not db_configured) or (decision == "on" and not worker_enabled(env)):
+    if decision == "locked_off" or (decision != "on" and not db_configured):
         _log("disabled", run_id=None)
         return 0
 
@@ -328,18 +328,22 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     reader_conn = None
     try:
-        if decision != "on":
+        if db_configured:
             try:
                 reader_conn = connect()
                 install_flag_reader(pg_flag_reader(reader_conn))
             except Exception:
                 _log("disabled", run_id=None)
                 return 0
+        if not worker_enabled(env):
+            _log("disabled", run_id=None)
+            return 0
         run = run_once(PostgresChangeRequestRepository(connect), environ=env, tenants=lambda: list_active_tenants(connect),
                        lock=lambda: pg_session_lock(connect), kill_store=PostgresKillSwitchStore(connect),
                        breaker_store=PostgresCircuitBreakerStore(connect), limit=args.limit)
         return 1 if run.errors else 0
     finally:
+        set_runtime_tenant(None)
         install_flag_reader(None)
         if reader_conn is not None:
             try:

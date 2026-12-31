@@ -106,11 +106,33 @@ export const FLAG_DEPENDS_ON: Record<string, readonly string[]> = {
 };
 
 export function flagsDependingOn(flagName: string): string[] {
-  return Object.entries(FLAG_DEPENDS_ON)
-    .filter(([, deps]) => deps.includes(flagName))
-    .map(([name]) => name)
-    .sort();
+  const found = new Set<string>();
+  const stack = [flagName];
+  while (stack.length) {
+    const current = stack.pop() as string;
+    for (const [name, deps] of Object.entries(FLAG_DEPENDS_ON)) {
+      if (deps.includes(current) && !found.has(name)) {
+        found.add(name);
+        stack.push(name);
+      }
+    }
+  }
+  return [...found].sort();
 }
+
+/** Real write, publish, and auto flags. Only the default tenant owner may change them. */
+export const DEFAULT_TENANT_WRITE_FLAGS = new Set([
+  'PTT_META_AGENT_GD3_REAL_WRITE_ENABLED',
+  'PTT_META_AGENT_EXECUTOR_ENABLED',
+  'PTT_META_AGENT_L2_AUTO_ENABLED',
+  'PTT_META_AGENT_L3_PLAYBOOKS_ENABLED',
+  'PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED',
+  'PTT_META_AGENT_CONTENT_CA1_AUTO_ENABLED',
+  'PTT_META_AGENT_CONTENT_AUTO_REPLY_ENABLED',
+  'PTT_META_AGENT_CONTENT_IMAGE_CHECK_REAL_ENABLED',
+  'PTT_META_AGENT_CRM_KPI_RECOMMEND_ENABLED',
+  'PTT_META_AGENT_CONTENT_INSIGHTS_ENABLED',
+]);
 
 export const SYSTEM_FLAG_GROUPS: ReadonlyArray<{ group: string; names: readonly string[] }> = [
   { group: 'AI Copilot', names: ['PTT_AI_COPILOT_ENABLED', 'NEXT_PUBLIC_PTT_AI_COPILOT_ENABLED'] },

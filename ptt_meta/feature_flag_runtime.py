@@ -27,7 +27,7 @@ class EffectiveFlag:
 
 
 def env_decision(raw: Optional[str]) -> str:
-    """locked_off | on | unset. Unknown non-empty values are unset so DB can decide."""
+    """locked_off | on | unset. Only None or blank is unset. Any other unknown value is locked off."""
     if raw is None:
         return "unset"
     text = str(raw).strip().lower()
@@ -37,7 +37,7 @@ def env_decision(raw: Optional[str]) -> str:
         return "locked_off"
     if text in _TRUTHY:
         return "on"
-    return "unset"
+    return "locked_off"
 
 
 def effective_flag(
@@ -91,13 +91,16 @@ class MemoryFlagCache:
 
 
 _CACHE = MemoryFlagCache()
-_READER: Reader | None = None
+_READERS = threading.local()
 _TENANT = threading.local()
 
 
+def current_flag_reader() -> Optional[Reader]:
+    return getattr(_READERS, "value", None)
+
+
 def install_flag_reader(reader: Reader | None) -> None:
-    global _READER
-    _READER = reader
+    _READERS.value = reader
     _CACHE.invalidate()
 
 
@@ -114,7 +117,7 @@ def invalidate_flag_cache(tenant_id: str | None = None) -> None:
 
 
 def _read_db(tenant_id: str, flag_name: str, reader: Reader | None) -> tuple[DbEnabled, bool]:
-    active = reader if reader is not None else _READER
+    active = reader if reader is not None else current_flag_reader()
     if active is None or not tenant_id:
         return None, False
     cached = _CACHE.get(tenant_id, flag_name)
@@ -163,11 +166,6 @@ def pg_flag_reader(conn: Any) -> Reader:
                 (tenant_id, flag_name),
             )
             row = cur.fetchone()
-        if hasattr(conn, "commit"):
-            try:
-                conn.commit()
-            except Exception:
-                pass
         if row is None:
             return None
         return bool(row[0])

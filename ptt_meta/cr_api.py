@@ -1133,10 +1133,10 @@ ROUTES: tuple[Route, ...] = (
 
 
 def _on(name: str, environ: Mapping[str, str]) -> bool:
-    from ptt_meta.feature_flag_runtime import _READER
+    from ptt_meta.feature_flag_runtime import current_flag_reader
 
     # Without a reader, keep the original env-only check so existing API tests do not change.
-    if _READER is None:
+    if current_flag_reader() is None:
         return str(environ.get(name, "0")).strip().lower() in {"1", "true", "yes", "on"}
     from ptt_meta.agent_flags import (
         CONTENT_CATALOG,
