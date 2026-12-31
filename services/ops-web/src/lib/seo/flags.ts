@@ -83,8 +83,32 @@ export function seoGateAEnabled(): boolean {
   return raw.trim().toLowerCase() !== '0';
 }
 
+function reportFlagOn(raw: string | undefined): boolean {
+  const value = (raw ?? '0').trim().toLowerCase();
+  return value === '1' || value === 'true';
+}
+
 /** GĐ1-A MH20. Default off. Only 1 or true shows the manual-input tab. */
 export function seoReportManualInputsEnabled(): boolean {
-  const raw = (process.env.NEXT_PUBLIC_SEO_REPORT_MANUAL_INPUTS_ENABLED ?? '0').trim().toLowerCase();
-  return raw === '1' || raw === 'true';
+  return reportFlagOn(process.env.NEXT_PUBLIC_SEO_REPORT_MANUAL_INPUTS_ENABLED);
+}
+
+/** GĐ0-B / GĐ1-B MH04. Default off. */
+export function seoGscIndexEnabled(): boolean {
+  return reportFlagOn(process.env.NEXT_PUBLIC_SEO_GSC_INDEX_ENABLED);
+}
+
+/** GĐ0-B. Default off. Not wired into a screen in this batch. */
+export function seoGa4ReportEnabled(): boolean {
+  return reportFlagOn(process.env.NEXT_PUBLIC_SEO_GA4_REPORT_ENABLED);
+}
+
+/** GĐ0-B. Default off. Not wired into a screen in this batch. */
+export function seoPsiDesktopEnabled(): boolean {
+  return reportFlagOn(process.env.NEXT_PUBLIC_SEO_PSI_DESKTOP_ENABLED);
+}
+
+/** GĐ0-B. Default off. Not wired into a screen in this batch. */
+export function seoContentAuditDetailEnabled(): boolean {
+  return reportFlagOn(process.env.NEXT_PUBLIC_SEO_CONTENT_AUDIT_DETAIL_ENABLED);
 }

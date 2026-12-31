@@ -1,0 +1,15 @@
+# Cờ báo cáo SEO
+
+Mỗi cờ mặc định **TẮT**. Chỉ giá trị `1` hoặc `true` mới bật. Khi tắt, màn hình và báo cáo hiện tại giữ nguyên.
+
+| Cờ backend | Cờ frontend | Mặc định | Đã nối vào luồng? |
+|---|---|---|---|
+| `SEO_REPORT_MANUAL_INPUTS_ENABLED` | `NEXT_PUBLIC_SEO_REPORT_MANUAL_INPUTS_ENABLED` | TẮT | Có, từ GĐ1-A. Tab MH20 và API nhập tay |
+| `SEO_GSC_INDEX_ENABLED` | `NEXT_PUBLIC_SEO_GSC_INDEX_ENABLED` | TẮT | Có, từ GĐ1-B. WF16, tab MH04 và KPI 11–12. Khi tắt, `/seo/technical` giữ nguyên và KPI 11–12 vẫn "Chưa có dữ liệu" |
+| `SEO_GA4_REPORT_ENABLED` | `NEXT_PUBLIC_SEO_GA4_REPORT_ENABLED` | TẮT | Chưa. Dành cho GĐ1-C |
+| `SEO_PSI_DESKTOP_ENABLED` | `NEXT_PUBLIC_SEO_PSI_DESKTOP_ENABLED` | TẮT | Chưa. Dành cho GĐ1-D |
+| `SEO_CONTENT_AUDIT_DETAIL_ENABLED` | `NEXT_PUBLIC_SEO_CONTENT_AUDIT_DETAIL_ENABLED` | TẮT | Chưa. Dành cho GĐ1-E |
+
+Cờ SEO cũ trong `services/ops-web/src/lib/seo/flags.ts` mặc định BẬT (`?? '1'`). Các cờ báo cáo ở trên không dùng quy ước đó.
+
+Không bật cờ trên staging hoặc production trong các đợt GĐ0/GĐ1.

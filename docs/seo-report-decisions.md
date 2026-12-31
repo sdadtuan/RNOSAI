@@ -1,0 +1,20 @@
+# Quyết định đã chốt cho báo cáo SEO tháng
+
+Nguồn: prompt GĐ0+GĐ1 theo kế hoạch v2.2. File kế hoạch đầy đủ không nằm trong repo. Q1, Q6 và Q7 được ghi theo mô tả trong prompt: backlink, Trends, độ sâu thứ hạng. Ba quyết định đó thuộc GĐ2.
+
+| # | Quyết định | Phạm vi |
+|---|---|---|
+| Q1 | Backlink thuộc GĐ2. GĐ0/GĐ1 không làm. | GĐ2 |
+| Q2 | PDF 16:9 như mẫu trước. PPTX làm sau, ngoài phạm vi prompt này. | GĐ0–GĐ1 |
+| Q3 | Báo cáo hằng tháng, tự tạo bản nháp trong 3 ngày làm việc đầu của tháng sau, giờ Việt Nam (UTC+7), và cho chạy tay. Lịch này thuộc GĐ4. GĐ1 không làm lịch, chỉ không cản trở. | GĐ4 |
+| Q4 | CEO/MKL duyệt báo cáo gửi khách. | GĐ0–GĐ1 |
+| Q5 | Kỳ báo cáo là tháng dương lịch. Kỳ tuỳ chỉnh chỉ cho khách thử nghiệm. | GĐ0–GĐ1 |
+| Q6 | Google Trends thuộc GĐ2. GĐ0/GĐ1 không làm. | GĐ2 |
+| Q7 | Độ sâu thứ hạng thuộc GĐ2. GĐ0/GĐ1 không làm. | GĐ2 |
+| Q8 | Go-live với PTT Store trước, chạy song song với báo cáo làm tay 1 kỳ, rồi mới mở rộng. | Sau GĐ1 |
+| Q9 | Hợp nhất `fix/seo-uat-consolidated` vào `main` trước GĐ1 bằng git merge thật. Giữ nguyên màn hình Meta Agent content của `main`. | GĐ0-A, đã vào `main` tại `47dcdd36` |
+| Q10 | Mục tiêu KPI tối đa +30%/tháng so với baseline. % thay đổi hoặc nhãn tăng trưởng chỉ tính khi cả hai kỳ có ít nhất 100 hiển thị GSC hoặc 30 phiên GA4. Nếu không thì hiện "chưa đủ mẫu". Không có kỳ trước thì không gắn nhãn tăng trưởng. | Chủ yếu GĐ5. GĐ1 áp dụng nếu màn hình hiện % thay đổi |
+| Q11 | Ưu tiên tab trên màn hình đã có khi cùng miền dữ liệu. MH04 là tab trên `/seo/technical`, MH07 tab trên `/seo/content`, MH20 tab trên `/seo/agent/reports/monthly`. Dữ liệu GA4 của MH05 đặt ở `/seo/reports`. Không thêm mục menu SEO, không tạo route mới trong GĐ1. | GĐ1, bản sửa v2.2 |
+| Q12 | Team SEO nhập/sửa dữ liệu tay, mapping, hồ sơ đối thủ. CEO/MKL duyệt mọi dữ liệu đi vào số liệu gửi khách. Mỗi lần nhập tay ghi người và thời điểm. Account Manager không phải người duyệt theo Q12. | GĐ1 |
+
+Nguyên tắc CRM-first đi kèm: mỗi chỉ số có màn hình CRM, báo cáo chỉ đọc DB, thiếu dữ liệu thì hiện "Chưa có dữ liệu" kèm lý do, không thay bằng 0.
