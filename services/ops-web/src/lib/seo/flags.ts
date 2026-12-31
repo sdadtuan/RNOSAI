@@ -103,7 +103,7 @@ export function seoGa4ReportEnabled(): boolean {
   return reportFlagOn(process.env.NEXT_PUBLIC_SEO_GA4_REPORT_ENABLED);
 }
 
-/** GĐ0-B. Default off. Not wired into a screen in this batch. */
+/** GĐ1-D MH03. Default off. Only 1 or true shows desktop CWV, field CWV, and HTTPS. */
 export function seoPsiDesktopEnabled(): boolean {
   return reportFlagOn(process.env.NEXT_PUBLIC_SEO_PSI_DESKTOP_ENABLED);
 }

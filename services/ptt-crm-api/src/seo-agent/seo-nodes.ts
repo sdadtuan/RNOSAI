@@ -17,7 +17,8 @@ import { detectBrandMention } from './seo-geo.util';
 import { costFromUsage, DATAFORSEO_USD_PER_TASK, GEMINI_USD_PER_1K, openaiEstimateUsd, OPENAI_WEB_SEARCH_USD_PER_CALL, PERPLEXITY_USD_PER_CALL, SEO_EMBEDDING_DIMS, SEO_MODEL_EMBEDDING, SEO_MODEL_GEMINI, SEO_MODEL_OPENAI, SEO_MODEL_PERPLEXITY } from './seo-pricing';
 import { cannibalizedQueries, clickDropAlert, gscAccessToken, gscDateRange, resetGscTokenCache } from './seo-gsc';
 import { listGscSitemaps } from './seo-gsc-sitemaps';
-import { seoGscIndexEnabled } from './seo-report-flags';
+import { seoGscIndexEnabled, seoPsiDesktopEnabled } from './seo-report-flags';
+import { httpsFromCrawl } from './seo-https.util';
 import { hostOf, redactSecrets, sameSiteHost, SeoHttp } from './seo-http';
 import { roundMs, toDecimalOrNull, toIntOrNull, toIntOrZero } from './seo-number.util';
 import { seoOpenAiAuthHeader } from './seo-openai-key';
@@ -362,8 +363,11 @@ function pagespeedTargets(site: SeoSiteContext, store: SeoWorkStore): string[] {
   return urls.slice(0, 60);
 }
 
-function readCrux(json: { loadingExperience?: { metrics?: Record<string, { percentile?: number }> } }): { lcp: number | null; inp: number | null; cls: number | null; available: boolean } {
-  const metrics = json.loadingExperience?.metrics;
+function readCrux(json: {
+  loadingExperience?: { metrics?: Record<string, { percentile?: number }> };
+  originLoadingExperience?: { metrics?: Record<string, { percentile?: number }> };
+}): { lcp: number | null; inp: number | null; cls: number | null; available: boolean } {
+  const metrics = json.loadingExperience?.metrics ?? json.originLoadingExperience?.metrics;
   if (!metrics) return { lcp: null, inp: null, cls: null, available: false };
   const lcp = metrics.LARGEST_CONTENTFUL_PAINT_MS?.percentile;
   const inp = metrics.INTERACTION_TO_NEXT_PAINT?.percentile ?? metrics.INTERACTION_TO_NEXT_PAINT_MS?.percentile;
@@ -383,44 +387,53 @@ async function runPagespeed(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   const targets = pagespeedTargets(site, input.store);
   const rows: Extract<SeoPersist, { kind: 'page_metrics' }>['rows'] = [];
   const fetchErrors: Array<{ url: string; status: number }> = [];
+  const strategies = seoPsiDesktopEnabled(input.env) ? ['mobile', 'desktop'] : ['mobile'];
+  let calls = 0;
   for (let index = 0; index < targets.length; index += 1) {
-    if (index > 0) await pause(input, 2000);
     const pageUrl = targets[index];
-    let response: { status: number; body: string };
-    try {
-      response = await input.http({
-        url: `https://www.googleapis.com/pagespeedonline/v5/runPagespeed?url=${encodeURIComponent(pageUrl)}&strategy=mobile&key=${encodeURIComponent(key)}`,
-        timeoutMs: nodeTimeoutMs(input.config),
+    for (const strategy of strategies) {
+      if (calls > 0) await pause(input, 2000);
+      calls += 1;
+      let response: { status: number; body: string };
+      try {
+        response = await input.http({
+          url: `https://www.googleapis.com/pagespeedonline/v5/runPagespeed?url=${encodeURIComponent(pageUrl)}&strategy=${strategy}&key=${encodeURIComponent(key)}`,
+          timeoutMs: nodeTimeoutMs(input.config),
+        });
+      } catch {
+        fetchErrors.push({ url: pageUrl, status: 0 });
+        continue;
+      }
+      if (response.status >= 400) {
+        fetchErrors.push({ url: pageUrl, status: response.status });
+        continue;
+      }
+      let json: {
+        lighthouseResult?: { categories?: { performance?: { score?: number } }; audits?: Record<string, { numericValue?: number }> };
+        loadingExperience?: { metrics?: Record<string, { percentile?: number }> };
+        originLoadingExperience?: { metrics?: Record<string, { percentile?: number }> };
+      };
+      try { json = JSON.parse(response.body); } catch {
+        fetchErrors.push({ url: pageUrl, status: response.status });
+        continue;
+      }
+      const perf = json.lighthouseResult?.categories?.performance?.score;
+      const audits = json.lighthouseResult?.audits || {};
+      const crux = readCrux(json);
+      rows.push({
+        url: pageUrl,
+        strategy,
+        perfScore: perf == null ? null : Math.round(perf * 1000) / 10,
+        // Lighthouse numericValue is fractional (e.g. 1970.0098 ms). lcp_ms and inp_ms are INT, cls is NUMERIC(8,4).
+        lcpMs: roundMs(audits['largest-contentful-paint']?.numericValue),
+        inpMs: roundMs(audits['interaction-to-next-paint']?.numericValue),
+        cls: toDecimalOrNull(audits['cumulative-layout-shift']?.numericValue, 4),
+        cruxLcp: crux.lcp,
+        cruxInp: crux.inp,
+        cruxCls: crux.cls,
+        cruxAvailable: crux.available,
       });
-    } catch {
-      fetchErrors.push({ url: pageUrl, status: 0 });
-      continue;
     }
-    if (response.status >= 400) {
-      fetchErrors.push({ url: pageUrl, status: response.status });
-      continue;
-    }
-    let json: { lighthouseResult?: { categories?: { performance?: { score?: number } }; audits?: Record<string, { numericValue?: number }> }; loadingExperience?: { metrics?: Record<string, { percentile?: number }> } };
-    try { json = JSON.parse(response.body); } catch {
-      fetchErrors.push({ url: pageUrl, status: response.status });
-      continue;
-    }
-    const perf = json.lighthouseResult?.categories?.performance?.score;
-    const audits = json.lighthouseResult?.audits || {};
-    const crux = readCrux(json);
-    rows.push({
-      url: pageUrl,
-      strategy: 'mobile',
-      perfScore: perf == null ? null : Math.round(perf * 1000) / 10,
-      // Lighthouse numericValue is fractional (e.g. 1970.0098 ms). lcp_ms and inp_ms are INT, cls is NUMERIC(8,4).
-      lcpMs: roundMs(audits['largest-contentful-paint']?.numericValue),
-      inpMs: roundMs(audits['interaction-to-next-paint']?.numericValue),
-      cls: toDecimalOrNull(audits['cumulative-layout-shift']?.numericValue, 4),
-      cruxLcp: crux.lcp,
-      cruxInp: crux.inp,
-      cruxCls: crux.cls,
-      cruxAvailable: crux.available,
-    });
   }
   const first = rows[0];
   return {
@@ -1377,6 +1390,7 @@ function crawlPersist(base: string, pages: ParsedPage[], scored: { score: number
   return {
     kind: 'crawl',
     pages: stored,
+    https: stored.map((page) => ({ url: page.url, https: httpsFromCrawl(page.url, page.redirectTo), redirectTo: page.redirectTo })),
     score: scored.score,
     pagesChecked: pages.length,
     summary: { capped: scored.capped, ...extra },

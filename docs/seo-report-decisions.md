@@ -27,3 +27,11 @@ Tỷ lệ index là chỉ số riêng cho báo cáo tháng GĐ4, không thay KPI
 
 - Khi đã kiểm đủ URL sitemap: tỷ lệ = số URL đã index / KPI 11.
 - Khi chưa kiểm đủ URL sitemap: tỷ lệ = số URL đã index / số URL đã inspect, kèm nhãn `đã kiểm X/Y URL sitemap`.
+
+## GĐ1-C, duyệt ngày 31/12/2026
+
+GĐ1-C được duyệt. Đầu GĐ1-D, hash trang `/seo/reports` và `/seo/bi` được thay bằng test render khi cờ GA4 tắt. Cấu trúc khối, tiêu đề, bảng và hàm API phải khớp bản trước GĐ1-C (`10000447`). Hash vẫn giữ cho các trang không sửa.
+
+## GĐ1-D
+
+PSI desktop lưu riêng theo `device`. Dữ liệu cũ mặc định `mobile`. CWV field (CrUX) lưu tách khỏi số lab. HTTPS đếm từ crawl WF01. Cờ `SEO_PSI_DESKTOP_ENABLED` mặc định TẮT. MH03 mở rộng trên `/seo/technical`, không thêm route.

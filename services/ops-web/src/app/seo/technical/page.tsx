@@ -28,7 +28,7 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canViewSeoTechnical, canWriteSeoTechnical } from '@/lib/seo/caps';
-import { seoGscIndexEnabled } from '@/lib/seo/flags';
+import { seoGscIndexEnabled, seoPsiDesktopEnabled } from '@/lib/seo/flags';
 import { IndexingTab } from '@/components/seo-report/IndexingTab';
 import { cwvCaptureMessage, nextSeoCustomerSearch, pickSeoCustomerId } from '@/lib/seo-uat-batch3';
 import { seoClientOptionLabel, seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
@@ -74,7 +74,10 @@ function SeoTechnicalContent() {
   const [severityFilter, setSeverityFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [cwvSummary, setCwvSummary] = useState<Record<string, unknown>>({});
+  const [cwvDesktop, setCwvDesktop] = useState<Record<string, unknown> | null>(null);
+  const [cwvHttps, setCwvHttps] = useState<Record<string, unknown> | null>(null);
   const [cwvSnapshots, setCwvSnapshots] = useState<Array<Record<string, unknown>>>([]);
+  const desktopOn = seoPsiDesktopEnabled();
   const [crawlSchedule, setCrawlSchedule] = useState<Record<string, unknown> | null>(null);
   const [crawlFreq, setCrawlFreq] = useState('30');
   const [loading, setLoading] = useState(true);
@@ -132,6 +135,8 @@ function SeoTechnicalContent() {
         setIssues(issuesOut.issues);
         setSeverityMatrix(issuesOut.severity_matrix ?? {});
         setCwvSummary(cwvOut.summary ?? {});
+        setCwvDesktop((cwvOut as { desktop?: Record<string, unknown> }).desktop ?? null);
+        setCwvHttps((cwvOut as { https?: Record<string, unknown> }).https ?? null);
         setCwvSnapshots(cwvOut.snapshots ?? []);
         setCrawlSchedule(crawlOut.schedule);
         setCrawlFreq(String(crawlOut.schedule?.frequency_days ?? 30));
@@ -397,15 +402,27 @@ function SeoTechnicalContent() {
                 <span className="muted">{String(cwvSummary.formula ?? '')}</span>
                 {!Object.keys(cwvSummary).length && <span className="muted">Chưa có snapshot CWV.</span>}
               </div>
+              {desktopOn ? (
+                <div style={{ display: 'flex', gap: '1.5rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
+                  <span><span className="muted">Desktop tỷ lệ đạt: </span><strong>{cwvDesktop?.pass_rate_pct == null ? 'Chưa có dữ liệu' : `${String(cwvDesktop.pass_rate_pct)}%`}</strong></span>
+                  <span><span className="muted">Desktop LCP lab: </span><strong>{cwvDesktop?.avg_lcp_ms != null ? `${String(cwvDesktop.avg_lcp_ms)} ms` : 'Chưa có dữ liệu'}</strong></span>
+                  <span><span className="muted">Mobile LCP field: </span><strong>{cwvSummary.avg_field_lcp_ms != null ? `${String(cwvSummary.avg_field_lcp_ms)} ms` : 'Chưa có dữ liệu. Lý do: chưa có CrUX'}</strong></span>
+                  <span><span className="muted">Mobile INP field: </span><strong>{cwvSummary.avg_field_inp_ms != null ? `${String(cwvSummary.avg_field_inp_ms)} ms` : 'Chưa có dữ liệu. Lý do: chưa có CrUX'}</strong></span>
+                  <span><span className="muted">Mobile CLS field: </span><strong>{cwvSummary.avg_field_cls != null ? String(cwvSummary.avg_field_cls) : 'Chưa có dữ liệu. Lý do: chưa có CrUX'}</strong></span>
+                  <span><span className="muted">HTTPS: </span><strong>{cwvHttps?.https_pages == null || cwvHttps?.pages == null ? `Chưa có dữ liệu. Lý do: ${String(cwvHttps?.reason ?? 'chưa crawl WF01')}` : `${String(cwvHttps.https_pages)}/${String(cwvHttps.pages)}`}</strong></span>
+                </div>
+              ) : null}
               {cwvSnapshots.length > 0 && (
                 <div className="data-table-wrap">
                   <table className="data-table">
                     <thead>
                       <tr>
                         <th>URL</th>
+                        {desktopOn ? <th>Thiết bị</th> : null}
                         <th>LCP</th>
                         <th>INP</th>
                         <th>CLS</th>
+                        {desktopOn ? <th>LCP field</th> : null}
                         <th>Rating</th>
                         <th>Checked</th>
                       </tr>
@@ -416,9 +433,11 @@ function SeoTechnicalContent() {
                           <td style={{ maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis' }}>
                             {String(row.url ?? '—')}
                           </td>
+                          {desktopOn ? <td>{String(row.device ?? 'mobile')}</td> : null}
                           <td>{String(row.lcp_ms ?? row.lcp ?? '—')}</td>
                           <td>{row.inp_ms == null && row.inp == null ? 'N/A' : String(row.inp_ms ?? row.inp)}</td>
                           <td>{String(row.cls ?? '—')}</td>
+                          {desktopOn ? <td>{row.field_available === true && row.field_lcp_ms != null ? String(row.field_lcp_ms) : 'Chưa có dữ liệu'}</td> : null}
                           <td>{String(row.cwv_rating ?? row.rating ?? '—')}</td>
                           <td>{String(row.checked_at ?? '—')}</td>
                         </tr>

@@ -15,6 +15,7 @@ import {
   ProposalRow,
 } from './seo-monthly-report.types';
 import { GscWindowRow, aggregateGsc, pickNonOverlappingWindows, ictDate } from './seo-monthly-report.util';
+import { seoPsiDesktopEnabled } from './seo-report-flags';
 
 export interface SqlQuery {
   query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>>; rowCount?: number | null }>;
@@ -173,16 +174,42 @@ export class SeoMonthlyReportRepository implements OnModuleDestroy {
   }
 
   private async cwv(customerId: string, period: MonthPeriod): Promise<CwvRow[]> {
+    const desktopOn = seoPsiDesktopEnabled();
+    const deviceCol = await this.db.query(
+      `SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'seo_aeo' AND table_name = 'seo_cwv_snapshots' AND column_name = 'device'`,
+    );
+    if (!deviceCol.rows.length) {
+      const result = await this.db.query(
+        `SELECT DISTINCT ON (url) url, performance_score, lcp_ms, cls, inp_ms, checked_at
+           FROM seo_aeo.seo_cwv_snapshots
+          WHERE customer_id = $1::int AND checked_at >= $2::timestamptz AND checked_at < $3::timestamptz
+          ORDER BY url, checked_at DESC`,
+        [customerId, period.startsAt, period.endsAt],
+      );
+      return result.rows.map((row) => ({
+        url: String(row.url ?? ''),
+        device: 'Mobile',
+        measuredAt: iso(row.checked_at) as string,
+        performance: num(row.performance_score),
+        lcpMs: num(row.lcp_ms),
+        cls: num(row.cls),
+        inpMs: num(row.inp_ms),
+        ttfbMs: null,
+      }));
+    }
     const result = await this.db.query(
-      `SELECT DISTINCT ON (url) url, performance_score, lcp_ms, cls, inp_ms, checked_at
+      `SELECT DISTINCT ON (url, COALESCE(device, 'mobile'))
+              url, COALESCE(device, 'mobile') AS device, performance_score, lcp_ms, cls, inp_ms, checked_at
          FROM seo_aeo.seo_cwv_snapshots
         WHERE customer_id = $1::int AND checked_at >= $2::timestamptz AND checked_at < $3::timestamptz
-        ORDER BY url, checked_at DESC`,
-      [customerId, period.startsAt, period.endsAt],
+          AND ($4::boolean OR COALESCE(device, 'mobile') = 'mobile')
+        ORDER BY url, COALESCE(device, 'mobile'), checked_at DESC`,
+      [customerId, period.startsAt, period.endsAt, desktopOn],
     );
     return result.rows.map((row) => ({
       url: String(row.url ?? ''),
-      device: 'Mobile',
+      device: String(row.device ?? 'mobile') === 'desktop' ? 'Desktop' : 'Mobile',
       measuredAt: iso(row.checked_at) as string,
       performance: num(row.performance_score),
       lcpMs: num(row.lcp_ms),

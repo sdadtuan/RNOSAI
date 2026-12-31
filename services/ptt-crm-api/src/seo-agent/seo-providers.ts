@@ -69,6 +69,12 @@ export const SEO_ESTIMATE_USD: Record<string, number> = {
   other: 0,
 };
 
+/** WF02 reserves PageSpeed once. Desktop adds a second reservation when the flag is on. */
+export function pagespeedReserveCount(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = (env.SEO_PSI_DESKTOP_ENABLED ?? '0').trim().toLowerCase();
+  return raw === '1' || raw === 'true' ? 2 : 1;
+}
+
 export function requiredProviders(nodeType: string, config: Record<string, unknown>): BudgetProvider[] {
   if (nodeType === 'seo_pagespeed') return ['pagespeed'];
   if (nodeType === 'seo_gsc_pull' || nodeType === 'seo_index_coverage') return ['gsc'];

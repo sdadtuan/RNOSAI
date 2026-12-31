@@ -1,6 +1,6 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { BudgetCap, BudgetProvider } from '../automation-engine/budget-guard.util';
-import { requiredProviders, SEO_ESTIMATE_USD } from './seo-providers';
+import { pagespeedReserveCount, requiredProviders, SEO_ESTIMATE_USD } from './seo-providers';
 import { AutomationEngineRepository } from '../automation-engine/automation-engine.repository';
 import { SeoNodeExecutor, SeoNodeRunRequest, SeoNodeRunResult } from '../automation-engine/seo-node.port';
 import { dispatchSeoHttp, SeoHttp } from './seo-http';
@@ -77,7 +77,7 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
     const store = buildStore(loaded);
     const caps = await this.caps();
     const reserved: Array<{ id: string; provider: BudgetProvider }> = [];
-    const providers = providersFor(request.nodeType, request.config);
+    const providers = providersFor(request.nodeType, request.config, this.env);
     const skipped = new Set<BudgetProvider>();
     let deniedReason = 'waiting_budget';
     for (const provider of providers) {
@@ -577,8 +577,10 @@ function buildStore(loaded: Record<string, unknown> | null): SeoWorkStore {
   };
 }
 
-function providersFor(nodeType: string, config: Record<string, unknown>): BudgetProvider[] {
-  return requiredProviders(nodeType, config);
+function providersFor(nodeType: string, config: Record<string, unknown>, env: NodeJS.ProcessEnv): BudgetProvider[] {
+  const providers = requiredProviders(nodeType, config);
+  if (nodeType === 'seo_pagespeed' && pagespeedReserveCount(env) === 2) return ['pagespeed', 'pagespeed'];
+  return providers;
 }
 
 function vnDay(): string {

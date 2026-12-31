@@ -34,6 +34,11 @@ export interface SeoCwvSnapshotRow {
   cwv_rating: string;
   source: string;
   checked_at: string | null;
+  device?: string;
+  field_lcp_ms?: number | null;
+  field_inp_ms?: number | null;
+  field_cls?: number | null;
+  field_available?: boolean;
 }
 
 export interface SeoCwvSummary {
@@ -50,6 +55,9 @@ export interface SeoCwvSummary {
   source: string;
   checked_at: string | null;
   formula: string;
+  avg_field_lcp_ms?: number | null;
+  avg_field_cls?: number | null;
+  avg_field_inp_ms?: number | null;
 }
 
 export interface SeoCwvCaptureResult {

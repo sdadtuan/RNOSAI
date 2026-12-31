@@ -7,7 +7,7 @@ import { roundMs, toDecimalOrNull, toIntOrZero } from './seo-number.util';
 /**
  * Copies SEO Agent results (public.seo_agent_*) into the seo_aeo tables that /seo/technical and /seo/reports read.
  *
- *   page_metrics (mobile only) -> seo_aeo.seo_cwv_snapshots
+ *   page_metrics (mobile, and desktop when that row exists) -> seo_aeo.seo_cwv_snapshots
  *   gsc daily                  -> seo_aeo.seo_gsc_daily_stats, query = '' and page = '' (one total row per day)
  *   technical issues           -> seo_aeo.seo_technical_issues, de-duplicated by fingerprint
  *
@@ -37,6 +37,11 @@ export interface MirrorCwvRow {
   inpMs: unknown;
   cls: unknown;
   measuredAt: string | Date;
+  device?: string;
+  fieldLcp?: unknown;
+  fieldInp?: unknown;
+  fieldCls?: unknown;
+  fieldAvailable?: boolean;
 }
 
 export interface MirrorGscDay {
@@ -89,23 +94,51 @@ function numberOrNull(value: unknown): number | null {
   return Number.isFinite(number) ? number : null;
 }
 
-/** One mobile PageSpeed measurement. A row with the same (customer_id, url, checked_at) is never inserted twice. */
+/** One PageSpeed measurement. A row with the same (customer_id, url, device, checked_at) is never inserted twice. */
 export async function mirrorCwvSnapshot(client: MirrorSql, customerId: number, row: MirrorCwvRow): Promise<number> {
   const lcp = roundMs(row.lcpMs);
   const inp = roundMs(row.inpMs);
   const cls = toDecimalOrNull(row.cls, 4);
   const score = toDecimalOrNull(row.perfScore, 1);
-  const result = await client.query(
-    `INSERT INTO ${SCHEMA}.seo_cwv_snapshots
-       (customer_id, url, lcp_ms, cls, inp_ms, performance_score, cwv_rating, source, checked_at)
-     SELECT $1::int, $2, $3::real, $4::real, $5::real, $6::real, $7, 'pagespeed', $8::timestamptz
-      WHERE NOT EXISTS (
-        SELECT 1 FROM ${SCHEMA}.seo_cwv_snapshots
-         WHERE customer_id = $1::int AND url = $2 AND checked_at = $8::timestamptz
-      )`,
-    [customerId, row.url, lcp, cls, inp, score, cwvRating(lcp, cls, inp), new Date(row.measuredAt).toISOString()],
-  );
-  return result.rowCount ?? 0;
+  const device = row.device === 'desktop' ? 'desktop' : 'mobile';
+  const checkedAt = new Date(row.measuredAt).toISOString();
+  const rating = cwvRating(lcp, cls, inp);
+  await client.query('SAVEPOINT seo_cwv_device');
+  try {
+    const result = await client.query(
+      `INSERT INTO ${SCHEMA}.seo_cwv_snapshots
+         (customer_id, url, lcp_ms, cls, inp_ms, performance_score, cwv_rating, source, checked_at, device, field_lcp_ms, field_inp_ms, field_cls, field_available)
+       SELECT $1::int, $2, $3::real, $4::real, $5::real, $6::real, $7, 'pagespeed', $8::timestamptz, $9, $10::real, $11::real, $12::real, $13
+        WHERE NOT EXISTS (
+          SELECT 1 FROM ${SCHEMA}.seo_cwv_snapshots
+           WHERE customer_id = $1::int AND url = $2 AND checked_at = $8::timestamptz AND COALESCE(device, 'mobile') = $9
+        )`,
+      [
+        customerId, row.url, lcp, cls, inp, score, rating, checkedAt, device,
+        roundMs(row.fieldLcp), roundMs(row.fieldInp), toDecimalOrNull(row.fieldCls, 4), row.fieldAvailable === true,
+      ],
+    );
+    await client.query('RELEASE SAVEPOINT seo_cwv_device');
+    return result.rowCount ?? 0;
+  } catch (err) {
+    const code = typeof (err as { code?: unknown })?.code === 'string' ? (err as { code: string }).code : '';
+    await client.query('ROLLBACK TO SAVEPOINT seo_cwv_device');
+    await client.query('RELEASE SAVEPOINT seo_cwv_device');
+    if (code !== '42703') throw err;
+    // Column not migrated yet. Keep the previous mobile-only insert so an unmigrated database still mirrors.
+    if (device !== 'mobile') return 0;
+    const result = await client.query(
+      `INSERT INTO ${SCHEMA}.seo_cwv_snapshots
+         (customer_id, url, lcp_ms, cls, inp_ms, performance_score, cwv_rating, source, checked_at)
+       SELECT $1::int, $2, $3::real, $4::real, $5::real, $6::real, $7, 'pagespeed', $8::timestamptz
+        WHERE NOT EXISTS (
+          SELECT 1 FROM ${SCHEMA}.seo_cwv_snapshots
+           WHERE customer_id = $1::int AND url = $2 AND checked_at = $8::timestamptz
+        )`,
+      [customerId, row.url, lcp, cls, inp, score, rating, checkedAt],
+    );
+    return result.rowCount ?? 0;
+  }
 }
 
 /** One total row per day. Re-running only refreshes the numbers (UPSERT on the table's UNIQUE key). */
@@ -204,7 +237,7 @@ export function issueUrlHost(url: unknown): string {
 const ISSUE_HOST_SQL = `lower(regexp_replace(split_part(regexp_replace(COALESCE(url, ''), '^https?://', '', 'i'), '/', 1), '^www\\.', '', 'i'))`;
 
 function wantsMirror(payload: SeoPersist): boolean {
-  if (payload.kind === 'page_metrics') return payload.rows.some((row) => (row.strategy || 'mobile') === 'mobile');
+  if (payload.kind === 'page_metrics') return payload.rows.some((row) => row.strategy === 'mobile' || row.strategy === 'desktop' || !row.strategy);
   if (payload.kind === 'gsc') return payload.daily.length > 0;
   if (payload.kind === 'crawl') return true;
   return technicalIssuesOf(payload).length > 0;
@@ -220,16 +253,29 @@ export async function mirrorPayloadToSeoAeo(client: MirrorSql, siteId: string, p
     if (customerId == null) return;
     if (payload.kind === 'page_metrics') {
       for (const row of payload.rows) {
-        if ((row.strategy || 'mobile') !== 'mobile') continue;
+        const strategy = row.strategy || 'mobile';
+        if (strategy !== 'mobile' && strategy !== 'desktop') continue;
         const measured = await client.query(
           `SELECT measured_at FROM seo_agent_page_metrics
-            WHERE site_id = $1::uuid AND url = $2 AND strategy = 'mobile'
+            WHERE site_id = $1::uuid AND url = $2 AND strategy = $3
             ORDER BY measured_at DESC LIMIT 1`,
-          [siteId, row.url],
+          [siteId, row.url, strategy],
         );
         const measuredAt = measured.rows[0]?.measured_at;
         if (measuredAt == null) continue;
-        await mirrorCwvSnapshot(client, customerId, { url: row.url, perfScore: row.perfScore, lcpMs: row.lcpMs, inpMs: row.inpMs, cls: row.cls, measuredAt: measuredAt as string | Date });
+        await mirrorCwvSnapshot(client, customerId, {
+          url: row.url,
+          perfScore: row.perfScore,
+          lcpMs: row.lcpMs,
+          inpMs: row.inpMs,
+          cls: row.cls,
+          measuredAt: measuredAt as string | Date,
+          device: strategy,
+          fieldLcp: row.cruxLcp,
+          fieldInp: row.cruxInp,
+          fieldCls: row.cruxCls,
+          fieldAvailable: row.cruxAvailable,
+        });
         mirrored = true;
       }
     } else if (payload.kind === 'gsc') {

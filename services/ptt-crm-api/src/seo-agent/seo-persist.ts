@@ -39,7 +39,7 @@ export interface PersistAudit {
 }
 
 export type SeoPersist =
-  | ({ kind: 'crawl'; pages: PersistPage[] } & PersistAudit)
+  | ({ kind: 'crawl'; pages: PersistPage[]; https?: Array<{ url: string; https: boolean | null; redirectTo: string | null }> } & PersistAudit)
   | ({ kind: 'geo_onsite' } & PersistAudit)
   | {
       kind: 'page_metrics';

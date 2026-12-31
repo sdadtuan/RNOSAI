@@ -318,6 +318,7 @@ export class SeoResultsRepository implements OnModuleDestroy {
     if (payload.kind === 'crawl') {
       for (const page of payload.pages) await upsertPage(client, input.siteId, page);
       await this.writeAudit(client, input, 'technical', payload);
+      await writeHttpsStats(client, input.siteId, payload.https ?? []);
       return;
     }
     if (payload.kind === 'geo_onsite') {
@@ -599,6 +600,32 @@ async function upsertPage(client: Sql, siteId: string, page: PersistPage): Promi
       page.schemaTypes, JSON.stringify(page.hreflang ?? []), page.redirectTo, page.fetchError,
     ],
   );
+}
+
+async function writeHttpsStats(
+  client: Sql,
+  siteId: string,
+  rows: Array<{ url: string; https: boolean | null; redirectTo: string | null }>,
+): Promise<void> {
+  if (!rows.length) return;
+  await client.query('SAVEPOINT seo_https_stats');
+  try {
+    for (const row of rows) {
+      await client.query(
+        `INSERT INTO seo_agent_page_content_stats (site_id, url, https, redirect_to, fetched_at)
+         VALUES ($1::uuid, $2, $3, $4, NOW())
+         ON CONFLICT (site_id, url) DO UPDATE
+           SET https = EXCLUDED.https, redirect_to = EXCLUDED.redirect_to, fetched_at = NOW()`,
+        [siteId, row.url, row.https, row.redirectTo],
+      );
+    }
+    await client.query('RELEASE SAVEPOINT seo_https_stats');
+  } catch (err) {
+    const code = typeof (err as { code?: unknown })?.code === 'string' ? (err as { code: string }).code : '';
+    await client.query('ROLLBACK TO SAVEPOINT seo_https_stats');
+    await client.query('RELEASE SAVEPOINT seo_https_stats');
+    if (code !== '42P01' && code !== '42703') throw err;
+  }
 }
 
 async function upsertMetric(client: Sql, siteId: string, row: Extract<SeoPersist, { kind: 'page_metrics' }>['rows'][number]): Promise<void> {
