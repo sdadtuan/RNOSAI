@@ -1,9 +1,10 @@
 import { Module } from '@nestjs/common';
+import { FeatureFlagsModule } from '../feature-flags/feature-flags.module';
 import { BrandKbController } from './brand-kb.controller';
-import { brandKbEnabled } from './brand-kb.util';
 
-/** Mounted only when PTT_META_AGENT_BRAND_KB_ENABLED is on. */
+/** Always loaded. The claims route returns 404 when the effective brand-kb flag is off. */
 @Module({
+  imports: [FeatureFlagsModule],
   controllers: [BrandKbController],
 })
 export class BrandKbModule {}

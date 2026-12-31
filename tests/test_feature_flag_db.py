@@ -118,6 +118,23 @@ class FeatureFlagDbTest(unittest.TestCase):
         )
         self.assertNotEqual(bad.returncode, 0)
 
+    def test_flag_reader_restores_caller_tenant(self) -> None:
+        try:
+            import psycopg2
+        except ImportError:
+            self.skipTest("psycopg2 missing")
+        from ptt_meta.feature_flag_runtime import pg_flag_reader
+
+        conn = psycopg2.connect(self.url)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT set_config('app.tenant_id', %s, false)", (TENANT_B,))
+                pg_flag_reader(conn)(TENANT_A, "PTT_META_AGENT_CONTENT_PLANNING_ENABLED")
+                cur.execute("SELECT current_setting('app.tenant_id', true)")
+                self.assertEqual(cur.fetchone()[0], TENANT_B)
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -284,5 +284,49 @@ describeDb('feature flags service on throwaway Postgres', () => {
     expect(audit.rows[0].actor_email).toBe('owner@example.test');
     expect(audit.rows[0].action).toBe('config_update');
     expect(audit.rows[0].new_state.config.pilot_target_ids).toEqual(['123']);
+    const history = await service.audit(staff);
+    expect((history.items as Array<{ actor_email: string | null }>)[0].actor_email).toBe('owner@example.test');
+  });
+
+  it('refuses a parent turn-off that would cascade a default-tenant flag on another tenant', async () => {
+    await pool.query(
+      `INSERT INTO feature_flag_states (tenant_id, flag_name, enabled, last_reason) VALUES
+         ($1::uuid, 'PTT_META_AGENT_CONTENT_PUBLISH_ENABLED', true, 'seed publish'),
+         ($1::uuid, 'PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED', true, 'seed publish real')
+       ON CONFLICT (tenant_id, flag_name, scope) DO UPDATE SET enabled = true`,
+      [TENANT_A],
+    );
+    runtime.invalidate(TENANT_A);
+    process.env.PTT_META_AGENT_DEFAULT_TENANT_ID = '00000000-0000-4000-8000-0000000000bb';
+    await expect(
+      service.write(staff, 'PTT_META_AGENT_CONTENT_PUBLISH_ENABLED', {
+        enabled: false,
+        reason: 'tat publish',
+        confirm_cascade: true,
+      }),
+    ).rejects.toMatchObject({ response: { error: 'feature_flags_default_tenant_required' } });
+    const rows = await pool.query(
+      `SELECT flag_name, enabled FROM feature_flag_states
+        WHERE tenant_id = $1::uuid AND flag_name = ANY($2::text[])
+        ORDER BY flag_name`,
+      [TENANT_A, ['PTT_META_AGENT_CONTENT_PUBLISH_ENABLED', 'PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED']],
+    );
+    expect(rows.rows).toEqual([
+      { flag_name: 'PTT_META_AGENT_CONTENT_PUBLISH_ENABLED', enabled: true },
+      { flag_name: 'PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED', enabled: true },
+    ]);
+  });
+
+  it('prefers the tenant scope row when loading flag state', async () => {
+    await pool.query(
+      `INSERT INTO feature_flag_states (tenant_id, flag_name, scope, enabled, config_json, last_reason) VALUES
+         ($1::uuid, 'PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED', 'platform', true, '{"pilot_target_ids":["111"]}'::jsonb, 'platform row'),
+         ($1::uuid, 'PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED', 'tenant', false, '{"pilot_target_ids":["222"]}'::jsonb, 'tenant row')
+       ON CONFLICT (tenant_id, flag_name, scope) DO UPDATE SET
+         enabled = EXCLUDED.enabled, config_json = EXCLUDED.config_json`,
+      [TENANT_A],
+    );
+    const listed = await service.list(staff);
+    expect(listed.pilot_target_ids).toEqual(['222']);
   });
 });

@@ -4,7 +4,7 @@ Mọi cờ dưới đây mặc định **OFF**. Python đọc qua `ptt_meta/agen
 
 ## Thứ tự ưu tiên khi có màn hình quản lý cờ (đề xuất)
 
-1. Env khóa cứng tắt (`0`, `false`, `no`, `off`, `locked`): luôn tắt.
+1. Env khóa cứng tắt (`0`, `false`, `no`, `off`, `locked`) và mọi giá trị không rỗng ngoài `1/true/yes/on`: luôn tắt.
 2. Env đặt bật (`1`, `true`, `yes`, `on`): bật, nguồn `env_override`. UI không tắt được cho đến khi bỏ biến khỏi env.
 3. Env không đặt hoặc rỗng: lấy giá trị DB `feature_flag_states` của tenant.
 4. Không có dòng DB hoặc lỗi đọc DB: mặc định tắt.
@@ -13,7 +13,9 @@ Mọi cờ dưới đây mặc định **OFF**. Python đọc qua `ptt_meta/agen
 
 `PTT_META_CONTENT_PILOT_TARGET_IDS`: nếu biến được đặt (kể cả rỗng) thì dùng env; rỗng chặn tất cả. Nếu biến không đặt, owner có thể lưu `config_json.pilot_target_ids` (chỉ chữ số ASCII).
 
-`ops-web` và `portal-web` đọc `GET /api/v1/feature-flags/effective` (portal: `/api/v1/portal/feature-flags/effective`). `NEXT_PUBLIC_*` khóa tắt vẫn ẩn trang. Nếu API không trả lời, UI giữ giá trị lúc build. Không có cờ máy chủ nào bắt buộc restart sau khi module được nạp lúc boot và kiểm tra lúc request.
+`ops-web` và `portal-web` đọc `GET /api/v1/feature-flags/effective` (portal: `/api/v1/portal/feature-flags/effective`). `NEXT_PUBLIC_*` khóa tắt vẫn ẩn trang. Giá trị `NEXT_PUBLIC_*` không rỗng mà không thuộc `1/true/yes/on` cũng ẩn trang, không lấy cờ DB.
+
+Route `/api/v1/meta/brand-kb/claims` không có phiên tenant. Khi env `PTT_META_AGENT_BRAND_KB_ENABLED` chưa đặt, route chỉ đọc cờ DB của `PTT_META_AGENT_DEFAULT_TENANT_ID`. Thiếu tenant mặc định thì route giữ 404. Nếu API không trả lời, UI giữ giá trị lúc build. Không có cờ máy chủ nào bắt buộc restart sau khi module được nạp lúc boot và kiểm tra lúc request.
 
 Giá trị được coi là bật: `1`, `true`, `yes`, `on` (không phân biệt hoa thường, có cắt khoảng trắng). Mọi giá trị khác, kể cả biến chưa đặt, là tắt. Tên không có trong danh sách cũng trả về tắt.
 

@@ -163,13 +163,13 @@ export class FeatureFlagsService implements OnModuleDestroy {
     const rows = await this.withTenant(principal.tenantId, async (client) => {
       const result = flagName
         ? await client.query(
-            `SELECT id, flag_name, action, old_state, new_state, actor_user_id, reason, typed_confirmation, created_at
+            `SELECT id, flag_name, action, old_state, new_state, actor_user_id, actor_email, reason, typed_confirmation, created_at
              FROM feature_flag_audit_log WHERE tenant_id = $1::uuid AND flag_name = $2
              ORDER BY created_at DESC LIMIT 100`,
             [principal.tenantId, flagName],
           )
         : await client.query(
-            `SELECT id, flag_name, action, old_state, new_state, actor_user_id, reason, typed_confirmation, created_at
+            `SELECT id, flag_name, action, old_state, new_state, actor_user_id, actor_email, reason, typed_confirmation, created_at
              FROM feature_flag_audit_log WHERE tenant_id = $1::uuid
              ORDER BY created_at DESC LIMIT 100`,
             [principal.tenantId],
@@ -183,12 +183,13 @@ export class FeatureFlagsService implements OnModuleDestroy {
     const { principal, canWrite } = await this.access(staff);
     if (!canWrite) throw new ForbiddenException({ error: 'feature_flags_write_forbidden' });
     if (!ALL_META_FLAGS.includes(flagName)) throw new BadRequestException({ error: 'unknown_flag' });
-    if (DEFAULT_TENANT_WRITE_FLAGS.has(flagName)) {
-      const allowed = (process.env.PTT_META_AGENT_DEFAULT_TENANT_ID ?? '').trim();
-      if (!allowed || allowed !== principal.tenantId) {
+    const defaultTenant = (process.env.PTT_META_AGENT_DEFAULT_TENANT_ID ?? '').trim();
+    const requireDefaultTenant = () => {
+      if (!defaultTenant || defaultTenant !== principal.tenantId) {
         throw new ForbiddenException({ error: 'feature_flags_default_tenant_required' });
       }
-    }
+    };
+    if (DEFAULT_TENANT_WRITE_FLAGS.has(flagName)) requireDefaultTenant();
     const reason = String(body.reason ?? '').trim();
     if (reason.length < 5) throw new BadRequestException({ error: 'reason_required' });
     if (body.config && Object.prototype.hasOwnProperty.call(body.config, 'pilot_target_ids')) {
@@ -229,6 +230,7 @@ export class FeatureFlagsService implements OnModuleDestroy {
         const on = this.runtime.runWithTenant(principal.tenantId, () => this.runtime.effectiveSync(dep).enabled);
         if (on) cascade.push(dep);
       }
+      if (cascade.some((name) => DEFAULT_TENANT_WRITE_FLAGS.has(name))) requireDefaultTenant();
       if (cascade.length && !body.confirm_cascade) {
         throw new ConflictException({ error: 'cascade_confirmation_required', dependents: cascade });
       }
@@ -331,8 +333,9 @@ export class FeatureFlagsService implements OnModuleDestroy {
         const exists = await client.query(`SELECT to_regclass('public.feature_flag_states') IS NOT NULL AS ok`);
         if (!exists.rows[0]?.ok) return new Map();
         const result = await client.query(
-          `SELECT flag_name, enabled, config_json, attestations_json, updated_by, updated_at, last_reason
-           FROM feature_flag_states WHERE tenant_id = $1::uuid`,
+          `SELECT DISTINCT ON (flag_name) flag_name, enabled, config_json, attestations_json, updated_by, updated_at, last_reason
+           FROM feature_flag_states WHERE tenant_id = $1::uuid
+           ORDER BY flag_name, CASE scope WHEN 'tenant' THEN 0 ELSE 1 END`,
           [tenantId],
         );
         return new Map((result.rows as StateRow[]).map((row) => [row.flag_name, row]));

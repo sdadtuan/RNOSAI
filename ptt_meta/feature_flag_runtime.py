@@ -155,17 +155,22 @@ def pg_flag_reader(conn: Any) -> Reader:
 
     def read(tenant_id: str, flag_name: str) -> DbEnabled:
         with conn.cursor() as cur:
+            cur.execute("SELECT current_setting('app.tenant_id', true)")
+            previous = cur.fetchone()[0]
             cur.execute("SELECT set_config('app.tenant_id', %s, true)", (tenant_id,))
-            cur.execute("SELECT to_regclass('public.feature_flag_states') IS NOT NULL")
-            if not cur.fetchone()[0]:
-                return None
-            cur.execute(
-                "SELECT enabled FROM feature_flag_states "
-                "WHERE tenant_id = %s::uuid AND flag_name = %s "
-                "ORDER BY CASE scope WHEN 'tenant' THEN 0 ELSE 1 END LIMIT 1",
-                (tenant_id, flag_name),
-            )
-            row = cur.fetchone()
+            try:
+                cur.execute("SELECT to_regclass('public.feature_flag_states') IS NOT NULL")
+                if not cur.fetchone()[0]:
+                    return None
+                cur.execute(
+                    "SELECT enabled FROM feature_flag_states "
+                    "WHERE tenant_id = %s::uuid AND flag_name = %s "
+                    "ORDER BY CASE scope WHEN 'tenant' THEN 0 ELSE 1 END LIMIT 1",
+                    (tenant_id, flag_name),
+                )
+                row = cur.fetchone()
+            finally:
+                cur.execute("SELECT set_config('app.tenant_id', %s, true)", (previous or "",))
         if row is None:
             return None
         return bool(row[0])
@@ -176,17 +181,22 @@ def pg_flag_reader(conn: Any) -> Reader:
 
 def pg_config_value(conn: Any, tenant_id: str, flag_name: str, key: str) -> Any:
     with conn.cursor() as cur:
+        cur.execute("SELECT current_setting('app.tenant_id', true)")
+        previous = cur.fetchone()[0]
         cur.execute("SELECT set_config('app.tenant_id', %s, true)", (tenant_id,))
-        cur.execute("SELECT to_regclass('public.feature_flag_states') IS NOT NULL")
-        if not cur.fetchone()[0]:
-            return None
-        cur.execute(
-            "SELECT config_json -> %s FROM feature_flag_states "
-            "WHERE tenant_id = %s::uuid AND flag_name = %s "
-            "ORDER BY CASE scope WHEN 'tenant' THEN 0 ELSE 1 END LIMIT 1",
-            (key, tenant_id, flag_name),
-        )
-        row = cur.fetchone()
+        try:
+            cur.execute("SELECT to_regclass('public.feature_flag_states') IS NOT NULL")
+            if not cur.fetchone()[0]:
+                return None
+            cur.execute(
+                "SELECT config_json -> %s FROM feature_flag_states "
+                "WHERE tenant_id = %s::uuid AND flag_name = %s "
+                "ORDER BY CASE scope WHEN 'tenant' THEN 0 ELSE 1 END LIMIT 1",
+                (key, tenant_id, flag_name),
+            )
+            row = cur.fetchone()
+        finally:
+            cur.execute("SELECT set_config('app.tenant_id', %s, true)", (previous or "",))
     if not row:
         return None
     return row[0]

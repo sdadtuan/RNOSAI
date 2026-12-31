@@ -20,7 +20,7 @@ export default function FeatureFlagsPage() {
     breakers?: Array<{ breaker_code?: string }>;
   }>({});
   const [systemFlags, setSystemFlags] = useState<Array<{ group: string; flags: Array<{ name: string; enabled: boolean }> }>>([]);
-  const [audit, setAudit] = useState<Array<{ flag_name: string; reason: string; actor_user_id: string; created_at: string }>>([]);
+  const [audit, setAudit] = useState<Array<{ flag_name: string; reason: string; actor_user_id: string; actor_email?: string | null; created_at: string }>>([]);
   const [pilotTargetIds, setPilotTargetIds] = useState<string[]>([]);
   const [error, setError] = useState('');
 

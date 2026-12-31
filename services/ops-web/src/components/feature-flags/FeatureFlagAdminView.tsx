@@ -26,7 +26,7 @@ export function FeatureFlagAdminView(props: {
   canWrite: boolean;
   safety: { k0_active?: boolean; k0_env?: boolean; k0_db?: boolean; k6_active?: boolean; breakers?: Array<{ breaker_code?: string }> };
   systemFlags?: Array<{ group: string; flags: Array<{ name: string; enabled: boolean }> }>;
-  audit?: Array<{ flag_name: string; reason: string; actor_user_id: string; created_at: string }>;
+  audit?: Array<{ flag_name: string; reason: string; actor_user_id: string; actor_email?: string | null; created_at: string }>;
   pilotTargetIds?: string[];
   onToggle?: (flag: FlagCard, enabled: boolean, reason: string, typed: string, confirmCascade: boolean) => void;
   onSaveConfig?: (flag: FlagCard, config: Record<string, unknown>, reason: string) => void;
@@ -193,7 +193,7 @@ export function FeatureFlagAdminView(props: {
         <h2>Lịch sử</h2>
         <ul>
           {(props.audit ?? []).map((row, index) => (
-            <li key={index}>{row.created_at} · {row.flag_name} · {row.actor_user_id} · {row.reason}</li>
+            <li key={index}>{row.created_at} · {row.flag_name} · {row.actor_email || row.actor_user_id} · {row.reason}</li>
           ))}
         </ul>
       </section>

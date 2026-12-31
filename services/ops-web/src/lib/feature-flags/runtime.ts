@@ -32,7 +32,8 @@ export function publicOn(raw: string | undefined): boolean {
 
 /** NEXT_PUBLIC locked off wins. Env on stays on. Otherwise runtime API, then build-time fallback. */
 export function uiFlagEnabled(publicRaw: string | undefined, serverName: string, fallback: boolean): boolean {
-  if (publicLockedOff(publicRaw) && (publicRaw ?? '').trim() !== '') return false;
+  const text = (publicRaw ?? '').trim();
+  if (publicRaw !== undefined && text !== '' && !publicOn(publicRaw)) return false;
   if (publicOn(publicRaw)) return true;
   const hit = runtimeFlags?.[serverName];
   if (hit) return Boolean(hit.enabled);
