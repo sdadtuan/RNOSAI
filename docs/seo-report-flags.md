@@ -6,7 +6,7 @@ Mỗi cờ mặc định **TẮT**. Chỉ giá trị `1` hoặc `true` mới b�
 |---|---|---|---|
 | `SEO_REPORT_MANUAL_INPUTS_ENABLED` | `NEXT_PUBLIC_SEO_REPORT_MANUAL_INPUTS_ENABLED` | TẮT | Có, từ GĐ1-A. Tab MH20 và API nhập tay |
 | `SEO_GSC_INDEX_ENABLED` | `NEXT_PUBLIC_SEO_GSC_INDEX_ENABLED` | TẮT | Có, từ GĐ1-B. WF16, tab MH04 và KPI 11–12. KPI 11 chỉ lấy số URL đã gửi từ snapshot Sitemaps API. Khi tắt, `/seo/technical` giữ nguyên và KPI 11–12 vẫn "Chưa có dữ liệu" |
-| `SEO_GA4_REPORT_ENABLED` | `NEXT_PUBLIC_SEO_GA4_REPORT_ENABLED` | TẮT | Chưa. Dành cho GĐ1-C |
+| `SEO_GA4_REPORT_ENABLED` | `NEXT_PUBLIC_SEO_GA4_REPORT_ENABLED` | TẮT | Có, từ GĐ1-C. GA4 theo kênh, tổng property, đối soát, MH05 trên `/seo/reports`. Khi tắt, khối Organic attribution hiện có giữ nguyên |
 | `SEO_PSI_DESKTOP_ENABLED` | `NEXT_PUBLIC_SEO_PSI_DESKTOP_ENABLED` | TẮT | Chưa. Dành cho GĐ1-D |
 | `SEO_CONTENT_AUDIT_DETAIL_ENABLED` | `NEXT_PUBLIC_SEO_CONTENT_AUDIT_DETAIL_ENABLED` | TẮT | Chưa. Dành cho GĐ1-E |
 

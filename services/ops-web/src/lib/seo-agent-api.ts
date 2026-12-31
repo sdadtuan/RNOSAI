@@ -348,6 +348,25 @@ export interface IndexingReport {
   sitemapCompare: Array<{ source: string; urlCount: number | null; asOf: string | null }>;
 }
 
+export interface Ga4Report {
+  flagOn: boolean;
+  period: string;
+  synced: boolean;
+  reason: string | null;
+  channels: Array<{ channel: string; sessions: number; engagedSessions: number; engagementRate: number | null; eventCount: number; keyEvents: number }>;
+  channelTotals: { sessions: number; engagedSessions: number; engagementRate: number | null; eventCount: number; keyEvents: number } | null;
+  propertyTotals: { sessions: number; engagedSessions: number; engagementRate: number | null; eventCount: number; keyEvents: number } | null;
+  reconciled: boolean | null;
+  reconcileNote: string | null;
+  previousPropertySessions: number | null;
+  sessionsChangeLabel: string | null;
+}
+
+export function fetchGa4Report(token: string, query: { customerId: string; period: string }) {
+  const params = new URLSearchParams({ customer_id: query.customerId, period: query.period });
+  return seoFetch<{ data: Ga4Report }>(token, `/api/v1/seo-agent/reports/ga4?${params.toString()}`);
+}
+
 export function fetchIndexingReport(token: string, query: { customerId: string; period: string; status?: string }) {
   const params = new URLSearchParams({ customer_id: query.customerId, period: query.period });
   if (query.status) params.set('status', query.status);

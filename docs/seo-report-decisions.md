@@ -18,3 +18,12 @@ Nguồn: prompt GĐ0+GĐ1 theo kế hoạch v2.2. File kế hoạch đầy đủ
 | Q12 | Team SEO nhập/sửa dữ liệu tay, mapping, hồ sơ đối thủ. CEO/MKL duyệt mọi dữ liệu đi vào số liệu gửi khách. Mỗi lần nhập tay ghi người và thời điểm. Account Manager không phải người duyệt theo Q12. | GĐ1 |
 
 Nguyên tắc CRM-first đi kèm: mỗi chỉ số có màn hình CRM, báo cáo chỉ đọc DB, thiếu dữ liệu thì hiện "Chưa có dữ liệu" kèm lý do, không thay bằng 0.
+
+## GĐ1-B2, duyệt ngày 31/12/2026
+
+Ô Excel KPI 12 giữ nguyên nghĩa là **số trang đã index**. Field `f_kpi_indexed_pages` không đổi thành tỷ lệ.
+
+Tỷ lệ index là chỉ số riêng cho báo cáo tháng GĐ4, không thay KPI 12:
+
+- Khi đã kiểm đủ URL sitemap: tỷ lệ = số URL đã index / KPI 11.
+- Khi chưa kiểm đủ URL sitemap: tỷ lệ = số URL đã index / số URL đã inspect, kèm nhãn `đã kiểm X/Y URL sitemap`.

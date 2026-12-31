@@ -26,6 +26,7 @@ import {
 import { canViewSeoBi } from '@/lib/seo/caps';
 import { seoClientOptionLabel } from '@/lib/seo-uat-batch5-5';
 import { fillGscCalendarDays, ga4MetricLabel } from '@/lib/seo-uat-consolidated';
+import { seoGa4ReportEnabled } from '@/lib/seo/flags';
 
 export default function SeoBiPage() {
   return (
@@ -244,6 +245,9 @@ function SeoBiContent() {
                   <li>Conversions: {ga4MetricLabel((attribution.summary as Record<string, unknown> | undefined)?.synced !== false, (attribution.summary as Record<string, unknown> | undefined)?.conversions)}</li>
                   <li>Revenue: {ga4MetricLabel((attribution.summary as Record<string, unknown> | undefined)?.synced !== false, (attribution.summary as Record<string, unknown> | undefined)?.revenue)}</li>
                 </ul>
+                {seoGa4ReportEnabled() ? (
+                  <p><Link href={`/seo/reports?customer_id=${encodeURIComponent(customerId)}`}>Xem GA4 theo kênh tại /seo/reports</Link></p>
+                ) : null}
               </div>
             ) : null}
           </>

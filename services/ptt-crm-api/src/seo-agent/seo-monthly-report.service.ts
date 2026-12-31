@@ -11,6 +11,8 @@ import {
 import { SeoAgentRepository } from './seo-agent.repository';
 import { SeoMonthlyReportRepository, NarrativeItem, CustomerSites } from './seo-monthly-report.repository';
 import { SeoGscIndexService } from './seo-gsc-index.service';
+import { SeoGa4ReportService } from './seo-ga4-report.service';
+import { seoGa4ReportEnabled } from './seo-report-flags';
 import { SeoReportNarrativeService, NarrativeResult, snapshotHasData } from './seo-report-narrative.service';
 import { buildFieldValues } from './seo-monthly-report.fields';
 import { renderMonthlyReportPdf, planMonthlyPdf } from './seo-report-pdf';
@@ -62,6 +64,7 @@ export class SeoMonthlyReportService {
     private readonly narrative: SeoReportNarrativeService,
     private readonly agent: SeoAgentRepository,
     @Optional() private readonly indexing?: SeoGscIndexService,
+    @Optional() private readonly ga4Report?: SeoGa4ReportService,
   ) {}
 
   private parse(month: string) {
@@ -97,6 +100,9 @@ export class SeoMonthlyReportService {
       current.kpi12Note = currentIndex.indexedReason;
       previous.sitemapPages = previousIndex.sitemapPages;
       previous.indexedPages = previousIndex.indexedPages;
+    }
+    if (this.ga4Report && seoGa4ReportEnabled()) {
+      current.ga4 = await this.ga4Report.readForCustomer(customerId, period.month);
     }
     const snapshot = buildSnapshot({
       customer: {

@@ -212,6 +212,7 @@ export function buildSnapshot(input: SnapshotInput): MonthlySnapshot {
     previousKpis: previous ? computeKpis(previous) : Object.fromEntries(Array.from({ length: 20 }, (_, i) => [String(i + 1), null])),
     kpi11Note: current.kpi11Note ?? null,
     kpi12Note: current.kpi12Note ?? null,
+    ...(current.ga4 !== undefined ? { ga4: current.ga4 } : {}),
   };
 }
 

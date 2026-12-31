@@ -8,7 +8,10 @@ from typing import Any
 
 from ptt_seo.connectors.ga4_api import (
     default_date_range,
+    fetch_channel_daily_metrics,
     fetch_daily_metrics,
+    fetch_property_daily_metrics,
+    ga4_report_enabled,
     ga4_stub_mode,
     list_properties,
     refresh_access_token,
@@ -114,6 +117,8 @@ def sync_ga4_for_customer(
                     ),
                 )
                 count += 1
+            if ga4_report_enabled():
+                _store_ga4_report_rows(conn, customer_id, access, prop, start, end)
             conn.commit()
             _finish_sync_run(conn, run_id, ok=True, rows=count)
             patch_integrations(
@@ -151,6 +156,63 @@ def sync_ga4_for_customer(
             )
             logger.exception("ga4 sync failed customer_id=%s", customer_id)
             return {"ok": False, "run_id": run_id, "error": str(exc)}
+
+
+def _store_ga4_report_rows(conn: Any, customer_id: int, access: str, prop: str, start: date, end: date) -> None:
+    """Write channel rows and property totals. Does not rewrite either side to match the other."""
+    for row in fetch_channel_daily_metrics(access, prop, start_date=start, end_date=end):
+        conn.execute(
+            """
+            INSERT INTO public.seo_ga4_channel_daily (
+                customer_id, stat_date, channel, sessions, engaged_sessions,
+                engagement_rate, event_count, key_events, fetched_at
+            ) VALUES (?,?,?,?,?,?,?,?,?)
+            ON CONFLICT (customer_id, stat_date, channel) DO UPDATE SET
+                sessions=excluded.sessions,
+                engaged_sessions=excluded.engaged_sessions,
+                engagement_rate=excluded.engagement_rate,
+                event_count=excluded.event_count,
+                key_events=excluded.key_events,
+                fetched_at=excluded.fetched_at
+            """,
+            (
+                customer_id,
+                row["stat_date"],
+                row.get("channel") or "",
+                row.get("sessions"),
+                row.get("engaged_sessions"),
+                row.get("engagement_rate"),
+                row.get("event_count"),
+                row.get("key_events"),
+                _ts(),
+            ),
+        )
+    for row in fetch_property_daily_metrics(access, prop, start_date=start, end_date=end):
+        conn.execute(
+            """
+            INSERT INTO public.seo_ga4_property_daily (
+                customer_id, stat_date, sessions, engaged_sessions,
+                engagement_rate, event_count, key_events, fetched_at
+            ) VALUES (?,?,?,?,?,?,?,?)
+            ON CONFLICT (customer_id, stat_date) DO UPDATE SET
+                sessions=excluded.sessions,
+                engaged_sessions=excluded.engaged_sessions,
+                engagement_rate=excluded.engagement_rate,
+                event_count=excluded.event_count,
+                key_events=excluded.key_events,
+                fetched_at=excluded.fetched_at
+            """,
+            (
+                customer_id,
+                row["stat_date"],
+                row.get("sessions"),
+                row.get("engaged_sessions"),
+                row.get("engagement_rate"),
+                row.get("event_count"),
+                row.get("key_events"),
+                _ts(),
+            ),
+        )
 
 
 def enqueue_ga4_sync(customer_id: int, *, days: int = 28) -> dict[str, Any]:

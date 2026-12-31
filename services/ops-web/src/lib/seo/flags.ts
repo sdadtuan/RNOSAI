@@ -98,7 +98,7 @@ export function seoGscIndexEnabled(): boolean {
   return reportFlagOn(process.env.NEXT_PUBLIC_SEO_GSC_INDEX_ENABLED);
 }
 
-/** GĐ0-B. Default off. Not wired into a screen in this batch. */
+/** GĐ1-C MH05. Default off. Only 1 or true shows the GA4 channel block. */
 export function seoGa4ReportEnabled(): boolean {
   return reportFlagOn(process.env.NEXT_PUBLIC_SEO_GA4_REPORT_ENABLED);
 }

@@ -84,8 +84,19 @@ describe('SEO report regression baseline with flags off', () => {
 
   it('matches the recorded page hashes while the new report flags stay unwired', () => {
     for (const page of snapshot.pages) {
-      if (page === 'technical/page.tsx' || page === 'agent/reports/monthly/page.tsx') continue;
+      if (page === 'technical/page.tsx' || page === 'agent/reports/monthly/page.tsx' || page === 'reports/page.tsx' || page === 'bi/page.tsx') continue;
       expect(sha(resolve(root, page))).toBe(snapshot.pageHashes[page]);
     }
+  });
+
+  it('keeps the existing GA4 attribution block and hides the channel block while the GA4 flag is off', () => {
+    const reports = readFileSync(resolve(root, 'reports/page.tsx'), 'utf8');
+    expect(reports).toContain('Organic attribution (28 ngày) · nguồn GA4');
+    expect(reports).toContain('fetchSeoAttribution');
+    expect(reports).toContain('seoGa4ReportEnabled() && customerId');
+    const bi = readFileSync(resolve(root, 'bi/page.tsx'), 'utf8');
+    expect(bi).toContain('Organic attribution');
+    expect(bi).toContain('seoGa4ReportEnabled()');
+    expect(bi).not.toContain('seo_ga4_channel_daily');
   });
 });

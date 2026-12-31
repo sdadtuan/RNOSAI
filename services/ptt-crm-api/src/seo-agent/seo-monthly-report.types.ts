@@ -126,6 +126,8 @@ export interface MonthData {
   indexedPages?: number | null;
   kpi11Note?: string | null;
   kpi12Note?: string | null;
+  /** GA4 channel and property totals for the month. Absent when SEO_GA4_REPORT_ENABLED is off. */
+  ga4?: import('./seo-ga4-report').Ga4Report | null;
 }
 
 export interface MonthlySnapshot {
@@ -150,6 +152,8 @@ export interface MonthlySnapshot {
   previousKpis: Record<string, number | null>;
   kpi11Note?: string | null;
   kpi12Note?: string | null;
+  /** Present only when SEO_GA4_REPORT_ENABLED is on. Same numbers as MH05. */
+  ga4?: import('./seo-ga4-report').Ga4Report | null;
 }
 
 export interface NarrativePlanRow {

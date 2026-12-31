@@ -20,6 +20,10 @@ def ga4_stub_mode() -> bool:
     return os.environ.get("PTT_GA4_SYNC_STUB", "0").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def ga4_report_enabled() -> bool:
+    return os.environ.get("SEO_GA4_REPORT_ENABLED", "0").strip().lower() in {"1", "true"}
+
+
 def refresh_access_token(refresh_token: str) -> str:
     cid, secret, _ = _client_config()
     body = urllib.parse.urlencode(
@@ -150,6 +154,124 @@ def fetch_daily_metrics(
             }
         )
     return out
+
+
+_REPORT_METRICS = [
+    "sessions",
+    "engagedSessions",
+    "engagementRate",
+    "eventCount",
+    "keyEvents",
+]
+
+
+def _run_report(
+    access_token: str,
+    property_id: str,
+    *,
+    start_date: date,
+    end_date: date,
+    dimensions: list[str],
+    row_limit: int = 10000,
+) -> list[dict[str, str]]:
+    pid = property_id.replace("properties/", "").strip()
+    url = _RUN_REPORT.format(property_id=urllib.parse.quote(pid, safe=""))
+    payload = {
+        "dateRanges": [{"startDate": start_date.isoformat(), "endDate": end_date.isoformat()}],
+        "dimensions": [{"name": name} for name in dimensions],
+        "metrics": [{"name": name} for name in _REPORT_METRICS],
+        "limit": row_limit,
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode(),
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.loads(resp.read().decode())
+    except urllib.error.HTTPError as exc:
+        try:
+            err = json.loads(exc.read().decode())
+            msg = err.get("error", {}).get("message") or str(err)
+        except Exception:
+            msg = f"HTTP {exc.code}"
+        raise ValueError(msg) from exc
+
+    dim_headers = [h.get("name") for h in data.get("dimensionHeaders") or []]
+    metric_headers = [h.get("name") for h in data.get("metricHeaders") or []]
+    out: list[dict[str, str]] = []
+    for row in data.get("rows") or []:
+        dims = row.get("dimensionValues") or []
+        mets = row.get("metricValues") or []
+        item = {
+            dim_headers[i]: str(dims[i].get("value") or "")
+            for i in range(min(len(dim_headers), len(dims)))
+        }
+        for i in range(min(len(metric_headers), len(mets))):
+            item[str(metric_headers[i])] = str(mets[i].get("value") or "0")
+        stat_date = item.get("date", end_date.isoformat())
+        if len(stat_date) == 8 and stat_date.isdigit():
+            stat_date = f"{stat_date[:4]}-{stat_date[4:6]}-{stat_date[6:8]}"
+        item["stat_date"] = stat_date[:10]
+        out.append(item)
+    return out
+
+
+def _report_metrics(row: dict[str, str]) -> dict[str, Any]:
+    return {
+        "stat_date": row.get("stat_date") or "",
+        "sessions": int(float(row.get("sessions") or 0)),
+        "engaged_sessions": int(float(row.get("engagedSessions") or 0)),
+        "engagement_rate": float(row.get("engagementRate") or 0),
+        "event_count": int(float(row.get("eventCount") or 0)),
+        "key_events": float(row.get("keyEvents") or 0),
+    }
+
+
+def fetch_channel_daily_metrics(
+    access_token: str,
+    property_id: str,
+    *,
+    start_date: date,
+    end_date: date,
+) -> list[dict[str, Any]]:
+    """Channel rows for the monthly SEO report. Caller checks SEO_GA4_REPORT_ENABLED."""
+    rows = _run_report(
+        access_token,
+        property_id,
+        start_date=start_date,
+        end_date=end_date,
+        dimensions=["date", "sessionDefaultChannelGroup"],
+    )
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        item = _report_metrics(row)
+        item["channel"] = row.get("sessionDefaultChannelGroup") or ""
+        out.append(item)
+    return out
+
+
+def fetch_property_daily_metrics(
+    access_token: str,
+    property_id: str,
+    *,
+    start_date: date,
+    end_date: date,
+) -> list[dict[str, Any]]:
+    """Property totals with no channel dimension. Caller checks SEO_GA4_REPORT_ENABLED."""
+    rows = _run_report(
+        access_token,
+        property_id,
+        start_date=start_date,
+        end_date=end_date,
+        dimensions=["date"],
+    )
+    return [_report_metrics(row) for row in rows]
 
 
 def _stub_rows(start_date: date, end_date: date) -> list[dict[str, Any]]:
