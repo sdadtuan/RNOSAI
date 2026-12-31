@@ -15,5 +15,5 @@ export class ContentInsightsModule {}
 
 /** Flag off at boot: the module is not loaded, so the routes are a plain 404. */
 export function contentInsightsImports(): Array<typeof ContentInsightsModule> {
-  return contentInsightsEnabled() ? [ContentInsightsModule] : [];
+  return [ContentInsightsModule];
 }

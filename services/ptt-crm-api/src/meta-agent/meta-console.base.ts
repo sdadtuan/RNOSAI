@@ -4,6 +4,7 @@ import { AppConfigService } from '../config/app-config.service';
 import { queryWithMetaTenant } from '../meta-alerts/meta-tenant-scope';
 import type { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import { MetaPrincipal, MetaPrincipalService } from './meta-principal.service';
+import { runtimeFlagOn } from '../feature-flags/feature-flag-overlay';
 
 export const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
@@ -35,7 +36,7 @@ export const C20_CAPS = {
 } as const;
 
 export function c20FlagEnabled(name: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  return TRUTHY.has((env[name] ?? '').trim().toLowerCase());
+  return runtimeFlagOn(name, env, TRUTHY.has((env[name] ?? '').trim().toLowerCase()));
 }
 
 export function anyC20PageEnabled(env: NodeJS.ProcessEnv = process.env): boolean {

@@ -15,5 +15,5 @@ export class ContentGenerationModule {}
 
 /** Neither flag on at boot: the module is not loaded, so the routes are a plain 404. */
 export function contentGenerationImports(): Array<typeof ContentGenerationModule> {
-  return contentGenerationModuleEnabled() ? [ContentGenerationModule] : [];
+  return [ContentGenerationModule];
 }

@@ -16,5 +16,5 @@ import { StaffOnlyGuard } from './staff-only.guard';
 export class MetaStudioModule {}
 
 export function metaStudioImports(): Array<typeof MetaStudioModule> {
-  return metaStudioEnabled() ? [MetaStudioModule] : [];
+  return [MetaStudioModule];
 }

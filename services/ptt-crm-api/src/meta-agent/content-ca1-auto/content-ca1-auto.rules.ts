@@ -1,3 +1,5 @@
+import { runtimeFlagOn } from '../../feature-flags/feature-flag-overlay';
+
 /** Content Agent E11 flags. Default off. Routes need the CA1 auto flag and the approval flag. */
 
 export const CONTENT_CA1_AUTO_FLAG = 'PTT_META_AGENT_CONTENT_CA1_AUTO_ENABLED';
@@ -11,7 +13,7 @@ export const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
 
 function on(name: string, env: NodeJS.ProcessEnv): boolean {
-  return TRUTHY.has((env[name] ?? '').trim().toLowerCase());
+  return runtimeFlagOn(name, env, TRUTHY.has((env[name] ?? '').trim().toLowerCase()));
 }
 
 export function contentCa1AutoEnabled(env: NodeJS.ProcessEnv = process.env): boolean {

@@ -1,3 +1,5 @@
+import { runtimeFlagOn } from '../../feature-flags/feature-flag-overlay';
+
 /** Content Agent E9 flags. Default off. Routes need both the K6 flag and the publish flag. */
 
 export const CONTENT_SAFETY_FLAG = 'PTT_META_AGENT_CONTENT_KILL_K6_ENABLED';
@@ -15,7 +17,7 @@ export const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
 
 function on(name: string, env: NodeJS.ProcessEnv): boolean {
-  return TRUTHY.has((env[name] ?? '').trim().toLowerCase());
+  return runtimeFlagOn(name, env, TRUTHY.has((env[name] ?? '').trim().toLowerCase()));
 }
 
 export function contentSafetyEnabled(env: NodeJS.ProcessEnv = process.env): boolean {

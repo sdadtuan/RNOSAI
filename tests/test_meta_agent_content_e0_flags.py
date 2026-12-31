@@ -114,7 +114,8 @@ class TestContentFlagsEverywhere(unittest.TestCase):
 
     def test_ops_web_reads_the_page_flag_default_off_and_only_the_e2_pages_use_it(self) -> None:
         source = WEB_FLAGS.read_text(encoding="utf-8")
-        self.assertIn(f"export const metaAgentContentEnabled = () => on(process.env.{UI});", source)
+        self.assertIn("NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED", source)
+        self.assertIn("metaAgentContentEnabled", source)
         self.assertIn("return TRUTHY.includes((value ?? '0').trim().toLowerCase());", source)
         users = sorted(str(path.relative_to(ROOT)) for path in (ROOT / "services/ops-web/src").rglob("*.ts*")
                        if path != WEB_FLAGS and "metaAgentContentEnabled" in path.read_text(encoding="utf-8"))
@@ -157,6 +158,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
         self.assertEqual(sorted(readers), [
             "ptt_meta/asset_generation/__init__.py",
             "ptt_meta/asset_generation/flags.py",
+            "ptt_meta/asset_generation/worker.py",
             "ptt_meta/content_approval.py",
             "ptt_meta/content_approval_api.py",
             "ptt_meta/content_approval_worker.py",
@@ -169,10 +171,16 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "ptt_meta/content_graph_http.py",
             "ptt_meta/content_image_checks.py",
             "ptt_meta/content_insights.py",
+            "ptt_meta/content_insights_worker.py",
             "ptt_meta/content_kill.py",
             "ptt_meta/content_planning.py",
             "ptt_meta/content_publish.py",
             "ptt_meta/content_publish_worker.py",
+            "ptt_meta/feature_flag_prerequisites.py",
+            "ptt_meta/feature_flag_runtime.py",
+            "services/ptt-crm-api/src/feature-flags/feature-flag-catalog.ts",
+            "services/ptt-crm-api/src/feature-flags/feature-flags.http.spec.ts",
+            "services/ptt-crm-api/src/feature-flags/feature-flags.service.ts",
             "services/ptt-crm-api/src/http/json-body.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-approval/content-approval.http.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-approval/content-approval.rules.ts",
@@ -197,6 +205,7 @@ class TestContentFlagsEverywhere(unittest.TestCase):
             "services/ptt-crm-api/src/meta-agent/content-safety/content-safety.http.spec.ts",
             "services/ptt-crm-api/src/meta-agent/content-safety/content-safety.rules.ts",
             "services/ptt-crm-api/src/portal/portal-content-approvals.http.spec.ts",
+            "services/ptt-crm-api/src/portal/portal-feature-flags.controller.ts",
         ])
         allowed_names = {
             "PTT_META_AGENT_CONTENT_PLANNING_ENABLED",

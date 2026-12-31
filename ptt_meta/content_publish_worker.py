@@ -32,10 +32,26 @@ def run_once(connect: Callable[[], Any] | None = None, *, clock: Any = None,
              environ: dict[str, str] | None = None, transport: Any = None,
              decrypt: Any = None, media_url: Any = None) -> dict[str, Any]:
     env = environ if environ is not None else os.environ
-    if not publish_enabled(env):
+    from ptt_meta.feature_flag_runtime import (
+        env_decision,
+        install_flag_reader,
+        pg_flag_reader,
+        set_runtime_tenant,
+    )
+
+    decision = env_decision(env.get("PTT_META_AGENT_CONTENT_PUBLISH_ENABLED"))
+    if decision == "locked_off" or (environ is not None and decision != "on"):
+        return {"ran": False, "reason": "content_publish_disabled"}
+    if decision == "on" and not publish_enabled(env):
         return {"ran": False, "reason": "content_publish_disabled"}
     factory = connect or _real_connect
-    conn = factory()
+    try:
+        conn = factory()
+    except Exception:
+        if decision != "on":
+            return {"ran": False, "reason": "content_publish_disabled"}
+        raise
+    install_flag_reader(pg_flag_reader(conn))
     locked = False
     tenants: list[str] = []
     errors: list[tuple[str, str]] = []
@@ -55,11 +71,18 @@ def run_once(connect: Callable[[], Any] | None = None, *, clock: Any = None,
         queue = PublishQueue(service, transport=transport)
         for tenant in tenants:
             try:
+                set_runtime_tenant(tenant)
+                if not publish_enabled(env):
+                    continue
                 queue.process_tenant(tenant)
                 ran += 1
             except Exception as exc:  # one tenant must not stop the others
                 errors.append((tenant, type(exc).__name__))
+        if decision != "on" and ran == 0 and not errors:
+            return {"ran": False, "reason": "content_publish_disabled"}
     finally:
+        set_runtime_tenant(None)
+        install_flag_reader(None)
         if locked:
             try:
                 with conn.cursor() as cur:

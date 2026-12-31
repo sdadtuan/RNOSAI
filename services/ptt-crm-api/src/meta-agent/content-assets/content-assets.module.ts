@@ -16,5 +16,5 @@ import { ContentAssetsService } from './content-assets.service';
 export class ContentAssetsModule {}
 
 export function contentAssetsImports(): Array<typeof ContentAssetsModule> {
-  return assetGenerationEnabled() ? [ContentAssetsModule] : [];
+  return [ContentAssetsModule];
 }

@@ -25,5 +25,5 @@ import { StaffOnlyGuard } from './staff-only.guard';
 export class MetaGd3Module {}
 
 export function metaGd3Imports(): Array<typeof MetaGd3Module> {
-  return anyGd3RouteEnabled() ? [MetaGd3Module] : [];
+  return [MetaGd3Module];
 }

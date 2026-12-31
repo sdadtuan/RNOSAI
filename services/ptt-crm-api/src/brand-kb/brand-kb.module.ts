@@ -9,5 +9,5 @@ import { brandKbEnabled } from './brand-kb.util';
 export class BrandKbModule {}
 
 export function brandKbImports(): Array<typeof BrandKbModule> {
-  return brandKbEnabled() ? [BrandKbModule] : [];
+  return [BrandKbModule];
 }

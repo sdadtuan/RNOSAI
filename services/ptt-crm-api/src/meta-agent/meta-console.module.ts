@@ -17,5 +17,5 @@ import { StaffOnlyGuard } from './staff-only.guard';
 export class MetaConsoleModule {}
 
 export function metaConsoleImports(): Array<typeof MetaConsoleModule> {
-  return anyC20PageEnabled() ? [MetaConsoleModule] : [];
+  return [MetaConsoleModule];
 }

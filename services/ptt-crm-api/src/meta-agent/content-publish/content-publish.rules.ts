@@ -1,3 +1,4 @@
+import { runtimeFlagOn } from '../../feature-flags/feature-flag-overlay';
 /** Content Agent E8 flag. Default off. Publish routes do not open Graph. */
 
 export const CONTENT_PUBLISH_FLAG = 'PTT_META_AGENT_CONTENT_PUBLISH_ENABLED';
@@ -9,7 +10,7 @@ export const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
 
 export function contentPublishEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return TRUTHY.has((env[CONTENT_PUBLISH_FLAG] ?? '').trim().toLowerCase());
+  return runtimeFlagOn(CONTENT_PUBLISH_FLAG, env, TRUTHY.has((env[CONTENT_PUBLISH_FLAG] ?? '').trim().toLowerCase()));
 }
 
 export function canViewPublish(caps: ReadonlySet<string>): boolean {

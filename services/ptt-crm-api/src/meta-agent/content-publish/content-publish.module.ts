@@ -15,5 +15,5 @@ export class ContentPublishModule {}
 
 /** Flag off at boot: the module is not loaded, so the routes are a plain 404. */
 export function contentPublishImports(): Array<typeof ContentPublishModule> {
-  return contentPublishEnabled() ? [ContentPublishModule] : [];
+  return [ContentPublishModule];
 }

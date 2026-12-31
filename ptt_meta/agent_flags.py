@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
-from typing import Mapping
+from typing import Any, Mapping
 
 _TRUTHY = {"1", "true", "yes", "on"}
 _NAME_RE = re.compile(r"^PTT_META_AGENT_[A-Z0-9_]+_ENABLED$")
@@ -159,19 +159,43 @@ _CONTENT_BY_NAME = {flag.name: flag for flag in CONTENT_CATALOG}
 _GD4_BY_NAME = {flag.name: flag for flag in GD4_CATALOG}
 
 
+def _env_on(raw: str | None) -> bool:
+    return raw is not None and raw.strip().lower() in _TRUTHY
+
+
+def _runtime_or_env(name: str, environ: Mapping[str, str] | None, env_on: bool) -> bool:
+    """Env-only unless a process DB reader is installed. Unset env + no reader stays OFF."""
+    try:
+        from ptt_meta.feature_flag_runtime import _READER, effective_flag_runtime, env_decision
+    except Exception:
+        return env_on
+    source = os.environ if environ is None else environ
+    raw = source.get(name) if source is not None else None
+    decision = env_decision(raw)
+    if decision == "locked_off":
+        return False
+    if decision == "on":
+        return True
+    if _READER is None:
+        return env_on
+    return effective_flag_runtime(name, source).enabled
+
+
 def flag_enabled(name: str, environ: Mapping[str, str] | None = None) -> bool:
     """Return True only for a catalog flag set to 1/true/yes/on.
 
     Missing names, unknown names, and any other value are OFF. Reading a flag
     does not mutate the environment.
+
+    When a process DB reader is installed (workers), unset env may take the DB value.
+    Without a reader the result is unchanged from the original env-only check.
     """
     if name not in _BY_NAME:
         return False
     source = os.environ if environ is None else environ
     raw = source.get(name)
-    if raw is None:
-        return False
-    return raw.strip().lower() in _TRUTHY
+    env_on = _env_on(raw)
+    return _runtime_or_env(name, environ, env_on)
 
 
 def catalog_flags() -> tuple[AgentFlag, ...]:
@@ -192,7 +216,8 @@ def content_flag_enabled(name: str, environ: Mapping[str, str] | None = None) ->
         return False
     source = os.environ if environ is None else environ
     raw = source.get(name)
-    return raw is not None and raw.strip().lower() in _TRUTHY
+    env_on = raw is not None and raw.strip().lower() in _TRUTHY
+    return _runtime_or_env(name, environ, env_on)
 
 
 def content_flag_names() -> tuple[str, ...]:
@@ -206,7 +231,8 @@ def gd4_flag_enabled(name: str, environ: Mapping[str, str] | None = None) -> boo
         return False
     source = os.environ if environ is None else environ
     raw = source.get(name)
-    return raw is not None and raw.strip().lower() in _TRUTHY
+    env_on = raw is not None and raw.strip().lower() in _TRUTHY
+    return _runtime_or_env(name, environ, env_on)
 
 
 def gd4_flag_names() -> tuple[str, ...]:
@@ -256,18 +282,42 @@ def gd3_stub_runtime_enabled(environ: Mapping[str, str] | None = None) -> bool:
     """True when PTT_META_AGENT_GD3_STUB_RUNTIME_ENABLED is 1/true/yes/on. Missing or any other value is off."""
     source = os.environ if environ is None else environ
     raw = source.get(GD3_STUB_RUNTIME)
-    return raw is not None and raw.strip().lower() in _TRUTHY
+    env_on = raw is not None and raw.strip().lower() in _TRUTHY
+    return _runtime_or_env(GD3_STUB_RUNTIME, environ, env_on)
 
 
 def gd3_worker_enabled(environ: Mapping[str, str] | None = None) -> bool:
     """True when PTT_META_AGENT_GD3_WORKER_ENABLED is 1/true/yes/on. Missing or any other value is off."""
     source = os.environ if environ is None else environ
     raw = source.get(GD3_WORKER)
-    return raw is not None and raw.strip().lower() in _TRUTHY
+    env_on = raw is not None and raw.strip().lower() in _TRUTHY
+    return _runtime_or_env(GD3_WORKER, environ, env_on)
 
 
 def gd3_real_write_enabled(environ: Mapping[str, str] | None = None) -> bool:
     """True when PTT_META_AGENT_GD3_REAL_WRITE_ENABLED is 1/true/yes/on. Missing or any other value is off."""
     source = os.environ if environ is None else environ
     raw = source.get(GD3_REAL_WRITE)
-    return raw is not None and raw.strip().lower() in _TRUTHY
+    env_on = raw is not None and raw.strip().lower() in _TRUTHY
+    return _runtime_or_env(GD3_REAL_WRITE, environ, env_on)
+
+
+def flag_enabled_effective(
+    name: str,
+    environ: Mapping[str, str] | None = None,
+    *,
+    tenant_id: str | None = None,
+    reader: Any = None,
+) -> bool:
+    """Effective ads/content/GĐ4/runtime flag. No reader and unset env is OFF."""
+    from ptt_meta.feature_flag_runtime import effective_flag_runtime
+
+    known = (
+        name in _BY_NAME
+        or name in _CONTENT_BY_NAME
+        or name in _GD4_BY_NAME
+        or name in {GD3_STUB_RUNTIME, GD3_WORKER, GD3_REAL_WRITE}
+    )
+    if not known:
+        return False
+    return effective_flag_runtime(name, environ, tenant_id=tenant_id, reader=reader).enabled

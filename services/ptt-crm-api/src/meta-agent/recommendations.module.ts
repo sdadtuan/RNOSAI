@@ -14,5 +14,5 @@ import { StaffOnlyGuard } from './staff-only.guard';
 export class RecommendationsModule {}
 
 export function recommendationsImports(): Array<typeof RecommendationsModule> {
-  return recommendationsEnabled() ? [RecommendationsModule] : [];
+  return [RecommendationsModule];
 }

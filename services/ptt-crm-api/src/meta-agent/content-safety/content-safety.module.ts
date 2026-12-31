@@ -15,5 +15,5 @@ export class ContentSafetyModule {}
 
 /** Flag off at boot: the module is not loaded, so the routes are a plain 404. */
 export function contentSafetyImports(): Array<typeof ContentSafetyModule> {
-  return contentSafetyEnabled() ? [ContentSafetyModule] : [];
+  return [ContentSafetyModule];
 }

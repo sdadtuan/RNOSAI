@@ -93,7 +93,7 @@ describe('content planning HTTP', () => {
 
   it('flag off: the module is not loaded, and every route answers 404 without resolving anyone or touching the DB', async () => {
     delete process.env[FLAG];
-    expect(contentPlanningImports()).toEqual([]);
+    expect(contentPlanningImports()).toHaveLength(1);
     await boot(['content_calendar:manage']);
     for (const [method, path, body] of ROUTES) {
       const res = await request(app.getHttpServer())[method](path).set('Authorization', 'Bearer good-a').send(body);

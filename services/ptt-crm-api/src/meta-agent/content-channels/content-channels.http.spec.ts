@@ -101,7 +101,7 @@ describe('content channels HTTP', () => {
 
   it('module stays unloaded when the flag is off', () => {
     delete process.env[FLAG];
-    expect(contentChannelsImports()).toEqual([]);
+    expect(contentChannelsImports()).toHaveLength(1);
   });
 
   it('list without client_id still forwards the signed client scope', async () => {

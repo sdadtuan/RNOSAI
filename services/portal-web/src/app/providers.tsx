@@ -8,6 +8,7 @@ import { PortalPwaShell } from '@/components/pwa/PortalPwaShell';
 import { CapacitorShellInit } from '@/components/capacitor/CapacitorShellInit';
 import { PersistentPortalChrome } from '@/components/PersistentPortalChrome';
 import { NavTransitionProvider } from '@/lib/portal/nav-transition';
+import { PortalFeatureFlagsLoader } from '@/components/PortalFeatureFlagsLoader';
 
 function isCapacitorNative(): boolean {
   if (typeof window === 'undefined') return false;
@@ -28,6 +29,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
       {native ? <Script src="/capacitor-native-bridge.js" strategy="afterInteractive" /> : null}
       <CapacitorShellInit />
       <PortalPwaShell />
+      <PortalFeatureFlagsLoader />
       <NavTransitionProvider>
         <PersistentPortalChrome>{children}</PersistentPortalChrome>
       </NavTransitionProvider>

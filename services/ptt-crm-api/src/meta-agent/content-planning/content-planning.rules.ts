@@ -1,3 +1,4 @@
+import { runtimeFlagOn } from '../../feature-flags/feature-flag-overlay';
 /**
  * Content Agent E2 (TC.1) rules with no I/O: flag, channels, weights, input checks and the calendar proposal.
  * Same rules as ptt_meta/content_planning.py; content-planning.rules.spec.ts pins the proposal to the Python output.
@@ -26,7 +27,7 @@ export const MAX_RANGE_DAYS = 92;
 export const MAX_POSTS_PER_WEEK = 21;
 
 export function contentPlanningEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return TRUTHY.has((env[CONTENT_PLANNING_FLAG] ?? '').trim().toLowerCase());
+  return runtimeFlagOn(CONTENT_PLANNING_FLAG, env, TRUTHY.has((env[CONTENT_PLANNING_FLAG] ?? '').trim().toLowerCase()));
 }
 
 /** A refused call. `status` is the HTTP status the controller answers with. */

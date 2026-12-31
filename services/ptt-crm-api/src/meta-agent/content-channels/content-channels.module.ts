@@ -15,5 +15,5 @@ export class ContentChannelsModule {}
 
 /** Flag off at boot: the module is not loaded, so the routes are a plain 404. */
 export function contentChannelsImports(): Array<typeof ContentChannelsModule> {
-  return contentChannelConnectEnabled() ? [ContentChannelsModule] : [];
+  return [ContentChannelsModule];
 }

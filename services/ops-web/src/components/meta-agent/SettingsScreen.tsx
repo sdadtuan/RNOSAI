@@ -868,6 +868,9 @@ function Body() {
         <b>Cài đặt chỉ ảnh hưởng đề xuất</b>
         <span>Thay đổi ở đây không gửi gì lên Meta. Mỗi thay đổi được ghi vào nhật ký audit kèm người thực hiện.</span>
       </div>
+      <p>
+        <a href="/crm/ceo/feature-flags">Quản lý cờ tính năng</a>
+      </p>
       <Tabs className="maa-tabs" value={active} onChange={(id) => setTab(id as TabId)} items={items} />
       {active === 'autonomy' ? <AutonomyTab /> : null}
       {active === 'playbooks' ? <PlaybooksTab /> : null}

@@ -50,6 +50,7 @@ import { MetaCrmKpiModule } from './meta-agent/meta-crm-kpi.module';
 import { contentCa1AutoImports } from './meta-agent/content-ca1-auto/content-ca1-auto.module';
 import { portalContentApprovalImports } from './portal/portal-content-approvals.module';
 import { MetaTenantRbacModule } from './meta-agent/meta-tenant-rbac.module';
+import { FeatureFlagsModule } from './feature-flags/feature-flags.module';
 import { AiIntelligenceModule } from './ai-intelligence/ai-intelligence.module';
 import { AutomationEngineModule } from './automation-engine/automation-engine.module';
 import { AutomationWorkflowsModule } from './automation-workflows/automation-workflows.module';
@@ -264,6 +265,7 @@ import { P13Module } from './p13/p13.module';
     MetaTrackingModule,
     MetaAlertsModule,
     MetaTenantRbacModule,
+    FeatureFlagsModule,
     ...brandKbImports(),
     ...recommendationsImports(),
     ...metaConsoleImports(),

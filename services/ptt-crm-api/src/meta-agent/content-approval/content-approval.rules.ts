@@ -1,3 +1,4 @@
+import { runtimeFlagOn } from '../../feature-flags/feature-flag-overlay';
 /** Content Agent E6 flag. Default off. Approval routes do not read the CA1 auto flag. */
 
 export const CONTENT_APPROVAL_FLAG = 'PTT_META_AGENT_CONTENT_APPROVAL_ENABLED';
@@ -18,11 +19,11 @@ export const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
 
 export function contentApprovalEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return TRUTHY.has((env[CONTENT_APPROVAL_FLAG] ?? '').trim().toLowerCase());
+  return runtimeFlagOn(CONTENT_APPROVAL_FLAG, env, TRUTHY.has((env[CONTENT_APPROVAL_FLAG] ?? '').trim().toLowerCase()));
 }
 
 export function contentComplianceEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return TRUTHY.has((env[CONTENT_COMPLIANCE_FLAG] ?? '').trim().toLowerCase());
+  return runtimeFlagOn(CONTENT_COMPLIANCE_FLAG, env, TRUTHY.has((env[CONTENT_COMPLIANCE_FLAG] ?? '').trim().toLowerCase()));
 }
 
 export function canReadApprovals(caps: ReadonlySet<string>): boolean {
