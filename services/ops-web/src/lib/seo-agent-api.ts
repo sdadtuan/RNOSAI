@@ -325,6 +325,32 @@ export function fetchSourceStatus(token: string, customerId: string, period: str
   return seoFetch<{ data: SourceStatusRow[] }>(token, `/api/v1/seo-agent/reports/source-status?${params.toString()}`);
 }
 
+export interface IndexingReport {
+  customerId: string;
+  period: string;
+  flagOn: boolean;
+  sitemapUrlCount: number | null;
+  submittedUrlCount: number | null;
+  inspectedUrlCount: number | null;
+  indexedUrlCount: number | null;
+  indexRate: number | null;
+  inspectionRatio: number | null;
+  notIndexedByReason: Record<string, number>;
+  knownUrlCount: number | null;
+  knownUrlReason: string | null;
+  sourceStatus: string;
+  sourceReason: string;
+  daily: Array<{ day: string; inspected: number; indexed: number }>;
+  rows: Array<{ url: string; coverageState: string | null; indexed: boolean; inspectedAt: string }>;
+  sitemapCompare: Array<{ source: string; urlCount: number | null; asOf: string | null }>;
+}
+
+export function fetchIndexingReport(token: string, query: { customerId: string; period: string; status?: string }) {
+  const params = new URLSearchParams({ customer_id: query.customerId, period: query.period });
+  if (query.status) params.set('status', query.status);
+  return seoFetch<{ data: IndexingReport }>(token, `/api/v1/seo-agent/reports/indexing?${params.toString()}`);
+}
+
 export function saveSourceStatus(token: string, body: { customer_id: string; period: string; source: string; status: string; reason?: string }) {
   return seoFetch<{ data: SourceStatusRow }>(token, '/api/v1/seo-agent/reports/source-status', { method: 'PUT', body: JSON.stringify(body) });
 }

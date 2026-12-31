@@ -69,10 +69,14 @@ export function buildFieldValues(snapshot: MonthlySnapshot, narrative: Narrative
   values.t_kpi_prev = table(
     Array.from({ length: 20 }, (_, i) => ({ previous_month: snapshot.previousKpis[String(i + 1)] ?? null })),
   );
-  values.f_kpi_sitemap_pages = { cell: null };
-  values.f_kpi_indexed_pages = { cell: null };
+  values.f_kpi_sitemap_pages = { cell: snapshot.kpis['11'] ?? null };
+  values.f_kpi_indexed_pages = { cell: snapshot.kpis['12'] ?? null };
   values.t_kpi_notes = table(
-    Array.from({ length: 20 }, (_, i) => ({ note: KPI_NOTES[i + 1] ?? null })),
+    Array.from({ length: 20 }, (_, i) => {
+      const n = i + 1;
+      if ((n === 11 || n === 12) && snapshot.kpis[String(n)] != null) return { note: null };
+      return { note: KPI_NOTES[n] ?? null };
+    }),
   );
 
   const cwvRows = snapshot.cwv.map((r) => ({

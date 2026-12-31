@@ -16,6 +16,9 @@ import { evaluateSeoAiBudget, seoAiBudgetAlertTitle, seoAiBudgetMessage } from '
 import { translateSeoJobError } from './seo-serp-fallback';
 import { SeoLinkRepository } from './seo-link.repository';
 import { SeoResultsRepository } from './seo-results.repository';
+import { SeoGscIndexService } from './seo-gsc-index.service';
+import { seoGscIndexEnabled } from './seo-report-flags';
+import { saigonDate } from './seo-gsc';
 
 @Injectable()
 export class SeoAgentNodeRunner implements SeoNodeExecutor {
@@ -25,6 +28,7 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
     private readonly results: SeoResultsRepository,
     private readonly links?: SeoLinkRepository,
     @Optional() private readonly reports?: SeoAgentService,
+    @Optional() private readonly indexing?: SeoGscIndexService,
   ) {}
 
   /** Production uses dispatchSeoHttp. Tests replace this so no paid call leaves the process. */
@@ -55,6 +59,20 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
     } : null;
     if (request.nodeType === 'seo_weekly_report' && this.reports) {
       return this.runWeeklyReport(request, site, siteRow ?? null);
+    }
+    if (request.nodeType === 'seo_index_coverage') {
+      if (!seoGscIndexEnabled()) {
+        return { status: 'error', error: 'seo_gsc_index_disabled', output: { flag: 'SEO_GSC_INDEX_ENABLED' } };
+      }
+      if (!this.indexing) return { status: 'error', error: 'seo_gsc_index_unavailable', output: {} };
+      const customerId = String(request.execution.customer_id ?? siteRow?.customer_id ?? '');
+      const period = String(request.config.period ?? saigonDate(new Date()).slice(0, 7));
+      const ran = await this.indexing.runJob({ customerId, period, env: this.env, http: this.http });
+      return {
+        status: ran.status === 'ok' || ran.status === 'vượt hạn mức' ? 'ok' : 'error',
+        error: ran.status === 'ok' || ran.status === 'vượt hạn mức' ? undefined : ran.reason,
+        output: { ...ran },
+      };
     }
     const store = buildStore(loaded);
     const caps = await this.caps();

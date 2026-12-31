@@ -16,6 +16,8 @@ import { clusterKeywords, KeywordRow } from './seo-cluster.util';
 import { detectBrandMention } from './seo-geo.util';
 import { costFromUsage, DATAFORSEO_USD_PER_TASK, GEMINI_USD_PER_1K, openaiEstimateUsd, OPENAI_WEB_SEARCH_USD_PER_CALL, PERPLEXITY_USD_PER_CALL, SEO_EMBEDDING_DIMS, SEO_MODEL_EMBEDDING, SEO_MODEL_GEMINI, SEO_MODEL_OPENAI, SEO_MODEL_PERPLEXITY } from './seo-pricing';
 import { cannibalizedQueries, clickDropAlert, gscAccessToken, gscDateRange, resetGscTokenCache } from './seo-gsc';
+import { listGscSitemaps } from './seo-gsc-sitemaps';
+import { seoGscIndexEnabled } from './seo-report-flags';
 import { hostOf, redactSecrets, sameSiteHost, SeoHttp } from './seo-http';
 import { roundMs, toDecimalOrNull, toIntOrNull, toIntOrZero } from './seo-number.util';
 import { seoOpenAiAuthHeader } from './seo-openai-key';
@@ -225,6 +227,7 @@ export async function executeSeoNode(input: ExecuteSeoInput): Promise<SeoNodeRes
     if (input.nodeType === 'seo_internal_links') return runLinks(input);
     if (input.nodeType === 'seo_rank_tracking') return await runRanks(input);
     if (input.nodeType === 'seo_weekly_report') return runReport(input);
+    if (input.nodeType === 'seo_index_coverage') return await runIndexCoverage(input);
     return { status: 'error', error: 'not_implemented', output: {}, costs: [] };
   } catch (err) {
     const message = err instanceof Error ? err.message : 'seo_node_failed';
@@ -242,6 +245,25 @@ function scrubFabricatedNumbers(text: string, context: unknown): string {
     out = out.split(token).join('chưa có dữ liệu');
   }
   return out;
+}
+
+/** WF16. Lists submitted sitemap URLs. The workflow runner persists inspections and resumes the job. */
+async function runIndexCoverage(input: ExecuteSeoInput): Promise<SeoNodeResult> {
+  if (!seoGscIndexEnabled()) {
+    return { status: 'error', error: 'seo_gsc_index_disabled', output: { flag: 'SEO_GSC_INDEX_ENABLED' }, costs: [] };
+  }
+  const site = input.site;
+  if (!site?.gscProperty) return { status: 'error', error: 'gsc_property_missing', output: {}, costs: [] };
+  const sitemaps = await listGscSitemaps(input.env, input.http, site.gscProperty, Date.now());
+  const submitted = sitemaps.reduce<number | null>((sum, row) => {
+    if (row.submittedUrls == null) return sum;
+    return (sum ?? 0) + row.submittedUrls;
+  }, null);
+  return {
+    status: 'ok',
+    output: { sitemap_count: sitemaps.length, submitted_urls: submitted, inspected_by: 'seo-agent-node.runner' },
+    costs: [{ provider: 'gsc', costUsd: 0 }],
+  };
 }
 
 async function runCrawl(input: ExecuteSeoInput): Promise<SeoNodeResult> {

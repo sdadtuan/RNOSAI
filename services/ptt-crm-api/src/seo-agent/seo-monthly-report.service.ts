@@ -6,9 +6,11 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { SeoAgentRepository } from './seo-agent.repository';
 import { SeoMonthlyReportRepository, NarrativeItem, CustomerSites } from './seo-monthly-report.repository';
+import { SeoGscIndexService } from './seo-gsc-index.service';
 import { SeoReportNarrativeService, NarrativeResult, snapshotHasData } from './seo-report-narrative.service';
 import { buildFieldValues } from './seo-monthly-report.fields';
 import { renderMonthlyReportPdf, planMonthlyPdf } from './seo-report-pdf';
@@ -59,6 +61,7 @@ export class SeoMonthlyReportService {
     private readonly repo: SeoMonthlyReportRepository,
     private readonly narrative: SeoReportNarrativeService,
     private readonly agent: SeoAgentRepository,
+    @Optional() private readonly indexing?: SeoGscIndexService,
   ) {}
 
   private parse(month: string) {
@@ -84,6 +87,15 @@ export class SeoMonthlyReportService {
       this.repo.loadMonth(customerId, siteIds, period),
       this.repo.loadMonth(customerId, siteIds, previousMonth(period)),
     ]);
+    if (this.indexing) {
+      const currentIndex = await this.indexing.reportKpis(customerId, period.month);
+      const previousPeriod = previousMonth(period);
+      const previousIndex = await this.indexing.reportKpis(customerId, previousPeriod.month);
+      current.sitemapPages = currentIndex.sitemapPages;
+      current.indexedPages = currentIndex.indexedPages;
+      previous.sitemapPages = previousIndex.sitemapPages;
+      previous.indexedPages = previousIndex.indexedPages;
+    }
     const snapshot = buildSnapshot({
       customer: {
         id: customerId,

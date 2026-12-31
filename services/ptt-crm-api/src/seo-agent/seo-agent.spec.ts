@@ -371,8 +371,9 @@ describe('client ref', () => {
 });
 
 describe('SEO templates', () => {
-  it('keeps every WF01–WF15 instantiation as draft', () => {
-    expect(SEO_TEMPLATES).toHaveLength(15);
+  it('keeps every WF01–WF16 instantiation as draft', () => {
+    expect(SEO_TEMPLATES).toHaveLength(16);
+    expect(SEO_TEMPLATES.find((template) => template.code === 'WF16')?.nodes.some((node) => node.nodeType === 'seo_index_coverage')).toBe(true);
     for (const template of SEO_TEMPLATES) {
       const created = instantiateSeoTemplate(template, {
         customerId: '12',

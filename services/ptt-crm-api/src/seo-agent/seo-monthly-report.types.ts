@@ -120,6 +120,10 @@ export interface MonthData {
   geo: GeoRow[];
   proposals: ProposalRow[];
   approvals: ApprovalLogRow[];
+  /** KPI 11. null when the index flag is off or CRM has no sitemap URL count. */
+  sitemapPages?: number | null;
+  /** KPI 12. null when the index flag is off or CRM has no inspection rows. */
+  indexedPages?: number | null;
 }
 
 export interface MonthlySnapshot {

@@ -27,6 +27,7 @@ export const SEO_NODE_TYPES = [
   'seo_internal_links',
   'seo_rank_tracking',
   'seo_weekly_report',
+  'seo_index_coverage',
 ] as const;
 
 export type SeoNodeType = (typeof SEO_NODE_TYPES)[number];
@@ -70,7 +71,7 @@ export const SEO_ESTIMATE_USD: Record<string, number> = {
 
 export function requiredProviders(nodeType: string, config: Record<string, unknown>): BudgetProvider[] {
   if (nodeType === 'seo_pagespeed') return ['pagespeed'];
-  if (nodeType === 'seo_gsc_pull') return ['gsc'];
+  if (nodeType === 'seo_gsc_pull' || nodeType === 'seo_index_coverage') return ['gsc'];
   if (nodeType === 'seo_onpage_audit') return ['openai'];
   if (nodeType === 'seo_keyword_research') return ['dataforseo'];
   if (nodeType === 'seo_content_brief') return ['dataforseo', 'openai'];

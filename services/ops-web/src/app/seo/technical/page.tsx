@@ -28,6 +28,8 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canViewSeoTechnical, canWriteSeoTechnical } from '@/lib/seo/caps';
+import { seoGscIndexEnabled } from '@/lib/seo/flags';
+import { IndexingTab } from '@/components/seo-report/IndexingTab';
 import { cwvCaptureMessage, nextSeoCustomerSearch, pickSeoCustomerId } from '@/lib/seo-uat-batch3';
 import { seoClientOptionLabel, seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
 import { seoIssueLabel } from '@/lib/seo-issue-labels';
@@ -57,6 +59,13 @@ export default function SeoTechnicalPage() {
 function SeoTechnicalContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const indexingOn = seoGscIndexEnabled();
+  const indexingTab = indexingOn && searchParams.get('tab') === 'indexing';
+  const indexPeriod = (() => {
+    const now = new Date(Date.now() + 7 * 3600_000);
+    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+  })();
   const [user, setUser] = useState<StoredStaffUser | null>(null);
   const [clients, setClients] = useState<SeoHubClientRow[]>([]);
   const [customerId, setCustomerId] = useState('');
@@ -238,6 +247,53 @@ function SeoTechnicalContent() {
       }
     >
       <div className="page-card stack-gap">
+        {indexingOn ? (
+          <p className="sa-actions" data-sa="technical-tabs">
+            <Link className="btn btn-secondary sm" href={customerId ? `/seo/technical?customer_id=${customerId}` : '/seo/technical'}>Kỹ thuật</Link>
+            <Link className="btn btn-secondary sm" href={customerId ? `/seo/technical?customer_id=${customerId}&tab=indexing` : '/seo/technical?tab=indexing'}>Lập chỉ mục & sitemap</Link>
+          </p>
+        ) : null}
+        {indexingTab ? (
+          <>
+            <label>
+              Client
+              <select
+                value={customerId}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setCustomerId(next);
+                  const qs = nextSeoCustomerSearch(searchParams.toString(), next);
+                  const params = new URLSearchParams(qs);
+                  params.set('tab', 'indexing');
+                  const period = searchParams.get('period');
+                  if (period) params.set('period', period);
+                  router.replace(`?${params.toString()}`, { scroll: false });
+                }}
+              >
+                <option value="">— Chọn dự án —</option>
+                {clients.map((c) => (
+                  <option key={c.customer_id} value={c.customer_id}>
+                    {seoClientOptionLabel(c, clients)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <IndexingTab
+              token={getAccessToken() || ''}
+              customerId={customerId}
+              period={searchParams.get('period') || indexPeriod}
+              canWrite={canWrite}
+              onPeriodChange={(period) => {
+                const params = new URLSearchParams(searchParams.toString());
+                params.set('tab', 'indexing');
+                if (customerId) params.set('customer_id', customerId);
+                params.set('period', period);
+                router.replace(`?${params.toString()}`, { scroll: false });
+              }}
+            />
+          </>
+        ) : (
+        <>
         <div className="form-row" style={{ alignItems: 'end', gap: '1rem', flexWrap: 'wrap' }}>
             <label>
               Client
@@ -502,6 +558,8 @@ function SeoTechnicalContent() {
               {!issues.length && <p className="muted">Không có issue phù hợp bộ lọc.</p>}
             </div>
           </>
+        )}
+        </>
         )}
       </div>
     </SeoPageShell>

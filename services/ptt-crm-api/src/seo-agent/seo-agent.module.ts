@@ -16,10 +16,13 @@ import { SeoReportNarrativeService } from './seo-report-narrative.service';
 import { SeoReportInputsController } from './seo-report-inputs.controller';
 import { SeoReportInputsRepository } from './seo-report-inputs.repository';
 import { SeoReportInputsService } from './seo-report-inputs.service';
+import { SeoGscIndexController } from './seo-gsc-index.controller';
+import { SeoGscIndexRepository } from './seo-gsc-index.repository';
+import { SeoGscIndexService } from './seo-gsc-index.service';
 
 @Module({
   imports: [StaffAuthModule, StaffClientScopeModule, StaffNotificationsModule],
-  controllers: [SeoAgentController, SeoReportInputsController],
+  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController],
   providers: [
     SeoAgentRepository,
     SeoResultsRepository,
@@ -31,6 +34,8 @@ import { SeoReportInputsService } from './seo-report-inputs.service';
     SeoMonthlyReportService,
     SeoReportInputsRepository,
     SeoReportInputsService,
+    SeoGscIndexRepository,
+    SeoGscIndexService,
     StaffSeoViewGuard,
     StaffSeoWriteGuard,
     StaffSeoSettingsGuard,
