@@ -33,22 +33,6 @@ function testUrl(): string | null {
 const url = testUrl();
 const describeDb = url ? describe : describe.skip;
 
-async function withTenant(pool: Pool, tenant: string, sql: string, values: unknown[] = []) {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    await client.query(`SELECT set_config('app.tenant_id', $1, true)`, [tenant]);
-    const result = await client.query(sql, values);
-    await client.query('COMMIT');
-    return result;
-  } catch (err) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
-  }
-}
-
 describeDb('GĐ4 4B Nest DB paths', () => {
   let pool: Pool;
   let repo: PgLeadsWriteRepository;
@@ -197,10 +181,8 @@ print(json.dumps(run_crm_lead_rule_score_job({"id": ${JSON.stringify(job.id)}, "
 
   it('reads client quality definitions and keeps provisional scores in 0-100', async () => {
     process.env.PTT_META_AGENT_CRM_CPQL_ENABLED = '1';
-    await withTenant(pool, TENANT_A, `DELETE FROM meta_quality_definitions WHERE tenant_id = $1::uuid`, [TENANT_A]);
-    await withTenant(
-      pool,
-      TENANT_A,
+    await pool.query(`DELETE FROM meta_quality_definitions WHERE tenant_id = $1::uuid`, [TENANT_A]);
+    await pool.query(
       `INSERT INTO meta_quality_definitions (tenant_id, client_id, min_lead_score, maturity_days)
        VALUES ($1::uuid, $2::uuid, 90, 7)`,
       [TENANT_A, CLIENT_A],
@@ -213,9 +195,7 @@ print(json.dumps(run_crm_lead_rule_score_job({"id": ${JSON.stringify(job.id)}, "
        ON CONFLICT (sqlite_lead_id) DO UPDATE SET meta_json = EXCLUDED.meta_json, agency_client_id = EXCLUDED.agency_client_id`,
       [CLIENT_A],
     );
-    await withTenant(
-      pool,
-      TENANT_A,
+    await pool.query(
       `INSERT INTO meta_lead_attribution (
           tenant_id, client_id, lead_id, lead_created_at, campaign_id, adset_id, ad_id, match_method, match_level
        ) VALUES ($1::uuid, $2::uuid, 46001, NOW() - INTERVAL '2 days', 'camp-def', 'adset-1', 'ad-1', 'utm_id', 'ad')
@@ -236,7 +216,7 @@ print(json.dumps(run_crm_lead_rule_score_job({"id": ${JSON.stringify(job.id)}, "
     const objects = (report.objects as Array<{ object_id: string; leads_qualified_provisional: number }>) ?? [];
     const camp = objects.find((item) => item.object_id === 'camp-def');
     expect(camp?.leads_qualified_provisional ?? 0).toBe(0);
-    await withTenant(pool, TENANT_A, `DELETE FROM meta_quality_definitions WHERE tenant_id = $1::uuid AND client_id = $2::uuid`, [
+    await pool.query(`DELETE FROM meta_quality_definitions WHERE tenant_id = $1::uuid AND client_id = $2::uuid`, [
       TENANT_A,
       CLIENT_A,
     ]);
@@ -253,10 +233,8 @@ print(json.dumps(run_crm_lead_rule_score_job({"id": ${JSON.stringify(job.id)}, "
        ON CONFLICT (sqlite_lead_id) DO NOTHING`,
       [CLIENT_A],
     );
-    await withTenant(pool, TENANT_A, `DELETE FROM meta_revenue_attribution WHERE tenant_id = $1::uuid AND lead_id = 46002`, [TENANT_A]);
-    await withTenant(
-      pool,
-      TENANT_A,
+    await pool.query(`DELETE FROM meta_revenue_attribution WHERE tenant_id = $1::uuid AND lead_id = 46002`, [TENANT_A]);
+    await pool.query(
       `INSERT INTO meta_revenue_attribution (
           tenant_id, client_id, lead_id, source_type, amount_vnd, revenue_date, status, reason
        ) VALUES ($1::uuid, $2::uuid, 46002, 'none', 0, CURRENT_DATE, 'unmatched_ad', 'unmatched_ad')`,
@@ -293,9 +271,7 @@ print(json.dumps(run_crm_lead_rule_score_job({"id": ${JSON.stringify(job.id)}, "
        ON CONFLICT (sqlite_lead_id) DO UPDATE SET received_at = EXCLUDED.received_at, created_at = EXCLUDED.created_at`,
       [CLIENT_A],
     );
-    await withTenant(
-      pool,
-      TENANT_A,
+    await pool.query(
       `INSERT INTO meta_lead_attribution (
           tenant_id, client_id, lead_id, lead_created_at, campaign_id, adset_id, ad_id, match_method, match_level
        ) VALUES ($1::uuid, $2::uuid, 46011, '2026-12-10T19:00:00Z', 'camp-nest-tz', 'adset-1', 'ad-1', 'utm_id', 'ad')
@@ -328,10 +304,8 @@ print(json.dumps(run_crm_lead_rule_score_job({"id": ${JSON.stringify(job.id)}, "
 
   it('applies each client quality definition when tenant-wide staff omits client_id', async () => {
     process.env.PTT_META_AGENT_CRM_CPQL_ENABLED = '1';
-    await withTenant(pool, TENANT_A, `DELETE FROM meta_quality_definitions WHERE tenant_id = $1::uuid`, [TENANT_A]);
-    await withTenant(
-      pool,
-      TENANT_A,
+    await pool.query(`DELETE FROM meta_quality_definitions WHERE tenant_id = $1::uuid`, [TENANT_A]);
+    await pool.query(
       `INSERT INTO meta_quality_definitions (tenant_id, client_id, min_lead_score, maturity_days)
        VALUES ($1::uuid, $2::uuid, 95, 7)`,
       [TENANT_A, CLIENT_A],
@@ -345,9 +319,7 @@ print(json.dumps(run_crm_lead_rule_score_job({"id": ${JSON.stringify(job.id)}, "
        ON CONFLICT (sqlite_lead_id) DO UPDATE SET meta_json = EXCLUDED.meta_json`,
       [CLIENT_A],
     );
-    await withTenant(
-      pool,
-      TENANT_A,
+    await pool.query(
       `INSERT INTO meta_lead_attribution (
           tenant_id, client_id, lead_id, lead_created_at, campaign_id, adset_id, ad_id, match_method, match_level
        ) VALUES ($1::uuid, $2::uuid, 46012, NOW() - INTERVAL '2 days', 'camp-wide', 'adset-1', 'ad-1', 'utm_id', 'ad')
@@ -362,7 +334,7 @@ print(json.dumps(run_crm_lead_rule_score_job({"id": ${JSON.stringify(job.id)}, "
     const objects = (report.objects as Array<{ object_id: string; leads_qualified_provisional: number }>) ?? [];
     const camp = objects.find((item) => item.object_id === 'camp-wide');
     expect(camp?.leads_qualified_provisional ?? 0).toBe(0);
-    await withTenant(pool, TENANT_A, `DELETE FROM meta_quality_definitions WHERE tenant_id = $1::uuid AND client_id = $2::uuid`, [
+    await pool.query(`DELETE FROM meta_quality_definitions WHERE tenant_id = $1::uuid AND client_id = $2::uuid`, [
       TENANT_A,
       CLIENT_A,
     ]);

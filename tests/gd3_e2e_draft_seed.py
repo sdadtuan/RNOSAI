@@ -19,7 +19,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from tests.gd3_e2e_seed import APP_ROLE, CLIENT_A, FLAGS_ON, HCM, TENANT_A, _admin, _repo, _see_tenant, app_url
+from tests.gd3_e2e_seed import APP_ROLE, CLIENT_A, FLAGS_ON, HCM, TENANT_A, _admin, _repo, app_url
 
 DRAFT_RO = ("creative_submissions", "meta_client_preflight_config", "meta_client_context", "meta_preflight_dictionaries",
             "meta_object_pins")
@@ -98,7 +98,6 @@ def execute(url: str, cr: str, root: str) -> dict[str, Any]:
 def state(url: str, cr: str) -> dict[str, Any]:
     conn = _admin(url)
     with conn.cursor() as cur:
-        _see_tenant(cur)
         cur.execute("SELECT status, change_type, action, meta_response FROM campaign_write_requests WHERE id = %s", (cr,))
         status, change_type, action, meta = cur.fetchone()
         draft = (meta or {}).get("draft") or {}
@@ -119,7 +118,6 @@ def state(url: str, cr: str) -> dict[str, Any]:
 def audit(url: str, request_id: str) -> dict[str, Any]:
     conn = _admin(url)
     with conn.cursor() as cur:
-        _see_tenant(cur)
         cur.execute("SELECT action, actor, tenant_id::text FROM meta_agent_audit_log WHERE request_id = %s ORDER BY id",
                     (request_id,))
         rows = [list(r) for r in cur.fetchall()]
@@ -130,7 +128,6 @@ def audit(url: str, request_id: str) -> dict[str, Any]:
 def counts(url: str) -> dict[str, Any]:
     conn = _admin(url)
     with conn.cursor() as cur:
-        _see_tenant(cur)
         cur.execute("SELECT COUNT(*) FROM campaign_write_requests WHERE tenant_id = %s", (TENANT_A,))
         crs = cur.fetchone()[0]
         cur.execute("SELECT COUNT(*) FROM meta_ad_creative_links WHERE client_id = %s", (CLIENT_A,))

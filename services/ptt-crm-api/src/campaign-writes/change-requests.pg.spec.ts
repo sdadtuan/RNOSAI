@@ -36,23 +36,6 @@ const APP_TABLES = [
 ];
 const ON = (name: string) => (name === CR_CORE_FLAG ? '1' : undefined);
 
-/** Table owner is NOSUPERUSER NOBYPASSRLS, and FORCE RLS hides rows unless app.tenant_id is set. */
-async function adminTenant(admin: Pool, sql: string, values: unknown[] = []) {
-  const client = await admin.connect();
-  try {
-    await client.query('BEGIN');
-    await client.query(`SELECT set_config('app.tenant_id', $1, true)`, [TENANT]);
-    const result = await client.query(sql, values);
-    await client.query('COMMIT');
-    return result;
-  } catch (err) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
-  }
-}
-
 describeDb('GĐ3 D2 ChangeRequest repository against real Postgres', () => {
   let admin: Pool;
   let app: Pool;
@@ -110,10 +93,9 @@ describeDb('GĐ3 D2 ChangeRequest repository against real Postgres', () => {
     expect(again).toEqual({ change_request: first.change_request, created: false });
     await expect(repo.create(input('a', 'obj', { diff: { x: 1 } }))).rejects.toMatchObject({ code: 'idempotency_conflict' });
     await expect(repo.create(input('b', 'obj'))).rejects.toBeInstanceOf(ObjectLockedError);
-    const none = await adminTenant(admin, 'SELECT COUNT(*)::int AS n FROM campaign_write_requests WHERE idempotency_key = $1', [`ts-${run}-b`]);
+    const none = await admin.query('SELECT COUNT(*)::int AS n FROM campaign_write_requests WHERE idempotency_key = $1', [`ts-${run}-b`]);
     expect(none.rows[0].n).toBe(0);
-    const step = await adminTenant(
-      admin,
+    const step = await admin.query(
       `SELECT metadata->>'fingerprint' AS fp FROM meta_workflow_steps WHERE workflow_id = $1 AND idempotency_key = 'cr:start'`,
       [`cr:${first.change_request.id}`],
     );
@@ -124,7 +106,7 @@ describeDb('GĐ3 D2 ChangeRequest repository against real Postgres', () => {
       tenant_id: TENANT, cr_id: first.change_request.id, from_state: 'POLICY_CHECK', to_state: 'REJECTED_BY_POLICY', idempotency_key: 'r',
     });
     expect(done.change_request.status).toBe('REJECTED_BY_POLICY');
-    const locks = await adminTenant(admin, 'SELECT COUNT(*)::int AS n FROM meta_cr_object_locks WHERE cr_id = $1', [first.change_request.id]);
+    const locks = await admin.query('SELECT COUNT(*)::int AS n FROM meta_cr_object_locks WHERE cr_id = $1', [first.change_request.id]);
     expect(locks.rows[0].n).toBe(0);
     expect((await repo.create(input('c', 'obj'))).created).toBe(true);
   });
@@ -141,8 +123,7 @@ describeDb('GĐ3 D2 ChangeRequest repository against real Postgres', () => {
   it('recommendation accept with the flag ON drafts a CR in the same transaction; OFF writes none', async () => {
     const insertRec = async (objectId: string) => {
       const id = randomUUID();
-      await adminTenant(
-        admin,
+      await admin.query(
         `INSERT INTO meta_recommendations (id, tenant_id, client_id, ad_account_id, type, object_id, action, reason, evidence,
            expected_impact, confidence, measurement_method, risk_level, playbook_code, status, expires_at, idempotency_key,
            data_fingerprint)
@@ -161,15 +142,14 @@ describeDb('GĐ3 D2 ChangeRequest repository against real Postgres', () => {
       delete process.env[CR_CORE_FLAG];
       const off = await insertRec('rec-off');
       expect(await api.feedback(staffJwt(USER), off, { decision: 'accept' })).toEqual({ ok: true, status: 'accepted_manual' });
-      const noCr = await adminTenant(admin, 'SELECT COUNT(*)::int AS n FROM campaign_write_requests WHERE recommendation_id = $1', [off]);
+      const noCr = await admin.query('SELECT COUNT(*)::int AS n FROM campaign_write_requests WHERE recommendation_id = $1', [off]);
       expect(noCr.rows[0].n).toBe(0);
 
       process.env[CR_CORE_FLAG] = '1';
       const on = await insertRec('rec-on');
       const out = await api.feedback(staffJwt(USER), on, { decision: 'accept' });
       expect(out).toMatchObject({ ok: true, status: 'accepted_manual', created: true });
-      const cr = await adminTenant(
-        admin,
+      const cr = await admin.query(
         'SELECT status, idempotency_key, risk_level, source, object_level, precondition FROM campaign_write_requests WHERE id = $1',
         [out.change_request_id],
       );
@@ -178,7 +158,7 @@ describeDb('GĐ3 D2 ChangeRequest repository against real Postgres', () => {
         precondition: { daily_budget: 100 },
       });
       await expect(api.feedback(staffJwt(USER), on, { decision: 'accept' })).rejects.toMatchObject({ response: { error: 'not_pending' } });
-      const once = await adminTenant(admin, 'SELECT COUNT(*)::int AS n FROM campaign_write_requests WHERE recommendation_id = $1', [on]);
+      const once = await admin.query('SELECT COUNT(*)::int AS n FROM campaign_write_requests WHERE recommendation_id = $1', [on]);
       expect(once.rows[0].n).toBe(1);
       const client = await app.connect();
       try {
@@ -195,9 +175,9 @@ describeDb('GĐ3 D2 ChangeRequest repository against real Postgres', () => {
       await expect(api.feedback(staffJwt(USER), blocked, { decision: 'accept' })).rejects.toMatchObject({
         response: { error: 'object_locked', cr_id: out.change_request_id },
       });
-      const still = await adminTenant(admin, 'SELECT status FROM meta_recommendations WHERE id = $1', [blocked]);
+      const still = await admin.query('SELECT status FROM meta_recommendations WHERE id = $1', [blocked]);
       expect(still.rows[0].status).toBe('chờ duyệt');
-      const fb = await adminTenant(admin, 'SELECT COUNT(*)::int AS n FROM meta_recommendation_feedback WHERE recommendation_id = $1', [blocked]);
+      const fb = await admin.query('SELECT COUNT(*)::int AS n FROM meta_recommendation_feedback WHERE recommendation_id = $1', [blocked]);
       expect(fb.rows[0].n).toBe(0);
     } finally {
       api.onModuleDestroy();
@@ -214,8 +194,7 @@ describeDb('GĐ3 D2 ChangeRequest repository against real Postgres', () => {
     try {
       // Seed has 'cmp-1' in pending_approval/approved on TENANT: PB-13 adset under 'cmp-1' must 409 object_locked
       const blockedId = randomUUID();
-      await adminTenant(
-        admin,
+      await admin.query(
         `INSERT INTO meta_recommendations (id, tenant_id, client_id, ad_account_id, type, object_id, action, reason, evidence,
            expected_impact, confidence, measurement_method, risk_level, playbook_code, status, expires_at, idempotency_key,
            data_fingerprint)
@@ -229,8 +208,7 @@ describeDb('GĐ3 D2 ChangeRequest repository against real Postgres', () => {
 
       // Under closed 'cmp-2' ('rejected' in seed), PB-13 drafts an adset CR with external_campaign_id='cmp-2'
       const okId = randomUUID();
-      await adminTenant(
-        admin,
+      await admin.query(
         `INSERT INTO meta_recommendations (id, tenant_id, client_id, ad_account_id, type, object_id, action, reason, evidence,
            expected_impact, confidence, measurement_method, risk_level, playbook_code, status, expires_at, idempotency_key,
            data_fingerprint)
@@ -240,8 +218,7 @@ describeDb('GĐ3 D2 ChangeRequest repository against real Postgres', () => {
       );
       const out = await api.feedback(staffJwt(USER), okId, { decision: 'accept' });
       expect(out).toMatchObject({ ok: true, status: 'accepted_manual', created: true });
-      const cr = await adminTenant(
-        admin,
+      const cr = await admin.query(
         'SELECT object_level, action, change_type, external_campaign_id, external_object_id FROM campaign_write_requests WHERE id = $1',
         [out.change_request_id],
       );
