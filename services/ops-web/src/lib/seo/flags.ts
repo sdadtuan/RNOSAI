@@ -82,3 +82,9 @@ export function seoGateAEnabled(): boolean {
   const raw = process.env.NEXT_PUBLIC_PTT_SEO_GATE_A_ENABLED ?? '1';
   return raw.trim().toLowerCase() !== '0';
 }
+
+/** GĐ1-A MH20. Default off. Only 1 or true shows the manual-input tab. */
+export function seoReportManualInputsEnabled(): boolean {
+  const raw = (process.env.NEXT_PUBLIC_SEO_REPORT_MANUAL_INPUTS_ENABLED ?? '0').trim().toLowerCase();
+  return raw === '1' || raw === 'true';
+}

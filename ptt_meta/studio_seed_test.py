@@ -97,8 +97,12 @@ def prepare(admin_url: str, rows: list[tuple] | None = None) -> str:
                     "INSERT INTO tenants (id, name) VALUES (%s::uuid, 'Tenant A'), (%s::uuid, 'Tenant B') ON CONFLICT (id) DO NOTHING",
                     (TENANT_A, TENANT_B),
                 )
-                cur.execute("DELETE FROM meta_studio_items")
+                # FORCE RLS binds a NOSUPERUSER table owner. Seed each tenant with app.tenant_id set.
+                for tenant in (TENANT_A, TENANT_B):
+                    cur.execute("SELECT set_config('app.tenant_id', %s, true)", (tenant,))
+                    cur.execute("DELETE FROM meta_studio_items WHERE tenant_id = %s::uuid", (tenant,))
                 for row in sample_rows() if rows is None else rows:
+                    cur.execute("SELECT set_config('app.tenant_id', %s, true)", (row[2],))
                     cur.execute(
                         "INSERT INTO meta_studio_items (id, screen, tenant_id, client_id, title, detail, status, created_by, payload)"
                         " VALUES (%s::uuid, %s, %s::uuid, %s, %s, %s, %s, %s, %s::jsonb)",

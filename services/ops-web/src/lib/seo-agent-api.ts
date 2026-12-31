@@ -271,3 +271,60 @@ export function editMonthlyNarrative(token: string, itemId: string, sections: Re
     body: JSON.stringify({ sections }),
   });
 }
+
+export interface ManualInputRow {
+  id: string;
+  customer_id: string;
+  period: string;
+  input_type: string;
+  value_json: unknown;
+  file_name: string | null;
+  note: string;
+  entered_by: string;
+  entered_at: string;
+  updated_by: string;
+  updated_at: string;
+  approval_status: string;
+  approved_by: string | null;
+  approved_at: string | null;
+  manual_label: string;
+}
+
+export interface SourceStatusRow {
+  customer_id: string;
+  period: string;
+  source: string;
+  status: string;
+  reason: string;
+  updated_at: string;
+}
+
+export function fetchManualInputs(token: string, query: { customerId?: string; period?: string; inputType?: string }) {
+  const params = new URLSearchParams();
+  if (query.customerId) params.set('customer_id', query.customerId);
+  if (query.period) params.set('period', query.period);
+  if (query.inputType) params.set('input_type', query.inputType);
+  const suffix = params.toString() ? `?${params.toString()}` : '';
+  return seoFetch<{ data: ManualInputRow[] }>(token, `/api/v1/seo-agent/reports/manual-inputs${suffix}`);
+}
+
+export function createManualInput(token: string, body: { customer_id: string; period: string; input_type: string; value_json: unknown; file_name?: string | null; note?: string }) {
+  return seoFetch<{ data: ManualInputRow }>(token, '/api/v1/seo-agent/reports/manual-inputs', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export function updateManualInput(token: string, id: string, body: { value_json?: unknown; file_name?: string | null; note?: string }) {
+  return seoFetch<{ data: ManualInputRow }>(token, `/api/v1/seo-agent/reports/manual-inputs/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) });
+}
+
+export function decideManualInput(token: string, id: string, decision: 'approve' | 'reject') {
+  return seoFetch<{ data: ManualInputRow }>(token, `/api/v1/seo-agent/reports/manual-inputs/${encodeURIComponent(id)}/${decision}`, { method: 'POST', body: '{}' });
+}
+
+export function fetchSourceStatus(token: string, customerId: string, period: string) {
+  const params = new URLSearchParams({ customer_id: customerId, period });
+  return seoFetch<{ data: SourceStatusRow[] }>(token, `/api/v1/seo-agent/reports/source-status?${params.toString()}`);
+}
+
+export function saveSourceStatus(token: string, body: { customer_id: string; period: string; source: string; status: string; reason?: string }) {
+  return seoFetch<{ data: SourceStatusRow }>(token, '/api/v1/seo-agent/reports/source-status', { method: 'PUT', body: JSON.stringify(body) });
+}

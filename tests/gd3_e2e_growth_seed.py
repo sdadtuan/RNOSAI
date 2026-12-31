@@ -21,7 +21,7 @@ import uuid
 from datetime import date, timedelta
 from typing import Any
 
-from tests.gd3_e2e_seed import APP_ROLE, CLIENT_A, FLAGS_ON, HCM, TENANT_A, _admin, _repo, app_url
+from tests.gd3_e2e_seed import APP_ROLE, CLIENT_A, FLAGS_ON, HCM, TENANT_A, _admin, _repo, _see_tenant, app_url
 
 GROWTH_RO = ("meta_entities",)
 TOKEN_REF = "PTT_D12_E2E_WRITE_TOKEN"
@@ -166,6 +166,7 @@ def pii(url: str, *canaries: str) -> dict[str, Any]:
 def state(url: str, cr: str) -> dict[str, Any]:
     conn = _admin(url)
     with conn.cursor() as cur:
+        _see_tenant(cur)
         cur.execute("SELECT status, risk_level, change_type, action, source, diff FROM campaign_write_requests "
                     "WHERE id = %s", (cr,))
         status, risk, change_type, action, source, diff = cur.fetchone()
@@ -179,6 +180,7 @@ def state(url: str, cr: str) -> dict[str, Any]:
 def counts(url: str) -> dict[str, Any]:
     conn = _admin(url)
     with conn.cursor() as cur:
+        _see_tenant(cur)
         cur.execute("SELECT COUNT(*) FROM campaign_write_requests WHERE tenant_id = %s", (TENANT_A,))
         crs = cur.fetchone()[0]
         cur.execute("SELECT COUNT(*) FROM meta_policies WHERE tenant_id = %s AND active = FALSE AND "
