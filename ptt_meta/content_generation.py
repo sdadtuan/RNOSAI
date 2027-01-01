@@ -395,49 +395,84 @@ class ContentGeneration:
     def _call_model(
         self, *, tenant: str, client: str, actor: str, prompt: str, facts: dict[str, Any], content_task: str
     ) -> dict[str, Any]:
-        from ptt_meta.llm_gateway import set_price_override
-        from ptt_meta.llm_provider_catalog import CATALOG_MODELS
-        from ptt_meta.llm_provider_select import policy_selection, price_for, resolve_selection, set_call_context
+        from ptt_meta.llm_gateway import quote, set_price_override
+        from ptt_meta.llm_provider_catalog import CATALOG_MODELS, provider_for_model
+        from ptt_meta.llm_provider_select import policy_selection, prices_for, resolve_selection, set_call_context
         from ptt_meta.policy_params import policy_param
 
         tokens = max(1, len(prompt) // 4)
         ledger = self._ledger_connect()
         override = None
-        prices: dict[str, dict[str, str]] = {}
-        backup_models: dict[str, list[str]] = {}
         answer: dict[str, Any] = {"ok": False, "reason": "llm_error"}
         try:
             selection = resolve_selection(ledger, tenant, content_task)
             policy = policy_selection()
-            for provider_name, models in CATALOG_MODELS.items():
-                priced = []
-                for model_name in models:
-                    row = price_for(ledger, provider_name, model_name)
-                    if row:
-                        priced.append(model_name)
-                        if model_name not in policy_param("llm.prices").value["usd_per_million"]:
-                            prices[model_name] = row
-                if priced:
-                    backup_models[provider_name] = priced
             selected_model = str(selection.get("model") or policy["model"])
-            selected_provider = str(selection.get("provider") or "anthropic")
-            if selected_model not in policy_param("llm.prices").value["usd_per_million"]:
-                row = price_for(ledger, selected_provider, selected_model)
-                if row is None:
-                    raise GenerationError("llm_failed", "model_price_missing")
-                prices[selected_model] = row
-                override = selected_model
-            elif selected_model != policy["model"] or selected_provider != "anthropic":
-                override = selected_model
+            selected_provider = str(selection.get("provider") or provider_for_model(selected_model) or "anthropic")
+            pairs = [(selected_provider, selected_model)]
             if selection.get("fallback_enabled"):
                 for backup in selection.get("fallback_providers") or []:
-                    for model_name in backup_models.get(str(backup), []):
-                        if model_name not in policy_param("llm.prices").value["usd_per_million"]:
-                            row = price_for(ledger, str(backup), model_name)
-                            if row:
-                                prices[model_name] = row
-            set_price_override(prices or None)
-            set_call_context({"selection": selection, "prices": backup_models, "tenant_id": tenant})
+                    for model_name in CATALOG_MODELS.get(str(backup), ()):
+                        pairs.append((str(backup), model_name))
+            loaded = prices_for(ledger, tenant, pairs)
+            policy_prices = policy_param("llm.prices").value["usd_per_million"]
+            haiku = str(policy_param("agents.model_routing.light").value)
+            model_prices: dict[str, dict[str, str]] = {}
+            override_prices: dict[str, dict[str, str]] = {}
+            for _provider_name, model_name in pairs:
+                if model_name == haiku and model_name in policy_prices:
+                    row = policy_prices[model_name]
+                    model_prices[model_name] = {
+                        "input": str(row["input_le_break"]),
+                        "output": str(row["output_le_break"]),
+                    }
+                    continue
+                row = loaded.get(model_name)
+                if row is not None:
+                    model_prices[model_name] = row
+                    override_prices[model_name] = row
+                    continue
+                if model_name in policy_prices and "input" in policy_prices[model_name]:
+                    model_prices[model_name] = {
+                        "input": str(policy_prices[model_name]["input"]),
+                        "output": str(policy_prices[model_name]["output"]),
+                    }
+            if selected_model not in model_prices:
+                raise GenerationError("llm_failed", "model_price_missing")
+            if selected_model != policy["model"] or selected_provider != "anthropic" or selected_model in override_prices:
+                override = selected_model
+            fallback_models: dict[str, str] = {}
+            selected_price = model_prices[selected_model]
+            if selection.get("fallback_enabled"):
+                for backup in selection.get("fallback_providers") or []:
+                    cheapest = None
+                    for model_name in CATALOG_MODELS.get(str(backup), ()):
+                        price = model_prices.get(model_name)
+                        if price is None:
+                            continue
+                        if Decimal(price["input"]) > Decimal(selected_price["input"]):
+                            continue
+                        if Decimal(price["output"]) > Decimal(selected_price["output"]):
+                            continue
+                        if cheapest is None or Decimal(price["output"]) < Decimal(model_prices[cheapest]["output"]):
+                            cheapest = model_name
+                    if cheapest:
+                        fallback_models[str(backup)] = cheapest
+            set_price_override(override_prices or None)
+            reserve = None
+            task_cap = str(policy_param("llm.task_cap_usd").value)
+            if selected_model in override_prices or selected_model in policy_prices:
+                reserve, _warnings = quote(selected_model, tokens, E3_OUTPUT_TOKENS_ESTIMATE)
+            set_call_context(
+                {
+                    "selection": selection,
+                    "fallback_models": fallback_models,
+                    "model_prices": model_prices,
+                    "reserve_usd": str(reserve) if reserve is not None else None,
+                    "task_cap_usd": task_cap,
+                    "tenant_id": tenant,
+                }
+            )
             if getattr(ledger, "autocommit", True) is False:
                 ledger.rollback()
             answer = complete(

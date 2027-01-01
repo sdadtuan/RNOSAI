@@ -2,6 +2,7 @@
 
 Order: tenant+task, tenant, system default, then the existing policy model.
 A missing table or a read error falls through to policy. Fallback stays off unless a row enables it.
+Reads run in a transaction with app.tenant_id set, so a NOSUPERUSER NOBYPASSRLS role can see the rows.
 """
 from __future__ import annotations
 
@@ -60,52 +61,72 @@ def resolve_selection(conn: Any, tenant_id: str, task_name: str) -> dict[str, An
     return dict(chosen)
 
 
-def price_for(conn: Any, provider: str, model: str) -> dict[str, str] | None:
+def price_for(conn: Any, tenant_id: str, provider: str, model: str) -> dict[str, str] | None:
     """Latest price row on or before today. None means fail closed."""
+    rows = prices_for(conn, tenant_id, [(provider, model)])
+    return rows.get(model)
+
+
+def prices_for(conn: Any, tenant_id: str, pairs: list[tuple[str, str]]) -> dict[str, dict[str, str]]:
+    """One query for the latest effective price of each requested model."""
+    if not pairs:
+        return {}
+    providers = [item[0] for item in pairs]
+    models = [item[1] for item in pairs]
+
+    def read(cur: Any) -> dict[str, dict[str, str]]:
+        cur.execute("SELECT to_regclass('public.llm_model_prices')")
+        if cur.fetchone()[0] is None:
+            return {}
+        cur.execute(
+            """
+            SELECT DISTINCT ON (provider, model)
+                   model, input_usd_per_million, output_usd_per_million
+            FROM llm_model_prices
+            WHERE effective_on <= CURRENT_DATE
+              AND (provider, model) IN (
+                    SELECT * FROM unnest(%s::text[], %s::text[])
+              )
+            ORDER BY provider, model, effective_on DESC
+            """,
+            (providers, models),
+        )
+        found: dict[str, dict[str, str]] = {}
+        for model, input_price, output_price in cur.fetchall():
+            found[str(model)] = {"input": str(input_price), "output": str(output_price)}
+        return found
+
     try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT to_regclass('public.llm_model_prices')")
-            if cur.fetchone()[0] is None:
-                return None
-            cur.execute(
-                """
-                SELECT input_usd_per_million, output_usd_per_million
-                FROM llm_model_prices
-                WHERE provider = %s AND model = %s AND effective_on <= CURRENT_DATE
-                ORDER BY effective_on DESC
-                LIMIT 1
-                """,
-                (provider, model),
-            )
-            row = cur.fetchone()
+        return _in_tenant_tx(conn, tenant_id, read)
     except Exception:
-        return None
-    if not row:
-        return None
-    return {"input": str(row[0]), "output": str(row[1])}
+        return {}
 
 
-def priced_models(conn: Any) -> list[dict[str, str]]:
+def priced_models(conn: Any, tenant_id: str) -> list[dict[str, str]]:
+    def read(cur: Any) -> list[dict[str, str]]:
+        cur.execute("SELECT to_regclass('public.llm_model_prices')")
+        if cur.fetchone()[0] is None:
+            return []
+        cur.execute(
+            """
+            SELECT DISTINCT ON (provider, model) provider, model
+            FROM llm_model_prices
+            WHERE effective_on <= CURRENT_DATE
+            ORDER BY provider, model, effective_on DESC
+            """
+        )
+        return [{"provider": str(row[0]), "model": str(row[1])} for row in cur.fetchall()]
+
     try:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT DISTINCT ON (provider, model) provider, model
-                FROM llm_model_prices
-                WHERE effective_on <= CURRENT_DATE
-                ORDER BY provider, model, effective_on DESC
-                """
-            )
-            rows = cur.fetchall()
+        return _in_tenant_tx(conn, tenant_id, read)
     except Exception:
         return []
-    return [{"provider": str(row[0]), "model": str(row[1])} for row in rows]
 
 
 def _read_selection(conn: Any, tenant_id: str, task_name: str) -> dict[str, Any] | None:
     default_tenant = (os.environ.get("PTT_META_AGENT_DEFAULT_TENANT_ID") or "").strip()
-    with conn.cursor() as cur:
-        cur.execute("SELECT set_config('app.tenant_id', %s, true)", (tenant_id,))
+
+    def read(cur: Any) -> dict[str, Any] | None:
         if default_tenant:
             cur.execute("SELECT set_config('app.llm_default_tenant_id', %s, true)", (default_tenant,))
         cur.execute("SELECT to_regclass('public.llm_provider_selections')")
@@ -140,19 +161,41 @@ def _read_selection(conn: Any, tenant_id: str, task_name: str) -> dict[str, Any]
                 (default_tenant,),
             )
             row = cur.fetchone()
-    if row is None:
-        return None
-    provider = str(row[0])
-    if provider not in PROVIDERS:
-        return None
-    fallback = [str(item) for item in (row[3] or []) if str(item) in PROVIDERS and str(item) != provider]
-    return {
-        "provider": provider,
-        "model": str(row[1]),
-        "fallback_enabled": bool(row[2]),
-        "fallback_providers": fallback,
-        "source": str(row[4]),
-    }
+        if row is None:
+            return None
+        provider = str(row[0])
+        if provider not in PROVIDERS:
+            return None
+        fallback: list[str] = []
+        for item in row[3] or []:
+            name = str(item)
+            if name in PROVIDERS and name != provider and name not in fallback:
+                fallback.append(name)
+        return {
+            "provider": provider,
+            "model": str(row[1]),
+            "fallback_enabled": bool(row[2]),
+            "fallback_providers": fallback,
+            "source": str(row[4]),
+        }
+
+    return _in_tenant_tx(conn, tenant_id, read)
+
+
+def _in_tenant_tx(conn: Any, tenant_id: str, fn: Callable[[Any], Any]) -> Any:
+    previous = getattr(conn, "autocommit", True)
+    conn.autocommit = False
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT set_config('app.tenant_id', %s, true)", (tenant_id,))
+            result = fn(cur)
+        conn.commit()
+        return result
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.autocommit = previous
 
 
 def _cache_get(tenant_id: str, task_name: str) -> dict[str, Any] | None:
@@ -172,8 +215,3 @@ def _cache_get(tenant_id: str, task_name: str) -> dict[str, Any] | None:
 def _cache_put(tenant_id: str, task_name: str, value: dict[str, Any]) -> None:
     with _LOCK:
         _CACHE[(tenant_id, task_name)] = (time.monotonic(), dict(value))
-
-
-def bind_reader(connect: Callable[[], Any]) -> None:
-    """Reserved for tests that want an explicit connection factory."""
-    _CONTEXT.connect = connect

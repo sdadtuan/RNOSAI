@@ -7,7 +7,14 @@ import { getAccessToken } from '@/lib/auth';
 import { API_BASE } from '@/lib/api';
 
 type ModelRow = { provider: string; model: string };
-type Selection = { task_name: string | null; provider: string; model: string; fallback_enabled: boolean; fallback_providers: string[] };
+type Selection = {
+  scope: string;
+  task_name: string | null;
+  provider: string;
+  model: string;
+  fallback_enabled: boolean;
+  fallback_providers: string[];
+};
 
 const TASK_LABEL: Record<string, string> = {
   content_caption: 'Caption',
@@ -26,6 +33,7 @@ export default function LlmProvidersPage() {
   const [provider, setProvider] = useState('anthropic');
   const [model, setModel] = useState('');
   const [fallback, setFallback] = useState(false);
+  const [fallbackProviders, setFallbackProviders] = useState<string[]>([]);
   const [reason, setReason] = useState('');
   const [typed, setTyped] = useState('');
   const [error, setError] = useState('');
@@ -79,7 +87,7 @@ export default function LlmProvidersPage() {
       </p>
       <ul>
         {selections.map((row) => (
-          <li key={`${row.task_name ?? 'tenant'}`}>
+          <li key={`${row.scope}:${row.task_name ?? 'tenant'}`}>
             {row.task_name ?? 'tenant'}: {row.provider} / {row.model}
             {row.fallback_enabled ? ' (dự phòng bật)' : ''}
           </li>
@@ -99,7 +107,7 @@ export default function LlmProvidersPage() {
                 provider,
                 model,
                 fallback_enabled: fallback,
-                fallback_providers: [],
+                fallback_providers: fallbackProviders.filter((name) => name !== provider),
                 reason,
                 typed_confirmation: typed,
               }),
@@ -155,6 +163,22 @@ export default function LlmProvidersPage() {
             <input type="checkbox" checked={fallback} onChange={(event) => setFallback(event.target.checked)} />
             Bật dự phòng
           </label>
+          {['anthropic', 'openai', 'gemini', 'xai']
+            .filter((name) => name !== provider)
+            .map((name) => (
+              <label key={name}>
+                <input
+                  type="checkbox"
+                  checked={fallbackProviders.includes(name)}
+                  onChange={(event) => {
+                    setFallbackProviders((current) =>
+                      event.target.checked ? [...current, name] : current.filter((item) => item !== name),
+                    );
+                  }}
+                />
+                Dự phòng {name}
+              </label>
+            ))}
           <label>
             Lý do
             <input value={reason} onChange={(event) => setReason(event.target.value)} />

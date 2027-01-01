@@ -37,6 +37,9 @@ def call_xai(request: dict[str, Any], key: str) -> dict[str, Any]:
         return {"ok": False, "reason": posted.get("reason") or "llm_error"}
     body = posted["payload"]
     if body.get("status") == "incomplete":
+        details = body.get("incomplete_details") if isinstance(body.get("incomplete_details"), dict) else {}
+        if details.get("reason") == "content_filter":
+            return {"ok": False, "reason": "content_blocked"}
         return {"ok": False, "reason": "response_truncated"}
     text = _text(body.get("output"))
     usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}

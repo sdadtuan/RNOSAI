@@ -21,6 +21,8 @@ Trang: `/crm/ceo/feature-flags/llm`. Ghi cần `admin_tenant` và `ceo_command:c
 
 Mỗi cờ chỉ có hiệu lực khi `PTT_META_AGENT_LLM_ENABLED` bật. Content E3 vẫn cần `PTT_META_AGENT_CONTENT_LLM_LIVE_ENABLED`.
 
+Nếu dùng selection `scope = system`, process `ptt_meta.cr_api` cần `PTT_META_AGENT_DEFAULT_TENANT_ID`. Thiếu biến này thì bước mặc định hệ thống bị bỏ qua và chọn theo policy.
+
 ## Dự phòng
 
 Mặc định tắt. Khi bật, chỉ chuyển nhà cung cấp nếu lỗi 429, 5xx, timeout hoặc mạng. Không chuyển khi 400, 401, phản hồi bị cắt, hoặc bị chặn nội dung. Sổ `meta_llm_spend.provider` và `content_generation_costs.provider` ghi hãng thực tế.
@@ -49,7 +51,7 @@ Model không có giá thì bị từ chối. Gateway giữ chi phí theo giá mo
 
 Claude Sonnet 5.5 gửi `thinking.type=between_tools` và `output_config.effort=low`. OpenAI gửi `reasoning_effort=low` và `max_completion_tokens`. Gemini gửi `thinkingConfig.thinkingLevel=LOW` và `maxOutputTokens`. xAI gọi `POST https://api.grok.com/v1/responses` với `reasoning.effort=low`, `max_output_tokens`, và `store=false`.
 
-Phản hồi bị cắt: Anthropic `stop_reason=max_tokens`, OpenAI `finish_reason=length`, Gemini `MAX_TOKENS` hoặc `CONTINUATION`, xAI `status=incomplete`.
+Phản hồi bị cắt: Anthropic `stop_reason=max_tokens`, OpenAI `finish_reason=length`, Gemini `MAX_TOKENS` hoặc `CONTINUATION`, xAI `status=incomplete`. xAI `incomplete_details.reason=content_filter` trả `content_blocked`, không chuyển dự phòng.
 
 ## Thêm một hãng
 

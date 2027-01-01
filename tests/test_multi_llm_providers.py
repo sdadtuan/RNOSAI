@@ -189,7 +189,18 @@ class TestVendorTransports(unittest.TestCase):
             "fallback_enabled": True,
             "fallback_providers": ["anthropic"],
         }
-        set_call_context({"selection": selection, "prices": {"anthropic": ["claude-sonnet-5-5"]}})
+        set_call_context(
+            {
+                "selection": selection,
+                "fallback_models": {"anthropic": "claude-haiku-5-5"},
+                "model_prices": {
+                    "gpt-6-luna": {"input": "0.10", "output": "0.50"},
+                    "claude-haiku-5-5": {"input": "0.10", "output": "0.50"},
+                },
+                "reserve_usd": "0.01",
+                "task_cap_usd": "0.50",
+            }
+        )
         calls = {"n": 0}
 
         def rate_then_ok(req: Any, timeout: int = 0) -> _Resp:
@@ -220,6 +231,116 @@ class TestVendorTransports(unittest.TestCase):
 
         selection["fallback_enabled"] = False
         with mock.patch("urllib.request.urlopen", side_effect=rate_then_ok) as opened:
+            reply = content_llm_transport(_request("gpt-6-luna"))
+        self.assertEqual(reply["reason"], "openai_rate_limited")
+        self.assertEqual(opened.call_count, 1)
+        set_call_context(None)
+
+    def test_xai_content_filter_is_blocked(self) -> None:
+        from ptt_meta.content_llm_transport import content_llm_transport
+        from ptt_meta.llm_provider_select import set_call_context
+
+        set_call_context({"selection": {"provider": "xai", "model": "grok-4.3", "fallback_enabled": True, "fallback_providers": ["openai"]}})
+        payload = {"status": "incomplete", "incomplete_details": {"reason": "content_filter"}, "output": []}
+        with mock.patch("urllib.request.urlopen", return_value=_Resp(payload)) as opened:
+            reply = content_llm_transport(_request("grok-4.3"))
+        self.assertEqual(reply["reason"], "content_blocked")
+        self.assertEqual(opened.call_count, 1)
+        set_call_context(None)
+
+    def test_light_downgrade_keeps_the_gateway_model(self) -> None:
+        from decimal import Decimal
+
+        from ptt_meta.content_llm_transport import content_llm_transport
+        from ptt_meta.llm_gateway import complete, set_price_override
+        from ptt_meta.llm_provider_select import set_call_context
+
+        set_call_context(
+            {
+                "selection": {
+                    "provider": "openai",
+                    "model": "gpt-6-luna",
+                    "fallback_enabled": False,
+                    "fallback_providers": [],
+                }
+            }
+        )
+        seen: dict[str, Any] = {}
+
+        def fake(req: Any, timeout: int = 0) -> _Resp:
+            del timeout
+            seen["url"] = req.full_url
+            seen["body"] = json.loads(req.data.decode("utf-8"))
+            return _Resp(
+                {
+                    "content": [{"type": "text", "text": "haiku"}],
+                    "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 4, "output_tokens": 2},
+                }
+            )
+
+        ledger = {"spent": {"tenant_day": Decimal("2.70")}}
+        set_price_override({"gpt-6-luna": {"input": "0.10", "output": "0.50"}})
+        try:
+            with mock.patch("urllib.request.urlopen", side_effect=fake):
+                answer = complete(
+                    task="creative",
+                    prompt="hello",
+                    facts={},
+                    gates={
+                        "preflight": "PASS",
+                        "pin": "unpinned",
+                        "sac": "PASS",
+                        "needs_approval": False,
+                        "over_cap": False,
+                    },
+                    usage="background",
+                    role_name="Creative",
+                    transport=content_llm_transport,
+                    _test_ledger=ledger,
+                    tenant_id="t",
+                    client_id="c",
+                    user_id="u",
+                    input_tokens=8,
+                    output_tokens_estimate=8,
+                    cross_check=False,
+                    model_override="gpt-6-luna",
+                )
+        finally:
+            set_price_override(None)
+        set_call_context(None)
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual(answer["model"], "claude-haiku-5-5")
+        self.assertEqual(seen["body"]["model"], "claude-haiku-5-5")
+        self.assertIn("anthropic.com", seen["url"])
+
+    def test_fallback_does_not_exceed_the_reserved_price(self) -> None:
+        from ptt_meta.content_llm_transport import content_llm_transport
+        from ptt_meta.llm_provider_select import set_call_context
+
+        set_call_context(
+            {
+                "selection": {
+                    "provider": "openai",
+                    "model": "gpt-6-luna",
+                    "fallback_enabled": True,
+                    "fallback_providers": ["anthropic"],
+                },
+                "fallback_models": {"anthropic": "claude-opus-5-5"},
+                "model_prices": {
+                    "gpt-6-luna": {"input": "0.10", "output": "0.50"},
+                    "claude-opus-5-5": {"input": "4", "output": "20"},
+                },
+                "reserve_usd": "0.01",
+                "task_cap_usd": "0.50",
+            }
+        )
+
+        def rate_limited(req: Any, timeout: int = 0) -> _Resp:
+            del timeout
+            raise HTTPError(req.full_url, 429, "limit", hdrs=None, fp=None)
+
+        with mock.patch("urllib.request.urlopen", side_effect=rate_limited) as opened:
             reply = content_llm_transport(_request("gpt-6-luna"))
         self.assertEqual(reply["reason"], "openai_rate_limited")
         self.assertEqual(opened.call_count, 1)
@@ -322,6 +443,8 @@ class TestVendorTransports(unittest.TestCase):
 
 
 class TestSelectionDb(unittest.TestCase):
+    role = "rnosai_meta_app"
+
     @classmethod
     def setUpClass(cls) -> None:
         url = os.environ.get("PTT_META_MULTI_LLM_TEST_DATABASE_URL", "").strip()
@@ -332,10 +455,10 @@ class TestSelectionDb(unittest.TestCase):
             raise unittest.SkipTest("throwaway database required")
         import psycopg2
 
-        cls.conn = psycopg2.connect(url)
-        cls.conn.autocommit = True
+        cls.admin = psycopg2.connect(url)
+        cls.admin.autocommit = True
         root = os.path.dirname(os.path.dirname(__file__))
-        with cls.conn.cursor() as cur:
+        with cls.admin.cursor() as cur:
             cur.execute("CREATE TABLE IF NOT EXISTS tenants (id UUID PRIMARY KEY, name TEXT)")
             cur.execute(
                 "CREATE TABLE IF NOT EXISTS schema_migrations (version VARCHAR(64) PRIMARY KEY, applied_at TIMESTAMPTZ DEFAULT now(), description TEXT)"
@@ -344,43 +467,153 @@ class TestSelectionDb(unittest.TestCase):
                         ("aaaaaaaa-0000-4000-8000-00000000000a", "bbbbbbbb-0000-4000-8000-00000000000b"))
         with open(os.path.join(root, "docs/specs/2027-01-01-meta-llm-providers.sql"), encoding="utf-8") as handle:
             sql = handle.read()
-        with cls.conn.cursor() as cur:
+        with cls.admin.cursor() as cur:
             cur.execute(sql)
+            cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (cls.role,))
+            cls.created_role = cur.fetchone() is None
+            if cls.created_role:
+                cur.execute(f"CREATE ROLE {cls.role} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'test-only'")
+            else:
+                cur.execute(f"ALTER ROLE {cls.role} LOGIN PASSWORD 'test-only'")
+            cur.execute(f"GRANT SELECT, INSERT, UPDATE ON llm_provider_selections TO {cls.role}")
+            cur.execute(f"GRANT SELECT, INSERT ON llm_provider_audit_log TO {cls.role}")
+            cur.execute(f"GRANT SELECT ON llm_model_prices TO {cls.role}")
+        app_url = parsed._replace(netloc=f"{cls.role}:test-only@{parsed.hostname}:{parsed.port}").geturl()
+        cls.conn = psycopg2.connect(app_url)
+        cls.conn.autocommit = True
+        with cls.conn.cursor() as cur:
+            cur.execute("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+            flags = cur.fetchone()
+        if flags != (False, False):
+            raise AssertionError(f"expected NOSUPERUSER NOBYPASSRLS, got {flags}")
 
     @classmethod
     def tearDownClass(cls) -> None:
         if getattr(cls, "conn", None) is not None:
             cls.conn.close()
+        admin = getattr(cls, "admin", None)
+        if admin is not None:
+            if getattr(cls, "created_role", False):
+                with admin.cursor() as cur:
+                    cur.execute(f"DROP OWNED BY {cls.role}")
+                    cur.execute(f"DROP ROLE {cls.role}")
+            admin.close()
 
-    def test_tenant_task_beats_tenant_and_rls_hides_other_tenant(self) -> None:
+    def test_selection_order_under_rls(self) -> None:
         from ptt_meta.llm_provider_select import clear_selection_cache, resolve_selection
 
         tenant_a = "aaaaaaaa-0000-4000-8000-00000000000a"
         tenant_b = "bbbbbbbb-0000-4000-8000-00000000000b"
         clear_selection_cache()
-        with self.conn.cursor() as cur:
+        with self.admin.cursor() as cur:
             cur.execute("DELETE FROM llm_provider_selections")
             cur.execute(
                 """
                 INSERT INTO llm_provider_selections (tenant_id, scope, task_name, provider, model)
-                VALUES (%s, 'tenant', NULL, 'openai', 'gpt-6-luna'),
-                       (%s, 'tenant', 'content_reels', 'gemini', 'gemini-4-hydrogen')
+                VALUES (%s, 'system', NULL, 'xai', 'grok-4.3')
                 """,
-                (tenant_a, tenant_a),
+                (tenant_b,),
             )
-        caption = resolve_selection(self.conn, tenant_a, "content_caption")
+        with mock.patch.dict(os.environ, {"PTT_META_AGENT_DEFAULT_TENANT_ID": tenant_b}, clear=False):
+            system = resolve_selection(self.conn, tenant_a, "content_caption")
+        self.assertEqual(system["source"], "system")
+        self.assertEqual(system["model"], "grok-4.3")
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO llm_provider_selections (tenant_id, scope, task_name, provider, model)
+                VALUES (%s, 'tenant', NULL, 'openai', 'gpt-6-luna')
+                """,
+                (tenant_a,),
+            )
+        clear_selection_cache()
+        with mock.patch.dict(os.environ, {"PTT_META_AGENT_DEFAULT_TENANT_ID": tenant_b}, clear=False):
+            tenant = resolve_selection(self.conn, tenant_a, "content_caption")
+        self.assertEqual(tenant["source"], "tenant")
+        self.assertEqual(tenant["model"], "gpt-6-luna")
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO llm_provider_selections (tenant_id, scope, task_name, provider, model)
+                VALUES (%s, 'tenant', 'content_reels', 'gemini', 'gemini-4-hydrogen')
+                """,
+                (tenant_a,),
+            )
+        clear_selection_cache()
         reels = resolve_selection(self.conn, tenant_a, "content_reels")
-        self.assertEqual(caption["model"], "gpt-6-luna")
-        self.assertEqual(caption["source"], "tenant")
-        self.assertEqual(reels["model"], "gemini-4-hydrogen")
         self.assertEqual(reels["source"], "tenant_task")
-        other = resolve_selection(self.conn, tenant_b, "content_caption")
-        self.assertEqual(other["source"], "policy")
-        with self.conn.cursor() as cur:
-            cur.execute("SELECT set_config('app.tenant_id', %s, false)", (tenant_b,))
-            cur.execute("SET ROLE NONE")
+        self.assertEqual(reels["model"], "gemini-4-hydrogen")
+        clear_selection_cache()
+        with mock.patch.dict(os.environ, {"PTT_META_AGENT_DEFAULT_TENANT_ID": tenant_b}, clear=False):
+            other = resolve_selection(self.conn, tenant_b, "content_caption")
+        self.assertEqual(other["source"], "system")
         sql = open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "docs/specs/2027-01-01-meta-llm-providers.sql"), encoding="utf-8").read()
         self.assertNotRegex(sql, r"(?m)^GRANT\b")
         self.assertIn("FORCE ROW LEVEL SECURITY", sql)
-        down = open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "docs/specs/2027-01-01-meta-llm-providers.down.sql"), encoding="utf-8").read()
-        self.assertIn("meta-llm-providers", down)
+
+    def test_cached_selection_still_reads_vendor_prices(self) -> None:
+        from ptt_meta.llm_provider_select import clear_selection_cache, price_for, resolve_selection
+
+        tenant_a = "aaaaaaaa-0000-4000-8000-00000000000a"
+        cases = (
+            ("openai", "gpt-6-luna", "content_caption"),
+            ("gemini", "gemini-4-hydrogen", "content_reels"),
+            ("xai", "grok-4.3", "content_variants"),
+        )
+        with self.admin.cursor() as cur:
+            cur.execute("DELETE FROM llm_provider_selections")
+            for provider, model, task in cases:
+                cur.execute(
+                    """
+                    INSERT INTO llm_provider_selections (tenant_id, scope, task_name, provider, model)
+                    VALUES (%s, 'tenant', %s, %s, %s)
+                    """,
+                    (tenant_a, task, provider, model),
+                )
+        for provider, model, task in cases:
+            clear_selection_cache()
+            first = resolve_selection(self.conn, tenant_a, task)
+            self.assertEqual(first["model"], model)
+            self.assertIsNotNone(price_for(self.conn, tenant_a, provider, model))
+            second = resolve_selection(self.conn, tenant_a, task)
+            self.assertEqual(second["model"], model)
+            priced = price_for(self.conn, tenant_a, provider, model)
+            self.assertIsNotNone(priced, provider)
+            self.assertIn("input", priced or {})
+
+    def test_audit_log_is_append_only(self) -> None:
+        tenant_a = "aaaaaaaa-0000-4000-8000-00000000000a"
+        with self.admin.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO llm_provider_audit_log
+                  (tenant_id, task_name, action, actor_user_id, reason)
+                VALUES (%s, 'content_caption', 'selection_update', 'staff', 'kiem tra audit')
+                """,
+                (tenant_a,),
+            )
+        with self.assertRaises(Exception):
+            with self.admin.cursor() as cur:
+                cur.execute("UPDATE llm_provider_audit_log SET reason = 'sua lai ly do'")
+        with self.assertRaises(Exception):
+            with self.admin.cursor() as cur:
+                cur.execute("DELETE FROM llm_provider_audit_log")
+
+    def test_zz_down_sql_removes_the_tables(self) -> None:
+        down = os.path.join(
+            os.path.dirname(os.path.dirname(__file__)),
+            "docs/specs/2027-01-01-meta-llm-providers.down.sql",
+        )
+        with open(down, encoding="utf-8") as handle:
+            sql = handle.read()
+        self.assertIn("meta-llm-providers", sql)
+        with self.admin.cursor() as cur:
+            cur.execute(sql)
+            cur.execute("SELECT to_regclass('public.llm_provider_selections')")
+            self.assertIsNone(cur.fetchone()[0])
+            cur.execute("SELECT to_regclass('public.llm_provider_audit_log')")
+            self.assertIsNone(cur.fetchone()[0])
+            cur.execute("SELECT to_regclass('public.llm_model_prices')")
+            self.assertIsNone(cur.fetchone()[0])
+            cur.execute("SELECT 1 FROM schema_migrations WHERE version = 'meta-llm-providers'")
+            self.assertIsNone(cur.fetchone())

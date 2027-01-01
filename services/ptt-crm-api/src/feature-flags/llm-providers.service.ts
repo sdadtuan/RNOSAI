@@ -95,7 +95,9 @@ export class LlmProvidersService implements OnModuleDestroy {
     });
     const keys: Record<string, boolean> = {};
     for (const provider of PROVIDERS) keys[provider] = Boolean((process.env[KEYS[provider]] ?? '').trim());
-    return { ...data, keys, can_write: canWrite, tasks: TASKS };
+    const defaultTenant = (process.env.PTT_META_AGENT_DEFAULT_TENANT_ID ?? '').trim();
+    const writable = canWrite && Boolean(defaultTenant) && defaultTenant === principal.tenantId;
+    return { ...data, keys, can_write: writable, tasks: TASKS };
   }
 
   async write(staff: StaffJwtPayload | undefined, body: LlmSelectionWrite): Promise<Record<string, unknown>> {
@@ -113,9 +115,15 @@ export class LlmProvidersService implements OnModuleDestroy {
     const reason = String(body.reason ?? '').trim();
     if (reason.length < 5) throw new BadRequestException({ error: 'reason_required' });
     if (String(body.typed_confirmation ?? '') !== task) throw new BadRequestException({ error: 'typed_confirmation_required' });
-    const fallback = Array.isArray(body.fallback_providers)
-      ? body.fallback_providers.map((item) => String(item)).filter((item) => PROVIDERS.includes(item as (typeof PROVIDERS)[number]) && item !== provider)
-      : [];
+    const fallback: string[] = [];
+    if (Array.isArray(body.fallback_providers)) {
+      for (const item of body.fallback_providers) {
+        const name = String(item);
+        if (PROVIDERS.includes(name as (typeof PROVIDERS)[number]) && name !== provider && !fallback.includes(name)) {
+          fallback.push(name);
+        }
+      }
+    }
     const fallbackEnabled = body.fallback_enabled === true;
     await this.withTenant(principal.tenantId, async (client) => {
       const priced = await client.query(
@@ -143,14 +151,15 @@ export class LlmProvidersService implements OnModuleDestroy {
       );
       await client.query(
         `INSERT INTO llm_provider_audit_log
-           (tenant_id, task_name, action, old_state, new_state, actor_user_id, reason, typed_confirmation)
-         VALUES ($1::uuid, $2, 'selection_update', $3::jsonb, $4::jsonb, $5, $6, $7)`,
+           (tenant_id, task_name, action, old_state, new_state, actor_user_id, actor_email, reason, typed_confirmation)
+         VALUES ($1::uuid, $2, 'selection_update', $3::jsonb, $4::jsonb, $5, $6, $7, $8)`,
         [
           principal.tenantId,
           task,
           JSON.stringify(previous.rows[0] ?? {}),
           JSON.stringify({ provider, model, fallback_enabled: fallbackEnabled, fallback_providers: fallback }),
           staff?.sub ?? 'staff',
+          staff?.email ?? null,
           reason,
           task,
         ],
