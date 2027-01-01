@@ -52,3 +52,8 @@ export function seoAiOverviewEnabled(env: NodeJS.ProcessEnv = process.env): bool
 export function seoAiVisibilityEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return seoGscAiEnabled(env) || seoAiOverviewEnabled(env);
 }
+
+/** GĐ4 full monthly report. Default off. Only 1 or true turns it on. */
+export function seoReportFullEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return seoReportFlagOn('SEO_REPORT_FULL_ENABLED', env);
+}

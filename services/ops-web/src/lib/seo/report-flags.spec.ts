@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { seoReportManualInputsEnabled } from './flags';
+import { seoReportFullEnabled, seoReportManualInputsEnabled } from './flags';
 
 describe('SEO report manual input flag', () => {
   it('defaults off', () => {
@@ -10,6 +10,18 @@ describe('SEO report manual input flag', () => {
     expect(seoReportManualInputsEnabled()).toBe(false);
     if (previous === undefined) delete process.env.NEXT_PUBLIC_SEO_REPORT_MANUAL_INPUTS_ENABLED;
     else process.env.NEXT_PUBLIC_SEO_REPORT_MANUAL_INPUTS_ENABLED = previous;
+  });
+
+  it('keeps the full monthly report flag off by default', () => {
+    const previous = process.env.NEXT_PUBLIC_SEO_REPORT_FULL_ENABLED;
+    delete process.env.NEXT_PUBLIC_SEO_REPORT_FULL_ENABLED;
+    expect(seoReportFullEnabled()).toBe(false);
+    process.env.NEXT_PUBLIC_SEO_REPORT_FULL_ENABLED = 'yes';
+    expect(seoReportFullEnabled()).toBe(false);
+    process.env.NEXT_PUBLIC_SEO_REPORT_FULL_ENABLED = '1';
+    expect(seoReportFullEnabled()).toBe(true);
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_SEO_REPORT_FULL_ENABLED;
+    else process.env.NEXT_PUBLIC_SEO_REPORT_FULL_ENABLED = previous;
   });
 
   it('keeps the monthly page free of a tab bar unless the flag helper is on', () => {
