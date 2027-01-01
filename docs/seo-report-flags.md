@@ -13,3 +13,5 @@ Mỗi cờ mặc định **TẮT**. Chỉ giá trị `1` hoặc `true` mới b�
 Cờ SEO cũ trong `services/ops-web/src/lib/seo/flags.ts` mặc định BẬT (`?? '1'`). Các cờ báo cáo ở trên không dùng quy ước đó.
 
 Không bật cờ trên staging hoặc production trong các đợt GĐ0/GĐ1.
+
+GĐ1-F chưa bật cờ. Thứ tự bật đề xuất, chỉ sau khi owner duyệt, nằm trong `docs/seo-report-deploy-gd1.md`.
