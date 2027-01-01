@@ -20,3 +20,20 @@ export function seoPsiDesktopEnabled(env: NodeJS.ProcessEnv = process.env): bool
 export function seoContentAuditDetailEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return seoReportFlagOn('SEO_CONTENT_AUDIT_DETAIL_ENABLED', env);
 }
+
+/** GĐ2. Default off. Only 1 or true turns it on. */
+export function seoCompetitorEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return seoReportFlagOn('SEO_COMPETITOR_ENABLED', env);
+}
+
+export function seoKeywordMappingEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return seoReportFlagOn('SEO_KEYWORD_MAPPING_ENABLED', env);
+}
+
+export function seoTrendsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return seoReportFlagOn('SEO_TRENDS_ENABLED', env);
+}
+
+export function seoRankDepth100Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return seoReportFlagOn('SEO_RANK_DEPTH_100_ENABLED', env);
+}

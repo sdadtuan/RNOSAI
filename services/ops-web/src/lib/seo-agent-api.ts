@@ -435,3 +435,53 @@ export function saveContentPlan(token: string, body: { customer_id: string; peri
 export function decideContentPlan(token: string, body: { customer_id: string; period: string }, decision: 'approve' | 'reject') {
   return seoFetch<{ data: ContentPeriodReport }>(token, `/api/v1/seo-agent/reports/content-plan/${decision}`, { method: 'POST', body: JSON.stringify(body) });
 }
+
+export interface CompetitorProfile {
+  id: string;
+  domain: string;
+  name: string;
+  competitor_group: string;
+  selection_reason: string;
+  notes: string;
+  source: string;
+  entered_by: string;
+  entered_at: string;
+  updated_by: string;
+  updated_at: string;
+  approval_status: string;
+  approved_by: string | null;
+  approved_at: string | null;
+}
+
+export interface CompetitorScreen {
+  customerId: string;
+  period: string;
+  flagOn: boolean;
+  label: string;
+  reason: string | null;
+  rows: CompetitorProfile[];
+  comparison: CompetitorProfile[];
+}
+
+export function fetchCompetitorProfiles(token: string, query: { customerId: string; period: string }) {
+  const params = new URLSearchParams({ customer_id: query.customerId, period: query.period });
+  return seoFetch<{ data: CompetitorScreen }>(token, `/api/v1/seo-agent/reports/competitors?${params.toString()}`);
+}
+
+export function importCompetitorProfiles(token: string, customerId: string) {
+  return seoFetch<{ data: { created: number } }>(token, '/api/v1/seo-agent/reports/competitors/import-site', {
+    method: 'POST',
+    body: JSON.stringify({ customer_id: customerId }),
+  });
+}
+
+export function updateCompetitorProfile(token: string, id: string, body: { competitor_group?: string; selection_reason?: string; notes?: string; name?: string }) {
+  return seoFetch<{ data: CompetitorProfile }>(token, `/api/v1/seo-agent/reports/competitors/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+  });
+}
+
+export function decideCompetitorProfile(token: string, id: string, decision: 'approve' | 'reject') {
+  return seoFetch<{ data: CompetitorProfile }>(token, `/api/v1/seo-agent/reports/competitors/${id}/${decision}`, { method: 'POST', body: '{}' });
+}

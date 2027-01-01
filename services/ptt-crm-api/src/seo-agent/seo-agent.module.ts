@@ -25,10 +25,13 @@ import { SeoGa4ReportService } from './seo-ga4-report.service';
 import { SeoContentAuditController } from './seo-content-audit.controller';
 import { SeoContentAuditRepository } from './seo-content-audit.repository';
 import { SeoContentAuditService } from './seo-content-audit.service';
+import { SeoCompetitorProfilesController } from './seo-competitor-profiles.controller';
+import { SeoCompetitorProfilesRepository } from './seo-competitor-profiles.repository';
+import { SeoCompetitorProfilesService } from './seo-competitor-profiles.service';
 
 @Module({
   imports: [StaffAuthModule, StaffClientScopeModule, StaffNotificationsModule],
-  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController],
+  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController, SeoCompetitorProfilesController],
   providers: [
     SeoAgentRepository,
     SeoResultsRepository,
@@ -46,6 +49,8 @@ import { SeoContentAuditService } from './seo-content-audit.service';
     SeoGa4ReportService,
     SeoContentAuditRepository,
     SeoContentAuditService,
+    SeoCompetitorProfilesRepository,
+    SeoCompetitorProfilesService,
     StaffSeoViewGuard,
     StaffSeoWriteGuard,
     StaffSeoSettingsGuard,

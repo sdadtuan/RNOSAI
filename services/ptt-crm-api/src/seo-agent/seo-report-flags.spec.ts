@@ -1,8 +1,12 @@
 import {
+  seoCompetitorEnabled,
   seoContentAuditDetailEnabled,
   seoGa4ReportEnabled,
   seoGscIndexEnabled,
+  seoKeywordMappingEnabled,
   seoPsiDesktopEnabled,
+  seoRankDepth100Enabled,
+  seoTrendsEnabled,
 } from './seo-report-flags';
 
 describe('SEO report flags', () => {
@@ -19,6 +23,17 @@ describe('SEO report flags', () => {
     expect(seoGa4ReportEnabled(env)).toBe(false);
     expect(seoPsiDesktopEnabled(env)).toBe(false);
     expect(seoContentAuditDetailEnabled(env)).toBe(false);
+    expect(seoCompetitorEnabled(env)).toBe(false);
+    expect(seoKeywordMappingEnabled(env)).toBe(false);
+    expect(seoTrendsEnabled(env)).toBe(false);
+    expect(seoRankDepth100Enabled(env)).toBe(false);
+  });
+
+  it('turns GĐ2 flags on only for 1 or true', () => {
+    expect(seoCompetitorEnabled({ SEO_COMPETITOR_ENABLED: '1' })).toBe(true);
+    expect(seoKeywordMappingEnabled({ SEO_KEYWORD_MAPPING_ENABLED: 'true' })).toBe(true);
+    expect(seoTrendsEnabled({ SEO_TRENDS_ENABLED: 'yes' })).toBe(false);
+    expect(seoRankDepth100Enabled({ SEO_RANK_DEPTH_100_ENABLED: '0' })).toBe(false);
   });
 
   it('turns a flag on only for 1 or true', () => {

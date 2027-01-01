@@ -11,6 +11,7 @@ export const SEO_REPORT_SOURCE_STATUSES = [
   'lỗi nguồn',
   'vượt hạn mức',
   'tắt cờ',
+  'vượt ngân sách',
 ] as const;
 
 export type SeoReportSourceStatus = (typeof SEO_REPORT_SOURCE_STATUSES)[number];
