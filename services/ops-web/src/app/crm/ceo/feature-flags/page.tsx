@@ -59,7 +59,7 @@ export default function FeatureFlagsPage() {
         pilotTargetIds={pilotTargetIds}
         onToggle={async (flag, enabled, reason, typed, confirmCascade) => {
           const token = getAccessToken();
-          if (!token) return;
+          if (!token) throw new Error('Chưa đăng nhập');
           const res = await fetch(`${API_BASE}/api/v1/feature-flags/${encodeURIComponent(flag.name)}`, {
             method: 'PUT',
             headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -72,14 +72,13 @@ export default function FeatureFlagsPage() {
           });
           if (!res.ok) {
             const body = await res.json().catch(() => ({}));
-            setError(String(body.error ?? 'Không đổi được cờ'));
-            return;
+            throw new Error(String(body.error ?? 'Không đổi được cờ'));
           }
           await load();
         }}
         onSaveConfig={async (flag, config, reason) => {
           const token = getAccessToken();
-          if (!token) return;
+          if (!token) throw new Error('Chưa đăng nhập');
           const res = await fetch(`${API_BASE}/api/v1/feature-flags/${encodeURIComponent(flag.name)}`, {
             method: 'PUT',
             headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -87,14 +86,13 @@ export default function FeatureFlagsPage() {
           });
           if (!res.ok) {
             const body = await res.json().catch(() => ({}));
-            setError(String(body.error ?? 'Không lưu được cấu hình'));
-            return;
+            throw new Error(String(body.error ?? 'Không lưu được cấu hình'));
           }
           await load();
         }}
         onAttest={async (flag, reason) => {
           const token = getAccessToken();
-          if (!token) return;
+          if (!token) throw new Error('Chưa đăng nhập');
           const res = await fetch(`${API_BASE}/api/v1/feature-flags/${encodeURIComponent(flag.name)}`, {
             method: 'PUT',
             headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -102,8 +100,7 @@ export default function FeatureFlagsPage() {
           });
           if (!res.ok) {
             const body = await res.json().catch(() => ({}));
-            setError(String(body.error ?? 'Không lưu được xác nhận'));
-            return;
+            throw new Error(String(body.error ?? 'Không lưu được xác nhận'));
           }
           await load();
         }}
