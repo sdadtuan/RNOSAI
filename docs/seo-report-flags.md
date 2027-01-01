@@ -14,7 +14,7 @@ Mỗi cờ mặc định **TẮT**. Chỉ giá trị `1` hoặc `true` mới b�
 | `SEO_TRENDS_ENABLED` | `NEXT_PUBLIC_SEO_TRENDS_ENABLED` | TẮT | Có, từ GĐ2-E. WF20 và tab MH10. Khi tắt, `/seo/research` không có tab Xu hướng |
 | `SEO_RANK_DEPTH_100_ENABLED` | `NEXT_PUBLIC_SEO_RANK_DEPTH_100_ENABLED` | TẮT | Có, từ GĐ2-F. WF15 gửi depth 100 cho tối đa 20 từ khoá và MH11 hiện Top 100. Khi tắt, depth đã lưu giữ nguyên và không ghi `depth_used` |
 | `SEO_GSC_AI_ENABLED` | `NEXT_PUBLIC_SEO_GSC_AI_ENABLED` | TẮT | Có, từ GĐ3-B. WF21 và hàm đọc GSC AI. Khi tắt, không gọi GSC generative AI và không ghi `seo_gsc_ai_daily` |
-| `SEO_AI_OVERVIEW_ENABLED` | `NEXT_PUBLIC_SEO_AI_OVERVIEW_ENABLED` | TẮT | Chưa nối vào luồng ở GĐ3-A. Sẽ dùng cho WF18 và khối AI Overview trên MH14. Khi tắt, không gọi SERP AI Overview |
+| `SEO_AI_OVERVIEW_ENABLED` | `NEXT_PUBLIC_SEO_AI_OVERVIEW_ENABLED` | TẮT | Có, từ GĐ3-C. WF18 và hàm đọc AI Overview. Khi tắt, không gọi SERP AI Overview và không ghi `seo_ai_overview_checks` |
 
 Cờ SEO cũ trong `services/ops-web/src/lib/seo/flags.ts` mặc định BẬT (`?? '1'`). Các cờ báo cáo ở trên không dùng quy ước đó.
 

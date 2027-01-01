@@ -24,6 +24,8 @@ import { SeoTrendsService } from './seo-trends.service';
 import { seoTrendsEnabled } from './seo-report-flags';
 import { SeoGscAiService } from './seo-gsc-ai.service';
 import { seoGscAiEnabled } from './seo-report-flags';
+import { SeoAiOverviewService } from './seo-ai-overview.service';
+import { seoAiOverviewEnabled } from './seo-report-flags';
 import { saigonDate } from './seo-gsc';
 import { previousSeoReportPeriod } from './seo-report-period';
 
@@ -40,6 +42,7 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
     @Optional() private readonly competitorMetrics?: SeoCompetitorMetricsService,
     @Optional() private readonly trends?: SeoTrendsService,
     @Optional() private readonly gscAi?: SeoGscAiService,
+    @Optional() private readonly aiOverview?: SeoAiOverviewService,
   ) {}
 
   /** Production uses dispatchSeoHttp. Tests replace this so no paid call leaves the process. */
@@ -155,6 +158,34 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       return {
         status: ran.status === 'ok' || ran.status === 'chưa đồng bộ' ? 'ok' : 'error',
         error: ran.status === 'ok' || ran.status === 'chưa đồng bộ' ? undefined : ran.reason,
+        output: { ...ran },
+      };
+    }
+    if (request.nodeType === 'seo_ai_overview_check') {
+      if (!seoAiOverviewEnabled()) return { status: 'error', error: 'seo_ai_overview_disabled', output: { flag: 'SEO_AI_OVERVIEW_ENABLED' } };
+      if (!this.aiOverview) return { status: 'error', error: 'seo_ai_overview_unavailable', output: {} };
+      const customerId = String(request.execution.customer_id ?? siteRow?.customer_id ?? '');
+      const period = String(request.config.period ?? previousSeoReportPeriod());
+      const caps = await this.caps();
+      const ran = await this.aiOverview.runJob({
+        customerId,
+        period,
+        env: this.env,
+        http: this.http,
+        budget: async (costUsd) => {
+          if (!this.links || !request.execution.id) return { allow: true };
+          const hold = await this.links.reserve({
+            executionId: request.execution.id, nodeKey: request.nodeKey, provider: 'dataforseo', costUsd,
+            customerId: request.execution.customer_id, projectId: request.execution.project_id, caps,
+          });
+          if (hold.ledgerId && hold.allow) await this.links.settle(hold.ledgerId, costUsd);
+          else if (hold.ledgerId) await this.links.release(hold.ledgerId);
+          return { allow: hold.allow, reason: hold.reason };
+        },
+      });
+      return {
+        status: ran.status === 'ok' || ran.status === 'vượt ngân sách' || ran.status === 'chưa đồng bộ' ? 'ok' : 'error',
+        error: ran.status === 'ok' || ran.status === 'vượt ngân sách' || ran.status === 'chưa đồng bộ' ? undefined : ran.reason,
         output: { ...ran },
       };
     }
@@ -690,6 +721,7 @@ function workflowOf(nodeType: string): string | null {
     seo_internal_links: 'WF14',
     seo_rank_tracking: 'WF15',
     seo_gsc_ai_pull: 'WF21',
+    seo_ai_overview_check: 'WF18',
   };
   return map[nodeType] ?? null;
 }
