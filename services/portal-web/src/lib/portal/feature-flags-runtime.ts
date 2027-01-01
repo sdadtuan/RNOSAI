@@ -1,5 +1,4 @@
 const TRUTHY = ['1', 'true', 'yes', 'on'];
-const LOCKED = ['0', 'false', 'no', 'off', 'locked'];
 
 let contentEnabled: boolean | null = null;
 const listeners = new Set<() => void>();
@@ -15,9 +14,9 @@ export function subscribePortalRuntimeFlags(listener: () => void): () => void {
 }
 
 export function portalRuntimeContent(publicRaw: string | undefined, fallback: boolean): boolean {
-  const text = (publicRaw ?? '').trim().toLowerCase();
-  if (text && LOCKED.includes(text)) return false;
-  if (TRUTHY.includes(text)) return true;
+  const text = (publicRaw ?? '').trim();
+  if (publicRaw !== undefined && text !== '' && !TRUTHY.includes(text.toLowerCase())) return false;
+  if (TRUTHY.includes(text.toLowerCase())) return true;
   if (contentEnabled !== null) return contentEnabled;
   return fallback;
 }

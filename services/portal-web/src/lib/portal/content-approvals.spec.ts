@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PortalContentApprovalDetail } from '@/components/PortalContentApprovalDetail';
 import PortalContentApprovalsPage from '@/app/meta/content-approvals/page';
 import { decidePortalApproval, portalContentEnabled, rejectReasonReady } from './content-approvals';
+import { setPortalRuntimeContent } from './feature-flags-runtime';
 import { buildPortalNavSections } from './nav';
 
 vi.mock('@/components/PortalPageShell', () => ({
@@ -11,6 +12,7 @@ vi.mock('@/components/PortalPageShell', () => ({
 }));
 
 afterEach(() => {
+  setPortalRuntimeContent(null);
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
@@ -43,6 +45,32 @@ describe('portal content approvals', () => {
     expect(body.fingerprint).toBe('fp-1');
     expect(body.cycle_id).toBe('cycle-1');
     expect(String(call[0])).not.toContain('client_id');
+  });
+
+  it('giá trị NEXT_PUBLIC sai định dạng khóa tắt dù runtime API đang bật', () => {
+    setPortalRuntimeContent(true);
+    for (const raw of ['disabled', 'STOP', 'falsee', 'false']) {
+      vi.stubEnv('NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED', raw);
+      expect(portalContentEnabled()).toBe(false);
+    }
+  });
+
+  it('biến chưa đặt hoặc chuỗi trắng vẫn lấy runtime API đang bật', () => {
+    setPortalRuntimeContent(true);
+    vi.stubEnv('NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED', '');
+    expect(portalContentEnabled()).toBe(true);
+    vi.stubEnv('NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED', '   ');
+    expect(portalContentEnabled()).toBe(true);
+    vi.unstubAllEnvs();
+    expect(portalContentEnabled()).toBe(true);
+  });
+
+  it('giá trị bật hợp lệ vẫn bật khi runtime API đang bật', () => {
+    setPortalRuntimeContent(true);
+    for (const raw of ['1', 'TRUE', 'yes', 'on']) {
+      vi.stubEnv('NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED', raw);
+      expect(portalContentEnabled()).toBe(true);
+    }
   });
 
   it('khách thấy nội dung snapshot và nhãn khẩn', () => {
