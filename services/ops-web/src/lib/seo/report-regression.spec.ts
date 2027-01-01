@@ -115,6 +115,7 @@ describe('SEO report regression baseline with flags off', () => {
         || page === 'research/page.tsx'
         || page === 'ranks/page.tsx'
         || page === 'authority/page.tsx'
+        || page === 'aeo/page.tsx'
       ) continue;
       expect(sha(resolve(root, page))).toBe(snapshot.pageHashes[page]);
     }
@@ -137,5 +138,15 @@ describe('SEO report regression baseline with flags off', () => {
     expect(menu).not.toContain('tab=mapping');
     expect(menu).not.toContain('tab=trends');
     expect(menu).not.toContain('tab=competitors');
+  });
+
+  it('keeps /seo/aeo without the AI visibility tab while both GĐ3 flags are off', () => {
+    const page = readFileSync(resolve(root, 'aeo/page.tsx'), 'utf8');
+    expect(page).toContain('seoAiVisibilityTabEnabled');
+    expect(page).toContain("searchParams.get('tab') === 'ai-visibility'");
+    expect(page).toContain('AEO Console');
+    expect(page).toContain('fetchSeoAeoConsole');
+    const menu = readFileSync(resolve(__dirname, '../seo-uat-batch5-5.ts'), 'utf8');
+    expect(menu).not.toContain('tab=ai-visibility');
   });
 });

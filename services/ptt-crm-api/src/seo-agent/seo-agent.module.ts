@@ -45,10 +45,12 @@ import { SeoGscAiController } from './seo-gsc-ai.controller';
 import { SeoGscAiService } from './seo-gsc-ai.service';
 import { SeoAiOverviewController } from './seo-ai-overview.controller';
 import { SeoAiOverviewService } from './seo-ai-overview.service';
+import { SeoAiVisibilityController } from './seo-ai-visibility.controller';
+import { SeoAiVisibilityService } from './seo-ai-visibility.service';
 
 @Module({
   imports: [StaffAuthModule, StaffClientScopeModule, StaffNotificationsModule],
-  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController, SeoCompetitorProfilesController, SeoBacklinksController, SeoCompetitorMetricsController, SeoKeywordMappingController, SeoTrendsController, SeoRankDepthController, SeoGscAiController, SeoAiOverviewController],
+  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController, SeoCompetitorProfilesController, SeoBacklinksController, SeoCompetitorMetricsController, SeoKeywordMappingController, SeoTrendsController, SeoRankDepthController, SeoGscAiController, SeoAiOverviewController, SeoAiVisibilityController],
   providers: [
     SeoAgentRepository,
     SeoResultsRepository,
@@ -78,6 +80,7 @@ import { SeoAiOverviewService } from './seo-ai-overview.service';
     SeoRankDepthService,
     SeoGscAiService,
     SeoAiOverviewService,
+    SeoAiVisibilityService,
     StaffSeoViewGuard,
     StaffSeoWriteGuard,
     StaffSeoSettingsGuard,

@@ -47,3 +47,8 @@ export function seoGscAiEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
 export function seoAiOverviewEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return seoReportFlagOn('SEO_AI_OVERVIEW_ENABLED', env);
 }
+
+/** MH14 tab is available when at least one GĐ3 flag is on. */
+export function seoAiVisibilityEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return seoGscAiEnabled(env) || seoAiOverviewEnabled(env);
+}
