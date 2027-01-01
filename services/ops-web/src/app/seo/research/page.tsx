@@ -39,6 +39,9 @@ import { canViewSeoResearch, canWriteSeo } from '@/lib/seo/caps';
 import { nextSeoCustomerSearch, pickSeoCustomerId, withSeoCustomerHref } from '@/lib/seo-uat-batch3';
 import { seoClientOptionLabel, seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
 import type { SeoResearchTab } from '@/lib/seo/types';
+import { seoKeywordMappingEnabled } from '@/lib/seo/flags';
+import { KeywordMappingTab } from '@/components/seo-report/KeywordMappingTab';
+import { seoFetch } from '@/lib/seo-agent-api';
 
 const TABS: Array<{ key: SeoResearchTab; label: string }> = [
   { key: 'keywords', label: 'Keywords' },
@@ -50,7 +53,8 @@ const TABS: Array<{ key: SeoResearchTab; label: string }> = [
   { key: 'opportunities', label: 'Opportunities' },
 ];
 
-function tabApiKey(tab: SeoResearchTab): string | undefined {
+function tabApiKey(tab: SeoResearchTab | 'mapping' | 'trends'): string | undefined {
+  if (tab === 'mapping' || tab === 'trends') return 'keywords';
   return tab;
 }
 
@@ -74,7 +78,10 @@ function SeoResearchContent() {
   const [user, setUser] = useState<StoredStaffUser | null>(null);
   const [clients, setClients] = useState<SeoHubClientRow[]>([]);
   const [customerId, setCustomerId] = useState('');
-  const [tab, setTab] = useState<SeoResearchTab>('keywords');
+  const [tab, setTab] = useState<SeoResearchTab | 'mapping'>('keywords');
+  const mappingOn = seoKeywordMappingEnabled();
+  const [period, setPeriod] = useState('2026-12');
+  const [sources, setSources] = useState<Record<string, { source: string; fetched_at: string }>>({});
   const [keywords, setKeywords] = useState<SeoKeywordRow[]>([]);
   const [questions, setQuestions] = useState<SeoQuestionRow[]>([]);
   const [entities, setEntities] = useState<
@@ -149,12 +156,22 @@ function SeoResearchContent() {
   }, [customerId, searchParams]);
 
   const loadResearch = useCallback(
-    async (access: string, cid: number, activeTab: SeoResearchTab) => {
+    async (access: string, cid: number, activeTab: SeoResearchTab | 'mapping' | 'trends') => {
       setLoading(true);
       setError('');
       try {
         const data = await fetchSeoResearchConsole(access, cid, tabApiKey(activeTab));
         setKeywords(data.keywords);
+        if (mappingOn && data.keywords.length) {
+          const phrases = data.keywords.map((row) => row.phrase).join(',');
+          const src = await seoFetch<{ data: Array<{ keyword: string; source: string; fetched_at: string }> }>(
+            access,
+            `/api/v1/seo-agent/reports/keyword-sources?customer_id=${cid}&keywords=${encodeURIComponent(phrases)}`,
+          );
+          const next: Record<string, { source: string; fetched_at: string }> = {};
+          for (const row of src.data) next[row.keyword] = { source: row.source, fetched_at: row.fetched_at };
+          setSources(next);
+        }
         setQuestions(data.questions);
         setEntities(data.entities);
         setClusters(data.clusters);
@@ -167,12 +184,13 @@ function SeoResearchContent() {
         setLoading(false);
       }
     },
-    [],
+    [mappingOn],
   );
 
   useEffect(() => {
-    const initTab = (searchParams.get('tab') as SeoResearchTab | null) ?? 'keywords';
-    if (TABS.some((t) => t.key === initTab)) setTab(initTab);
+    const initTab = searchParams.get('tab') ?? 'keywords';
+    if (TABS.some((t) => t.key === initTab)) setTab(initTab as SeoResearchTab);
+    else if (mappingOn && initTab === 'mapping') setTab('mapping');
     const cid = searchParams.get('customer_id');
     if (cid) setCustomerId(cid);
   }, [searchParams]);
@@ -454,12 +472,12 @@ function SeoResearchContent() {
           </div>
 
         <div className="tabs" style={{ flexWrap: 'wrap' }}>
-          {TABS.map((t) => (
+          {(mappingOn ? [...TABS, { key: 'mapping' as const, label: 'Mapping' }] : TABS).map((t) => (
             <button
               key={t.key}
               type="button"
               className={tab === t.key ? 'tab active' : 'tab'}
-              onClick={() => setTab(t.key)}
+              onClick={() => setTab(t.key as SeoResearchTab | 'mapping')}
             >
               {t.label}
             </button>
@@ -473,6 +491,19 @@ function SeoResearchContent() {
           <p className="muted">Chọn dự án để xem dữ liệu nghiên cứu.</p>
         ) : loading ? (
           <p className="muted">Đang tải…</p>
+        ) : tab === 'mapping' && mappingOn ? (
+          <div className="stack-gap">
+            <label>Kỳ <input value={period} onChange={(event) => setPeriod(event.target.value)} /></label>
+            {getAccessToken() && (
+              <KeywordMappingTab
+                token={getAccessToken() || ''}
+                customerId={customerId}
+                period={period}
+                canWrite={canWriteSeo(user)}
+                canApprove={user?.position_code === 'ceo' || user?.position_code === 'mkl' || String(user?.position_code || '').startsWith('ceo')}
+              />
+            )}
+          </div>
         ) : tab === 'serp' ? (
           <div className="data-table-wrap">
             {filteredSerp.length === 0 ? (
@@ -559,8 +590,8 @@ function SeoResearchContent() {
                     <td>{k.phrase}</td>
                     <td>{k.volume == null ? 'N/A' : k.volume}</td>
                     <td>{k.difficulty == null ? 'N/A' : k.difficulty}</td>
-                    <td>N/A</td>
-                    <td>{k.created_at ?? 'N/A'}</td>
+                    <td>{mappingOn ? (sources[k.phrase]?.source || 'Chưa có dữ liệu') : 'N/A'}</td>
+                    <td>{mappingOn ? (sources[k.phrase]?.fetched_at || 'Chưa có dữ liệu') : (k.created_at ?? 'N/A')}</td>
                     <td>{k.intent || '—'}</td>
                     <td>{k.cluster_name ?? '—'}</td>
                     <td>{k.opportunity_score ?? '—'}</td>

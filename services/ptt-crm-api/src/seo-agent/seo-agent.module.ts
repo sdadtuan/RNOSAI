@@ -34,10 +34,13 @@ import { SeoBacklinksService } from './seo-backlinks.service';
 import { SeoCompetitorMetricsController } from './seo-competitor-metrics.controller';
 import { SeoCompetitorMetricsRepository } from './seo-competitor-metrics.repository';
 import { SeoCompetitorMetricsService } from './seo-competitor-metrics.service';
+import { SeoKeywordMappingController } from './seo-keyword-mapping.controller';
+import { SeoKeywordMappingRepository } from './seo-keyword-mapping.repository';
+import { SeoKeywordMappingService } from './seo-keyword-mapping.service';
 
 @Module({
   imports: [StaffAuthModule, StaffClientScopeModule, StaffNotificationsModule],
-  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController, SeoCompetitorProfilesController, SeoBacklinksController, SeoCompetitorMetricsController],
+  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController, SeoCompetitorProfilesController, SeoBacklinksController, SeoCompetitorMetricsController, SeoKeywordMappingController],
   providers: [
     SeoAgentRepository,
     SeoResultsRepository,
@@ -61,6 +64,8 @@ import { SeoCompetitorMetricsService } from './seo-competitor-metrics.service';
     SeoBacklinksService,
     SeoCompetitorMetricsRepository,
     SeoCompetitorMetricsService,
+    SeoKeywordMappingRepository,
+    SeoKeywordMappingService,
     StaffSeoViewGuard,
     StaffSeoWriteGuard,
     StaffSeoSettingsGuard,
