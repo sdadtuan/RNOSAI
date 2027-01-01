@@ -25,6 +25,8 @@ LLM_HOST_SUFFIXES = (
     "generativelanguage.googleapis.com",
     "aiplatform.googleapis.com",
     "api.groq.com",
+    "api.grok.com",
+    "api.x.ai",
     "api.mistral.ai",
     "api.cohere.com",
     "api.cohere.ai",

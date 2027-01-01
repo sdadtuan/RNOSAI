@@ -392,10 +392,54 @@ class ContentGeneration:
             return planned_at
         raise GenerationError("planned_at_missing")
 
-    def _call_model(self, *, tenant: str, client: str, actor: str, prompt: str, facts: dict[str, Any]) -> dict[str, Any]:
+    def _call_model(
+        self, *, tenant: str, client: str, actor: str, prompt: str, facts: dict[str, Any], content_task: str
+    ) -> dict[str, Any]:
+        from ptt_meta.llm_gateway import set_price_override
+        from ptt_meta.llm_provider_catalog import CATALOG_MODELS
+        from ptt_meta.llm_provider_select import policy_selection, price_for, resolve_selection, set_call_context
+        from ptt_meta.policy_params import policy_param
+
         tokens = max(1, len(prompt) // 4)
         ledger = self._ledger_connect()
+        override = None
+        prices: dict[str, dict[str, str]] = {}
+        backup_models: dict[str, list[str]] = {}
+        answer: dict[str, Any] = {"ok": False, "reason": "llm_error"}
         try:
+            selection = resolve_selection(ledger, tenant, content_task)
+            policy = policy_selection()
+            for provider_name, models in CATALOG_MODELS.items():
+                priced = []
+                for model_name in models:
+                    row = price_for(ledger, provider_name, model_name)
+                    if row:
+                        priced.append(model_name)
+                        if model_name not in policy_param("llm.prices").value["usd_per_million"]:
+                            prices[model_name] = row
+                if priced:
+                    backup_models[provider_name] = priced
+            selected_model = str(selection.get("model") or policy["model"])
+            selected_provider = str(selection.get("provider") or "anthropic")
+            if selected_model not in policy_param("llm.prices").value["usd_per_million"]:
+                row = price_for(ledger, selected_provider, selected_model)
+                if row is None:
+                    raise GenerationError("llm_failed", "model_price_missing")
+                prices[selected_model] = row
+                override = selected_model
+            elif selected_model != policy["model"] or selected_provider != "anthropic":
+                override = selected_model
+            if selection.get("fallback_enabled"):
+                for backup in selection.get("fallback_providers") or []:
+                    for model_name in backup_models.get(str(backup), []):
+                        if model_name not in policy_param("llm.prices").value["usd_per_million"]:
+                            row = price_for(ledger, str(backup), model_name)
+                            if row:
+                                prices[model_name] = row
+            set_price_override(prices or None)
+            set_call_context({"selection": selection, "prices": backup_models, "tenant_id": tenant})
+            if getattr(ledger, "autocommit", True) is False:
+                ledger.rollback()
             answer = complete(
                 task="creative",
                 prompt=prompt,
@@ -411,8 +455,11 @@ class ContentGeneration:
                 input_tokens=tokens,
                 output_tokens_estimate=E3_OUTPUT_TOKENS_ESTIMATE,
                 cross_check=False,
+                model_override=override,
             )
         finally:
+            set_price_override(None)
+            set_call_context(None)
             ledger.close()
         if not answer.get("ok"):
             reason = str(answer.get("reason") or "llm_failed")
@@ -437,6 +484,25 @@ class ContentGeneration:
                      input_tokens: int) -> None:
         cost = Decimal(str(answer.get("cost_usd") or "0"))
         model = str(answer.get("model") or "")
+        provider = str(answer.get("provider") or "")
+        cur.execute(
+            """
+            SELECT 1 FROM information_schema.columns
+            WHERE table_name = 'content_generation_costs' AND column_name = 'provider'
+            """
+        )
+        if cur.fetchone() and provider:
+            cur.execute(
+                """
+                INSERT INTO content_generation_costs (
+                    tenant_id, content_item_id, kind, adapter, units, cost_estimate, currency,
+                    role, model, input_tokens, output_tokens, brief_hash, provider
+                ) VALUES (%s::uuid, %s::uuid, 'llm', %s, %s, %s, 'USD', 'Creative', %s, %s, %s, %s, %s)
+                """,
+                (tenant, item_id, provider, input_tokens + int(answer.get("output_tokens") or 0), cost,
+                 model, input_tokens, int(answer.get("output_tokens") or 0), brief_hash(brief or {}), provider),
+            )
+            return
         cur.execute(
             """
             INSERT INTO content_generation_costs (
@@ -461,7 +527,9 @@ class ContentGeneration:
             brief = item["brief"] or {}
             channel = CHANNEL_FROM_DB.get(item["channel"], item["channel"] or "")
             prompt = build_prompt(task="caption", brief=brief, brand=brand, claims=claims, channel=channel, labels=labels)
-        answer = self._call_model(tenant=tenant_id, client=client_id, actor=actor, prompt=prompt, facts=_facts_for(claims))
+        answer = self._call_model(
+            tenant=tenant_id, client=client_id, actor=actor, prompt=prompt, facts=_facts_for(claims), content_task="content_caption"
+        )
         data = _parse_json(str(answer.get("text") or ""))
         for key in ("caption", "hashtags", "cta", "claims_used"):
             if key not in data:
@@ -504,7 +572,9 @@ class ContentGeneration:
             low, high = REEL_LIMITS.get(channel_db, (3, 90))
         # Duration is chosen by the model inside the channel limit; allow those integers as sourced counts.
         facts = _facts_for(claims, [Decimal(n) for n in range(low, high + 1)])
-        answer = self._call_model(tenant=tenant_id, client=client_id, actor=actor, prompt=prompt, facts=facts)
+        answer = self._call_model(
+            tenant=tenant_id, client=client_id, actor=actor, prompt=prompt, facts=facts, content_task="content_reels"
+        )
         data = _parse_json(str(answer.get("text") or ""))
         for key in ("hook", "scenes", "audio", "audio_rights", "cta", "duration_seconds", "claims_used"):
             if key not in data:
@@ -558,7 +628,9 @@ class ContentGeneration:
             channel = CHANNEL_FROM_DB.get(item["channel"], item["channel"] or "")
             prompt = build_prompt(task="variant", brief=brief, brand=brand, claims=claims, channel=channel, labels=labels)
             prompt += f"\nChange only this variable: {variable}. Keep every other part of the parent caption."
-        answer = self._call_model(tenant=tenant_id, client=client_id, actor=actor, prompt=prompt, facts=_facts_for(claims))
+        answer = self._call_model(
+            tenant=tenant_id, client=client_id, actor=actor, prompt=prompt, facts=_facts_for(claims), content_task="content_variants"
+        )
         data = _parse_json(str(answer.get("text") or ""))
         if data.get("variant_variable") != variable:
             raise GenerationError("variant_changed_more_than_one")

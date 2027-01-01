@@ -148,6 +148,14 @@ CONTENT_UI_FLAGS: tuple[str, ...] = ("NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED
 # names stay unchanged. Default OFF. Other llm_gateway callers keep default_transport.
 CONTENT_LLM_LIVE = "PTT_META_AGENT_CONTENT_LLM_LIVE_ENABLED"
 
+# One default-off flag per vendor. Effective only while PTT_META_AGENT_LLM_ENABLED is on.
+LLM_PROVIDER_FLAGS = (
+    "PTT_META_AGENT_LLM_PROVIDER_ANTHROPIC_ENABLED",
+    "PTT_META_AGENT_LLM_PROVIDER_OPENAI_ENABLED",
+    "PTT_META_AGENT_LLM_PROVIDER_GEMINI_ENABLED",
+    "PTT_META_AGENT_LLM_PROVIDER_XAI_ENABLED",
+)
+
 # GĐ4 CRM flags. Kept out of CATALOG so ads catalog checks (batches B/C/D only) stay unchanged.
 GD4_CATALOG: tuple[AgentFlag, ...] = (
     _declared("PTT_META_AGENT_CRM_VALUE_SPLIT_ENABLED", "T4.1"),
@@ -329,6 +337,7 @@ def flag_enabled_effective(
         or name in _CONTENT_BY_NAME
         or name in _GD4_BY_NAME
         or name in {GD3_STUB_RUNTIME, GD3_WORKER, GD3_REAL_WRITE, CONTENT_LLM_LIVE}
+        or name in LLM_PROVIDER_FLAGS
     )
     if not known:
         return False
