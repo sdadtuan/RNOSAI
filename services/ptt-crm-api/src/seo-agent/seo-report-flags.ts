@@ -37,3 +37,18 @@ export function seoTrendsEnabled(env: NodeJS.ProcessEnv = process.env): boolean 
 export function seoRankDepth100Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return seoReportFlagOn('SEO_RANK_DEPTH_100_ENABLED', env);
 }
+
+/** GĐ3. Default off. Only 1 or true turns it on. */
+export function seoGscAiEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return seoReportFlagOn('SEO_GSC_AI_ENABLED', env);
+}
+
+/** GĐ3. Default off. Only 1 or true turns it on. */
+export function seoAiOverviewEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return seoReportFlagOn('SEO_AI_OVERVIEW_ENABLED', env);
+}
+
+/** MH14 tab is available when at least one GĐ3 flag is on. */
+export function seoAiVisibilityEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return seoGscAiEnabled(env) || seoAiOverviewEnabled(env);
+}

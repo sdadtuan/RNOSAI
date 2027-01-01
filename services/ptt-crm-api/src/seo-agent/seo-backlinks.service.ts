@@ -13,7 +13,12 @@ import { domainRankLabel, fetchBacklinkSummary } from './seo-backlinks.provider'
 import { BacklinkSnapshotRow, SeoBacklinksRepository } from './seo-backlinks.repository';
 import { normalizeDomain } from './seo-competitor-profiles.service';
 
-export type BudgetGate = (costUsd: number) => Promise<{ allow: boolean; reason?: string }>;
+export type BudgetGate = (costUsd: number) => Promise<{
+  allow: boolean;
+  reason?: string;
+  settle?: (costUsd: number) => Promise<void>;
+  release?: () => Promise<void>;
+}>;
 
 export interface BacklinkScreen {
   customerId: string;
@@ -132,6 +137,7 @@ export class SeoBacklinksService {
       try {
         fetched = await fetchBacklinkSummary({ domain: target.domain, env: input.env, http: input.http });
       } catch (err) {
+        if (gate.release) await gate.release();
         const reason = err instanceof Error ? err.message : 'lỗi nguồn';
         await this.inputs.upsertSourceStatus({
           customerId: input.customerId, period: input.period, source: 'dataforseo_backlinks', status: 'lỗi nguồn', reason,
@@ -139,6 +145,7 @@ export class SeoBacklinksService {
         return { status: 'lỗi nguồn', reason, costUsd, written };
       }
       const cost = fetched.summary.costUsd ?? DATAFORSEO_USD_PER_TASK;
+      if (gate.settle) await gate.settle(cost);
       costUsd += cost;
       if (fetched.error || fetched.summary.missing) {
         await this.inputs.upsertSourceStatus({

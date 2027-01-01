@@ -10,8 +10,10 @@ import {
 } from './seo-report-inputs.flag';
 import { SeoTrendsService } from './seo-trends.service';
 import { SeoBacklinksService } from './seo-backlinks.service';
+import { SeoAiVisibilityService } from './seo-ai-visibility.service';
 
 const GD2_CSV_TYPES = new Set(['trends_csv', 'competitor_backlinks_csv', 'ahrefs_backlinks_csv']);
+const GD3_SCREENSHOT = 'ai_overview_screenshot';
 
 @Injectable()
 export class SeoReportInputsService {
@@ -20,6 +22,7 @@ export class SeoReportInputsService {
     private readonly monthly: SeoMonthlyReportRepository,
     @Optional() private readonly trends?: SeoTrendsService,
     @Optional() private readonly backlinks?: SeoBacklinksService,
+    @Optional() private readonly visibility?: SeoAiVisibilityService,
   ) {}
 
   private assertEnabled(): void {
@@ -87,6 +90,7 @@ export class SeoReportInputsService {
     const inputType = String(body.input_type ?? '').trim();
     if (!inputType) throw new BadRequestException({ error: 'input_type_required' });
     if (GD2_CSV_TYPES.has(inputType)) throw new BadRequestException({ error: 'gd2_csv_use_gd2_screen' });
+    if (inputType === GD3_SCREENSHOT) throw new BadRequestException({ error: 'gd3_screenshot_use_mh14' });
     if (!isSeoReportPeriod(period)) throw new BadRequestException({ error: 'invalid_period' });
     await this.assertCustomer(customerId, scope);
     const row = await this.repo.insertManualInput({
@@ -111,6 +115,7 @@ export class SeoReportInputsService {
     this.assertId(id);
     const current = await this.repo.getManualInput(id);
     if (!current) throw new NotFoundException({ error: 'manual_input_not_found' });
+    if (current.input_type === GD3_SCREENSHOT) throw new BadRequestException({ error: 'gd3_screenshot_use_mh14' });
     await this.assertCustomer(current.customer_id, scope);
     const row = await this.repo.updateManualInput(id, {
       valueJson: body.value_json ?? current.value_json,
@@ -140,6 +145,10 @@ export class SeoReportInputsService {
       const row = await this.backlinks.decideCsv(id, decision, scope, actor, positionCode);
       if (!row) throw new NotFoundException({ error: 'manual_input_not_found' });
       return { ...row, manual_label: 'nhập tay' };
+    }
+    if (current.input_type === GD3_SCREENSHOT) {
+      if (!this.visibility) throw new BadRequestException({ error: 'gd3_screenshot_use_mh14' });
+      return this.visibility.decideScreenshot(id, decision, scope, actor, positionCode);
     }
     const row = await this.repo.decideManualInput(id, decision, actor);
     if (!row) throw new NotFoundException({ error: 'manual_input_not_found' });

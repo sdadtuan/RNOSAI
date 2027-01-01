@@ -25,6 +25,9 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canViewSeoAeo, canWriteSeo } from '@/lib/seo/caps';
+import { isAutomationApprover } from '@/lib/automation-approver';
+import { seoAiVisibilityTabEnabled } from '@/lib/seo/flags';
+import { AiVisibilityTab } from '@/components/seo-report/AiVisibilityTab';
 import { nextSeoCustomerSearch, pickSeoCustomerId } from '@/lib/seo-uat-batch3';
 import { seoClientOptionLabel } from '@/lib/seo-uat-batch5-5';
 
@@ -127,6 +130,8 @@ function SeoAeoContent() {
   }, [customerId, ensureAuth, loadData]);
 
   const canWrite = canWriteSeo(user);
+  const visibilityOn = seoAiVisibilityTabEnabled();
+  const visibilityTab = visibilityOn && searchParams.get('tab') === 'ai-visibility';
 
   function logout() {
     clearSession();
@@ -149,6 +154,44 @@ function SeoAeoContent() {
       }
     >
       <div className="page-card stack-gap">
+        {visibilityOn && (
+          <div style={{ display: 'flex', gap: '0.5rem' }}>
+            <button type="button" onClick={() => router.replace(customerId ? `?customer_id=${customerId}` : '?', { scroll: false })}>AEO</button>
+            <button type="button" onClick={() => router.replace(`?tab=ai-visibility${customerId ? `&customer_id=${customerId}` : ''}`, { scroll: false })}>Hiện diện trên AI</button>
+          </div>
+        )}
+        {visibilityTab ? (
+          <>
+            <label>
+              Client
+              <select
+                value={customerId}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setCustomerId(next);
+                  router.replace(`?tab=ai-visibility${next ? `&customer_id=${next}` : ''}`, { scroll: false });
+                }}
+                style={{ display: 'block', marginTop: 4 }}
+              >
+                <option value="">— chọn —</option>
+                {clients.map((c) => (
+                  <option key={c.customer_id} value={c.customer_id}>{seoClientOptionLabel(c, clients)}</option>
+                ))}
+              </select>
+            </label>
+            {customerId && getAccessToken() ? (
+              <AiVisibilityTab
+                token={getAccessToken() || ''}
+                customerId={customerId}
+                canWrite={canWrite}
+                canApprove={isAutomationApprover(user)}
+              />
+            ) : (
+              <p className="muted">Chọn khách hàng để xem hiện diện trên AI.</p>
+            )}
+          </>
+        ) : (
+        <>
         <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'end' }}>
           <label>
             Client
@@ -266,6 +309,8 @@ function SeoAeoContent() {
               </tbody>
             </table>
           </div>
+        )}
+        </>
         )}
       </div>
     </SeoPageShell>

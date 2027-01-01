@@ -70,3 +70,25 @@ Kế hoạch số bài là dữ liệu nhập tay. Chỉ số kế hoạch đi v
 | D18 | Thứ tự bật đề xuất: mapping, đối thủ, Trends, depth 100 |
 | D19 | Cờ tắt thì không ghi bảng/cột mới |
 | D20 | GĐ2 không đổi Excel/PDF báo cáo tháng, báo cáo tuần, xuất Excel |
+
+## GĐ3
+
+| # | Quyết định |
+|---|---|
+| E1 | 5 đợt: A nền, B GSC AI, C AI Overview + WF18, D ảnh chụp + WF05 + MH14, E kiểm thử tổng hợp và tài liệu |
+| E2 | 2 cờ mặc định tắt: `SEO_GSC_AI_ENABLED`, `SEO_AI_OVERVIEW_ENABLED`, mỗi cờ có bản `NEXT_PUBLIC_`. Tab MH14 hiện khi ít nhất một cờ bật |
+| E3 | Migration `seo-report-gd3a.sql` và `seo-report-gd3b.sql`, mỗi file có rollback. Chu kỳ up → up lại → rollback ngược → up lại |
+| E4 | WF21 GSC AI tạo sinh, nháp, lịch `30 6 * * *`. WF18 AI Overview, nháp, lịch `0 4 * * 3`. Không sửa WF04. WF19 dành cho GĐ5 |
+| E5 | Mỗi lần đồng bộ GSC AI gọi `dimensions: ['date']` và `dimensions: ['date','page']`. Không cộng số theo trang để thay tổng site |
+| E6 | Phản hồi thành công không có dòng thì không ghi 0. Kỳ trước 18/05/2026 thì chưa có dữ liệu |
+| E7 | AI Overview dùng prompt GEO active, tối đa 20 truy vấn theo `priority`. Không tạo bảng cấu hình mới |
+| E8 | SERP Google organic, location 2704, ngôn ngữ `vi`, desktop, `load_async_ai_overview: true` |
+| E9 | Nhận diện thương hiệu và đối thủ tất định bằng `hostMatchesBrand` và `normalizeDomain`. Chỉ đối thủ `approved` khi bảng hồ sơ có |
+| E10 | Không có AI Overview vẫn lưu `has_ai_overview = false` |
+| E11 | Ảnh chụp là `ai_overview_screenshot`. Không lưu nội dung ảnh. Duyệt tạo dòng `source = screenshot` |
+| E12 | Cùng truy vấn và kỳ: SERP là nguồn chính, ảnh chụp đã duyệt là dự phòng. Không trộn hai nguồn thành một số |
+| E13 | Dưới 5 truy vấn đã kiểm thì cảnh báo mẫu nhỏ. Không tính tỷ lệ khi chưa kiểm truy vấn nào |
+| E14 | WF05 chỉ đọc `seo_agent_geo_results` đã lưu. Không chạy lại WF05, không gọi LLM |
+| E15 | Kỳ mặc định là tháng trước theo Asia/Saigon |
+| E16 | Thứ tự bật đề xuất: `SEO_GSC_AI_ENABLED`, rồi `SEO_AI_OVERVIEW_ENABLED` |
+| E17 | GĐ3 thêm hàm đọc dùng chung với MH14. Không đổi Excel/PDF báo cáo tháng, báo cáo tuần, xuất Excel |

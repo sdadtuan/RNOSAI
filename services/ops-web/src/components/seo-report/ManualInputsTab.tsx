@@ -18,6 +18,7 @@ import { EmptyState, ErrorCard, SkeletonRows } from '@/components/seo-agent/bits
 
 const SOURCE_STATUSES = ['ok', 'chưa đồng bộ', 'chưa nhập', 'lỗi nguồn', 'vượt hạn mức', 'tắt cờ'];
 const GD2_CSV_TYPES = new Set(['trends_csv', 'competitor_backlinks_csv', 'ahrefs_backlinks_csv']);
+const GD3_HIDDEN_TYPES = new Set(['ai_overview_screenshot']);
 
 function when(value: string | null): string {
   if (!value) return '—';
@@ -64,7 +65,7 @@ export function ManualInputsTab({
       fetchSourceStatus(token, customerId, period),
     ])
       .then(([inputs, status]) => {
-        setRows(inputs.data.filter((row) => !GD2_CSV_TYPES.has(row.input_type)));
+        setRows(inputs.data.filter((row) => !GD2_CSV_TYPES.has(row.input_type) && !GD3_HIDDEN_TYPES.has(row.input_type)));
         setSources(status.data);
       })
       .catch((err: unknown) => {
@@ -81,6 +82,7 @@ export function ManualInputsTab({
     setProblem('');
     try {
       if (GD2_CSV_TYPES.has(draftType)) throw new Error('CSV GĐ2 nhập và duyệt trên màn GĐ2.');
+      if (GD3_HIDDEN_TYPES.has(draftType)) throw new Error('Ảnh chụp AI Overview nhập và duyệt trên MH14.');
       const value = JSON.parse(draftValue) as unknown;
       if (editing) {
         await updateManualInput(token, editing, { value_json: value, file_name: draftFile || null, note: draftNote });

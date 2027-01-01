@@ -371,11 +371,15 @@ describe('client ref', () => {
 });
 
 describe('SEO templates', () => {
-  it('keeps every WF01–WF17 and WF20 instantiation as draft', () => {
-    expect(SEO_TEMPLATES).toHaveLength(18);
+  it('keeps every WF01–WF17, WF20 and WF21 instantiation as draft', () => {
+    expect(SEO_TEMPLATES).toHaveLength(20);
     expect(SEO_TEMPLATES.find((template) => template.code === 'WF16')?.nodes.some((node) => node.nodeType === 'seo_index_coverage')).toBe(true);
     expect(SEO_TEMPLATES.find((template) => template.code === 'WF17')?.nodes.some((node) => node.nodeType === 'seo_competitor_links')).toBe(true);
     expect(SEO_TEMPLATES.find((template) => template.code === 'WF20')?.nodes.some((node) => node.nodeType === 'seo_trends')).toBe(true);
+    expect(SEO_TEMPLATES.find((template) => template.code === 'WF21')?.nodes.some((node) => node.nodeType === 'seo_gsc_ai_pull')).toBe(true);
+    expect(SEO_TEMPLATES.find((template) => template.code === 'WF21')?.cron).toBe('30 6 * * *');
+    expect(SEO_TEMPLATES.find((template) => template.code === 'WF18')?.nodes.some((node) => node.nodeType === 'seo_ai_overview_check')).toBe(true);
+    expect(SEO_TEMPLATES.find((template) => template.code === 'WF18')?.cron).toBe('0 4 * * 3');
     for (const template of SEO_TEMPLATES) {
       const created = instantiateSeoTemplate(template, {
         customerId: '12',

@@ -132,3 +132,18 @@ export function seoTrendsEnabled(): boolean {
 export function seoRankDepth100Enabled(): boolean {
   return reportFlagOn(process.env.NEXT_PUBLIC_SEO_RANK_DEPTH_100_ENABLED);
 }
+
+/** GĐ3 MH14 GSC AI. Default off. Only 1 or true turns it on. */
+export function seoGscAiEnabled(): boolean {
+  return reportFlagOn(process.env.NEXT_PUBLIC_SEO_GSC_AI_ENABLED);
+}
+
+/** GĐ3 MH14 AI Overview. Default off. Only 1 or true turns it on. */
+export function seoAiOverviewEnabled(): boolean {
+  return reportFlagOn(process.env.NEXT_PUBLIC_SEO_AI_OVERVIEW_ENABLED);
+}
+
+/** MH14 tab is visible when at least one GĐ3 flag is on. */
+export function seoAiVisibilityTabEnabled(): boolean {
+  return seoGscAiEnabled() || seoAiOverviewEnabled();
+}

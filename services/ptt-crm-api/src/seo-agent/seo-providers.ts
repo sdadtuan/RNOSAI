@@ -30,6 +30,8 @@ export const SEO_NODE_TYPES = [
   'seo_index_coverage',
   'seo_competitor_links',
   'seo_trends',
+  'seo_gsc_ai_pull',
+  'seo_ai_overview_check',
 ] as const;
 
 export type SeoNodeType = (typeof SEO_NODE_TYPES)[number];
@@ -79,11 +81,11 @@ export function pagespeedReserveCount(env: NodeJS.ProcessEnv = process.env): num
 
 export function requiredProviders(nodeType: string, config: Record<string, unknown>): BudgetProvider[] {
   if (nodeType === 'seo_pagespeed') return ['pagespeed'];
-  if (nodeType === 'seo_gsc_pull' || nodeType === 'seo_index_coverage') return ['gsc'];
+  if (nodeType === 'seo_gsc_pull' || nodeType === 'seo_index_coverage' || nodeType === 'seo_gsc_ai_pull') return ['gsc'];
   if (nodeType === 'seo_onpage_audit') return ['openai'];
   if (nodeType === 'seo_keyword_research') return ['dataforseo'];
   if (nodeType === 'seo_content_brief') return ['dataforseo', 'openai'];
-  if (nodeType === 'seo_rank_tracking' || nodeType === 'seo_competitor_links' || nodeType === 'seo_trends') return ['dataforseo'];
+  if (nodeType === 'seo_rank_tracking' || nodeType === 'seo_competitor_links' || nodeType === 'seo_trends' || nodeType === 'seo_ai_overview_check') return ['dataforseo'];
   if (nodeType === 'seo_geo_visibility') {
     const raw = config.engines;
     const engines = Array.isArray(raw) && raw.length

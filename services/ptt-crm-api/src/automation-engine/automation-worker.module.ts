@@ -14,6 +14,8 @@ import { SeoMonthlyReportRepository } from '../seo-agent/seo-monthly-report.repo
 import { SeoCompetitorMetricsRepository } from '../seo-agent/seo-competitor-metrics.repository';
 import { SeoCompetitorMetricsService } from '../seo-agent/seo-competitor-metrics.service';
 import { SeoTrendsService } from '../seo-agent/seo-trends.service';
+import { SeoGscAiService } from '../seo-agent/seo-gsc-ai.service';
+import { SeoAiOverviewService } from '../seo-agent/seo-ai-overview.service';
 import { AutomationEngineRepository } from './automation-engine.repository';
 import { AutomationRunnerService } from './automation-runner.service';
 import { AutomationWorkerLoop } from './automation-worker.loop';
@@ -36,6 +38,8 @@ import { SEO_NODE_EXECUTOR } from './seo-node.port';
     SeoCompetitorMetricsRepository,
     SeoCompetitorMetricsService,
     SeoTrendsService,
+    SeoGscAiService,
+    SeoAiOverviewService,
     SeoAgentNodeRunner,
     { provide: SEO_NODE_EXECUTOR, useExisting: SeoAgentNodeRunner },
     AutomationRunnerService,

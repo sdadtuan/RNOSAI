@@ -1,4 +1,6 @@
 import { assertCompareLabel, defaultCompare, parseTrendsCsv, parseTrendsSeries, trendsWindow } from './seo-trends';
+import { SeoTrendsService } from './seo-trends.service';
+import { DATAFORSEO_USD_PER_TASK } from './seo-pricing';
 
 describe('GĐ2-E trends', () => {
   it('requires a comparison period and defaults to the same month last year', () => {
@@ -19,5 +21,80 @@ describe('GĐ2-E trends', () => {
     ]);
     expect(trendsWindow('2026-12')).toEqual({ date_from: '2026-01-01', date_to: '2026-12-31' });
   });
+
+  it('settles Trends with the DataForSEO response cost and releases when the call throws', async () => {
+    const previous = process.env.SEO_TRENDS_ENABLED;
+    process.env.SEO_TRENDS_ENABLED = '1';
+    const settled: number[] = [];
+    const released: number[] = [];
+    const budget = async () => ({
+      allow: true,
+      settle: async (cost: number) => { settled.push(cost); },
+      release: async () => { released.push(1); },
+    });
+    const service = trendsService();
+    const ok = await service.runJob({
+      customerId: '5',
+      period: '2026-12',
+      keywords: ['spa'],
+      env: { SEO_DATAFORSEO_LOGIN: 'fixture', SEO_DATAFORSEO_PASSWORD: 'fixture' },
+      http: async () => ({
+        status: 200,
+        headers: {},
+        body: JSON.stringify({ tasks: [{ cost: 0.011, result: [{ items: [{ type: 'google_trends_graph' }] }] }] }),
+      }),
+      budget,
+    });
+    expect(ok.status).toBe('ok');
+    expect(ok.costUsd).toBe(0.011);
+    expect(settled).toEqual([0.011]);
+
+    settled.length = 0;
+    const missing = await trendsService().runJob({
+      customerId: '5',
+      period: '2026-12',
+      keywords: ['spa'],
+      env: { SEO_DATAFORSEO_LOGIN: 'fixture', SEO_DATAFORSEO_PASSWORD: 'fixture' },
+      http: async () => ({
+        status: 200,
+        headers: {},
+        body: JSON.stringify({ tasks: [{ result: [{ items: [{ type: 'google_trends_graph' }] }] }] }),
+      }),
+      budget,
+    });
+    expect(missing.costUsd).toBe(DATAFORSEO_USD_PER_TASK);
+    expect(settled).toEqual([DATAFORSEO_USD_PER_TASK]);
+
+    const failed = await trendsService().runJob({
+      customerId: '5',
+      period: '2026-12',
+      keywords: ['spa'],
+      env: { SEO_DATAFORSEO_LOGIN: 'fixture', SEO_DATAFORSEO_PASSWORD: 'fixture' },
+      http: async () => { throw new Error('trends down'); },
+      budget,
+    });
+    expect(failed.status).toBe('lỗi nguồn');
+    expect(released).toEqual([1]);
+    if (previous === undefined) delete process.env.SEO_TRENDS_ENABLED;
+    else process.env.SEO_TRENDS_ENABLED = previous;
+  });
 });
+
+function trendsService(): SeoTrendsService {
+  const service = new SeoTrendsService(
+    { databaseUrl: 'postgresql://unused' } as never,
+    {
+      upsertSourceStatus: async () => ({}),
+      listManualInputs: async () => [],
+    } as never,
+    { customerSites: async () => ({ name: 'X', sites: [] }) } as never,
+  );
+  (service as unknown as { pool: { query: (sql: string) => Promise<{ rows: unknown[] }> } }).pool = {
+    query: async (sql: string) => {
+      if (sql.includes('to_regclass')) return { rows: [{ name: 'seo_trends_snapshots' }] };
+      return { rows: [] };
+    },
+  };
+  return service;
+}
 

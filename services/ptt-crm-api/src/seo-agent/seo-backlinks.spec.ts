@@ -45,6 +45,64 @@ describe('GĐ2-B backlinks', () => {
     else process.env.SEO_COMPETITOR_ENABLED = previous;
   });
 
+  it('settles the backlink ledger with the response cost and releases when the call throws', async () => {
+    const previous = process.env.SEO_COMPETITOR_ENABLED;
+    process.env.SEO_COMPETITOR_ENABLED = '1';
+    const settled: number[] = [];
+    const released: number[] = [];
+    const budget = async () => ({
+      allow: true,
+      settle: async (cost: number) => { settled.push(cost); },
+      release: async () => { released.push(1); },
+    });
+    const service = new SeoBacklinksService(
+      { tableReady: async () => true, upsert: async () => undefined, list: async () => [] } as never,
+      { siteForCustomer: async () => ({ siteId: 's', domain: 'client.test', competitors: [] }), tableReady: async () => true, list: async () => [] } as never,
+      { upsertSourceStatus: async () => undefined, listSourceStatus: async () => [], listManualInputs: async () => [] } as never,
+      { customerSites: async () => ({ name: 'C', sites: [] }) } as never,
+    );
+    const ok = await service.runJob({
+      customerId: '5',
+      period: '2026-12',
+      env: { SEO_DATAFORSEO_LOGIN: 'fixture', SEO_DATAFORSEO_PASSWORD: 'fixture' },
+      http: async () => ({
+        status: 200,
+        headers: {},
+        body: JSON.stringify({ tasks: [{ cost: 0.021, result: [{ backlinks: 12, referring_domains: 4, referring_domains_nofollow: 1, rank: 37 }] }] }),
+      }),
+      budget,
+    });
+    expect(ok.status).toBe('ok');
+    expect(settled).toEqual([0.021]);
+
+    settled.length = 0;
+    const missing = await service.runJob({
+      customerId: '5',
+      period: '2026-12',
+      env: { SEO_DATAFORSEO_LOGIN: 'fixture', SEO_DATAFORSEO_PASSWORD: 'fixture' },
+      http: async () => ({
+        status: 200,
+        headers: {},
+        body: JSON.stringify({ tasks: [{ result: [{ backlinks: 12, referring_domains: 4, referring_domains_nofollow: 1, rank: 37 }] }] }),
+      }),
+      budget,
+    });
+    expect(missing.status).toBe('ok');
+    expect(settled).toEqual([0.002]);
+
+    const failed = await service.runJob({
+      customerId: '5',
+      period: '2026-12',
+      env: { SEO_DATAFORSEO_LOGIN: 'fixture', SEO_DATAFORSEO_PASSWORD: 'fixture' },
+      http: async () => { throw new Error('backlinks down'); },
+      budget,
+    });
+    expect(failed.status).toBe('lỗi nguồn');
+    expect(released).toEqual([1]);
+    if (previous === undefined) delete process.env.SEO_COMPETITOR_ENABLED;
+    else process.env.SEO_COMPETITOR_ENABLED = previous;
+  });
+
   it('does not turn an unapproved CSV into a report snapshot', async () => {
     const previous = process.env.SEO_COMPETITOR_ENABLED;
     process.env.SEO_COMPETITOR_ENABLED = '1';
