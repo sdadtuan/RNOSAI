@@ -3,9 +3,12 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  seoAiOverviewEnabled,
+  seoAiVisibilityTabEnabled,
   seoCompetitorEnabled,
   seoContentAuditDetailEnabled,
   seoGa4ReportEnabled,
+  seoGscAiEnabled,
   seoGscIndexEnabled,
   seoKeywordMappingEnabled,
   seoPsiDesktopEnabled,
@@ -50,6 +53,8 @@ describe('SEO report regression baseline with flags off', () => {
       'NEXT_PUBLIC_SEO_KEYWORD_MAPPING_ENABLED',
       'NEXT_PUBLIC_SEO_TRENDS_ENABLED',
       'NEXT_PUBLIC_SEO_RANK_DEPTH_100_ENABLED',
+      'NEXT_PUBLIC_SEO_GSC_AI_ENABLED',
+      'NEXT_PUBLIC_SEO_AI_OVERVIEW_ENABLED',
     ] as const;
     const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
     for (const key of keys) delete process.env[key];
@@ -62,6 +67,9 @@ describe('SEO report regression baseline with flags off', () => {
     expect(seoKeywordMappingEnabled()).toBe(false);
     expect(seoTrendsEnabled()).toBe(false);
     expect(seoRankDepth100Enabled()).toBe(false);
+    expect(seoGscAiEnabled()).toBe(false);
+    expect(seoAiOverviewEnabled()).toBe(false);
+    expect(seoAiVisibilityTabEnabled()).toBe(false);
     for (const key of keys) {
       if (previous[key] === undefined) delete process.env[key];
       else process.env[key] = previous[key];

@@ -5,6 +5,8 @@ import {
   seoGscIndexEnabled,
   seoKeywordMappingEnabled,
   seoPsiDesktopEnabled,
+  seoAiOverviewEnabled,
+  seoGscAiEnabled,
   seoRankDepth100Enabled,
   seoTrendsEnabled,
 } from './seo-report-flags';
@@ -27,6 +29,8 @@ describe('SEO report flags', () => {
     expect(seoKeywordMappingEnabled(env)).toBe(false);
     expect(seoTrendsEnabled(env)).toBe(false);
     expect(seoRankDepth100Enabled(env)).toBe(false);
+    expect(seoGscAiEnabled(env)).toBe(false);
+    expect(seoAiOverviewEnabled(env)).toBe(false);
   });
 
   it('turns GĐ2 flags on only for 1 or true', () => {
@@ -34,6 +38,13 @@ describe('SEO report flags', () => {
     expect(seoKeywordMappingEnabled({ SEO_KEYWORD_MAPPING_ENABLED: 'true' })).toBe(true);
     expect(seoTrendsEnabled({ SEO_TRENDS_ENABLED: 'yes' })).toBe(false);
     expect(seoRankDepth100Enabled({ SEO_RANK_DEPTH_100_ENABLED: '0' })).toBe(false);
+  });
+
+  it('turns GĐ3 flags on only for 1 or true', () => {
+    expect(seoGscAiEnabled({ SEO_GSC_AI_ENABLED: '1' })).toBe(true);
+    expect(seoAiOverviewEnabled({ SEO_AI_OVERVIEW_ENABLED: 'true' })).toBe(true);
+    expect(seoGscAiEnabled({ SEO_GSC_AI_ENABLED: 'yes' })).toBe(false);
+    expect(seoAiOverviewEnabled({ SEO_AI_OVERVIEW_ENABLED: '0' })).toBe(false);
   });
 
   it('turns a flag on only for 1 or true', () => {
