@@ -20,6 +20,8 @@ import { SeoGscIndexService } from './seo-gsc-index.service';
 import { seoCompetitorEnabled, seoGscIndexEnabled } from './seo-report-flags';
 import { SeoBacklinksService } from './seo-backlinks.service';
 import { SeoCompetitorMetricsService } from './seo-competitor-metrics.service';
+import { SeoTrendsService } from './seo-trends.service';
+import { seoTrendsEnabled } from './seo-report-flags';
 import { saigonDate } from './seo-gsc';
 
 @Injectable()
@@ -33,6 +35,7 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
     @Optional() private readonly indexing?: SeoGscIndexService,
     @Optional() private readonly backlinks?: SeoBacklinksService,
     @Optional() private readonly competitorMetrics?: SeoCompetitorMetricsService,
+    @Optional() private readonly trends?: SeoTrendsService,
   ) {}
 
   /** Production uses dispatchSeoHttp. Tests replace this so no paid call leaves the process. */
@@ -111,6 +114,33 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
         error: status === 'ok' || status === 'vượt ngân sách' ? undefined : (metrics?.reason ?? ran.reason),
         output: { backlinks: ran, metrics },
       };
+    }
+    if (request.nodeType === 'seo_trends') {
+      if (!seoTrendsEnabled()) return { status: 'error', error: 'seo_trends_disabled', output: { flag: 'SEO_TRENDS_ENABLED' } };
+      if (!this.trends) return { status: 'error', error: 'seo_trends_unavailable', output: {} };
+      const customerId = String(request.execution.customer_id ?? siteRow?.customer_id ?? '');
+      const period = String(request.config.period ?? saigonDate(new Date()).slice(0, 7));
+      const keywords = Array.isArray(request.config.keywords) ? request.config.keywords.map((item) => String(item)) : [];
+      const caps = await this.caps();
+      const ran = await this.trends.runJob({
+        customerId,
+        period,
+        keywords,
+        compareLabel: request.config.compare_period_label ? String(request.config.compare_period_label) : undefined,
+        env: this.env,
+        http: this.http,
+        budget: async (costUsd) => {
+          if (!this.links || !request.execution.id) return { allow: true };
+          const hold = await this.links.reserve({
+            executionId: request.execution.id, nodeKey: request.nodeKey, provider: 'dataforseo', costUsd,
+            customerId: request.execution.customer_id, projectId: request.execution.project_id, caps,
+          });
+          if (hold.ledgerId && hold.allow) await this.links.settle(hold.ledgerId, costUsd);
+          else if (hold.ledgerId) await this.links.release(hold.ledgerId);
+          return { allow: hold.allow, reason: hold.reason };
+        },
+      });
+      return { status: ran.status === 'ok' || ran.status === 'vượt ngân sách' ? 'ok' : 'error', error: ran.status === 'ok' || ran.status === 'vượt ngân sách' ? undefined : ran.reason, output: { ...ran } };
     }
     const store = buildStore(loaded);
     const caps = await this.caps();

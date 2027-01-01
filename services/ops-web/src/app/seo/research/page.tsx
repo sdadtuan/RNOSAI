@@ -39,7 +39,8 @@ import { canViewSeoResearch, canWriteSeo } from '@/lib/seo/caps';
 import { nextSeoCustomerSearch, pickSeoCustomerId, withSeoCustomerHref } from '@/lib/seo-uat-batch3';
 import { seoClientOptionLabel, seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
 import type { SeoResearchTab } from '@/lib/seo/types';
-import { seoKeywordMappingEnabled } from '@/lib/seo/flags';
+import { seoKeywordMappingEnabled, seoTrendsEnabled } from '@/lib/seo/flags';
+import { TrendsTab } from '@/components/seo-report/TrendsTab';
 import { KeywordMappingTab } from '@/components/seo-report/KeywordMappingTab';
 import { seoFetch } from '@/lib/seo-agent-api';
 
@@ -78,7 +79,8 @@ function SeoResearchContent() {
   const [user, setUser] = useState<StoredStaffUser | null>(null);
   const [clients, setClients] = useState<SeoHubClientRow[]>([]);
   const [customerId, setCustomerId] = useState('');
-  const [tab, setTab] = useState<SeoResearchTab | 'mapping'>('keywords');
+  const [tab, setTab] = useState<SeoResearchTab | 'mapping' | 'trends'>('keywords');
+  const trendsOn = seoTrendsEnabled();
   const mappingOn = seoKeywordMappingEnabled();
   const [period, setPeriod] = useState('2026-12');
   const [sources, setSources] = useState<Record<string, { source: string; fetched_at: string }>>({});
@@ -191,6 +193,7 @@ function SeoResearchContent() {
     const initTab = searchParams.get('tab') ?? 'keywords';
     if (TABS.some((t) => t.key === initTab)) setTab(initTab as SeoResearchTab);
     else if (mappingOn && initTab === 'mapping') setTab('mapping');
+    else if (trendsOn && initTab === 'trends') setTab('trends');
     const cid = searchParams.get('customer_id');
     if (cid) setCustomerId(cid);
   }, [searchParams]);
@@ -472,12 +475,12 @@ function SeoResearchContent() {
           </div>
 
         <div className="tabs" style={{ flexWrap: 'wrap' }}>
-          {(mappingOn ? [...TABS, { key: 'mapping' as const, label: 'Mapping' }] : TABS).map((t) => (
+          {[...TABS, ...(mappingOn ? [{ key: 'mapping' as const, label: 'Mapping' }] : []), ...(trendsOn ? [{ key: 'trends' as const, label: 'Xu hướng' }] : [])].map((t) => (
             <button
               key={t.key}
               type="button"
               className={tab === t.key ? 'tab active' : 'tab'}
-              onClick={() => setTab(t.key as SeoResearchTab | 'mapping')}
+              onClick={() => setTab(t.key as SeoResearchTab | 'mapping' | 'trends')}
             >
               {t.label}
             </button>
@@ -491,6 +494,13 @@ function SeoResearchContent() {
           <p className="muted">Chọn dự án để xem dữ liệu nghiên cứu.</p>
         ) : loading ? (
           <p className="muted">Đang tải…</p>
+        ) : tab === 'trends' && trendsOn ? (
+          <div className="stack-gap">
+            <label>Kỳ <input value={period} onChange={(event) => setPeriod(event.target.value)} /></label>
+            {getAccessToken() && (
+              <TrendsTab token={getAccessToken() || ''} customerId={customerId} period={period} canWrite={canWriteSeo(user)} canApprove={user?.position_code === 'ceo' || user?.position_code === 'mkl' || String(user?.position_code || '').startsWith('ceo')} />
+            )}
+          </div>
         ) : tab === 'mapping' && mappingOn ? (
           <div className="stack-gap">
             <label>Kỳ <input value={period} onChange={(event) => setPeriod(event.target.value)} /></label>

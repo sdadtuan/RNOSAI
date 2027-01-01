@@ -96,6 +96,7 @@ export const SEO_TEMPLATES: SeoTemplate[] = [
   { code: 'WF15', name: 'WF15 Thứ hạng DataForSEO', group: 'Theo dõi & GEO', triggerType: 'schedule', cron: '0 5 * * 1', summary: 'Google Việt Nam, location 2704, ngôn ngữ vi, desktop, top 30. Không cào Google.', nodes: measure('seo_rank_tracking', paid('dataforseo', 0.02)) },
   { code: 'WF16', name: 'WF16 Lập chỉ mục', group: 'Theo dõi & GEO', triggerType: 'schedule', cron: '0 4 * * *', summary: 'Sitemaps API và URL Inspection. Chỉ chạy khi SEO_GSC_INDEX_ENABLED bật. Bản nháp.', nodes: measure('seo_index_coverage', paid('gsc', 0)) },
   { code: 'WF17', name: 'WF17 Đối thủ & liên kết', group: 'Theo dõi & GEO', triggerType: 'schedule', cron: '0 6 2 * *', summary: 'Backlink DataForSEO, lưu lượng ước tính và keyword gap. Chỉ chạy khi SEO_COMPETITOR_ENABLED bật. Bản nháp.', nodes: measure('seo_competitor_links', paid('dataforseo', 0.02)) },
+  { code: 'WF20', name: 'WF20 Xu hướng tìm kiếm', group: 'Theo dõi & GEO', triggerType: 'schedule', cron: '0 6 3 * *', summary: 'Google Trends qua DataForSEO, tối đa 5 từ khoá. Chỉ chạy khi SEO_TRENDS_ENABLED bật. Bản nháp.', nodes: measure('seo_trends', paid('dataforseo', 0.02)) },
 ];
 
 export function findSeoTemplate(code: string): SeoTemplate | null {
