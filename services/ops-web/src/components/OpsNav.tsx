@@ -37,6 +37,7 @@ import {
   writeOpenIds,
 } from '@/components/ops-nav-accordion';
 import { buildNavTree } from '@/components/ops-nav-tree';
+import { runtimeFlagVersion, subscribeRuntimeFlags } from '@/lib/feature-flags/runtime';
 import type { NavItem } from '@/components/ops-nav-tree.types';
 
 interface OpsNavProps {
@@ -448,6 +449,9 @@ export function OpsNav({
     };
   }, [imageSopUserId, imageSopAllowed]);
 
+  const [flagTick, setFlagTick] = useState(runtimeFlagVersion);
+  useEffect(() => subscribeRuntimeFlags(() => setFlagTick(runtimeFlagVersion())), []);
+
   const items = useMemo(
     () =>
       buildNavTree(sidebarUser, {
@@ -457,7 +461,7 @@ export function OpsNav({
         csdChatUnread,
         imageSopEnabled,
       }),
-    [sidebarUser, emailPendingApprovals, agencyUnread, reviewQueueCount, csdChatUnread, imageSopEnabled],
+    [sidebarUser, emailPendingApprovals, agencyUnread, reviewQueueCount, csdChatUnread, imageSopEnabled, flagTick],
   );
   const nextAction = nextActionFor(pathname, { hideSaleEarly: isMarketingLeader(sidebarUser), leadHint });
 

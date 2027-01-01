@@ -1,8 +1,9 @@
+import { runtimeFlagOn } from '../feature-flags/feature-flag-overlay';
 /** Approval rule for a knowledge-base source. The flag stays off until configured. */
 
 export function brandKbEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = (env.PTT_META_AGENT_BRAND_KB_ENABLED ?? '0').trim().toLowerCase();
-  return ['1', 'true', 'yes', 'on'].includes(raw);
+  return runtimeFlagOn('PTT_META_AGENT_BRAND_KB_ENABLED', env, ['1', 'true', 'yes', 'on'].includes(raw));
 }
 
 export function decideKbApproval(input: {

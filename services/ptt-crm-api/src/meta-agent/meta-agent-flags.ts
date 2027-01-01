@@ -7,6 +7,8 @@
  * B0 does not register the module on AppModule, so process startup is unchanged.
  */
 
+import { runtimeFlagOn } from '../feature-flags/feature-flag-overlay';
+
 export interface MetaAgentFlag {
   readonly name: string;
   readonly batch: string;
@@ -166,28 +168,36 @@ export function gd4FlagNames(): string[] {
   return META_AGENT_GD4_FLAG_CATALOG.map((flag) => flag.name);
 }
 
-export function crmValueSplitEnabled(read: EnvReader = (name) => process.env[name]): boolean {
-  return gd4FlagEnabled("PTT_META_AGENT_CRM_VALUE_SPLIT_ENABLED", read);
+function gd4Runtime(name: string, read: EnvReader): boolean {
+  const envOn = gd4FlagEnabled(name, read);
+  if (read !== defaultEnvRead) return envOn;
+  return runtimeFlagOn(name, process.env, envOn);
 }
 
-export function crmAttributionEnabled(read: EnvReader = (name) => process.env[name]): boolean {
-  return gd4FlagEnabled("PTT_META_AGENT_CRM_ATTRIBUTION_ENABLED", read);
+const defaultEnvRead: EnvReader = (name) => process.env[name];
+
+export function crmValueSplitEnabled(read: EnvReader = defaultEnvRead): boolean {
+  return gd4Runtime("PTT_META_AGENT_CRM_VALUE_SPLIT_ENABLED", read);
 }
 
-export function crmCpqlEnabled(read: EnvReader = (name) => process.env[name]): boolean {
-  return gd4FlagEnabled("PTT_META_AGENT_CRM_CPQL_ENABLED", read);
+export function crmAttributionEnabled(read: EnvReader = defaultEnvRead): boolean {
+  return gd4Runtime("PTT_META_AGENT_CRM_ATTRIBUTION_ENABLED", read);
 }
 
-export function crmRuleScoreEnabled(read: EnvReader = (name) => process.env[name]): boolean {
-  return gd4FlagEnabled("PTT_META_AGENT_CRM_RULE_SCORE_ENABLED", read);
+export function crmCpqlEnabled(read: EnvReader = defaultEnvRead): boolean {
+  return gd4Runtime("PTT_META_AGENT_CRM_CPQL_ENABLED", read);
 }
 
-export function crmRevenueSyncEnabled(read: EnvReader = (name) => process.env[name]): boolean {
-  return gd4FlagEnabled("PTT_META_AGENT_CRM_REVENUE_SYNC_ENABLED", read);
+export function crmRuleScoreEnabled(read: EnvReader = defaultEnvRead): boolean {
+  return gd4Runtime("PTT_META_AGENT_CRM_RULE_SCORE_ENABLED", read);
 }
 
-export function crmKpiRecommendEnabled(read: EnvReader = (name) => process.env[name]): boolean {
-  return gd4FlagEnabled("PTT_META_AGENT_CRM_KPI_RECOMMEND_ENABLED", read);
+export function crmRevenueSyncEnabled(read: EnvReader = defaultEnvRead): boolean {
+  return gd4Runtime("PTT_META_AGENT_CRM_REVENUE_SYNC_ENABLED", read);
+}
+
+export function crmKpiRecommendEnabled(read: EnvReader = defaultEnvRead): boolean {
+  return gd4Runtime("PTT_META_AGENT_CRM_KPI_RECOMMEND_ENABLED", read);
 }
 
 export function killK0Engaged(read: EnvReader): boolean {

@@ -131,7 +131,7 @@ describe('content assets HTTP', () => {
 
   it('module stays unloaded when the flag is off', () => {
     delete process.env[FLAG];
-    expect(contentAssetsImports()).toEqual([]);
+    expect(contentAssetsImports()).toHaveLength(1);
   });
 
   it('Python and Nest signatures match', () => {

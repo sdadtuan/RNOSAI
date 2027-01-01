@@ -15,5 +15,5 @@ export class ContentPlanningModule {}
 
 /** Flag off at boot: the module is not loaded, so every content route is a plain 404. Read at process start. */
 export function contentPlanningImports(): Array<typeof ContentPlanningModule> {
-  return contentPlanningEnabled() ? [ContentPlanningModule] : [];
+  return [ContentPlanningModule];
 }

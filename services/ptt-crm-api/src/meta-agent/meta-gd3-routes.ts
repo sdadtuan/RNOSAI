@@ -4,6 +4,8 @@
  * and keeps the final say (D6 signing by role_code, creator never signs, two people for L1 -> L2).
  * Route names and role groups are PROPOSALS.
  */
+import { runtimeFlagOn } from '../feature-flags/feature-flag-overlay';
+
 export const GD3_FLAGS = {
   cr_core: 'PTT_META_AGENT_CR_CORE_ENABLED',
   approval: 'PTT_META_AGENT_CR_APPROVAL_ENABLED',
@@ -160,7 +162,8 @@ export const GD3_ROUTES: readonly Gd3Route[] = [
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
 
 export function gd3FlagOn(flag: Gd3Flag, env: NodeJS.ProcessEnv = process.env): boolean {
-  return TRUTHY.has((env[GD3_FLAGS[flag]] ?? '').trim().toLowerCase());
+  const name = GD3_FLAGS[flag];
+  return runtimeFlagOn(name, env, TRUTHY.has((env[name] ?? '').trim().toLowerCase()));
 }
 
 /**

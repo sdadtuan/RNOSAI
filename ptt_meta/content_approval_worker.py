@@ -29,10 +29,21 @@ def _real_connect() -> Any:
 def run_once(connect: Callable[[], Any] | None = None, *, clock: Any = None,
              environ: dict[str, str] | None = None) -> dict[str, Any]:
     env = environ if environ is not None else os.environ
-    if not approval_enabled(env):
+    from ptt_meta.feature_flag_runtime import env_decision, install_flag_reader, pg_flag_reader, set_runtime_tenant
+
+    decision = env_decision(env.get("PTT_META_AGENT_CONTENT_APPROVAL_ENABLED"))
+    # An explicit environ that does not turn the flag on stays fail-closed and opens no connection,
+    # matching the previous unit tests. Process env (environ is None) may read the DB when unset.
+    if decision == "locked_off" or (environ is not None and decision != "on"):
         return {"ran": False, "reason": "content_approval_disabled"}
     factory = connect or _real_connect
-    conn = factory()
+    try:
+        conn = factory()
+    except Exception:
+        if env_decision(env.get("PTT_META_AGENT_CONTENT_APPROVAL_ENABLED")) != "on":
+            return {"ran": False, "reason": "content_approval_disabled"}
+        raise
+    install_flag_reader(pg_flag_reader(conn))
     locked = False
     tenants: list[str] = []
     errors: list[tuple[str, str]] = []
@@ -51,11 +62,16 @@ def run_once(connect: Callable[[], Any] | None = None, *, clock: Any = None,
         service = ContentApproval(factory, clock=clock, environ=env)
         for tenant in tenants:
             try:
+                set_runtime_tenant(tenant)
+                if not approval_enabled(env):
+                    continue
                 service.worker_tenant(tenant)
                 ran += 1
             except Exception as exc:  # one tenant must not stop the others
                 errors.append((tenant, type(exc).__name__))
     finally:
+        set_runtime_tenant(None)
+        install_flag_reader(None)
         if locked:
             try:
                 with conn.cursor() as cur:

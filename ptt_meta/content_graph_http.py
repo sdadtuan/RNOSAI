@@ -81,10 +81,30 @@ def _test_graph_transport_enabled(environ: Mapping[str, str] | None) -> bool:
 
 def pilot_target_ids(environ: Mapping[str, str] | None) -> frozenset[str]:
     env = _resolve_environ(environ)
-    raw = env.get(PILOT_TARGETS_ENV, "")
-    if not isinstance(raw, str):
+    raw = env.get(PILOT_TARGETS_ENV)
+    if isinstance(raw, str) and raw.strip():
+        return frozenset(item.strip() for item in raw.split(",") if item.strip())
+    # Explicit empty env locks the list empty (fail-closed). Unset env may read DB when a worker installed a reader.
+    if isinstance(raw, str) and raw.strip() == "" and PILOT_TARGETS_ENV in env:
         return frozenset()
-    return frozenset(item.strip() for item in raw.split(",") if item.strip())
+    try:
+        from ptt_meta.feature_flag_runtime import current_flag_reader, current_runtime_tenant, pg_config_value
+    except Exception:
+        return frozenset()
+    tenant = current_runtime_tenant()
+    reader = current_flag_reader()
+    conn = getattr(reader, "conn", None) if reader is not None else None
+    if not tenant or conn is None:
+        return frozenset()
+    try:
+        value = pg_config_value(conn, tenant, "PTT_META_AGENT_CONTENT_PUBLISH_REAL_ENABLED", "pilot_target_ids")
+    except Exception:
+        return frozenset()
+    if isinstance(value, list):
+        return frozenset(str(item).strip() for item in value if str(item).strip())
+    if isinstance(value, str):
+        return frozenset(item.strip() for item in value.split(",") if item.strip())
+    return frozenset()
 
 
 def content_real_channel_active(environ: Mapping[str, str] | None) -> bool:

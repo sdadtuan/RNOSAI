@@ -19,7 +19,7 @@ const KEY = 'test-only-signing-key';
 const USER_NOVIEW = '33333333-0000-4000-8000-00000000000c';
 const USER_MULTI = '55555555-0000-4000-8000-00000000000e';
 const USER_NONE = '66666666-0000-4000-8000-00000000000f';
-const ENV = ['PTT_META_STUDIO_SIGNING_KEY', 'PTT_META_STUDIO_INTERNAL_URL'] as const;
+const ENV = ['PTT_META_STUDIO_SIGNING_KEY', 'PTT_META_STUDIO_INTERNAL_URL', 'PTT_META_AGENT_STUDIO_ROUTES_ENABLED'] as const;
 
 type Seen = { method: string; path: string; headers: http.IncomingHttpHeaders; body: string; validSignature: boolean };
 
@@ -80,6 +80,7 @@ describe('/api/v1/meta-studio on the main Nest app', () => {
     await new Promise<void>((done) => flask.server.listen(0, '127.0.0.1', done));
     process.env.PTT_META_STUDIO_SIGNING_KEY = KEY;
     process.env.PTT_META_STUDIO_INTERNAL_URL = `http://127.0.0.1:${(flask.server.address() as AddressInfo).port}`;
+    process.env.PTT_META_AGENT_STUDIO_ROUTES_ENABLED = '1';
 
     const verify = jest.fn(async (token: string) => {
       if (token === 'staff-a') return staffJwt(USER_A);
@@ -158,6 +159,15 @@ describe('/api/v1/meta-studio on the main Nest app', () => {
     'X-Empty': '1',
     'X-Fail': '1',
   };
+
+  it('flag off returns 404 and does not call the studio', async () => {
+    delete process.env.PTT_META_AGENT_STUDIO_ROUTES_ENABLED;
+    const staff = await request(server()).get('/api/v1/meta-studio/kpi').set('Authorization', 'Bearer staff-a');
+    expect([staff.status, staff.body.error]).toEqual([404, 'meta_studio_disabled']);
+    const portal = await request(server()).get('/api/v1/meta-studio/portal-kb').set('Authorization', 'Bearer portal-a1');
+    expect([portal.status, portal.body.error]).toEqual([404, 'meta_studio_disabled']);
+    expect(flask.seen).toEqual([]);
+  });
 
   it('401 in Vietnamese without a Bearer, with a bad token, a URL token, a chat token or only forged headers; Flask is never called', async () => {
     for (const call of [

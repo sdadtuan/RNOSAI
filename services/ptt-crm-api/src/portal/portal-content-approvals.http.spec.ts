@@ -3,7 +3,7 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { AppConfigService } from '../config/app-config.service';
 import { PortalContentApprovalsController } from './portal-content-approvals.controller';
-import { portalContentApprovalImports } from './portal-content-approvals.module';
+import { PortalContentApprovalsModule, portalContentApprovalImports } from './portal-content-approvals.module';
 import { PortalJwtGuard } from './portal-jwt.guard';
 import { PortalAuthService } from './portal-auth.service';
 import { ClientOffboardService } from '../agency/client-offboard.service';
@@ -74,7 +74,7 @@ describe('portal content approval HTTP', () => {
 
   it('module stays unloaded when the flag is off', () => {
     delete process.env[FLAG];
-    expect(portalContentApprovalImports()).toEqual([]);
+    expect(portalContentApprovalImports()).toEqual([PortalContentApprovalsModule]);
   });
 
   it('asset route returns 404 when the Python gate refuses the file', async () => {

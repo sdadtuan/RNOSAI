@@ -19,5 +19,5 @@ import { StaffOnlyGuard } from './staff-only.guard';
 export class MetaInsightsModule {}
 
 export function metaInsightsImports(): Array<typeof MetaInsightsModule> {
-  return anyC21Enabled() ? [MetaInsightsModule] : [];
+  return [MetaInsightsModule];
 }
