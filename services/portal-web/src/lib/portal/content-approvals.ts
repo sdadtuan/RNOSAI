@@ -1,5 +1,6 @@
 /** Portal Content Agent E6. Flag default off. The browser never sends client_id. */
 import { API_BASE } from '@/lib/api';
+import { portalRuntimeContent } from './feature-flags-runtime';
 
 export type PortalApproval = {
   id: string;
@@ -21,7 +22,10 @@ export type PortalApproval = {
 };
 
 export function portalContentEnabled(env: Record<string, string | undefined> = process.env as Record<string, string | undefined>): boolean {
-  return ['1', 'true', 'yes', 'on'].includes((env.NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED ?? '0').trim().toLowerCase());
+  const raw = env.NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED;
+  const fallback = ['1', 'true', 'yes', 'on'].includes((raw ?? '0').trim().toLowerCase());
+  if (env !== (process.env as Record<string, string | undefined>)) return fallback;
+  return portalRuntimeContent(raw, fallback);
 }
 
 export function rejectReasonReady(reason: string): boolean {

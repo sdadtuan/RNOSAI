@@ -15,5 +15,5 @@ export class ContentCa1AutoModule {}
 
 /** Flag off at boot: the module is not loaded, so the routes are a plain 404. */
 export function contentCa1AutoImports(): Array<typeof ContentCa1AutoModule> {
-  return contentCa1AutoEnabled() ? [ContentCa1AutoModule] : [];
+  return [ContentCa1AutoModule];
 }

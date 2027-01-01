@@ -1133,7 +1133,38 @@ ROUTES: tuple[Route, ...] = (
 
 
 def _on(name: str, environ: Mapping[str, str]) -> bool:
-    return str(environ.get(name, "0")).strip().lower() in {"1", "true", "yes", "on"}
+    from ptt_meta.feature_flag_runtime import current_flag_reader
+
+    # Without a reader, keep the original env-only check so existing API tests do not change.
+    if current_flag_reader() is None:
+        return str(environ.get(name, "0")).strip().lower() in {"1", "true", "yes", "on"}
+    from ptt_meta.agent_flags import (
+        CONTENT_CATALOG,
+        CATALOG,
+        GD3_REAL_WRITE,
+        GD3_STUB_RUNTIME,
+        GD3_WORKER,
+        GD4_CATALOG,
+        content_flag_enabled,
+        flag_enabled,
+        gd4_flag_enabled,
+    )
+    from ptt_meta.feature_flag_runtime import effective_flag_runtime
+
+    if name in {flag.name for flag in CATALOG}:
+        return flag_enabled(name, environ)
+    if name in {flag.name for flag in CONTENT_CATALOG}:
+        return content_flag_enabled(name, environ)
+    if name in {flag.name for flag in GD4_CATALOG}:
+        return gd4_flag_enabled(name, environ)
+    if name in {GD3_STUB_RUNTIME, GD3_WORKER, GD3_REAL_WRITE}:
+        return effective_flag_runtime(name, environ).enabled
+    # Names outside the Python catalogs, including PTT_META_AGENT_PORTAL_SUMMARY_ENABLED,
+    # keep the original truthy check when the env is set. Unset env may read the DB.
+    raw = environ.get(name)
+    if raw is not None and str(raw).strip() != "":
+        return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    return effective_flag_runtime(name, environ).enabled
 
 
 def _match(method: str, path: str) -> tuple[Route | None, dict[str, str], bool]:
@@ -1186,9 +1217,52 @@ def _exception_answer(exc: Exception) -> tuple[int, dict[str, Any]]:
     raise exc
 
 
+def _bind_request_flags(deps: Deps, who: Identity) -> Any:
+    """Install a DB flag reader for this request when any Meta flag is unset. Env locks stay env-only."""
+    from ptt_meta.feature_flag_runtime import env_decision, install_flag_reader, pg_flag_reader, set_runtime_tenant
+
+    if deps.connect is None or not who.tenant:
+        return None
+    from ptt_meta.agent_flags import CATALOG, CONTENT_CATALOG, GD4_CATALOG
+
+    watched = [flag.name for flag in CATALOG] + [flag.name for flag in CONTENT_CATALOG] + [flag.name for flag in GD4_CATALOG]
+    watched.extend(FLAGS.values())
+    if not any(env_decision(deps.environ.get(name)) == "unset" for name in watched):
+        return None
+    try:
+        conn = deps.connect()
+    except Exception:
+        return None
+    install_flag_reader(pg_flag_reader(conn))
+    set_runtime_tenant(str(who.tenant))
+    return conn
+
+
+def _unbind_request_flags(conn: Any) -> None:
+    from ptt_meta.feature_flag_runtime import install_flag_reader, set_runtime_tenant
+
+    set_runtime_tenant(None)
+    install_flag_reader(None)
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
 def dispatch(deps: Deps, who: Identity, method: str, path: str, query: Mapping[str, str],
              body: bytes) -> tuple[int, dict[str, Any]]:
     """One request. Returns (HTTP status, JSON body). Never touches the database while a route flag is off."""
+    bound = _bind_request_flags(deps, who)
+    try:
+        return _dispatch_routes(deps, who, method, path, query, body)
+    finally:
+        if bound is not None:
+            _unbind_request_flags(bound)
+
+
+def _dispatch_routes(deps: Deps, who: Identity, method: str, path: str, query: Mapping[str, str],
+                     body: bytes) -> tuple[int, dict[str, Any]]:
     if path.startswith("/content-generation"):
         from ptt_meta.content_generation_api import dispatch_content
 

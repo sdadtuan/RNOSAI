@@ -1,5 +1,5 @@
 import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
-import { recommendationsImports } from './recommendations.module';
+import { RecommendationsModule, recommendationsImports } from './recommendations.module';
 import { RecommendationsService } from './recommendations.service';
 import {
   CLIENT_A1,
@@ -49,7 +49,7 @@ describe('meta recommendations API (server side)', () => {
 
   it('does not mount, resolve a user or query when the flag is off', async () => {
     delete process.env.PTT_META_AGENT_RECOMMENDATIONS_ENABLED;
-    expect(recommendationsImports()).toEqual([]);
+    expect(recommendationsImports()).toEqual([RecommendationsModule]);
     const { api, calls, resolve } = build(principal());
     expect(await api.list(staff)).toEqual({ ok: false, error: 'recommendations_disabled' });
     expect(await api.feedback(staff, REC_ID, { decision: 'accept' })).toEqual({ ok: false, error: 'recommendations_disabled' });

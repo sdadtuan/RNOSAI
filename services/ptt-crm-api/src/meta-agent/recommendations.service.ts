@@ -25,6 +25,7 @@ import { gd3FlagOn } from './meta-gd3-routes';
 import { TENANT_WIDE_SCOPE } from './meta-gd3-signature';
 import { MetaPrincipal, MetaPrincipalService } from './meta-principal.service';
 import PARAMS from './policy-params.generated.json';
+import { runtimeFlagOn } from '../feature-flags/feature-flag-overlay';
 
 const FLAG = 'PTT_META_AGENT_RECOMMENDATIONS_ENABLED';
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
@@ -81,7 +82,7 @@ export function checkFeedbackText(
 }
 
 export function recommendationsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return TRUTHY.has((env[FLAG] ?? '').trim().toLowerCase());
+  return runtimeFlagOn(FLAG, env, TRUTHY.has((env[FLAG] ?? '').trim().toLowerCase()));
 }
 
 /** The cr_api policy-check route needs CR core and the executor flag; with either off Nest does not call it. */

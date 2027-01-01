@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException } from '@nes
 import { AuditFullService } from './audit-full.service';
 import { publicAuditLines } from './audit-pdf';
 import { anyC20PageEnabled, C20_CAPS, MetaConsoleBase } from './meta-console.base';
-import { metaConsoleImports } from './meta-console.module';
+import { MetaConsoleModule, metaConsoleImports } from './meta-console.module';
 import { PreflightService } from './preflight.service';
 import { maxAutonomyLevel, SettingsService } from './settings.service';
 import { CLIENT_A1, CLIENT_A2, CLIENT_B1, TENANT_A, USER_A, fakePool, principal, staffJwt, type Handler } from './meta-agent-testkit-spec';
@@ -60,7 +60,7 @@ describe('C20 console services (settings, pre-flight, full audit)', () => {
     it('mounts nothing and touches nothing when every page flag is off', async () => {
       for (const name of FLAG_NAMES) delete process.env[name];
       expect(anyC20PageEnabled()).toBe(false);
-      expect(metaConsoleImports()).toEqual([]);
+      expect(metaConsoleImports()).toEqual([MetaConsoleModule]);
       const { settings, preflight, audit, calls, resolve } = build(admin());
       expect(await settings.overview(staff)).toEqual({ ok: false, error: 'settings_disabled' });
       expect(await settings.listAutonomy(staff)).toEqual({ ok: false, error: 'settings_disabled' });

@@ -1,10 +1,14 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import { PortalPageShell } from '@/components/PortalPageShell';
 import { PortalContentApprovals } from '@/components/PortalContentApprovals';
 import { portalContentEnabled } from '@/lib/portal/content-approvals';
+import { subscribePortalRuntimeFlags } from '@/lib/portal/feature-flags-runtime';
 
 export default function PortalContentApprovalsPage() {
+  const [, setTick] = useState(0);
+  useEffect(() => subscribePortalRuntimeFlags(() => setTick((value) => value + 1)), []);
   return (
     <PortalPageShell breadcrumb={[{ label: 'Meta Ads', href: '/meta' }, { label: 'Duyệt nội dung' }]} width="default">
       {({ token }) => (

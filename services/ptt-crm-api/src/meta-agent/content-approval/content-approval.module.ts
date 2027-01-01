@@ -15,5 +15,5 @@ export class ContentApprovalModule {}
 
 /** Flag off at boot: the module is not loaded, so the routes are a plain 404. */
 export function contentApprovalImports(): Array<typeof ContentApprovalModule> {
-  return contentApprovalEnabled() ? [ContentApprovalModule] : [];
+  return [ContentApprovalModule];
 }

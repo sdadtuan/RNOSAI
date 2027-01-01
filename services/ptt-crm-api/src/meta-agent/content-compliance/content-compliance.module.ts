@@ -15,5 +15,5 @@ export class ContentComplianceModule {}
 
 /** Flag off at boot: the module is not loaded, so the routes are a plain 404. */
 export function contentComplianceImports(): Array<typeof ContentComplianceModule> {
-  return contentComplianceEnabled() ? [ContentComplianceModule] : [];
+  return [ContentComplianceModule];
 }

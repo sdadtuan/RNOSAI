@@ -36,20 +36,39 @@ LEASE = timedelta(minutes=5)
 def run_once(connect: Callable[[], Any], *, adapters: dict[str, Any] | None = None,
              environ: dict[str, str] | None = None) -> int:
     env = dict(os.environ if environ is None else environ)
-    if not asset_generation_enabled(env):
+    from ptt_meta.feature_flag_runtime import env_decision, install_flag_reader, pg_flag_reader, set_runtime_tenant
+
+    decision = env_decision(env.get("PTT_META_AGENT_ASSET_GENERATION_ENABLED"))
+    if decision == "locked_off" or (environ is not None and decision != "on"):
         return 0
     done = 0
+    reader_conn = None
+    tenants = []
     try:
-        tenants = list_active_tenants(connect)
-    except Exception:
-        log.exception("asset worker could not list tenants")
-        return 0
-    for tenant in tenants:
         try:
-            _purge_tenant(connect, tenant)
-            done += _tenant_pass(connect, tenant, adapters or {}, env)
+            reader_conn = connect()
+            install_flag_reader(pg_flag_reader(reader_conn))
+            tenants = list_active_tenants(connect)
         except Exception:
-            log.exception("asset worker tenant pass failed")
+            log.exception("asset worker could not list tenants")
+            return 0
+        for tenant in tenants:
+            try:
+                set_runtime_tenant(tenant)
+                if not asset_generation_enabled(env):
+                    continue
+                _purge_tenant(connect, tenant)
+                done += _tenant_pass(connect, tenant, adapters or {}, env)
+            except Exception:
+                log.exception("asset worker tenant pass failed")
+    finally:
+        set_runtime_tenant(None)
+        install_flag_reader(None)
+        if reader_conn is not None:
+            try:
+                reader_conn.close()
+            except Exception:
+                pass
     return done
 
 

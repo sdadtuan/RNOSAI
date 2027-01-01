@@ -10,6 +10,7 @@ import {
 import { useNavTransition } from '@/lib/portal/nav-transition';
 import type { StoredUser } from '@/lib/auth';
 import { PortalNavIcon, portalSectionIcon } from './portal-nav-icons';
+import { subscribePortalRuntimeFlags } from '@/lib/portal/feature-flags-runtime';
 
 const SIDEBAR_STORAGE_KEY = 'portal-sidebar-expanded';
 
@@ -83,6 +84,9 @@ export function PortalSidebar({
     setInternalExpanded(false);
     applyShellClasses(false);
   }, [isMobileNav, controlledExpanded]);
+
+  const [, setFlagTick] = useState(0);
+  useEffect(() => subscribePortalRuntimeFlags(() => setFlagTick((value) => value + 1)), []);
 
   const sections = buildPortalNavSections({
     user,

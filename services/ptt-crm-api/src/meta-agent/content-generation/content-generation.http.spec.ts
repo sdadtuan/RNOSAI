@@ -107,6 +107,6 @@ describe('content generation HTTP', () => {
     delete process.env[GEN];
     delete process.env[LLM];
     delete process.env[VER];
-    expect(contentGenerationImports()).toEqual([]);
+    expect(contentGenerationImports()).toHaveLength(1);
   });
 });

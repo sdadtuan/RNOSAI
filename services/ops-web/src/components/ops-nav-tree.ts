@@ -622,6 +622,7 @@ export function buildNavTree(user: StoredStaffUser | null, opts: BuildNavTreeOpt
     items.push({ kind: 'leaf', id: 'ceo', label: 'CEO', href: '/crm/ceo', icon: 'dashboard' });
     // The CEO approval screen for AI packages was removed (AI deals use the normal approval screens); only settings remain.
     items.push({ kind: 'leaf', id: 'ceo-ai-agent', label: 'Cài đặt AI Agent', href: '/crm/ceo/ai-agent/settings', icon: 'dashboard' });
+    items.push({ kind: 'leaf', id: 'ceo-feature-flags', label: 'Quản lý cờ tính năng', href: '/crm/ceo/feature-flags', icon: 'dashboard' });
   }
 
   // 16. Báo cáo nội bộ

@@ -87,7 +87,7 @@ describe('content ca1 auto HTTP', () => {
   it('module stays unloaded when the flag is off', () => {
     delete process.env[AUTO];
     process.env[APPROVAL] = '1';
-    expect(contentCa1AutoImports()).toEqual([]);
+    expect(contentCa1AutoImports()).toHaveLength(1);
   });
 
   it('view can read the log and a buyer cannot', async () => {

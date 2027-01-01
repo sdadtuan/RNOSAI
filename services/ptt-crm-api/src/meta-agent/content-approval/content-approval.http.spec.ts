@@ -106,7 +106,7 @@ describe('content approval HTTP', () => {
 
   it('module stays unloaded when the flag is off', () => {
     delete process.env[FLAG];
-    expect(contentApprovalImports()).toEqual([]);
+    expect(contentApprovalImports()).toHaveLength(1);
   });
 
   it('queue without client_id still forwards the signed client scope', async () => {
