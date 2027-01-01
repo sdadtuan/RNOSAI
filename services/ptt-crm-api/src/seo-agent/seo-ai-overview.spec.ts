@@ -1,6 +1,7 @@
 import { DATAFORSEO_USD_PER_AI_OVERVIEW_TASK, DATAFORSEO_USD_PER_TASK } from './seo-pricing';
 import { matchAiOverviewBrands, parseAiOverviewSerp } from './seo-ai-overview';
 import { SeoAiOverviewService } from './seo-ai-overview.service';
+import { previousSeoReportPeriod } from './seo-report-period';
 
 const SITE = '11111111-1111-4111-8111-111111111111';
 
@@ -151,6 +152,31 @@ describe('GĐ3-C AI Overview', () => {
     expect(saved[0]?.brand_mentioned).toBe(true);
     expect(saved[0]?.brand_cited).toBe(true);
   });
+
+  it('warns on a small sample and does not invent a rate when nothing was checked', async () => {
+    process.env.SEO_AI_OVERVIEW_ENABLED = '1';
+    const service = serviceWith({
+      saved: [
+        { query: 'spa ha noi', source: 'serp', has_ai_overview: true, checked_at: '2026-12-02' },
+        { query: 'spa quan 1', source: 'serp', has_ai_overview: false, checked_at: '2026-12-02' },
+      ],
+      prompts: [],
+      profilesReady: false,
+      profiles: [],
+    });
+    const screen = await service.readAiOverviewForReport('5', '');
+    expect(screen.period).toBe(previousSeoReportPeriod());
+    expect(screen.smallSample).toBe(true);
+    expect(screen.smallSampleNote).toBe('mẫu nhỏ: 2 truy vấn');
+    expect(screen).not.toHaveProperty('mentionRate');
+
+    const empty = serviceWith({ saved: [], prompts: [], profilesReady: false, profiles: [] });
+    const missing = await empty.readAiOverviewForReport('5', '2026-12');
+    expect(missing.checkedQueries).toBe(0);
+    expect(missing.reason).toBe('chưa kiểm');
+    expect(missing.smallSample).toBe(false);
+    expect(missing).not.toHaveProperty('mentionRate');
+  });
 });
 
 function serviceWith(input: {
@@ -187,6 +213,7 @@ function serviceWith(input: {
       if (sql.includes('FROM seo_competitor_profiles')) {
         return { rows: input.profiles.filter((row) => row.approval_status === 'approved') };
       }
+      if (sql.includes('FROM seo_ai_overview_checks')) return { rows: input.saved };
       if (sql.includes('INSERT INTO seo_ai_overview_checks')) {
         input.saved.push({
           query: values?.[3],

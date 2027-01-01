@@ -4,6 +4,7 @@ import { SeoGscAiController } from './seo-gsc-ai.controller';
 import { parseGscAiRows, queryGscAi } from './seo-gsc-ai';
 import { SeoGscAiService } from './seo-gsc-ai.service';
 import { resetGscTokenCache } from './seo-gsc';
+import { previousSeoReportPeriod } from './seo-report-period';
 
 const SITE = '11111111-1111-4111-8111-111111111111';
 const TEST_KEY = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
@@ -61,6 +62,16 @@ describe('GĐ3-B GSC generative AI', () => {
     expect(screen.siteClicks).toBe(10);
     expect(screen.pages.reduce((sum, row) => sum + (row.clicks ?? 0), 0)).toBe(5);
     expect(screen.siteClicks).not.toBe(screen.pages.reduce((sum, row) => sum + (row.clicks ?? 0), 0));
+  });
+
+  it('uses the previous Saigon month when the period is omitted', async () => {
+    process.env.SEO_GSC_AI_ENABLED = '1';
+    const service = serviceWith({
+      table: true,
+      rows: [{ day: '2026-12-01', scope_level: 'site', page: null, clicks: 1, impressions: 10, ctr: 0.1 }],
+    });
+    const screen = await service.readGscAiForReport('5', '');
+    expect(screen.period).toBe(previousSeoReportPeriod());
   });
 
   it('does not call GSC or write rows when the flag is off', async () => {
