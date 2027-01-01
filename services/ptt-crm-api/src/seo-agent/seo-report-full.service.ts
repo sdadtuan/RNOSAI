@@ -24,6 +24,7 @@ import { FullReportSnapshot, SnapshotVersionRow } from './seo-report-full.types'
 import { buildFullReportModel } from './seo-report-full.model';
 import { hasBlockingFailure, reconcileReport } from './seo-report-reconcile';
 import { renderFullReportPdf } from './seo-report-full.render';
+import { isFirstThreeWeekdaysOfMonth } from './seo-report-full.schedule';
 
 const OPEN: ClientScope = { restricted: false, allowedClientIds: [] };
 
@@ -158,6 +159,26 @@ export class SeoReportFullService {
     if (!seoReportFullEnabled()) return { enabled: false, schemaReady: false, reason: 'SEO_REPORT_FULL_ENABLED đang tắt.' };
     if (!(await this.repo.tablesReady())) return { enabled: true, schemaReady: false, reason: 'bảng GĐ4 chưa có' };
     return null;
+  }
+
+  async scheduleDrafts(now = new Date()) {
+    if (!seoReportFullEnabled()) return { enabled: false, created: 0, skipped: 0, reason: 'SEO_REPORT_FULL_ENABLED đang tắt.' };
+    if (!isFirstThreeWeekdaysOfMonth(now)) return { enabled: true, created: 0, skipped: 0, reason: 'ngoài 3 ngày làm việc đầu tháng' };
+    if (!(await this.repo.tablesReady())) return { enabled: true, created: 0, skipped: 0, reason: 'bảng GĐ4 chưa có' };
+    const period = previousSeoReportPeriod(now);
+    const customers = await this.repo.listSeoCustomers();
+    let created = 0;
+    let skipped = 0;
+    for (const customerId of customers) {
+      if (await this.repo.hasAnyVersion(customerId, period)) {
+        skipped += 1;
+        continue;
+      }
+      const result = await this.closeSnapshot(customerId, period, OPEN, 'seo-report-cron', now);
+      if ('snapshot' in result) created += 1;
+      else skipped += 1;
+    }
+    return { enabled: true, created, skipped, period, reason: null };
   }
 
   async preview(customerId: string, periodRaw: string | undefined, scope: ClientScope, versionRaw?: string) {

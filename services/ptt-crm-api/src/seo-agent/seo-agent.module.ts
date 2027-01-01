@@ -50,10 +50,12 @@ import { SeoAiVisibilityService } from './seo-ai-visibility.service';
 import { SeoReportFullController } from './seo-report-full.controller';
 import { SeoReportFullRepository } from './seo-report-full.repository';
 import { SeoReportFullService } from './seo-report-full.service';
+import { SeoReportFullScheduleController } from './seo-report-full.schedule.controller';
+import { SeoCronSecretGuard } from '../seo-cron/seo-cron-secret.guard';
 
 @Module({
   imports: [StaffAuthModule, StaffClientScopeModule, StaffNotificationsModule],
-  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController, SeoCompetitorProfilesController, SeoBacklinksController, SeoCompetitorMetricsController, SeoKeywordMappingController, SeoTrendsController, SeoRankDepthController, SeoGscAiController, SeoAiOverviewController, SeoAiVisibilityController, SeoReportFullController],
+  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController, SeoCompetitorProfilesController, SeoBacklinksController, SeoCompetitorMetricsController, SeoKeywordMappingController, SeoTrendsController, SeoRankDepthController, SeoGscAiController, SeoAiOverviewController, SeoAiVisibilityController, SeoReportFullController, SeoReportFullScheduleController],
   providers: [
     SeoAgentRepository,
     SeoResultsRepository,
@@ -86,6 +88,7 @@ import { SeoReportFullService } from './seo-report-full.service';
     SeoAiVisibilityService,
     SeoReportFullRepository,
     SeoReportFullService,
+    SeoCronSecretGuard,
     StaffSeoViewGuard,
     StaffSeoWriteGuard,
     StaffSeoSettingsGuard,

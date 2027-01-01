@@ -76,13 +76,14 @@ describe('SEO report regression baseline with flags off', () => {
     }
   });
 
-  it('lists the 26 SEO pages and the unchanged menu', () => {
+  it('lists the 27 SEO pages and the unchanged menu', () => {
     expect(pages(root)).toEqual(snapshot.pages);
-    expect(snapshot.pages).toHaveLength(26);
+    expect(snapshot.pages).toHaveLength(27);
     const menu = readFileSync(resolve(__dirname, '../seo-uat-batch5-5.ts'), 'utf8');
     for (const href of snapshot.menu) expect(menu).toContain(`href: '${href}'`);
     expect(menu).not.toContain('tab=inputs');
     expect(menu).not.toContain('tab=audit');
+    expect(menu).not.toContain('/seo/agent/reports/monthly/preview');
   });
 
   it('keeps weekly, monthly, and Excel export page titles', () => {
