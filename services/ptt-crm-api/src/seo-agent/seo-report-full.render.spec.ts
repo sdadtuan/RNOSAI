@@ -85,6 +85,10 @@ describe('full report PDF', () => {
       }
       expect(first.pageMap['ref:ch01']).toBeGreaterThan(1);
       expect(resolvePageRefs('{{ref:ch03}}', first.pageMap)).toBe(`trang ${first.pageMap['ref:ch03']}`);
+      const physicalPages = first.buffer.toString('latin1').match(/\/Type\s*\/Page(?!s)/g) ?? [];
+      expect(physicalPages).toHaveLength(first.pageCount);
+      expect(text).toContain(`Trang ${first.pageCount}`);
+      expect(text).not.toContain(`Trang ${first.pageCount + 1}`);
     } finally {
       global.fetch = original;
     }

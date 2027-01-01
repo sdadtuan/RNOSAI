@@ -55,12 +55,15 @@ function renderPass(
       doc.registerFont('Bold', fonts.Bold);
       const mark = (key: string) => { pageMap[key] = page; };
       const footer = () => {
-        doc.font('Regular').fontSize(9).fillColor('#5c6b66').text(`Trang ${page}`, LEFT, 688, { width: WIDTH, align: 'right' });
+        const bottom = doc.page.margins.bottom;
+        doc.page.margins.bottom = 0;
+        doc.font('Regular').fontSize(9).fillColor('#5c6b66').text(`Trang ${page}`, LEFT, 688, { width: WIDTH, align: 'right', lineBreak: false });
         if (!official) {
           doc.save();
-          doc.font('Bold').fontSize(42).fillColor('#b42318').opacity(0.18).text('BẢN NHÁP', 360, 320, { width: 560, align: 'center' });
+          doc.font('Bold').fontSize(42).fillColor('#b42318').opacity(0.18).text('BẢN NHÁP', 360, 320, { width: 560, align: 'center', lineBreak: false });
           doc.restore();
         }
+        doc.page.margins.bottom = bottom;
       };
       const addPage = () => {
         footer();
