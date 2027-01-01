@@ -1,0 +1,107 @@
+import { assembleFullSnapshot, SnapshotReaderBag } from './seo-report-full.snapshot';
+import { buildFullReportModel } from './seo-report-full.model';
+import { renderFullReportPdf, resolvePageRefs } from './seo-report-full.render';
+import { createHash } from 'crypto';
+import { execFileSync } from 'child_process';
+import { mkdtempSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+
+function fixtureBag(days: number): SnapshotReaderBag {
+  return {
+    customerId: '5', customerName: 'Khách giả', period: '2026-11', closedAt: '2026-12-01T01:00:00.000Z',
+    monthly: {
+      kpis: { '7': 120, '8': 4000 }, previousKpis: { '7': 100, '8': 3000 },
+      gscDaily: Array.from({ length: days }, (_, index) => ({ day: `2026-11-${String(index + 1).padStart(2, '0')}`, clicks: index + 1, impressions: 10, position: 5 })),
+      cwv: [], issues: [],
+    } as never,
+    monthlyReason: null,
+    indexing: {
+      customerId: '5', period: '2026-11', flagOn: true, sitemapUrlCount: 100, sitemapUrlReason: null, submittedUrlCount: 100,
+      sitemapXmlUrlCount: 80, inspectedUrlCount: 40, indexedUrlCount: 20, indexRate: 0.5, reportIndexRate: 0.5,
+      reportIndexRateDisplay: '50% (đã kiểm 40/80 URL sitemap)', reportIndexRateLabel: 'đã kiểm 40/80 URL sitemap',
+      inspectionRatio: 0.5, inspectionProgress: 'đã kiểm 40/80 URL sitemap', notIndexedByReason: { 'Discovered': 20 },
+      knownUrlCount: null, knownUrlReason: null, sourceStatus: 'ok', sourceReason: '', daily: [], rows: [],
+      sitemapCompare: [{ source: 'Sitemaps API', urlCount: 100, asOf: null }],
+    },
+    indexingReason: null,
+    ga4: { flagOn: true, period: '2026-11', synced: true, reason: null, channels: [{ channel: 'Organic Search', sessions: 36, engagedSessions: 10, engagementRate: 0.4, eventCount: 2, keyEvents: 1 }], channelTotals: { sessions: 36, engagedSessions: 10, engagementRate: 0.4, eventCount: 2, keyEvents: 1 }, propertyTotals: { sessions: 36, engagedSessions: 10, engagementRate: 0.4, eventCount: 2, keyEvents: 1 }, reconciled: true, reconcileNote: null, previousPropertySessions: 40, sessionsChangeLabel: '+0%' },
+    content: { flagOn: true, period: '2026-11', plannedCount: 16, plannedReason: null, publishedCount: 12, publishedReason: null, indexedCount: 8, indexedReason: null, articlesWithoutIndexData: 0, articles: [], audit: [{ qualityScore: 70 }], auditReason: null, plan: null, manualLabel: null },
+    manuals: [], manualsReason: null,
+    profiles: { comparison: [{ domain: 'doi-thu.test' }], reason: null }, profilesReason: null,
+    backlinks: { rows: [{ role: 'client', backlinks: 12, referring_domains: 4, domain_rank: 18 }], reason: null }, backlinksReason: null,
+    metrics: { gaps: [], traffic: [{ etv: 15 }], gapReason: null, trafficReason: null }, metricsReason: null,
+    mapping: { approved: [{ keyword: 'seo' }], reason: null }, mappingReason: null,
+    trends: { snapshot: { compare_period_label: 'tháng 11/2025' }, reason: null }, trendsReason: null,
+    depth: { top10: 2, top100: 5, reason: null }, depthReason: null,
+    ai: { gscAi: { siteImpressions: 44, reason: null }, aiOverview: { checkedQueries: 6, reason: null }, wf05: { total: 9, reason: null } },
+    aiReason: null,
+    narrativeText: null, narrativeApproved: false, narrativeUnverified: [],
+    acceptance: [],
+  };
+}
+
+function pdfText(buffer: Buffer): string {
+  const dir = mkdtempSync(join(tmpdir(), 'seo-gd4-pdf-'));
+  const file = join(dir, 'report.pdf');
+  writeFileSync(file, buffer);
+  const parserPath = join(__dirname, '../../node_modules/pdf-parse/dist/pdf-parse/cjs/index.cjs');
+  const script = `
+    const { PDFParse } = require(${JSON.stringify(parserPath)});
+    const { readFileSync } = require('fs');
+    (async () => {
+      const parser = new PDFParse({ data: readFileSync(process.argv[1]) });
+      const text = await parser.getText();
+      process.stdout.write(text.text || '');
+      await parser.destroy();
+    })().catch((error) => { console.error(error); process.exit(1); });
+  `;
+  return execFileSync(process.execPath, ['-e', script, file], { encoding: 'utf8' });
+}
+
+describe('full report PDF', () => {
+  it('renders chapters 01-09 in Vietnamese on a 16:9 page and stays deterministic', async () => {
+    const snapshot = assembleFullSnapshot(fixtureBag(3));
+    const original = global.fetch;
+    global.fetch = (async () => { throw new Error('network blocked'); }) as typeof fetch;
+    try {
+      const first = await renderFullReportPdf(snapshot, { official: false });
+      const second = await renderFullReportPdf(snapshot, { official: false });
+      expect(first.buffer.subarray(0, 4).toString()).toBe('%PDF');
+      expect(createHash('sha256').update(first.buffer).digest('hex')).toBe(createHash('sha256').update(second.buffer).digest('hex'));
+      const text = pdfText(first.buffer);
+      expect(first.buffer.toString('latin1')).toContain('/MediaBox [0 0 1280 720]');
+      expect(text).toContain('Báo cáo SEO & GEO');
+      expect(text).toContain('Mục lục');
+      expect(text).toContain('Tỷ lệ index');
+      expect(text).toContain('đã kiểm 40/80 URL sitemap');
+      expect(text).toContain('BẢN NHÁP');
+      expect(text).toContain('Chưa có dữ liệu');
+      expect(text).toContain('Nguồn:');
+      const model = buildFullReportModel(snapshot);
+      for (const key of ['gsc_clicks', 'organic_sessions', 'planned', 'kpi12']) {
+        const item = model.chapters.flatMap((chapter) => chapter.items).find((row) => row.key === key);
+        expect(text).toContain(String(item?.display));
+      }
+      expect(first.pageMap['ref:ch01']).toBeGreaterThan(1);
+      expect(resolvePageRefs('{{ref:ch03}}', first.pageMap)).toBe(`trang ${first.pageMap['ref:ch03']}`);
+    } finally {
+      global.fetch = original;
+    }
+  });
+
+  it('updates table of contents page numbers when chapter length changes', async () => {
+    const shortPdf = await renderFullReportPdf(assembleFullSnapshot(fixtureBag(2)), { official: true });
+    const longBag = fixtureBag(2);
+    longBag.content = {
+      ...(longBag.content as object),
+      audit: Array.from({ length: 40 }, (_, index) => ({ qualityScore: 60, url: `https://example.test/${index}` })),
+    } as never;
+    const longPdf = await renderFullReportPdf(assembleFullSnapshot(longBag), { official: true });
+    const shortText = pdfText(shortPdf.buffer);
+    const longText = pdfText(longPdf.buffer);
+    expect(shortText).toContain(`trang ${shortPdf.pageMap['ref:ch08']}`);
+    expect(longText).toContain(`trang ${longPdf.pageMap['ref:ch08']}`);
+    expect(shortText).not.toContain('BẢN NHÁP');
+  });
+});
