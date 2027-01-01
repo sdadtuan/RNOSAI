@@ -90,6 +90,11 @@ def _admin(url: str) -> Any:
     return conn
 
 
+def _see_tenant(cur: Any, tenant: str = TENANT_A) -> None:
+    """FORCE RLS on approvals and kill switches hides rows from a NOSUPERUSER owner until app.tenant_id is set."""
+    cur.execute("SELECT set_config('app.tenant_id', %s, false)", (tenant,))
+
+
 def _repo(url: str) -> Any:
     import psycopg2
 
@@ -154,7 +159,11 @@ def prepare(url: str) -> dict[str, Any]:
                 cur.execute("INSERT INTO staff_user_clients (user_id, client_id) VALUES (%s, %s)", (user, client))
         cur.execute("INSERT INTO meta_tenant_portal_settings (tenant_id, portal_summary_enabled) VALUES (%s, TRUE) "
                     "ON CONFLICT (tenant_id) DO UPDATE SET portal_summary_enabled = TRUE", (TENANT_A,))
+        _see_tenant(cur)
         cur.execute("UPDATE meta_kill_switches SET active = FALSE, deactivated_at = NOW() WHERE active")
+        _see_tenant(cur, TENANT_B)
+        cur.execute("UPDATE meta_kill_switches SET active = FALSE, deactivated_at = NOW() WHERE active")
+        _see_tenant(cur)
     run = uuid.uuid4().hex[:8]
     crs = {name: _pending(url, run, name, risk) for name, risk in
            (("api_r2", "R2"), ("direct_r2", "R2"), ("api_r3", "R3"), ("direct_r3", "R3"), ("reject", "R2"),
@@ -204,6 +213,7 @@ def direct(url: str, cr: str, actor: str, scope: str = '"*"') -> dict[str, Any]:
 def state(url: str, cr: str) -> dict[str, Any]:
     conn = _admin(url)
     with conn.cursor() as cur:
+        _see_tenant(cur)
         cur.execute("SELECT status, risk_level FROM campaign_write_requests WHERE id = %s", (cr,))
         status, risk = cur.fetchone()
         cur.execute("SELECT approver_id, decision FROM change_request_approvals WHERE cr_id = %s ORDER BY 1", (cr,))
@@ -225,6 +235,7 @@ def state(url: str, cr: str) -> dict[str, Any]:
 def kills(url: str, scope_id: str) -> dict[str, Any]:
     conn = _admin(url)
     with conn.cursor() as cur:
+        _see_tenant(cur)
         cur.execute("SELECT level, active, reason, actor, tenant_id::text FROM meta_kill_switches WHERE scope_id = %s "
                     "ORDER BY activated_at", (scope_id,))
         rows = [list(r) for r in cur.fetchall()]
@@ -249,6 +260,7 @@ def recommendation(url: str, account: str, kind: str = "pause_adset", locale: st
     rec, oid = str(uuid.uuid4()), f"e2e-{run}-obj-s21-{kind}"
     conn = _admin(url)
     with conn.cursor() as cur:
+        _see_tenant(cur)
         if locale == "locale":
             cur.execute(
                 "INSERT INTO client_channel_accounts (id, tenant_id, client_id, channel, external_account_id, meta, "
@@ -268,6 +280,7 @@ def recommendation(url: str, account: str, kind: str = "pause_adset", locale: st
 def rec_state(url: str, rec: str) -> dict[str, Any]:
     conn = _admin(url)
     with conn.cursor() as cur:
+        _see_tenant(cur)
         cur.execute("SELECT status FROM meta_recommendations WHERE id = %s", (rec,))
         status = cur.fetchone()[0]
         cur.execute("SELECT id::text, status FROM campaign_write_requests WHERE recommendation_id = %s", (rec,))
