@@ -11,6 +11,16 @@ import { SeoReportInputsRepository } from './seo-report-inputs.repository';
 import { SeoMonthlyReportRepository } from './seo-monthly-report.repository';
 import { ClientScope, assertClientAllowed } from './seo-scope.util';
 import { assertCompareLabel, defaultCompare, parseTrendsCsv, parseTrendsSeries, trendsSeriesFromManual, trendsWindow } from './seo-trends';
+
+function trendsResponseCost(body: string): number | null {
+  try {
+    const json = JSON.parse(body) as { cost?: unknown; tasks?: Array<{ cost?: unknown }> };
+    const parsed = Number(json.tasks?.[0]?.cost ?? json.cost);
+    return Number.isFinite(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 import { BudgetGate } from './seo-backlinks.service';
 
 @Injectable()
@@ -134,11 +144,15 @@ export class SeoTrendsService implements OnModuleDestroy {
           body: JSON.stringify([{ keywords, location_code: 2704, language_code: 'vi', date_from: window?.date_from, date_to: window?.date_to }]),
           timeoutMs: 20000,
         });
-        costUsd = DATAFORSEO_USD_PER_TASK;
+        costUsd = trendsResponseCost(response.body) ?? DATAFORSEO_USD_PER_TASK;
+        if (gate.settle) await gate.settle(costUsd);
         if (response.status < 400) series = parseTrendsSeries(response.body);
       } catch {
+        if (gate.release) await gate.release();
         series = null;
       }
+    } else if (gate.release) {
+      await gate.release();
     }
     if (series) {
       await this.saveSnapshot(input.customerId, input.period, keywords, series, compare, 'dataforseo', null);

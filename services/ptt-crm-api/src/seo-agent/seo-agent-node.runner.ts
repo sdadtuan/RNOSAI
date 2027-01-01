@@ -96,21 +96,7 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       const customerId = String(request.execution.customer_id ?? siteRow?.customer_id ?? '');
       const period = String(request.config.period ?? previousSeoReportPeriod());
       const caps = await this.caps();
-      const budget = async (costUsd: number) => {
-        if (!this.links || !request.execution.id) return { allow: true };
-        const hold = await this.links.reserve({
-          executionId: request.execution.id,
-          nodeKey: request.nodeKey,
-          provider: 'dataforseo' as const,
-          costUsd,
-          customerId: request.execution.customer_id,
-          projectId: request.execution.project_id,
-          caps,
-        });
-        if (hold.ledgerId && hold.allow) await this.links.settle(hold.ledgerId, costUsd);
-        else if (hold.ledgerId) await this.links.release(hold.ledgerId);
-        return { allow: hold.allow, reason: hold.reason };
-      };
+      const budget = (costUsd: number) => this.reserveOnly(request, caps, costUsd);
       const ran = await this.backlinks.runJob({ customerId, period, env: this.env, http: this.http, budget });
       const metrics = this.competitorMetrics
         ? await this.competitorMetrics.runJob({ customerId, period, env: this.env, http: this.http, budget })
@@ -136,16 +122,7 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
         compareLabel: request.config.compare_period_label ? String(request.config.compare_period_label) : undefined,
         env: this.env,
         http: this.http,
-        budget: async (costUsd) => {
-          if (!this.links || !request.execution.id) return { allow: true };
-          const hold = await this.links.reserve({
-            executionId: request.execution.id, nodeKey: request.nodeKey, provider: 'dataforseo', costUsd,
-            customerId: request.execution.customer_id, projectId: request.execution.project_id, caps,
-          });
-          if (hold.ledgerId && hold.allow) await this.links.settle(hold.ledgerId, costUsd);
-          else if (hold.ledgerId) await this.links.release(hold.ledgerId);
-          return { allow: hold.allow, reason: hold.reason };
-        },
+        budget: (costUsd) => this.reserveOnly(request, caps, costUsd),
       });
       return { status: ran.status === 'ok' || ran.status === 'vượt ngân sách' ? 'ok' : 'error', error: ran.status === 'ok' || ran.status === 'vượt ngân sách' ? undefined : ran.reason, output: { ...ran } };
     }
@@ -172,16 +149,7 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
         period,
         env: this.env,
         http: this.http,
-        budget: async (costUsd) => {
-          if (!this.links || !request.execution.id) return { allow: true };
-          const hold = await this.links.reserve({
-            executionId: request.execution.id, nodeKey: request.nodeKey, provider: 'dataforseo', costUsd,
-            customerId: request.execution.customer_id, projectId: request.execution.project_id, caps,
-          });
-          if (hold.ledgerId && hold.allow) await this.links.settle(hold.ledgerId, costUsd);
-          else if (hold.ledgerId) await this.links.release(hold.ledgerId);
-          return { allow: hold.allow, reason: hold.reason };
-        },
+        budget: (costUsd) => this.reserveOnly(request, caps, costUsd),
       });
       return {
         status: ran.status === 'ok' || ran.status === 'vượt ngân sách' || ran.status === 'chưa đồng bộ' ? 'ok' : 'error',
@@ -541,6 +509,37 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
         projectId: request.execution.project_id,
       });
     }
+  }
+
+  private async reserveOnly(
+    request: SeoNodeRunRequest,
+    caps: BudgetCap[],
+    costUsd: number,
+  ): Promise<{ allow: boolean; reason?: string; settle?: (actual: number) => Promise<void>; release?: () => Promise<void> }> {
+    if (!this.links || !request.execution.id) return { allow: true };
+    const hold = await this.links.reserve({
+      executionId: request.execution.id,
+      nodeKey: request.nodeKey,
+      provider: 'dataforseo',
+      costUsd,
+      customerId: request.execution.customer_id,
+      projectId: request.execution.project_id,
+      caps,
+    });
+    if (!hold.allow) {
+      if (hold.ledgerId) await this.links.release(hold.ledgerId);
+      return { allow: false, reason: hold.reason };
+    }
+    const ledgerId = hold.ledgerId;
+    return {
+      allow: true,
+      settle: async (actual: number) => {
+        if (ledgerId) await this.links?.settle(ledgerId, actual);
+      },
+      release: async () => {
+        if (ledgerId) await this.links?.release(ledgerId);
+      },
+    };
   }
 
   private async caps(): Promise<BudgetCap[]> {

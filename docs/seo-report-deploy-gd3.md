@@ -11,14 +11,28 @@ Chưa chạy trên production. Chưa bật cờ.
 
 ## Thứ tự áp
 
-1. `deploy/sql/seo-report-gd3a.sql`
-2. `deploy/sql/seo-report-gd3b.sql`
+Chạy `deploy/sql/seo-report-node-types.sql` trước khi tạo hoặc kích hoạt WF16, WF17, WF18, WF20, WF21. File này chỉ cho phép thêm giá trị `node_type`, nên an toàn với code `189c43e1`.
+
+1. `deploy/sql/seo-report-node-types.sql`
+2. `deploy/sql/seo-report-gd3a.sql`
+3. `deploy/sql/seo-report-gd3b.sql`
 
 Rollback ngược: `seo-report-gd3b-rollback.sql`, rồi `seo-report-gd3a-rollback.sql`.
 
+## Kết quả chu kỳ node type
+
+Chạy lại ngày 01/01/2027 trên Postgres 17, cổng 55438, database `seo_gd3_fix_test`, role `seo_gd3_tester` (`NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE`).
+
+- up `seo-report-node-types.sql`, up lại: CHECK nhận 5 loại mới
+- rollback khi chưa có dòng loại mới: về CHECK của `seo-agent.sql`
+- rollback lại, up lại: đạt
+- sau up, `insertDraftWorkflow` tạo được WF16, WF17, WF18, WF20, WF21
+- insert thử 5 loại mới: thành công
+- rollback khi đã có dòng loại mới: không lỗi, giữ CHECK mở rộng, có NOTICE
+
 ## Kết quả chu kỳ trên DB tạm
 
-Chạy ngày 01/01/2027 trên Postgres 17, cổng 55438, database `seo_gd3_test`, role `seo_gd3_tester`.
+Chạy ngày 01/01/2027 trên Postgres 17, cổng 55438, database `seo_gd3_test`, role `seo_gd3_tester`. Chu kỳ `gd3a`/`gd3b` được chạy lại trên `seo_gd3_fix_test` và vẫn đạt.
 
 - `current_user = seo_gd3_tester`, `rolsuper = false`, `rolbypassrls = false`, `rolcreatedb = false`, `rolcreaterole = false`. Role tạo với `NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE`.
 - up `gd3a` → `gd3b`: đạt

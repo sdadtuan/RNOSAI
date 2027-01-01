@@ -21,6 +21,7 @@ describe('GĐ3-C AI Overview', () => {
   it('parses an AI Overview block and a SERP without one', () => {
     const withBlock = parseAiOverviewSerp(JSON.stringify({
       tasks: [{
+        status_code: 20000,
         cost: 0.004,
         result: [{
           items: [
@@ -37,9 +38,21 @@ describe('GĐ3-C AI Overview', () => {
     expect(withBlock?.hasAiOverview).toBe(true);
     expect(withBlock?.citedUrls).toContain('https://example.test/a');
     const without = parseAiOverviewSerp(JSON.stringify({
-      tasks: [{ cost: 0.004, result: [{ items: [{ type: 'organic', url: 'https://example.test' }] }] }],
+      tasks: [{ status_code: 20000, cost: 0.004, result: [{ items: [{ type: 'organic', url: 'https://example.test' }] }] }],
     }));
     expect(without?.hasAiOverview).toBe(false);
+  });
+
+  it('treats a successful HTTP task error or an empty result as a source error', () => {
+    expect(parseAiOverviewSerp(JSON.stringify({
+      tasks: [{ status_code: 40501, cost: 0.004, result: [{ items: [{ type: 'organic' }] }] }],
+    }))).toBeNull();
+    expect(parseAiOverviewSerp(JSON.stringify({
+      tasks: [{ status_code: 20000, cost: 0.004, result: [] }],
+    }))).toBeNull();
+    expect(parseAiOverviewSerp(JSON.stringify({
+      tasks: [{ status_code: 20000, cost: 0.004, result: [{}] }],
+    }))).toBeNull();
   });
 
   it('counts an approved competitor and ignores an unapproved one', () => {
@@ -81,7 +94,7 @@ describe('GĐ3-C AI Overview', () => {
         return {
           status: 200,
           headers: {},
-          body: JSON.stringify({ tasks: [{ cost: 0.0035, result: [{ items: [{ type: 'organic' }] }] }] }),
+          body: JSON.stringify({ tasks: [{ status_code: 20000, cost: 0.0035, result: [{ items: [{ type: 'organic' }] }] }] }),
         };
       },
     });
@@ -90,6 +103,74 @@ describe('GĐ3-C AI Overview', () => {
     expect(saved[0]?.cost_usd).toBe(0.0035);
     expect(reserved).toEqual([DATAFORSEO_USD_PER_AI_OVERVIEW_TASK]);
     expect(hosts).toEqual(['api.dataforseo.com']);
+  });
+
+  it('settles the ledger with the response cost, the reserve when cost is missing, and releases on a thrown call', async () => {
+    process.env.SEO_AI_OVERVIEW_ENABLED = '1';
+    const settled: number[] = [];
+    const released: number[] = [];
+    const budget = async () => ({
+      allow: true,
+      settle: async (cost: number) => { settled.push(cost); },
+      release: async () => { released.push(1); },
+    });
+    const withCost = serviceWith({ saved: [], prompts: ['spa ha noi'], profilesReady: false, profiles: [] });
+    await withCost.runJob({
+      customerId: '5',
+      period: '2026-12',
+      env: { SEO_DATAFORSEO_LOGIN: 'login', SEO_DATAFORSEO_PASSWORD: 'pass' },
+      budget,
+      http: async () => ({
+        status: 200,
+        headers: {},
+        body: JSON.stringify({ tasks: [{ status_code: 20000, cost: 0.0035, result: [{ items: [{ type: 'organic' }] }] }] }),
+      }),
+    });
+    expect(settled).toEqual([0.0035]);
+
+    settled.length = 0;
+    const missingCost = serviceWith({ saved: [], prompts: ['spa ha noi'], profilesReady: false, profiles: [] });
+    await missingCost.runJob({
+      customerId: '5',
+      period: '2026-12',
+      env: { SEO_DATAFORSEO_LOGIN: 'login', SEO_DATAFORSEO_PASSWORD: 'pass' },
+      budget,
+      http: async () => ({
+        status: 200,
+        headers: {},
+        body: JSON.stringify({ tasks: [{ status_code: 20000, result: [{ items: [{ type: 'organic' }] }] }] }),
+      }),
+    });
+    expect(settled).toEqual([DATAFORSEO_USD_PER_AI_OVERVIEW_TASK]);
+
+    const broken = serviceWith({ saved: [], prompts: ['spa ha noi'], profilesReady: false, profiles: [] });
+    const failed = await broken.runJob({
+      customerId: '5',
+      period: '2026-12',
+      env: { SEO_DATAFORSEO_LOGIN: 'login', SEO_DATAFORSEO_PASSWORD: 'pass' },
+      budget,
+      http: async () => { throw new Error('serp down'); },
+    });
+    expect(failed.status).toBe('lỗi nguồn');
+    expect(released).toEqual([1]);
+  });
+
+  it('does not store a no-overview row when HTTP 200 carries a failed task', async () => {
+    process.env.SEO_AI_OVERVIEW_ENABLED = '1';
+    const saved: Array<Record<string, unknown>> = [];
+    const service = serviceWith({ saved, prompts: ['spa ha noi'], profilesReady: false, profiles: [] });
+    const ran = await service.runJob({
+      customerId: '5',
+      period: '2026-12',
+      env: { SEO_DATAFORSEO_LOGIN: 'login', SEO_DATAFORSEO_PASSWORD: 'pass' },
+      http: async () => ({
+        status: 200,
+        headers: {},
+        body: JSON.stringify({ tasks: [{ status_code: 40501, status_message: 'Invalid Field', result: null }] }),
+      }),
+    });
+    expect(ran.status).toBe('lỗi nguồn');
+    expect(saved).toEqual([]);
   });
 
   it('stops on budget exhaustion without writing a fake overview', async () => {
@@ -142,6 +223,7 @@ describe('GĐ3-C AI Overview', () => {
         headers: {},
         body: JSON.stringify({
           tasks: [{
+            status_code: 20000,
             cost: 0.004,
             result: [{ items: [{ type: 'ai_overview', text: 'PTT Store, Rival Shop và Pending Rival', references: [{ url: 'https://example.test/x' }] }] }],
           }],
@@ -195,8 +277,7 @@ function serviceWith(input: {
     } as never,
     { customerSites: async () => ({ name: 'X', sites: [] }) } as never,
   );
-  (service as unknown as { pool: { query: (sql: string, values?: unknown[]) => Promise<{ rows: unknown[] }> } }).pool = {
-    query: async (sql: string, values?: unknown[]) => {
+  const query = async (sql: string, values?: unknown[]) => {
       if (sql.includes('to_regclass')) {
         const name = String(values?.[0] ?? '');
         if (name.endsWith('seo_ai_overview_checks')) return { rows: [{ name: input.table === false ? null : 'seo_ai_overview_checks' }] };
@@ -225,7 +306,10 @@ function serviceWith(input: {
         });
       }
       return { rows: [] };
-    },
+  };
+  (service as unknown as { pool: { query: typeof query; connect: () => Promise<{ query: typeof query; release: () => void }> } }).pool = {
+    query,
+    connect: async () => ({ query, release() {} }),
   };
   return service;
 }

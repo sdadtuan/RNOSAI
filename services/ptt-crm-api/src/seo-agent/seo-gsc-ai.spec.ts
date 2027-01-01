@@ -108,6 +108,31 @@ describe('GĐ3-B GSC generative AI', () => {
     expect(calls).toBe(0);
   });
 
+  it('replaces the period rows inside one transaction', async () => {
+    process.env.SEO_GSC_AI_ENABLED = '1';
+    const writes: string[] = [];
+    const service = serviceWith({
+      table: true,
+      rows: [],
+      writes,
+    });
+    const ran = await service.runJob({
+      customerId: '5',
+      period: '2026-12',
+      env: { SEO_GSC_SERVICE_ACCOUNT_JSON: fakeAccount() },
+      http: gscHttp({ rows: [{ keys: ['2026-12-01'], clicks: 4, impressions: 20, ctr: 0.2 }] }),
+    });
+    expect(ran.status).toBe('ok');
+    const begin = writes.indexOf('BEGIN');
+    const del = writes.findIndex((sql) => sql.includes('DELETE FROM seo_gsc_ai_daily'));
+    const insert = writes.findIndex((sql) => sql.includes('INSERT INTO seo_gsc_ai_daily'));
+    const commit = writes.indexOf('COMMIT');
+    expect(begin).toBeGreaterThanOrEqual(0);
+    expect(del).toBeGreaterThan(begin);
+    expect(insert).toBeGreaterThan(del);
+    expect(commit).toBeGreaterThan(insert);
+  });
+
   it('records no rows, API errors, and the 18/05/2026 floor without writing zeros', async () => {
     process.env.SEO_GSC_AI_ENABLED = '1';
     const writes: string[] = [];
@@ -185,14 +210,16 @@ function serviceWith(input: {
     } as never,
     { customerSites: async () => ({ name: 'X', sites: [] }) } as never,
   );
-  (service as unknown as { pool: { query: (sql: string) => Promise<{ rows: unknown[] }> } }).pool = {
-    query: async (sql: string) => {
-      writes.push(sql);
-      if (sql.includes('to_regclass')) return { rows: [{ name: input.table ? 'seo_gsc_ai_daily' : null }] };
-      if (sql.includes('FROM seo_agent_sites')) return { rows: [{ id: SITE, gsc_property: 'sc-domain:example.test' }] };
-      if (sql.includes('FROM seo_gsc_ai_daily')) return { rows: input.rows };
-      return { rows: [] };
-    },
+  const query = async (sql: string) => {
+    writes.push(sql);
+    if (sql.includes('to_regclass')) return { rows: [{ name: input.table ? 'seo_gsc_ai_daily' : null }] };
+    if (sql.includes('FROM seo_agent_sites')) return { rows: [{ id: SITE, gsc_property: 'sc-domain:example.test' }] };
+    if (sql.includes('FROM seo_gsc_ai_daily')) return { rows: input.rows };
+    return { rows: [] };
+  };
+  (service as unknown as { pool: { query: typeof query; connect: () => Promise<{ query: typeof query; release: () => void }> } }).pool = {
+    query,
+    connect: async () => ({ query, release() {} }),
   };
   return service;
 }

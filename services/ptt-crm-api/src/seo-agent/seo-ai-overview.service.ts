@@ -23,8 +23,15 @@ import {
 
 const SOURCE = 'ai_overview';
 
+export interface BudgetHold {
+  allow: boolean;
+  reason?: string;
+  settle?: (costUsd: number) => Promise<void>;
+  release?: () => Promise<void>;
+}
+
 export interface BudgetGate {
-  (costUsd: number): Promise<{ allow: boolean; reason?: string }>;
+  (costUsd: number): Promise<BudgetHold>;
 }
 
 @Injectable()
@@ -141,18 +148,21 @@ export class SeoAiOverviewService implements OnModuleDestroy {
       try {
         response = await fetchAiOverviewSerp(input.env, input.http, query);
       } catch (err) {
+        if (gate.release) await gate.release();
         const reason = err instanceof Error ? err.message : 'ai_overview_failed';
         await this.writeSource(input.customerId, period, 'lỗi nguồn', reason);
         return { status: 'lỗi nguồn', reason, checked, costUsd };
       }
+      const parsed = parseAiOverviewSerp(response.body);
+      const rowCost = parsed?.costUsd ?? aiOverviewReserveUsd();
+      if (gate.settle) await gate.settle(rowCost);
       if (response.status >= 400) {
         await this.writeSource(input.customerId, period, 'lỗi nguồn', `http_${response.status}`);
         return { status: 'lỗi nguồn', reason: `http_${response.status}`, checked, costUsd };
       }
-      const parsed = parseAiOverviewSerp(response.body);
       if (!parsed) {
-        await this.writeSource(input.customerId, period, 'lỗi nguồn', 'ai_overview_invalid_json');
-        return { status: 'lỗi nguồn', reason: 'ai_overview_invalid_json', checked, costUsd };
+        await this.writeSource(input.customerId, period, 'lỗi nguồn', 'ai_overview_task_failed');
+        return { status: 'lỗi nguồn', reason: 'ai_overview_task_failed', checked, costUsd };
       }
       const match = parsed.hasAiOverview
         ? matchAiOverviewBrands({
@@ -163,7 +173,6 @@ export class SeoAiOverviewService implements OnModuleDestroy {
           competitors,
         })
         : { brandMentioned: false, brandCited: false, competitorsMentioned: [] as string[] };
-      const rowCost = parsed.costUsd ?? aiOverviewReserveUsd();
       costUsd += rowCost;
       await this.upsertSerp({
         customerId: input.customerId,
@@ -250,22 +259,32 @@ export class SeoAiOverviewService implements OnModuleDestroy {
     citedDomains: string[];
     costUsd: number;
   }): Promise<void> {
-    await this.db().query(
-      `DELETE FROM seo_ai_overview_checks
-        WHERE site_id = $1::uuid AND period = $2 AND query = $3 AND source = 'serp'`,
-      [row.siteId, row.period, row.query],
-    );
-    await this.db().query(
-      `INSERT INTO seo_ai_overview_checks
-         (customer_id, site_id, period, query, checked_at, has_ai_overview, brand_mentioned, brand_cited,
-          competitors_mentioned, cited_urls, cited_domains, location_code, language_code, device, source, cost_usd)
-       VALUES ($1::bigint, $2::uuid, $3, $4, $5::timestamptz, $6, $7, $8, $9::jsonb, $10::text[], $11::text[], $12, $13, $14, 'serp', $15)`,
-      [
-        row.customerId, row.siteId, row.period, row.query, row.checkedAt, row.hasAiOverview,
-        row.brandMentioned, row.brandCited, JSON.stringify(row.competitorsMentioned),
-        row.citedUrls, row.citedDomains, AI_OVERVIEW_LOCATION, AI_OVERVIEW_LANGUAGE, AI_OVERVIEW_DEVICE, row.costUsd,
-      ],
-    );
+    const client = await this.db().connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `DELETE FROM seo_ai_overview_checks
+          WHERE site_id = $1::uuid AND period = $2 AND query = $3 AND source = 'serp'`,
+        [row.siteId, row.period, row.query],
+      );
+      await client.query(
+        `INSERT INTO seo_ai_overview_checks
+           (customer_id, site_id, period, query, checked_at, has_ai_overview, brand_mentioned, brand_cited,
+            competitors_mentioned, cited_urls, cited_domains, location_code, language_code, device, source, cost_usd)
+         VALUES ($1::bigint, $2::uuid, $3, $4, $5::timestamptz, $6, $7, $8, $9::jsonb, $10::text[], $11::text[], $12, $13, $14, 'serp', $15)`,
+        [
+          row.customerId, row.siteId, row.period, row.query, row.checkedAt, row.hasAiOverview,
+          row.brandMentioned, row.brandCited, JSON.stringify(row.competitorsMentioned),
+          row.citedUrls, row.citedDomains, AI_OVERVIEW_LOCATION, AI_OVERVIEW_LANGUAGE, AI_OVERVIEW_DEVICE, row.costUsd,
+        ],
+      );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   private async approvedScreenshotIds(customerId: string, period: string): Promise<Set<string>> {

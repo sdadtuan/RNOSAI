@@ -15,6 +15,10 @@ Các bảng sau phải đã có, và role chạy SQL phải là owner hoặc đ�
 
 Không chạy trên cổng 5432. Production `rnosaidb` dùng cổng 5433, và chỉ chạy khi owner nói OK deploy.
 
+## Node type CHECK
+
+Chạy `deploy/sql/seo-report-node-types.sql` trước khi tạo hoặc kích hoạt WF16. File này chỉ cho phép thêm giá trị `node_type`, nên an toàn với code `189c43e1`. Rollback: `deploy/sql/seo-report-node-types-rollback.sql`. Nếu đã có node loại mới, rollback giữ CHECK mở rộng và ghi NOTICE.
+
 ## Thứ tự áp
 
 Up, đúng thứ tự này:

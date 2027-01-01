@@ -124,12 +124,18 @@ export class SeoAiVisibilityService implements OnModuleDestroy {
     if (!current) throw new NotFoundException({ error: 'manual_input_not_found' });
     if (current.input_type !== SCREENSHOT) throw new BadRequestException({ error: 'not_ai_overview_screenshot' });
     await this.assertCustomer(current.customer_id, scope);
+    if (current.approval_status === 'approved' && decision === 'rejected') {
+      await this.hideScreenshotSnapshot(id);
+      const withdrawn = await this.inputs.decideManualInput(id, 'rejected', actor);
+      if (!withdrawn) throw new NotFoundException({ error: 'manual_input_not_found' });
+      return { ...withdrawn, manual_label: 'nhập tay' };
+    }
     if (current.approval_status !== 'pending') throw new BadRequestException({ error: 'manual_input_not_pending' });
     if (decision === 'approved') {
       const fields = parseScreenshot(current.value_json);
       await this.writeScreenshotCheck(current, fields, actor);
     } else {
-      await this.deleteScreenshotCheck(id);
+      await this.hideScreenshotSnapshot(id);
     }
     const row = await this.inputs.decideManualInput(id, decision, actor);
     if (!row) throw new NotFoundException({ error: 'manual_input_not_found' });

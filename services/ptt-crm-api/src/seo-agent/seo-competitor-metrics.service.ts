@@ -119,20 +119,33 @@ export class SeoCompetitorMetricsService {
         return { status: 'vượt ngân sách', reason: 'vượt ngân sách', costUsd };
       }
       if (!login || !password) {
+        if (gate.release) await gate.release();
         await this.inputs.upsertSourceStatus({
           customerId: input.customerId, period: input.period, source: 'dataforseo_labs_traffic', status: 'lỗi nguồn', reason: 'provider_not_configured',
         });
         return { status: 'lỗi nguồn', reason: 'provider_not_configured', costUsd };
       }
-      const response = await input.http({
-        url: 'https://api.dataforseo.com/v3/dataforseo_labs/google/domain_rank_overview/live',
-        method: 'POST',
-        headers: { authorization: `Basic ${Buffer.from(`${login}:${password}`).toString('base64')}`, 'content-type': 'application/json' },
-        body: JSON.stringify([{ target: domain, location_code: 2704, language_code: 'vi' }]),
-        timeoutMs: 20000,
-      });
+      let response;
+      try {
+        response = await input.http({
+          url: 'https://api.dataforseo.com/v3/dataforseo_labs/google/domain_rank_overview/live',
+          method: 'POST',
+          headers: { authorization: `Basic ${Buffer.from(`${login}:${password}`).toString('base64')}`, 'content-type': 'application/json' },
+          body: JSON.stringify([{ target: domain, location_code: 2704, language_code: 'vi' }]),
+          timeoutMs: 20000,
+        });
+      } catch (err) {
+        if (gate.release) await gate.release();
+        const reason = err instanceof Error ? err.message : 'lỗi nguồn';
+        await this.inputs.upsertSourceStatus({
+          customerId: input.customerId, period: input.period, source: 'dataforseo_labs_traffic', status: 'lỗi nguồn', reason,
+        });
+        return { status: 'lỗi nguồn', reason, costUsd };
+      }
       const parsed = parseTrafficEtv(response.body);
-      costUsd += parsed.costUsd ?? DATAFORSEO_USD_PER_TASK;
+      const callCost = parsed.costUsd ?? DATAFORSEO_USD_PER_TASK;
+      if (gate.settle) await gate.settle(callCost);
+      costUsd += callCost;
       if (response.status >= 400 || parsed.etv == null) {
         await this.inputs.upsertSourceStatus({
           customerId: input.customerId, period: input.period, source: 'dataforseo_labs_traffic', status: 'lỗi nguồn', reason: 'thiếu organic.etv',

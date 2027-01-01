@@ -29,6 +29,7 @@ export function parseAiOverviewSerp(body: string): AiOverviewParse | null {
   let parsed: {
     cost?: number;
     tasks?: Array<{
+      status_code?: number;
       cost?: number;
       result?: Array<{ items?: unknown[] }>;
     }>;
@@ -39,10 +40,11 @@ export function parseAiOverviewSerp(body: string): AiOverviewParse | null {
     return null;
   }
   const task = parsed.tasks?.[0];
-  const items = task?.result?.[0]?.items;
-  if (!Array.isArray(items)) {
-    return { hasAiOverview: false, text: '', citedUrls: [], citedDomains: [], costUsd: costOf(task?.cost ?? parsed.cost) };
-  }
+  if (!task || Number(task.status_code) !== 20000) return null;
+  const result = task.result;
+  if (!Array.isArray(result) || !result.length) return null;
+  const items = result[0]?.items;
+  if (!Array.isArray(items) || !items.length) return null;
   const blocks = items.filter((item) => item && typeof item === 'object' && String((item as { type?: unknown }).type) === 'ai_overview');
   if (!blocks.length) {
     return { hasAiOverview: false, text: '', citedUrls: [], citedDomains: [], costUsd: costOf(task?.cost ?? parsed.cost) };

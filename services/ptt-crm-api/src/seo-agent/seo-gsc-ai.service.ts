@@ -1,5 +1,5 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, OnModuleDestroy } from '@nestjs/common';
-import { Pool } from 'pg';
+import { Pool, PoolClient } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { SeoHttp } from './seo-http';
 import { SeoEnv } from './seo-providers';
@@ -186,22 +186,33 @@ export class SeoGscAiService implements OnModuleDestroy {
       await this.writeSource(input.customerId, period, 'chưa đồng bộ', 'GSC AI không trả dòng nào trong kỳ');
       return { status: 'chưa đồng bộ', reason: 'GSC AI không trả dòng nào trong kỳ', siteRows: 0, pageRows: 0 };
     }
-    await this.db().query(
-      `DELETE FROM seo_gsc_ai_daily
-        WHERE site_id = $1::uuid AND stat_date >= $2::date AND stat_date <= $3::date`,
-      [siteId, month.fromDate, month.toDate],
-    );
-    for (const row of siteRows) {
-      await this.insertRow(input.customerId, siteId, row.day, 'site', null, row.clicks, row.impressions, row.ctr);
-    }
-    for (const row of pageRows) {
-      await this.insertRow(input.customerId, siteId, row.day, 'page', row.page, row.clicks, row.impressions, row.ctr);
+    const client = await this.db().connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `DELETE FROM seo_gsc_ai_daily
+          WHERE site_id = $1::uuid AND stat_date >= $2::date AND stat_date <= $3::date`,
+        [siteId, month.fromDate, month.toDate],
+      );
+      for (const row of siteRows) {
+        await this.insertRow(client, input.customerId, siteId, row.day, 'site', null, row.clicks, row.impressions, row.ctr);
+      }
+      for (const row of pageRows) {
+        await this.insertRow(client, input.customerId, siteId, row.day, 'page', row.page, row.clicks, row.impressions, row.ctr);
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
     }
     await this.writeSource(input.customerId, period, 'ok', '');
     return { status: 'ok', reason: '', siteRows: siteRows.length, pageRows: pageRows.length };
   }
 
   private async insertRow(
+    client: PoolClient,
     customerId: string,
     siteId: string,
     day: string,
@@ -211,7 +222,7 @@ export class SeoGscAiService implements OnModuleDestroy {
     impressions: number | null,
     ctr: number | null,
   ): Promise<void> {
-    await this.db().query(
+    await client.query(
       `INSERT INTO seo_gsc_ai_daily (customer_id, site_id, stat_date, scope_level, page, clicks, impressions, ctr, fetched_at)
        VALUES ($1::bigint, $2::uuid, $3::date, $4, $5, $6, $7, $8, NOW())`,
       [customerId, siteId, day, scope, page, clicks, impressions, ctr],

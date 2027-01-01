@@ -71,12 +71,12 @@ describe('GĐ3-D MH14 AI visibility', () => {
     expect(store.checks).toHaveLength(1);
     expect(store.checks[0]?.source).toBe('screenshot');
 
-    await expect(service.decideScreenshot(created.id, 'rejected', OPEN, 'ceo@example.test', 'ceo')).rejects.toMatchObject({
+    await expect(service.decideScreenshot(created.id, 'approved', OPEN, 'ceo@example.test', 'ceo')).rejects.toMatchObject({
       response: { error: 'manual_input_not_pending' },
     });
 
-    store.inputs[0].approval_status = 'pending';
     await service.decideScreenshot(created.id, 'rejected', OPEN, 'mkl@example.test', 'mkl');
+    expect(store.inputs[0]?.approval_status).toBe('rejected');
     expect(store.checks).toEqual([]);
   });
 

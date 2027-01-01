@@ -155,6 +155,9 @@ export function AiVisibilityTab({
                   <button type="button" onClick={() => void seoFetch(token, `/api/v1/seo-agent/reports/ai-overview/screenshots/${row.id}/reject`, { method: 'POST', body: '{}' }).then(() => reload())}>Từ chối</button>
                 </>
               )}
+              {canApprove && row.approval_status === 'approved' && (
+                <button type="button" onClick={() => void seoFetch(token, `/api/v1/seo-agent/reports/ai-overview/screenshots/${row.id}/reject`, { method: 'POST', body: '{}' }).then(() => reload())}>Rút lại</button>
+              )}
             </li>
           ))}
         </ul>
