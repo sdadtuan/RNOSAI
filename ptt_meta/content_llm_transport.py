@@ -38,11 +38,19 @@ def content_llm_transport(request: dict[str, Any]) -> dict[str, Any]:
     max_tokens = request.get("max_tokens")
     if not model or not isinstance(prompt, str) or not isinstance(max_tokens, int) or max_tokens < 1:
         return {"ok": False, "reason": "llm_error"}
-    body = json.dumps({
+    # Claude Sonnet 5.5 rejects thinking.type disabled. between_tools is the documented
+    # lowest thinking setting, and effort low shortens any thinking that still runs.
+    # https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-sonnet-5-5
+    # https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration
+    payload: dict[str, Any] = {
         "model": model,
         "max_tokens": max_tokens,
         "messages": [{"role": "user", "content": prompt}],
-    }).encode("utf-8")
+        "output_config": {"effort": "low"},
+    }
+    if model == "claude-sonnet-5-5":
+        payload["thinking"] = {"type": "between_tools"}
+    body = json.dumps(payload).encode("utf-8")
     http_request = Request(
         ANTHROPIC_MESSAGES_URL,
         data=body,
@@ -88,12 +96,18 @@ def content_llm_transport(request: dict[str, Any]) -> dict[str, Any]:
     if text is None or usage.get("input_tokens") is None or usage.get("output_tokens") is None:
         logger.info("content_llm status=incomplete")
         return {"ok": False, "reason": "llm_error"}
+    try:
+        input_tokens = int(usage["input_tokens"])
+        output_tokens = int(usage["output_tokens"])
+    except (TypeError, ValueError):
+        logger.info("content_llm status=bad_usage")
+        return {"ok": False, "reason": "llm_error"}
     logger.info("content_llm status=%s", status)
     return {
         "ok": True,
         "text": text,
-        "input_tokens": int(usage["input_tokens"]),
-        "output_tokens": int(usage["output_tokens"]),
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
     }
 
 

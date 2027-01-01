@@ -103,7 +103,7 @@ Python liệt kê 16 tên qua `gd3_flag_names()`, Nest qua `gd3FlagNames()`. C�
 
 E0 chỉ thêm tên. Cột "Đợt gắn hành vi" là hạng mục TC.x của spec v2.6 (mục 9). E1 thêm schema GĐC1 (migration `docs/specs/2026-12-22-meta-agent-content-gd1-schema.sql`) nhưng không có code nào đọc bảng mới.
 
-E2 gắn hai cờ. `PTT_META_AGENT_CONTENT_PLANNING_ENABLED`: tắt thì module `content-planning` của ptt-crm-api không được nạp và mọi route `/api/v1/meta-agent/content/*` trả 404; `ptt_meta/content_planning.py` không mở kết nối. `NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED`: tắt thì các trang Content hiện "Tính năng đang tắt" và không có mục menu. E3 gắn thêm `PTT_META_AGENT_CONTENT_GENERATION_ENABLED` (chỉ có hiệu lực khi `PTT_META_AGENT_LLM_ENABLED` cũng bật) và `PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED`. Tắt thì route sinh hoặc verifier trả 404 và không gọi LLM. Cờ riêng `PTT_META_AGENT_CONTENT_LLM_LIVE_ENABLED` mặc định OFF, nằm ngoài 15 cờ content, và hiện trên trang quản lý cờ. Tắt thì API sinh nội dung trả `live_transport_disabled` và không gọi Anthropic. Bật thì chỉ Content Agent E3 gọi Anthropic Messages API bằng `ANTHROPIC_API_KEY` và model theo policy; các lời gọi `llm_gateway` khác giữ `default_transport`. Không có nhà cung cấp dự phòng. E4 gắn `PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED`. Tắt thì route Compliance trả 404, checker không chạy, và cổng lên lịch từ chối. Compliance là code nên không cần cờ LLM. E6 gắn `PTT_META_AGENT_CONTENT_APPROVAL_ENABLED`. Tắt thì route duyệt staff, portal và Python trả 404 trước khi mở DB, worker không chạy. Bật duyệt mà compliance tắt thì gửi, duyệt và xuất trả 409. E6 không đọc `PTT_META_AGENT_CONTENT_CA1_AUTO_ENABLED` và không tự duyệt. 9 cờ còn lại chưa có code nào đọc. Cờ tắt thì hành vi phần ads không đổi.
+E2 gắn hai cờ. `PTT_META_AGENT_CONTENT_PLANNING_ENABLED`: tắt thì module `content-planning` của ptt-crm-api không được nạp và mọi route `/api/v1/meta-agent/content/*` trả 404; `ptt_meta/content_planning.py` không mở kết nối. `NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED`: tắt thì các trang Content hiện "Tính năng đang tắt" và không có mục menu. E3 gắn thêm `PTT_META_AGENT_CONTENT_GENERATION_ENABLED` (chỉ có hiệu lực khi `PTT_META_AGENT_LLM_ENABLED` cũng bật) và `PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED`. Tắt thì route sinh hoặc verifier trả 404 và không gọi LLM. Cờ riêng `PTT_META_AGENT_CONTENT_LLM_LIVE_ENABLED` mặc định OFF, nằm ngoài 15 cờ content, và hiện trên trang quản lý cờ. Tắt thì API sinh nội dung trả `live_transport_disabled` và không gọi Anthropic. Bật thì chỉ Content Agent E3 gọi Anthropic Messages API bằng `ANTHROPIC_API_KEY` và model theo policy; các lời gọi `llm_gateway` khác giữ `default_transport`. Không có nhà cung cấp dự phòng. `ANTHROPIC_API_KEY` phải nạp cho cả process `ptt_meta.cr_api` lẫn `ptt-crm-api`, vì Nest kiểm tra key trong môi trường của chính nó khi bật cờ có tên chứa `GENERATION` hoặc `LLM_`. Claude Sonnet 5.5 bật suy nghĩ thích ứng mặc định và từ chối `thinking.type=disabled`; E3 gửi `thinking.type=between_tools` và `output_config.effort=low`, đồng thời đặt ước lượng đầu ra 2048 token để `max_tokens` còn chỗ cho phần suy nghĩ. Gateway tính chi phí theo ước lượng đó và trần `llm.task_cap_usd`. Tài liệu: https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration và https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-sonnet-5-5 E4 gắn `PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED`. Tắt thì route Compliance trả 404, checker không chạy, và cổng lên lịch từ chối. Compliance là code nên không cần cờ LLM. E6 gắn `PTT_META_AGENT_CONTENT_APPROVAL_ENABLED`. Tắt thì route duyệt staff, portal và Python trả 404 trước khi mở DB, worker không chạy. Bật duyệt mà compliance tắt thì gửi, duyệt và xuất trả 409. E6 không đọc `PTT_META_AGENT_CONTENT_CA1_AUTO_ENABLED` và không tự duyệt. 9 cờ còn lại chưa có code nào đọc. Cờ tắt thì hành vi phần ads không đổi.
 
 Các cờ này nằm ở `CONTENT_CATALOG` (Python) / `META_AGENT_CONTENT_FLAG_CATALOG` (Nest), tách khỏi `CATALOG` của phần ads: `flag_enabled()` / `agentFlagEnabled()` không nhận tên content, đọc bằng `content_flag_enabled()` / `contentFlagEnabled()`. Thiếu biến, giá trị khác `1`/`true`/`yes`/`on`, hoặc tên lạ đều là OFF. Chưa thêm mẫu vào `.env.example` (đợt này không sửa file `.env*`); thiếu biến đã là OFF.
 
@@ -112,6 +112,38 @@ Các cờ này nằm ở `CONTENT_CATALOG` (Python) / `META_AGENT_CONTENT_FLAG_C
 | `PTT_META_AGENT_CONTENT_PLANNING_ENABLED` | OFF | TC.1 | Đã gắn ở E2: pillar, lịch nội dung, đề xuất và duyệt lịch, template theo pillar (FR-17.1, 17.2, 17.7) |
 | `PTT_META_AGENT_CONTENT_GENERATION_ENABLED` | OFF | TC.2 | Đã gắn ở E3: caption, kịch bản Reels, biến thể qua LLMGateway. Chỉ có hiệu lực khi `PTT_META_AGENT_LLM_ENABLED` bật |
 | `PTT_META_AGENT_CONTENT_LLM_LIVE_ENABLED` | OFF | TC.2 | Cờ riêng cho transport Anthropic của Content Agent E3. Tắt thì không gọi mạng. Bật thì gửi model, prompt, max_tokens và trả ok, text, token. Không đổi `default_transport` của các chức năng khác |
+
+Nếu `rnosai_meta_app` không phải owner bảng, luồng E3 cần các quyền sau. Không chạy GRANT này trên production từ thay đổi này. Kiểm tra bằng `has_table_privilege`.
+
+```sql
+GRANT SELECT ON clients, content_calendar, brand_kits, kb_claims, kb_sources, meta_policies, feature_flag_states TO rnosai_meta_app;
+GRANT SELECT, INSERT, UPDATE ON content_items TO rnosai_meta_app;
+GRANT SELECT, INSERT ON content_variants, content_generation_costs TO rnosai_meta_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON meta_llm_spend TO rnosai_meta_app;
+GRANT SELECT, INSERT, UPDATE ON meta_llm_platform_spend TO rnosai_meta_app;
+
+SELECT has_table_privilege('rnosai_meta_app', 'clients', 'SELECT');
+SELECT has_table_privilege('rnosai_meta_app', 'content_calendar', 'SELECT');
+SELECT has_table_privilege('rnosai_meta_app', 'brand_kits', 'SELECT');
+SELECT has_table_privilege('rnosai_meta_app', 'kb_claims', 'SELECT');
+SELECT has_table_privilege('rnosai_meta_app', 'kb_sources', 'SELECT');
+SELECT has_table_privilege('rnosai_meta_app', 'meta_policies', 'SELECT');
+SELECT has_table_privilege('rnosai_meta_app', 'feature_flag_states', 'SELECT');
+SELECT has_table_privilege('rnosai_meta_app', 'content_items', 'SELECT');
+SELECT has_table_privilege('rnosai_meta_app', 'content_items', 'INSERT');
+SELECT has_table_privilege('rnosai_meta_app', 'content_items', 'UPDATE');
+SELECT has_table_privilege('rnosai_meta_app', 'content_variants', 'SELECT');
+SELECT has_table_privilege('rnosai_meta_app', 'content_variants', 'INSERT');
+SELECT has_table_privilege('rnosai_meta_app', 'content_generation_costs', 'SELECT');
+SELECT has_table_privilege('rnosai_meta_app', 'content_generation_costs', 'INSERT');
+SELECT has_table_privilege('rnosai_meta_app', 'meta_llm_spend', 'SELECT');
+SELECT has_table_privilege('rnosai_meta_app', 'meta_llm_spend', 'INSERT');
+SELECT has_table_privilege('rnosai_meta_app', 'meta_llm_spend', 'UPDATE');
+SELECT has_table_privilege('rnosai_meta_app', 'meta_llm_spend', 'DELETE');
+SELECT has_table_privilege('rnosai_meta_app', 'meta_llm_platform_spend', 'SELECT');
+SELECT has_table_privilege('rnosai_meta_app', 'meta_llm_platform_spend', 'INSERT');
+SELECT has_table_privilege('rnosai_meta_app', 'meta_llm_platform_spend', 'UPDATE');
+```
 | `PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED` | OFF | TC.5 | Đã gắn ở E3: verifier claim bằng code (FR-17.22, FR-A.6b) và nối job hết hạn KB |
 | `PTT_META_AGENT_ASSET_GENERATION_ENABLED` | OFF | TC.3 | `AssetGenerator` sinh ảnh/video, provenance, trần chi phí |
 | `PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED` | OFF | TC.4 | Đã gắn ở E4: Compliance Checker bằng code. Không cần cờ LLM. Tắt thì route trả 404 và cổng lên lịch từ chối |

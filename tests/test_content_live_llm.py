@@ -1,6 +1,7 @@
 """Content Agent E3 live Anthropic transport. Mock only. No real API and no production database.
 
-API cases go through dispatch_content. Outbound hosts are blocked by tests.meta_agent_net_guard.
+API cases go through dispatch_content, and the tenant flag cases go through cr_api.dispatch.
+Outbound hosts are blocked by tests.meta_agent_net_guard.
 Postgres cases run only when PTT_META_CONTENT_LIVE_LLM_TEST_DATABASE_URL is a throwaway database
 whose name contains test and whose port is not 5432 or 5433.
 """
@@ -74,6 +75,7 @@ SCHEMA_FILES = (
     "docs/specs/2026-12-15-meta-agent-brand-kb.sql",
     "docs/specs/2026-12-15-meta-agent-sac.sql",
     "docs/specs/2026-12-15-meta-agent-gd2-llm.sql",
+    "docs/specs/2027-01-04-meta-agent-feature-flags.sql",
     "docs/specs/2026-12-22-meta-agent-content-gd1-schema.sql",
     "docs/specs/2026-12-22-meta-agent-content-e2-planning.sql",
     "docs/specs/2026-12-23-meta-agent-content-e3-generation.sql",
@@ -111,15 +113,20 @@ class _FakeResponse:
         return None
 
 
-def _anthropic_ok(text: str, *, stop_reason: str = "end_turn") -> dict[str, Any]:
+def _anthropic_ok(text: str, *, stop_reason: str = "end_turn", thinking: bool = False,
+                 usage: dict[str, Any] | None = None) -> dict[str, Any]:
+    content: list[dict[str, Any]] = []
+    if thinking:
+        content.append({"type": "thinking", "thinking": "", "signature": "sig"})
+    content.append({"type": "text", "text": text})
     return {
         "id": "msg_fake",
         "type": "message",
         "role": "assistant",
         "model": "claude-sonnet-5-5",
         "stop_reason": stop_reason,
-        "content": [{"type": "text", "text": text}],
-        "usage": {"input_tokens": 21, "output_tokens": 9},
+        "content": content,
+        "usage": usage or {"input_tokens": 21, "output_tokens": 9},
     }
 
 
@@ -201,6 +208,9 @@ class TestLiveTransportUnit(unittest.TestCase):
         self.assertEqual(captured["body"]["model"], "claude-sonnet-5-5")
         self.assertEqual(captured["body"]["max_tokens"], 40)
         self.assertEqual(captured["body"]["messages"], [{"role": "user", "content": "viet caption"}])
+        self.assertEqual(captured["body"]["thinking"], {"type": "between_tools"})
+        self.assertEqual(captured["body"]["output_config"], {"effort": "low"})
+        self.assertNotEqual(captured["body"].get("thinking"), {"type": "disabled"})
         self.assertEqual(captured["headers"]["x-api-key"], FAKE_KEY)
         self.assertTrue(captured["headers"]["anthropic-version"])
         self.assertEqual(reply["ok"], True)
@@ -229,10 +239,23 @@ class TestLiveTransportUnit(unittest.TestCase):
             self.assertEqual(reply["reason"], reason)
             self.assertNotIn(FAKE_KEY, str(reply))
 
-        with mock.patch("urllib.request.urlopen", return_value=_FakeResponse(_anthropic_ok("cut", stop_reason="max_tokens"))):
+        with mock.patch("urllib.request.urlopen", return_value=_FakeResponse(
+            _anthropic_ok("cut", stop_reason="max_tokens", thinking=True)
+        )):
             truncated = content_llm_transport(request)
         self.assertEqual(truncated["ok"], False)
         self.assertEqual(truncated["reason"], "response_truncated")
+
+        with mock.patch("urllib.request.urlopen", return_value=_FakeResponse(_anthropic_ok("ban nhap", thinking=True))):
+            thought = content_llm_transport(request)
+        self.assertEqual(thought["ok"], True)
+        self.assertEqual(thought["text"], "ban nhap")
+
+        with mock.patch("urllib.request.urlopen", return_value=_FakeResponse(
+            _anthropic_ok("ban nhap", usage={"input_tokens": "nope", "output_tokens": 4})
+        )):
+            bad_usage = content_llm_transport(request)
+        self.assertEqual(bad_usage, {"ok": False, "reason": "llm_error"})
 
     def test_logs_omit_key_prompt_and_model_text(self) -> None:
         from ptt_meta.content_llm_transport import content_llm_transport
@@ -326,20 +349,40 @@ class _ApiBase(unittest.TestCase):
         if not ready:
             _apply_schema(cls.url)
         with cls.admin.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.feature_flag_states') IS NOT NULL")
+            flags_ready = bool(cur.fetchone()[0])
+            cur.execute("SELECT to_regclass('public.meta_policies') IS NOT NULL")
+            policy_ready = bool(cur.fetchone()[0])
+        if not flags_ready:
+            _apply_schema(cls.url)
+        if not policy_ready:
+            with cls.admin.cursor() as cur:
+                cur.execute(
+                    "CREATE TABLE IF NOT EXISTS meta_policies (id UUID PRIMARY KEY, tenant_id UUID NOT NULL)"
+                )
+        cls.created_role = False
+        with cls.admin.cursor() as cur:
             cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (APP_ROLE,))
-            if cur.fetchone():
-                cur.execute(f"DROP OWNED BY {APP_ROLE}")
-                cur.execute(f"DROP ROLE {APP_ROLE}")
-            cur.execute(f"CREATE ROLE {APP_ROLE} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'test-only'")
-            for table in (
-                "clients", "content_items", "content_variants", "content_calendar", "content_pillars",
-                "content_generation_costs", "brand_kits", "kb_sources", "kb_claims",
-                "meta_llm_spend", "meta_llm_platform_spend",
-            ):
-                cur.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO {APP_ROLE}")
+            if cur.fetchone() is None:
+                cur.execute(f"CREATE ROLE {APP_ROLE} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'test-only'")
+                cls.created_role = True
+            else:
+                cur.execute(f"ALTER ROLE {APP_ROLE} LOGIN PASSWORD 'test-only'")
+            cur.execute(
+                "GRANT SELECT ON clients, content_calendar, brand_kits, kb_claims, kb_sources, "
+                "meta_policies, feature_flag_states TO rnosai_meta_app"
+            )
+            cur.execute("GRANT SELECT, INSERT, UPDATE ON content_items TO rnosai_meta_app")
+            cur.execute("GRANT SELECT, INSERT ON content_variants, content_generation_costs TO rnosai_meta_app")
+            cur.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON meta_llm_spend TO rnosai_meta_app")
+            cur.execute("GRANT SELECT, INSERT, UPDATE ON meta_llm_platform_spend TO rnosai_meta_app")
 
     @classmethod
     def tearDownClass(cls) -> None:
+        if getattr(cls, "created_role", False):
+            with cls.admin.cursor() as cur:
+                cur.execute(f"DROP OWNED BY {APP_ROLE}")
+                cur.execute(f"DROP ROLE {APP_ROLE}")
         cls.admin.close()
 
     def setUp(self) -> None:
@@ -436,8 +479,10 @@ class TestContentLiveLlmApi(_ApiBase):
             else:
                 text = bodies["caption"]
             self.assertEqual(payload["model"], "claude-sonnet-5-5")
-            self.assertIsInstance(payload["max_tokens"], int)
-            return _FakeResponse(_anthropic_ok(text))
+            self.assertEqual(payload["max_tokens"], 2048)
+            self.assertEqual(payload["thinking"], {"type": "between_tools"})
+            self.assertEqual(payload["output_config"], {"effort": "low"})
+            return _FakeResponse(_anthropic_ok(text, thinking=True))
 
         with mock.patch("urllib.request.urlopen", side_effect=fake_open):
             post_id = self.brief(text="Gioi thieu. Lien he khach@example.com")
@@ -456,6 +501,11 @@ class TestContentLiveLlmApi(_ApiBase):
             )
             self.assertEqual(status, 200, variant)
             self.assertEqual(variant["item"]["status"], "draft")
+            variant_id = variant["item"]["created_variant_id"]
+            self.assertEqual(
+                self.one("SELECT status FROM content_variants WHERE id = %s", (variant_id,))[0],
+                "draft",
+            )
 
         self.assertEqual(len(seen), 3)
         for item_id in (post_id, reel_id):
@@ -536,6 +586,17 @@ class TestContentLiveLlmApi(_ApiBase):
         )[0]
         self.assertEqual(reserved, 0)
 
+        with mock.patch("urllib.request.urlopen", return_value=_FakeResponse(
+            _anthropic_ok(json.dumps(CAPTION_JSON), usage={"input_tokens": "bad", "output_tokens": 3})
+        )):
+            status, body = self.call(f"/content-generation/items/{item_id}/caption", {"client_id": CLIENT_A})
+        self.assertEqual(status, 400)
+        self.assertEqual(body.get("detail"), "llm_error")
+        self.assertEqual(
+            self.one("SELECT count(*) FROM meta_llm_spend WHERE tenant_id = %s AND status = 'reserved'", (TENANT_A,))[0],
+            0,
+        )
+
     def test_other_tenant_cannot_generate_this_item(self) -> None:
         item_id = self.brief()
         who_status, body = self.call(
@@ -573,6 +634,43 @@ class TestContentLiveLlmApi(_ApiBase):
             self.one("SELECT count(*) FROM meta_llm_spend WHERE tenant_id = %s AND status = 'posted'", (TENANT_A,))[0],
             1,
         )
+
+    def test_tenant_db_flag_and_bad_env_go_through_cr_api_dispatch(self) -> None:
+        from ptt_meta.cr_api import Deps, Identity, dispatch
+
+        item_id = self.brief()
+        with self.admin.cursor() as cur:
+            cur.execute("DELETE FROM feature_flag_states WHERE tenant_id = %s AND flag_name = %s", (TENANT_A, LIVE_FLAG))
+            cur.execute(
+                """
+                INSERT INTO feature_flag_states (tenant_id, flag_name, scope, enabled, updated_by, last_reason)
+                VALUES (%s, %s, 'tenant', true, 'editor', 'bat thu nghiem')
+                """,
+                (TENANT_A, LIVE_FLAG),
+            )
+        os.environ.pop(LIVE_FLAG, None)
+        who = Identity(tenant=TENANT_A, actor="editor", kind="staff", request_id="live-flag-db", client_scope="*")
+        deps = Deps(repo=None, environ=dict(os.environ), connect=self.app_connect)
+        with mock.patch("urllib.request.urlopen", return_value=_FakeResponse(_anthropic_ok(json.dumps(CAPTION_JSON), thinking=True))):
+            status, body = dispatch(
+                deps, who, "POST", f"/content-generation/items/{item_id}/caption", {},
+                json.dumps({"client_id": CLIENT_A}).encode("utf-8"),
+            )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["item"]["status"], "draft")
+
+        other = self.brief(text="Ban nhap khac")
+        os.environ[LIVE_FLAG] = "maybe"
+        deps = Deps(repo=None, environ=dict(os.environ), connect=self.app_connect)
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("network")) as opened:
+            status, body = dispatch(
+                deps, who, "POST", f"/content-generation/items/{other}/caption", {},
+                json.dumps({"client_id": CLIENT_A}).encode("utf-8"),
+            )
+        self.assertEqual(status, 400)
+        self.assertEqual(body.get("detail"), "live_transport_disabled")
+        self.assertEqual(opened.call_count, 0)
+        self.assertIsNone(self.one("SELECT caption FROM content_items WHERE id = %s", (other,))[0])
 
 
 if __name__ == "__main__":
