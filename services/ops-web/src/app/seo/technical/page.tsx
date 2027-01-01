@@ -406,9 +406,9 @@ function SeoTechnicalContent() {
                 <div style={{ display: 'flex', gap: '1.5rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
                   <span><span className="muted">Desktop tỷ lệ đạt: </span><strong>{cwvDesktop?.pass_rate_pct == null ? 'Chưa có dữ liệu' : `${String(cwvDesktop.pass_rate_pct)}%`}</strong></span>
                   <span><span className="muted">Desktop LCP lab: </span><strong>{cwvDesktop?.avg_lcp_ms != null ? `${String(cwvDesktop.avg_lcp_ms)} ms` : 'Chưa có dữ liệu'}</strong></span>
-                  <span><span className="muted">Mobile LCP field: </span><strong>{cwvSummary.avg_field_lcp_ms != null ? `${String(cwvSummary.avg_field_lcp_ms)} ms` : 'Chưa có dữ liệu. Lý do: chưa có CrUX'}</strong></span>
-                  <span><span className="muted">Mobile INP field: </span><strong>{cwvSummary.avg_field_inp_ms != null ? `${String(cwvSummary.avg_field_inp_ms)} ms` : 'Chưa có dữ liệu. Lý do: chưa có CrUX'}</strong></span>
-                  <span><span className="muted">Mobile CLS field: </span><strong>{cwvSummary.avg_field_cls != null ? String(cwvSummary.avg_field_cls) : 'Chưa có dữ liệu. Lý do: chưa có CrUX'}</strong></span>
+                  <span><span className="muted">Mobile LCP field: </span><strong>{cwvSummary.avg_field_lcp_ms != null ? `${String(cwvSummary.avg_field_lcp_ms)} ms` : 'Chưa có dữ liệu field. Lý do: CrUX chưa đủ lượt truy cập'}</strong></span>
+                  <span><span className="muted">Mobile INP field: </span><strong>{cwvSummary.avg_field_inp_ms != null ? `${String(cwvSummary.avg_field_inp_ms)} ms` : 'Chưa có dữ liệu field. Lý do: CrUX chưa đủ lượt truy cập'}</strong></span>
+                  <span><span className="muted">Mobile CLS field: </span><strong>{cwvSummary.avg_field_cls != null ? String(cwvSummary.avg_field_cls) : 'Chưa có dữ liệu field. Lý do: CrUX chưa đủ lượt truy cập'}</strong></span>
                   <span><span className="muted">HTTPS: </span><strong>{cwvHttps?.https_pages == null || cwvHttps?.pages == null ? `Chưa có dữ liệu. Lý do: ${String(cwvHttps?.reason ?? 'chưa crawl WF01')}` : `${String(cwvHttps.https_pages)}/${String(cwvHttps.pages)}`}</strong></span>
                 </div>
               ) : null}
@@ -437,7 +437,7 @@ function SeoTechnicalContent() {
                           <td>{String(row.lcp_ms ?? row.lcp ?? '—')}</td>
                           <td>{row.inp_ms == null && row.inp == null ? 'N/A' : String(row.inp_ms ?? row.inp)}</td>
                           <td>{String(row.cls ?? '—')}</td>
-                          {desktopOn ? <td>{row.field_available === true && row.field_lcp_ms != null ? String(row.field_lcp_ms) : 'Chưa có dữ liệu'}</td> : null}
+                          {desktopOn ? <td>{row.field_available === true && row.field_lcp_ms != null ? String(row.field_lcp_ms) : 'Chưa có dữ liệu field. Lý do: CrUX chưa đủ lượt truy cập'}</td> : null}
                           <td>{String(row.cwv_rating ?? row.rating ?? '—')}</td>
                           <td>{String(row.checked_at ?? '—')}</td>
                         </tr>

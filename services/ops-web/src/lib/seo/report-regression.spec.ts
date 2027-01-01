@@ -85,7 +85,14 @@ describe('SEO report regression baseline with flags off', () => {
   it('matches the recorded page hashes for pages this batch does not change', () => {
     for (const page of snapshot.pages) {
       // technical and monthly were changed in earlier GĐ1 batches. reports and BI are covered by the flag-off render test.
-      if (page === 'technical/page.tsx' || page === 'agent/reports/monthly/page.tsx' || page === 'reports/page.tsx' || page === 'bi/page.tsx') continue;
+      if (
+        page === 'technical/page.tsx'
+        || page === 'agent/reports/monthly/page.tsx'
+        || page === 'reports/page.tsx'
+        || page === 'bi/page.tsx'
+        || page === 'content/page.tsx'
+        || page === 'content/[id]/page.tsx'
+      ) continue;
       expect(sha(resolve(root, page))).toBe(snapshot.pageHashes[page]);
     }
   });

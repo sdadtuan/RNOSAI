@@ -93,7 +93,7 @@ export function buildFieldValues(snapshot: MonthlySnapshot, narrative: Narrative
   }));
   values.t_cwv = table(cwvRows, { totalRows: snapshot.cwvTotal });
   values.t_cwv_notes = table(
-    cwvRows.map(() => ({ note: null })),
+    snapshot.cwv.map((r) => ({ note: r.fieldNote ?? null })),
     { optional: true },
   );
   values.f_comment_cwv = sections

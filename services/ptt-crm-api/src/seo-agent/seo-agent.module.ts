@@ -22,10 +22,13 @@ import { SeoGscIndexService } from './seo-gsc-index.service';
 import { SeoGa4ReportController } from './seo-ga4-report.controller';
 import { SeoGa4ReportRepository } from './seo-ga4-report.repository';
 import { SeoGa4ReportService } from './seo-ga4-report.service';
+import { SeoContentAuditController } from './seo-content-audit.controller';
+import { SeoContentAuditRepository } from './seo-content-audit.repository';
+import { SeoContentAuditService } from './seo-content-audit.service';
 
 @Module({
   imports: [StaffAuthModule, StaffClientScopeModule, StaffNotificationsModule],
-  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController],
+  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController],
   providers: [
     SeoAgentRepository,
     SeoResultsRepository,
@@ -41,6 +44,8 @@ import { SeoGa4ReportService } from './seo-ga4-report.service';
     SeoGscIndexService,
     SeoGa4ReportRepository,
     SeoGa4ReportService,
+    SeoContentAuditRepository,
+    SeoContentAuditService,
     StaffSeoViewGuard,
     StaffSeoWriteGuard,
     StaffSeoSettingsGuard,

@@ -35,3 +35,13 @@ GĐ1-C được duyệt. Đầu GĐ1-D, hash trang `/seo/reports` và `/seo/bi` 
 ## GĐ1-D
 
 PSI desktop lưu riêng theo `device`. Dữ liệu cũ mặc định `mobile`. CWV field (CrUX) lưu tách khỏi số lab. HTTPS đếm từ crawl WF01. Cờ `SEO_PSI_DESKTOP_ENABLED` mặc định TẮT. MH03 mở rộng trên `/seo/technical`, không thêm route.
+
+Khi PSI không trả `loadingExperience` lẫn `originLoadingExperience`, CWV field để null. MH03 và ghi chú báo cáo tháng hiện `Chưa có dữ liệu field. Lý do: CrUX chưa đủ lượt truy cập`. Không lấy số lab thay cho số field.
+
+## GĐ1-E
+
+Cờ `SEO_CONTENT_AUDIT_DETAIL_ENABLED` mặc định TẮT. Audit on-page chỉ ghi khi cờ bật. Điểm chất lượng tính từ số đếm crawl, không lấy số do LLM đưa ra.
+
+URL bài để nối với kết quả kiểm index của MH04 (`seo_gsc_url_inspections`): dùng `seo_aeo.seo_content.published_url` nếu có; nếu trống và `slug` đã là URL thì dùng `slug`; nếu không thì ghép `base_url` của site với `slug`.
+
+Kế hoạch số bài là dữ liệu nhập tay. Chỉ số kế hoạch đi vào số liệu gửi khách khi `approval_status = approved` bởi CEO/MKL.

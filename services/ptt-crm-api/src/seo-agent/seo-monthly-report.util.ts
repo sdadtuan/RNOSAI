@@ -213,6 +213,7 @@ export function buildSnapshot(input: SnapshotInput): MonthlySnapshot {
     kpi11Note: current.kpi11Note ?? null,
     kpi12Note: current.kpi12Note ?? null,
     ...(current.ga4 !== undefined ? { ga4: current.ga4 } : {}),
+    ...(current.content !== undefined ? { content: current.content } : {}),
   };
 }
 

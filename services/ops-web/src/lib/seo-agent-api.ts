@@ -376,3 +376,62 @@ export function fetchIndexingReport(token: string, query: { customerId: string; 
 export function saveSourceStatus(token: string, body: { customer_id: string; period: string; source: string; status: string; reason?: string }) {
   return seoFetch<{ data: SourceStatusRow }>(token, '/api/v1/seo-agent/reports/source-status', { method: 'PUT', body: JSON.stringify(body) });
 }
+
+export interface ContentPeriodReport {
+  flagOn: boolean;
+  period: string;
+  plannedCount: number | null;
+  plannedReason: string | null;
+  publishedCount: number | null;
+  publishedReason: string | null;
+  indexedCount: number | null;
+  indexedReason: string | null;
+  articlesWithoutIndexData: number | null;
+  articles: Array<{ id: number; title: string; url: string | null; published: boolean; indexed: boolean | null; indexDisplay: string }>;
+  audit: Array<{
+    url: string;
+    pageType: string | null;
+    h2Count: number | null;
+    imageCount: number | null;
+    imagesMissingAlt: number | null;
+    internalLinks: number | null;
+    externalLinks: number | null;
+    faqCount: number | null;
+    titleLength: number | null;
+    metaDescLength: number | null;
+    wordCount: number | null;
+    schemaTypes: string[];
+    qualityScore: number | null;
+  }>;
+  auditReason: string | null;
+  plan: {
+    plannedCount: number;
+    approvalStatus: string;
+    enteredBy: string;
+    enteredAt: string;
+    updatedBy: string;
+    updatedAt: string;
+    approvedBy: string | null;
+    approvedAt: string | null;
+  } | null;
+  manualLabel: string | null;
+}
+
+export function fetchContentAuditReport(token: string, query: { customerId: string; period: string; pageType?: string }) {
+  const params = new URLSearchParams({ customer_id: query.customerId, period: query.period });
+  if (query.pageType) params.set('page_type', query.pageType);
+  return seoFetch<{ data: ContentPeriodReport }>(token, `/api/v1/seo-agent/reports/content-audit?${params.toString()}`);
+}
+
+export function fetchContentPeriodReport(token: string, query: { customerId: string; period: string }) {
+  const params = new URLSearchParams({ customer_id: query.customerId, period: query.period });
+  return seoFetch<{ data: ContentPeriodReport }>(token, `/api/v1/seo-agent/reports/content-period?${params.toString()}`);
+}
+
+export function saveContentPlan(token: string, body: { customer_id: string; period: string; planned_count: number; note?: string }) {
+  return seoFetch<{ data: ContentPeriodReport }>(token, '/api/v1/seo-agent/reports/content-plan', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export function decideContentPlan(token: string, body: { customer_id: string; period: string }, decision: 'approve' | 'reject') {
+  return seoFetch<{ data: ContentPeriodReport }>(token, `/api/v1/seo-agent/reports/content-plan/${decision}`, { method: 'POST', body: JSON.stringify(body) });
+}

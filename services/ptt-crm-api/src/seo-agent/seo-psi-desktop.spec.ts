@@ -128,6 +128,38 @@ describe('WF02 PSI desktop flag', () => {
     expect(row.cruxLcp).toBe(2100);
     expect(row.cruxAvailable).toBe(true);
   });
+
+  it('keeps CWV field null when PSI has neither loadingExperience nor originLoadingExperience', async () => {
+    const result = await executeSeoNode({
+      nodeType: 'seo_pagespeed',
+      config: {},
+      site,
+      store: { ...emptyStore(), pages: [] },
+      env: { SEO_PAGESPEED_API_KEY: 'psi' },
+      http: async () => ({
+        status: 200,
+        headers: {},
+        body: JSON.stringify({
+          lighthouseResult: {
+            categories: { performance: { score: 0.8 } },
+            audits: {
+              'largest-contentful-paint': { numericValue: 1800 },
+              'interaction-to-next-paint': { numericValue: 90 },
+              'cumulative-layout-shift': { numericValue: 0.02 },
+            },
+          },
+        }),
+      }),
+      budget: async () => ({ allow: true, warn: false }),
+    });
+    const row = (result.output.persist as { rows: Array<{ lcpMs: number | null; cruxLcp: number | null; cruxInp: number | null; cruxCls: number | null; cruxAvailable: boolean }> }).rows[0];
+    expect(row.lcpMs).toBe(1800);
+    expect(row.cruxLcp).toBeNull();
+    expect(row.cruxInp).toBeNull();
+    expect(row.cruxCls).toBeNull();
+    expect(row.cruxAvailable).toBe(false);
+    expect(row.cruxLcp).not.toBe(row.lcpMs);
+  });
 });
 
 describe('HTTPS from WF01 crawl', () => {

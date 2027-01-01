@@ -108,7 +108,7 @@ export function seoPsiDesktopEnabled(): boolean {
   return reportFlagOn(process.env.NEXT_PUBLIC_SEO_PSI_DESKTOP_ENABLED);
 }
 
-/** GĐ0-B. Default off. Not wired into a screen in this batch. */
+/** GĐ1-E MH07/MH06. Default off. Only 1 or true shows content audit and the period plan. */
 export function seoContentAuditDetailEnabled(): boolean {
   return reportFlagOn(process.env.NEXT_PUBLIC_SEO_CONTENT_AUDIT_DETAIL_ENABLED);
 }

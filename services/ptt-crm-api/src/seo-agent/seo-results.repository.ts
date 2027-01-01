@@ -319,6 +319,7 @@ export class SeoResultsRepository implements OnModuleDestroy {
       for (const page of payload.pages) await upsertPage(client, input.siteId, page);
       await this.writeAudit(client, input, 'technical', payload);
       await writeHttpsStats(client, input.siteId, payload.https ?? []);
+      await writeContentStats(client, input.siteId, payload.contentStats ?? []);
       return;
     }
     if (payload.kind === 'geo_onsite') {
@@ -624,6 +625,49 @@ async function writeHttpsStats(
     const code = typeof (err as { code?: unknown })?.code === 'string' ? (err as { code: string }).code : '';
     await client.query('ROLLBACK TO SAVEPOINT seo_https_stats');
     await client.query('RELEASE SAVEPOINT seo_https_stats');
+    if (code !== '42P01' && code !== '42703') throw err;
+  }
+}
+
+async function writeContentStats(
+  client: Sql,
+  siteId: string,
+  rows: NonNullable<Extract<SeoPersist, { kind: 'crawl' }>['contentStats']>,
+): Promise<void> {
+  if (!rows.length) return;
+  await client.query('SAVEPOINT seo_content_stats');
+  try {
+    for (const row of rows) {
+      await client.query(
+        `INSERT INTO seo_agent_page_content_stats
+           (site_id, url, h2_count, image_count, images_missing_alt, internal_links, external_links, faq_count,
+            title_length, meta_desc_length, word_count, schema_types, page_type, quality_score, fetched_at)
+         VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW())
+         ON CONFLICT (site_id, url) DO UPDATE SET
+           h2_count = EXCLUDED.h2_count,
+           image_count = EXCLUDED.image_count,
+           images_missing_alt = EXCLUDED.images_missing_alt,
+           internal_links = EXCLUDED.internal_links,
+           external_links = EXCLUDED.external_links,
+           faq_count = EXCLUDED.faq_count,
+           title_length = EXCLUDED.title_length,
+           meta_desc_length = EXCLUDED.meta_desc_length,
+           word_count = EXCLUDED.word_count,
+           schema_types = EXCLUDED.schema_types,
+           page_type = EXCLUDED.page_type,
+           quality_score = EXCLUDED.quality_score,
+           fetched_at = NOW()`,
+        [
+          siteId, row.url, row.h2Count, row.imageCount, row.imagesMissingAlt, row.internalLinks, row.externalLinks,
+          row.faqCount, row.titleLength, row.metaDescLength, row.wordCount, row.schemaTypes, row.pageType, row.qualityScore,
+        ],
+      );
+    }
+    await client.query('RELEASE SAVEPOINT seo_content_stats');
+  } catch (err) {
+    const code = typeof (err as { code?: unknown })?.code === 'string' ? (err as { code: string }).code : '';
+    await client.query('ROLLBACK TO SAVEPOINT seo_content_stats');
+    await client.query('RELEASE SAVEPOINT seo_content_stats');
     if (code !== '42P01' && code !== '42703') throw err;
   }
 }

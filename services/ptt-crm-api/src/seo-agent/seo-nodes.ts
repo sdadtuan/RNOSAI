@@ -17,7 +17,8 @@ import { detectBrandMention } from './seo-geo.util';
 import { costFromUsage, DATAFORSEO_USD_PER_TASK, GEMINI_USD_PER_1K, openaiEstimateUsd, OPENAI_WEB_SEARCH_USD_PER_CALL, PERPLEXITY_USD_PER_CALL, SEO_EMBEDDING_DIMS, SEO_MODEL_EMBEDDING, SEO_MODEL_GEMINI, SEO_MODEL_OPENAI, SEO_MODEL_PERPLEXITY } from './seo-pricing';
 import { cannibalizedQueries, clickDropAlert, gscAccessToken, gscDateRange, resetGscTokenCache } from './seo-gsc';
 import { listGscSitemaps } from './seo-gsc-sitemaps';
-import { seoGscIndexEnabled, seoPsiDesktopEnabled } from './seo-report-flags';
+import { seoContentAuditDetailEnabled, seoGscIndexEnabled, seoPsiDesktopEnabled } from './seo-report-flags';
+import { contentAuditFromHtml } from './seo-content-audit';
 import { httpsFromCrawl } from './seo-https.util';
 import { hostOf, redactSecrets, sameSiteHost, SeoHttp } from './seo-http';
 import { roundMs, toDecimalOrNull, toIntOrNull, toIntOrZero } from './seo-number.util';
@@ -315,6 +316,7 @@ async function runCrawl(input: ExecuteSeoInput): Promise<SeoNodeResult> {
     };
   }
   const pages: ParsedPage[] = [];
+  const htmlByUrl = new Map<string, string>();
   const list = [...urls].slice(0, site.maxUrls || 500);
   for (let index = 0; index < list.length; index += 1) {
     if (index > 0 && index % 5 === 0) await pause(input, 1000);
@@ -328,8 +330,12 @@ async function runCrawl(input: ExecuteSeoInput): Promise<SeoNodeResult> {
     const page = parsePage(url, fetched.status, fetched.headers, fetched.body, blockedRobots);
     page.fetchError = fetched.fetchError || '';
     pages.push(page);
+    htmlByUrl.set(url, fetched.body);
   }
   const scored = scoreTechnical(pages, base, robotsTxt);
+  const contentStats = seoContentAuditDetailEnabled(input.env)
+    ? pages.map((page) => contentAuditFromHtml(page.url, htmlByUrl.get(page.url) || ''))
+    : undefined;
   return {
     status: 'ok',
     output: {
@@ -339,7 +345,7 @@ async function runCrawl(input: ExecuteSeoInput): Promise<SeoNodeResult> {
       issues: scored.issues,
       notes,
       pages: pages.map((page) => ({ url: page.url, status: page.status, title: page.title, canonical: page.canonical, noindex: page.noindex, wordCount: page.wordCount, redirectTo: page.status >= 300 && page.status < 400 ? page.location : '' })),
-      persist: crawlPersist(base, pages, scored, { notes }),
+      persist: crawlPersist(base, pages, scored, { notes, ...(contentStats ? { contentStats } : {}) }),
       seo_approval_title: `Audit kỹ thuật ${site.domain}`,
       seo_approval_summary: `${scored.issues.length} vấn đề, điểm ${scored.score}`,
     },
@@ -1359,7 +1365,12 @@ function toPersistIssue(issue: AuditIssue): PersistIssue {
   };
 }
 
-function crawlPersist(base: string, pages: ParsedPage[], scored: { score: number; issues: AuditIssue[]; capped: boolean }, extra: Record<string, unknown> = {}): SeoPersist {
+function crawlPersist(
+  base: string,
+  pages: ParsedPage[],
+  scored: { score: number; issues: AuditIssue[]; capped: boolean },
+  extra: Record<string, unknown> & { contentStats?: Extract<SeoPersist, { kind: 'crawl' }>['contentStats'] } = {},
+): SeoPersist {
   const inl: Record<string, number> = {};
   pages.forEach((page) => page.internalLinks.forEach((link) => {
     if (normUrl(link) !== normUrl(page.url)) inl[normUrl(link)] = (inl[normUrl(link)] || 0) + 1;
@@ -1391,9 +1402,10 @@ function crawlPersist(base: string, pages: ParsedPage[], scored: { score: number
     kind: 'crawl',
     pages: stored,
     https: stored.map((page) => ({ url: page.url, https: httpsFromCrawl(page.url, page.redirectTo), redirectTo: page.redirectTo })),
+    ...(extra.contentStats ? { contentStats: extra.contentStats } : {}),
     score: scored.score,
     pagesChecked: pages.length,
-    summary: { capped: scored.capped, ...extra },
+    summary: { capped: scored.capped, ...Object.fromEntries(Object.entries(extra).filter(([key]) => key !== 'contentStats')) },
     issues: scored.issues.map(toPersistIssue),
   };
 }

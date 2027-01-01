@@ -31,6 +31,8 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canApproveSeo, canViewSeoContent, canWriteSeo, isSeoAccountManager } from '@/lib/seo/caps';
+import { seoContentAuditDetailEnabled } from '@/lib/seo/flags';
+import { ContentIndexStatus } from '@/components/seo-report/ContentIndexStatus';
 import { withSeoCustomerHref } from '@/lib/seo-uat-batch3';
 import { seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
 import { countMarkdownWords, seoBodyChecklist } from '@/lib/seo-uat-consolidated';
@@ -96,6 +98,8 @@ export default function SeoContentDetailPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [token, setToken] = useState('');
+  const auditOn = seoContentAuditDetailEnabled();
 
   const ensureAuth = useCallback(async (): Promise<string | null> => {
     let access = getAccessToken();
@@ -164,6 +168,7 @@ export default function SeoContentDetailPage() {
     void (async () => {
       const access = await ensureAuth();
       if (!access) return;
+      setToken(access);
       await reload(access);
     })();
   }, [ensureAuth, reload]);
@@ -386,6 +391,14 @@ export default function SeoContentDetailPage() {
         }
       >
         {error && <p className="error">{error}</p>}
+        {auditOn && token && content ? (
+          <ContentIndexStatus
+            token={token}
+            customerId={String(content.customer_id)}
+            contentId={content.id}
+            period={content.publish_date ? content.publish_date.slice(0, 7) : new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 7)}
+          />
+        ) : null}
         {needsReapproval && <p className="error">{REAPPROVAL_WARNING}</p>}
         {(content?.escalation_required || escalation.required) && (
           <p className="error">
