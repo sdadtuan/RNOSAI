@@ -36,6 +36,9 @@ VARIANT_VARIABLES = ("hook", "cta", "image", "offer")
 _UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _LABELS = "abcdefghijklmnopqrstuvwxyz"
 PASSING_GATES = {"preflight": "PASS", "pin": "unpinned", "sac": "PASS", "needs_approval": False, "over_cap": False}
+# Claude Sonnet 5.5 counts thinking toward max_tokens. 2048 leaves room for the JSON draft after the
+# documented between_tools setting. llm_gateway prices this estimate against llm.task_cap_usd.
+E3_OUTPUT_TOKENS_ESTIMATE = 2048
 
 
 class GenerationError(Exception):
@@ -406,7 +409,7 @@ class ContentGeneration:
                 client_id=client,
                 user_id=actor,
                 input_tokens=tokens,
-                output_tokens_estimate=400,
+                output_tokens_estimate=E3_OUTPUT_TOKENS_ESTIMATE,
                 cross_check=False,
             )
         finally:

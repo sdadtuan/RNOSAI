@@ -144,6 +144,10 @@ CONTENT_CATALOG: tuple[AgentFlag, ...] = (
 # ops-web page flag for the Content Agent, read at build time by Next. No page reads it yet.
 CONTENT_UI_FLAGS: tuple[str, ...] = ("NEXT_PUBLIC_PTT_META_AGENT_CONTENT_ENABLED",)
 
+# Live Anthropic transport for Content Agent E3 only. Out of CONTENT_CATALOG so the 15 server
+# names stay unchanged. Default OFF. Other llm_gateway callers keep default_transport.
+CONTENT_LLM_LIVE = "PTT_META_AGENT_CONTENT_LLM_LIVE_ENABLED"
+
 # GĐ4 CRM flags. Kept out of CATALOG so ads catalog checks (batches B/C/D only) stay unchanged.
 GD4_CATALOG: tuple[AgentFlag, ...] = (
     _declared("PTT_META_AGENT_CRM_VALUE_SPLIT_ENABLED", "T4.1"),
@@ -223,6 +227,14 @@ def content_flag_enabled(name: str, environ: Mapping[str, str] | None = None) ->
 def content_flag_names() -> tuple[str, ...]:
     """The 16 Content Agent names: 15 server flags (batch TC*) and the ops-web page flag."""
     return tuple(flag.name for flag in CONTENT_CATALOG) + CONTENT_UI_FLAGS
+
+
+def content_llm_live_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    """True only when the Content live-transport flag is 1/true/yes/on. Default OFF."""
+    source = os.environ if environ is None else environ
+    raw = source.get(CONTENT_LLM_LIVE)
+    env_on = raw is not None and raw.strip().lower() in _TRUTHY
+    return _runtime_or_env(CONTENT_LLM_LIVE, environ, env_on)
 
 
 def gd4_flag_enabled(name: str, environ: Mapping[str, str] | None = None) -> bool:
@@ -316,7 +328,7 @@ def flag_enabled_effective(
         name in _BY_NAME
         or name in _CONTENT_BY_NAME
         or name in _GD4_BY_NAME
-        or name in {GD3_STUB_RUNTIME, GD3_WORKER, GD3_REAL_WRITE}
+        or name in {GD3_STUB_RUNTIME, GD3_WORKER, GD3_REAL_WRITE, CONTENT_LLM_LIVE}
     )
     if not known:
         return False

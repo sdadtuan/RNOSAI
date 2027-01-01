@@ -25,12 +25,16 @@ export const C21_UI_FLAGS = [
   'PTT_META_AGENT_PORTAL_SUMMARY_ENABLED',
 ] as const;
 
+/** Content E3 live Anthropic transport. Default OFF. Not one of the 15 content server flags. */
+export const CONTENT_LLM_LIVE_FLAG = 'PTT_META_AGENT_CONTENT_LLM_LIVE_ENABLED';
+
 export const ALL_META_FLAGS: readonly string[] = [
   ...META_AGENT_FLAG_CATALOG.map((flag) => flag.name),
   ...META_AGENT_GD3_UI_FLAGS,
   ...RUNTIME_FLAGS,
   ...META_AGENT_CONTENT_FLAG_CATALOG.map((flag) => flag.name),
   ...META_AGENT_CONTENT_UI_FLAGS,
+  CONTENT_LLM_LIVE_FLAG,
   ...META_AGENT_GD4_FLAG_CATALOG.map((flag) => flag.name),
   ...C21_UI_FLAGS,
 ];
@@ -64,6 +68,10 @@ export const FLAG_DEPENDS_ON: Record<string, readonly string[]> = {
   PTT_META_AGENT_CONTENT_GENERATION_ENABLED: [
     'PTT_META_AGENT_LLM_ENABLED',
     'PTT_META_AGENT_CONTENT_PLANNING_ENABLED',
+  ],
+  PTT_META_AGENT_CONTENT_LLM_LIVE_ENABLED: [
+    'PTT_META_AGENT_CONTENT_GENERATION_ENABLED',
+    'PTT_META_AGENT_LLM_ENABLED',
   ],
   PTT_META_AGENT_CONTENT_IMAGE_CHECK_REAL_ENABLED: [
     'PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED',
