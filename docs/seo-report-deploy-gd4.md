@@ -16,8 +16,9 @@ Chưa chạy trên production. Chưa bật cờ. Chưa tạo cron.
 2. `deploy/sql/seo-report-gd4b.sql` — `seo_report_period_snapshots`
 3. `deploy/sql/seo-report-gd4c.sql` — `seo_report_reconciliation_results`
 4. `deploy/sql/seo-report-gd4d.sql` — `seo_content_acceptance_checks`
+5. `deploy/sql/seo-report-gd4e.sql` — trigger giữ bản đã duyệt bất biến
 
-Rollback ngược: `gd4d`, `gd4c`, `gd4b`, `gd4a`.
+Rollback ngược: `gd4e`, `gd4d`, `gd4c`, `gd4b`, `gd4a`.
 
 ## Kết quả chu kỳ trên DB tạm
 

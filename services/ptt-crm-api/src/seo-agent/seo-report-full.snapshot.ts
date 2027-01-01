@@ -5,6 +5,8 @@ import { MonthlySnapshot } from './seo-monthly-report.types';
 import { pdfHealth } from './seo-report-pdf';
 import { reportIndexRate } from './seo-report-index-rate';
 import { seoReportMonthPeriod } from './seo-report-period';
+import { findUnverifiedNumbers } from './seo-monthly-report.util';
+import { snapshotNumberKeys } from './seo-report-full.figures';
 import {
   FULL_REPORT_SCHEMA_VERSION,
   FullReportSnapshot,
@@ -56,7 +58,7 @@ export function assembleFullSnapshot(bag: SnapshotReaderBag): FullReportSnapshot
     source('monthly', 'MH01', '/seo/agent/reports/monthly', 'seo_agent_gsc_daily', bag.period, range, bag.monthly, bag.monthlyReason),
     source('indexing', 'MH04', '/seo/technical?tab=indexing', 'seo_gsc_url_inspections', bag.period, indexingRange(bag.indexing, range), bag.indexing, bag.indexingReason),
     source('ga4', 'MH05', '/seo/reports', 'seo_ga4_channel_daily', bag.period, range, bag.ga4, bag.ga4?.reason ?? null),
-    source('content', 'MH06', '/seo/content', 'seo_content_period_plans', bag.period, range, bag.content, bag.content?.plannedReason ?? null),
+    source('content', 'MH06', '/seo/content', 'seo_content_period_plans', bag.period, range, bag.content, contentSourceReason(bag.content)),
     source('manual', 'MH20', '/seo/agent/reports/monthly?tab=inputs', 'seo_report_manual_inputs', bag.period, range, bag.manuals, bag.manualsReason),
     source('profiles', 'MH12', '/seo/authority', 'seo_competitor_profiles', bag.period, range, bag.profiles, bag.profilesReason),
     source('backlinks', 'MH12', '/seo/authority', 'seo_backlink_snapshots', bag.period, range, bag.backlinks, bag.backlinksReason),
@@ -64,7 +66,7 @@ export function assembleFullSnapshot(bag: SnapshotReaderBag): FullReportSnapshot
     source('mapping', 'MH09', '/seo/research', 'seo_keyword_url_map', bag.period, range, bag.mapping, bag.mappingReason),
     source('trends', 'MH10', '/seo/research?tab=trends', 'seo_trends_snapshots', bag.period, range, bag.trends, bag.trendsReason),
     source('depth', 'MH11', '/seo/ranks', 'seo_agent_rank_history', bag.period, range, bag.depth, bag.depthReason),
-    source('ai', 'MH14', '/seo/reports?tab=ai', 'seo_gsc_ai_daily', bag.period, range, bag.ai, bag.aiReason),
+    source('ai', 'MH14', '/seo/aeo?tab=ai-visibility', 'seo_gsc_ai_daily', bag.period, range, bag.ai, bag.aiReason),
   ];
 
   const index = reportIndexRate({
@@ -77,8 +79,7 @@ export function assembleFullSnapshot(bag: SnapshotReaderBag): FullReportSnapshot
   const existing = bag.monthly ? pdfHealth(bag.monthly)?.score ?? null : null;
   const values = collectValues(bag, range, index);
   const narrative = narrativeOf(bag);
-
-  return {
+  const snapshot: FullReportSnapshot = {
     schemaVersion: FULL_REPORT_SCHEMA_VERSION,
     customerId: bag.customerId,
     customerName: bag.customerName,
@@ -95,6 +96,14 @@ export function assembleFullSnapshot(bag: SnapshotReaderBag): FullReportSnapshot
     health: combineHealth(existing, quality.score),
     acceptance: bag.acceptance,
   };
+  if (snapshot.narrative.text) {
+    const unverified = findUnverifiedNumbers([snapshot.narrative.text], snapshotNumberKeys(snapshot));
+    snapshot.narrative = { ...snapshot.narrative, unverified };
+    if (unverified.length > 0 && snapshot.narrative.status === 'approved') {
+      snapshot.narrative = { ...snapshot.narrative, status: 'missing', reason: 'nhận xét có số không kiểm chứng được' };
+    }
+  }
+  return snapshot;
 }
 
 function source(
@@ -128,10 +137,10 @@ function indexingRange(screen: IndexingScreen | null, fallback: string): string 
   return `${days[0]}/${days[days.length - 1]}`;
 }
 
-function trendsRange(payload: unknown, fallback: string): string {
-  const snap = payload && typeof payload === 'object' ? (payload as { snapshot?: { compare_from?: string; compare_to?: string } }).snapshot : null;
-  if (snap?.compare_from && snap?.compare_to) return `${snap.compare_from}/${snap.compare_to}`;
-  return fallback;
+function contentSourceReason(content: ContentPeriodReport | null): string | null {
+  if (!content) return null;
+  if (content.publishedCount != null || content.indexedCount != null) return null;
+  return content.plannedReason ?? null;
 }
 
 function collectValues(bag: SnapshotReaderBag, range: string, index: FullReportSnapshot['indexRate']): ReportValue[] {
@@ -154,7 +163,7 @@ function collectValues(bag: SnapshotReaderBag, range: string, index: FullReportS
     ai?.gscAi?.siteImpressions ?? null,
     ai?.gscAi?.reason || bag.aiReason || 'chưa đồng bộ GSC AI',
     'MH14',
-    '/seo/reports?tab=ai',
+    '/seo/aeo?tab=ai-visibility',
     'seo_gsc_ai_daily',
     bag.period,
     range,

@@ -26,15 +26,15 @@ function fixtureBag(days: number): SnapshotReaderBag {
     },
     indexingReason: null,
     ga4: { flagOn: true, period: '2026-11', synced: true, reason: null, channels: [{ channel: 'Organic Search', sessions: 36, engagedSessions: 10, engagementRate: 0.4, eventCount: 2, keyEvents: 1 }], channelTotals: { sessions: 36, engagedSessions: 10, engagementRate: 0.4, eventCount: 2, keyEvents: 1 }, propertyTotals: { sessions: 36, engagedSessions: 10, engagementRate: 0.4, eventCount: 2, keyEvents: 1 }, reconciled: true, reconcileNote: null, previousPropertySessions: 40, sessionsChangeLabel: '+0%' },
-    content: { flagOn: true, period: '2026-11', plannedCount: 16, plannedReason: null, publishedCount: 12, publishedReason: null, indexedCount: 8, indexedReason: null, articlesWithoutIndexData: 0, articles: [], audit: [{ qualityScore: 70 }], auditReason: null, plan: null, manualLabel: null },
+    content: { flagOn: true, period: '2026-11', plannedCount: 16, plannedReason: null, publishedCount: 12, publishedReason: null, indexedCount: 8, indexedReason: null, articlesWithoutIndexData: 0, articles: [], audit: [{ url: 'https://example.test/a', qualityScore: 70 }], auditReason: null, plan: null, manualLabel: null },
     manuals: [], manualsReason: null,
     profiles: { comparison: [{ domain: 'doi-thu.test' }], reason: null }, profilesReason: null,
     backlinks: { rows: [{ role: 'client', backlinks: 12, referring_domains: 4, domain_rank: 18 }], reason: null }, backlinksReason: null,
-    metrics: { gaps: [], traffic: [{ etv: 15 }], gapReason: null, trafficReason: null }, metricsReason: null,
+    metrics: { gaps: [], traffic: [{ domain: 'khach.test', estimated_traffic: 15 }], ranks: [{ client_domain: 'khach.test' }], gapReason: null, trafficReason: null }, metricsReason: null,
     mapping: { approved: [{ keyword: 'seo' }], reason: null }, mappingReason: null,
     trends: { snapshot: { compare_period_label: 'tháng 11/2025' }, reason: null }, trendsReason: null,
     depth: { top10: 2, top100: 5, reason: null }, depthReason: null,
-    ai: { gscAi: { siteImpressions: 44, reason: null }, aiOverview: { checkedQueries: 6, reason: null }, wf05: { total: 9, reason: null } },
+    ai: { gscAi: { siteImpressions: 44, reason: null }, aiOverview: { checkedQueries: 6, reason: null }, wf05: { reason: null, engines: [{ engine: 'openai', results: 4, brandMentioned: 2, ownDomainCited: 1 }] } },
     aiReason: null,
     narrativeText: null, narrativeApproved: false, narrativeUnverified: [],
     acceptance: [],
@@ -65,8 +65,8 @@ describe('full report PDF', () => {
     const original = global.fetch;
     global.fetch = (async () => { throw new Error('network blocked'); }) as typeof fetch;
     try {
-      const first = await renderFullReportPdf(snapshot, { official: false });
-      const second = await renderFullReportPdf(snapshot, { official: false });
+      const first = await renderFullReportPdf(snapshot, { official: false, limits: [{ ruleCode: 'CL2', level: 'warn', passed: false, message: 'Tổng kênh GA4 lệch.' }] });
+      const second = await renderFullReportPdf(snapshot, { official: false, limits: [{ ruleCode: 'CL2', level: 'warn', passed: false, message: 'Tổng kênh GA4 lệch.' }] });
       expect(first.buffer.subarray(0, 4).toString()).toBe('%PDF');
       expect(createHash('sha256').update(first.buffer).digest('hex')).toBe(createHash('sha256').update(second.buffer).digest('hex'));
       const text = pdfText(first.buffer);
@@ -78,7 +78,17 @@ describe('full report PDF', () => {
       expect(text).toContain('BẢN NHÁP');
       expect(text).toContain('Chưa có dữ liệu');
       expect(text).toContain('Nguồn:');
+      expect(text).toContain('Giới hạn dữ liệu');
+      expect(text).toContain('CL2');
+      expect(text).toContain('15');
+      expect(text).toContain('openai');
+      expect(text).toContain('https://example.test/a');
+      expect(text).toContain('Nguồn: —');
+      expect(text).toMatch(/10\. Mục tiêu và KPI[\s\S]{0,240}Nguồn: —/);
       const model = buildFullReportModel(snapshot);
+      for (const item of model.chapters.flatMap((chapter) => chapter.items).filter((row) => row.status === 'ok')) {
+        expect(text).toContain(String(item.display));
+      }
       for (const key of ['gsc_clicks', 'organic_sessions', 'planned', 'kpi12']) {
         const item = model.chapters.flatMap((chapter) => chapter.items).find((row) => row.key === key);
         expect(text).toContain(String(item?.display));

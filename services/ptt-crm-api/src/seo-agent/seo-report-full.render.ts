@@ -14,15 +14,24 @@ export interface RenderedReport {
   pageCount: number;
 }
 
-export function renderFullReportPdf(snapshot: FullReportSnapshot, options: { official: boolean }): Promise<RenderedReport> {
+export interface ReportLimit {
+  ruleCode: string;
+  level: string;
+  passed: boolean;
+  message: string;
+}
+
+export function renderFullReportPdf(snapshot: FullReportSnapshot, options: { official: boolean; limits?: ReportLimit[] }): Promise<RenderedReport> {
   const model = buildFullReportModel(snapshot);
-  return renderPass(snapshot, model, options.official, null).then((first) => renderPass(snapshot, model, options.official, first.pageMap));
+  const limits = options.limits ?? [];
+  return renderPass(snapshot, model, options.official, limits, null).then((first) => renderPass(snapshot, model, options.official, limits, first.pageMap));
 }
 
 function renderPass(
   snapshot: FullReportSnapshot,
   model: FullReportModel,
   official: boolean,
+  limits: ReportLimit[],
   knownPages: Record<string, number> | null,
 ): Promise<RenderedReport> {
   const fonts = {
@@ -71,7 +80,7 @@ function renderPass(
         page += 1;
       };
       const ensure = (need: number) => {
-        if (doc.y + need > BOTTOM) addPage();
+        if (doc.y + need + 36 > BOTTOM) addPage();
       };
 
       // Cover
@@ -121,16 +130,34 @@ function renderPass(
             doc.font('Regular').fontSize(10).fillColor('#1c2421').text(`${row.url || 'URL'} · điểm ${row.qualityScore ?? 'Chưa có dữ liệu'}`, LEFT, doc.y + 2, { width: WIDTH });
           }
         }
-        const source = snapshot.sources.find((row) => row.screen === chapter.items[0]?.sourceScreen) ?? snapshot.sources[0];
+        const placeholder = chapter.status === 'placeholder' || Number(chapter.id) >= 10;
+        const screen = chapter.items.find((item) => item.sourceScreen && item.sourceScreen !== 'GĐ5')?.sourceScreen;
+        const source = placeholder ? null : snapshot.sources.find((row) => row.screen === screen)
+          ?? (screen === 'MH07' ? snapshot.sources.find((row) => row.key === 'content') : null)
+          ?? (screen === 'MH03' ? snapshot.sources.find((row) => row.key === 'monthly') : null)
+          ?? null;
         ensure(28);
         doc.font('Regular').fontSize(9).fillColor('#5c6b66').text(
-          `Nguồn: ${source?.screen || 'CRM'} · ${source?.table || 'snapshot'} · cập nhật ${snapshot.closedAt}`,
+          placeholder
+            ? 'Nguồn: — · phần tư vấn thuộc GĐ5'
+            : `Nguồn: ${source?.screen || screen || '—'} · ${source?.table || 'snapshot'} · cập nhật ${snapshot.closedAt}`,
           LEFT,
           doc.y + 10,
           { width: WIDTH },
         );
         if (chapter.id === '04') drawBars(doc, snapshot);
-        if (chapter.id !== '14') addPage();
+        addPage();
+      }
+      mark('ref:limits');
+      doc.font('Bold').fontSize(20).fillColor('#1f4d3a').text('Giới hạn dữ liệu', LEFT, 48, { width: WIDTH });
+      const openLimits = limits.filter((row) => !row.passed);
+      if (openLimits.length === 0) {
+        doc.font('Regular').fontSize(12).fillColor('#1c2421').text('Không có cảnh báo hoặc lỗi đối soát.', LEFT, doc.y + 8, { width: WIDTH });
+      } else {
+        for (const row of openLimits) {
+          ensure(24);
+          doc.font('Regular').fontSize(11).fillColor('#1c2421').text(`${row.ruleCode} · ${row.level} · ${row.message}`, LEFT, doc.y + 4, { width: WIDTH });
+        }
       }
       footer();
       doc.end();

@@ -43,10 +43,9 @@ describe('full report snapshot close', () => {
       {
         tablesReady: async () => true,
         ensurePeriod: async () => undefined,
-        nextVersion: async () => 1,
-        insertSnapshot,
+        closeWithReconciliation: insertSnapshot,
+        withPeriodLock: async (_customerId: string, _period: string, fn: () => Promise<unknown>) => fn(),
         listAcceptance: async () => [],
-        replaceReconciliation: async () => undefined,
       } as never,
       { customerSites: async () => ({ name: 'Khách', sites: [{ id: 's', domain: 'example.test', clientId: 'c1', projectId: null }] }) } as never,
       { context: async () => ({ snapshot: null, narrativeValid: false, state: { kind: 'none' } }) } as never,
@@ -69,6 +68,35 @@ describe('full report snapshot close', () => {
     } finally {
       global.fetch = original;
     }
+  });
+
+  it('does not keep a snapshot when reconciliation cannot be stored', async () => {
+    process.env.SEO_REPORT_FULL_ENABLED = '1';
+    const closeWithReconciliation = jest.fn(async () => { throw new Error('reconciliation write failed'); });
+    const svc = new SeoReportFullService(
+      {
+        tablesReady: async () => true,
+        ensurePeriod: async () => undefined,
+        closeWithReconciliation,
+        withPeriodLock: async (_customerId: string, _period: string, fn: () => Promise<unknown>) => fn(),
+        listAcceptance: async () => [],
+      } as never,
+      { customerSites: async () => ({ name: 'Khách', sites: [{ id: 's', domain: 'example.test', clientId: 'c1', projectId: null }] }) } as never,
+      { context: async () => ({ snapshot: null, narrativeValid: false, state: { kind: 'none' } }) } as never,
+      { readForCustomer: async () => null } as never,
+      { readForCustomer: async () => null } as never,
+      { readForCustomer: async () => null } as never,
+      { readManualInputsForReport: async () => [] } as never,
+      { readProfilesForReport: async () => ({ reason: 'chưa nhập' }) } as never,
+      { readBacklinksForReport: async () => ({ reason: 'lỗi nguồn' }) } as never,
+      { readMetricsForReport: async () => ({ reason: 'tắt cờ' }) } as never,
+      { readMappingForReport: async () => ({ reason: 'chưa có mapping' }) } as never,
+      { readTrendsForReport: async () => ({ reason: 'chưa có Trends' }) } as never,
+      { readDepthForReport: async () => ({ reason: 'tắt cờ' }) } as never,
+      { readAiVisibilityForReport: async () => ({ gscAi: { siteImpressions: null, reason: 'tắt cờ' } }) } as never,
+    );
+    await expect(svc.closeSnapshot('5', '2026-11', { restricted: false, allowedClientIds: [] }, 'seo@example.test')).rejects.toThrow('reconciliation write failed');
+    expect(closeWithReconciliation).toHaveBeenCalled();
   });
 
   it('rejects a customer outside the staff scope', async () => {

@@ -1,4 +1,5 @@
 import { FullReportSnapshot, ReportValue, missingDisplay } from './seo-report-full.types';
+import { auditCount, clientBacklink, clientTraffic, gapCount, wf05Display, wf05Engines } from './seo-report-full.figures';
 
 export interface ReportItem {
   key: string;
@@ -155,17 +156,19 @@ function chapter06(snapshot: FullReportSnapshot): ReportChapter {
 }
 
 function chapter07(snapshot: FullReportSnapshot): ReportChapter {
-  const backlinks = sourcePayload(snapshot, 'backlinks') as { rows?: Array<{ role?: string; backlinks?: number | null; referring_domains?: number | null; domain_rank?: number | null }>; reason?: string | null } | null;
-  const metrics = sourcePayload(snapshot, 'metrics') as { gaps?: unknown[]; traffic?: Array<{ etv?: number | null }>; reason?: string | null; trafficReason?: string | null; gapReason?: string | null } | null;
+  const backlinks = sourcePayload(snapshot, 'backlinks') as { reason?: string | null } | null;
+  const metrics = sourcePayload(snapshot, 'metrics') as { reason?: string | null; trafficReason?: string | null; gapReason?: string | null } | null;
   const ai = sourcePayload(snapshot, 'ai') as { aiOverview?: { checkedQueries?: number | null; reason?: string | null } } | null;
-  const own = backlinks?.rows?.find((row) => row.role === 'client') ?? backlinks?.rows?.[0];
+  const own = clientBacklink(snapshot);
+  const traffic = clientTraffic(snapshot);
+  const gaps = gapCount(snapshot);
   const items = [
-    textItem('backlinks', 'Backlink', own?.backlinks == null ? null : String(own.backlinks), backlinks?.reason || sourceReason(snapshot, 'backlinks') || 'chưa có snapshot backlink trong kỳ', 'MH12', '/seo/authority'),
-    textItem('domain_rank', 'Domain Rank (DataForSEO)', own?.domain_rank == null ? null : String(own.domain_rank), backlinks?.reason || 'chưa có Domain Rank', 'MH12', '/seo/authority'),
-    textItem('referring', 'Referring domains', own?.referring_domains == null ? null : String(own.referring_domains), backlinks?.reason || 'chưa có referring domains', 'MH12', '/seo/authority'),
-    textItem('traffic', 'Lưu lượng ước tính', metrics?.traffic?.[0]?.etv == null ? null : String(metrics.traffic[0].etv), metrics?.trafficReason || metrics?.reason || sourceReason(snapshot, 'metrics') || 'chưa có lưu lượng ước tính', 'MH13', '/seo/authority'),
-    textItem('gap', 'Keyword gap', metrics?.gaps ? `${metrics.gaps.length}` : null, metrics?.gapReason || metrics?.reason || 'chưa có keyword gap', 'MH13', '/seo/authority'),
-    textItem('ai_overview', 'AI Overview', ai?.aiOverview?.checkedQueries == null ? null : String(ai.aiOverview.checkedQueries), ai?.aiOverview?.reason || sourceReason(snapshot, 'ai') || 'chưa kiểm AI Overview', 'MH14', '/seo/reports?tab=ai'),
+    textItem('backlinks', 'Backlink', own.backlinks == null ? null : String(own.backlinks), backlinks?.reason || sourceReason(snapshot, 'backlinks') || 'chưa có snapshot backlink trong kỳ', 'MH12', '/seo/authority'),
+    textItem('domain_rank', 'Domain Rank (DataForSEO)', own.domainRank == null ? null : String(own.domainRank), backlinks?.reason || 'chưa có Domain Rank', 'MH12', '/seo/authority'),
+    textItem('referring', 'Referring domains', own.referring == null ? null : String(own.referring), backlinks?.reason || 'chưa có referring domains', 'MH12', '/seo/authority'),
+    textItem('traffic', 'Lưu lượng ước tính', traffic == null ? null : String(traffic), metrics?.trafficReason || metrics?.reason || sourceReason(snapshot, 'metrics') || 'chưa có lưu lượng ước tính của domain khách', 'MH13', '/seo/authority'),
+    textItem('gap', 'Keyword gap', gaps == null ? null : `${gaps}`, metrics?.gapReason || metrics?.reason || 'chưa có keyword gap', 'MH13', '/seo/authority'),
+    textItem('ai_overview', 'AI Overview', ai?.aiOverview?.checkedQueries == null ? null : String(ai.aiOverview.checkedQueries), ai?.aiOverview?.reason || sourceReason(snapshot, 'ai') || 'chưa kiểm AI Overview', 'MH14', '/seo/aeo?tab=ai-visibility'),
     placeholderItem('structure', 'Cấu trúc trang'),
     placeholderItem('content_strategy', 'Chiến lược nội dung'),
     placeholderItem('advantage', 'Lợi thế'),
@@ -186,7 +189,7 @@ function chapter08(snapshot: FullReportSnapshot): ReportChapter {
     ? snapshot.acceptance.map((row) => `${row.url} · ${row.checkItem}: ${row.passed ? 'đạt' : 'không đạt'}`).join('; ')
     : null;
   return finish('08', 'Chất lượng nội dung', [
-    textItem('audit', 'Audit on-page', content?.audit?.length ? `${content.audit.length} trang` : null, content?.auditReason || 'chưa crawl audit nội dung', 'MH07', '/seo/content?tab=audit'),
+    textItem('audit', 'Audit on-page', auditCount(snapshot) == null ? null : `${auditCount(snapshot)} trang`, content?.auditReason || 'chưa crawl audit nội dung', 'MH07', '/seo/content?tab=audit'),
     textItem('quality', 'Điểm chất lượng nội dung', snapshot.contentQuality.score == null ? null : quality, snapshot.contentQuality.reason || 'chưa có điểm chất lượng', 'MH07', '/seo/content?tab=audit'),
     textItem('health', 'Điểm sức khoẻ tổng', snapshot.health.score == null ? null : health, snapshot.health.note || 'thiếu điểm sức khoẻ', 'MH07', '/seo/content?tab=audit'),
     textItem('acceptance', 'Checklist nghiệm thu', checks, 'chưa có checklist đã duyệt', 'MH07', '/seo/content?tab=audit'),
@@ -195,14 +198,17 @@ function chapter08(snapshot: FullReportSnapshot): ReportChapter {
 
 function chapter09(snapshot: FullReportSnapshot): ReportChapter {
   const ai = sourcePayload(snapshot, 'ai') as {
-    gscAi?: { siteImpressions?: number | null; reason?: string | null };
     aiOverview?: { checkedQueries?: number | null; reason?: string | null };
-    wf05?: { mentioned?: number | null; reason?: string | null; total?: number | null };
+    wf05?: { reason?: string | null };
   } | null;
+  const engines = wf05Engines(snapshot);
+  const wf05Items = engines.length
+    ? engines.map((engine) => textItem(`wf05_${engine.engine}`, `WF05 ${engine.engine}`, wf05Display(engine), ai?.wf05?.reason || 'chưa có kết quả WF05', 'MH14', '/seo/aeo?tab=ai-visibility'))
+    : [textItem('wf05', 'WF05', null, ai?.wf05?.reason || sourceReason(snapshot, 'ai') || 'chưa có kết quả WF05', 'MH14', '/seo/aeo?tab=ai-visibility')];
   return finish('09', 'Hiện diện AI', [
     itemFrom(snapshot, 'ai_impressions'),
-    textItem('ai_overview_sep', 'AI Overview', ai?.aiOverview?.checkedQueries == null ? null : String(ai.aiOverview.checkedQueries), ai?.aiOverview?.reason || 'chưa kiểm AI Overview', 'MH14', '/seo/reports?tab=ai'),
-    textItem('wf05', 'WF05', ai?.wf05?.total == null ? null : String(ai.wf05.total), ai?.wf05?.reason || 'chưa có kết quả WF05', 'MH14', '/seo/reports?tab=ai'),
+    textItem('ai_overview_sep', 'AI Overview', ai?.aiOverview?.checkedQueries == null ? null : String(ai.aiOverview.checkedQueries), ai?.aiOverview?.reason || 'chưa kiểm AI Overview', 'MH14', '/seo/aeo?tab=ai-visibility'),
+    ...wf05Items,
   ], ['Ba nguồn AI được giữ tách riêng.']);
 }
 

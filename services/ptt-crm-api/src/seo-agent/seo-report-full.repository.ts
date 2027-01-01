@@ -123,7 +123,7 @@ export class SeoReportFullRepository implements OnModuleDestroy {
     return result.rows.length > 0;
   }
 
-  async updateStatus(id: string, patch: Record<string, unknown>): Promise<SnapshotVersionRow> {
+  async updateStatus(id: string, patch: Record<string, unknown>, expectedStatus: string): Promise<SnapshotVersionRow | null> {
     const allowed = [
       'status', 'submitted_by', 'submitted_at', 'approved_by', 'approved_at',
       'rejected_by', 'rejected_at', 'reject_reason', 'withdrawn_by', 'withdrawn_at', 'withdraw_reason',
@@ -136,11 +136,100 @@ export class SeoReportFullRepository implements OnModuleDestroy {
       sets.push(`${key} = $${values.length}`);
     }
     values.push(id);
+    values.push(expectedStatus);
     const result = await this.db().query(
-      `UPDATE seo_report_period_snapshots SET ${sets.join(', ')} WHERE id = $${values.length}::uuid RETURNING *`,
+      `UPDATE seo_report_period_snapshots SET ${sets.join(', ')}
+        WHERE id = $${values.length - 1}::uuid AND status = $${values.length}
+        RETURNING *`,
       values,
     );
-    return mapSnapshot(result.rows[0]);
+    return result.rows[0] ? mapSnapshot(result.rows[0]) : null;
+  }
+
+  async withPeriodLock<T>(customerId: string, period: string, fn: () => Promise<T>): Promise<T> {
+    const client = await this.db().connect();
+    try {
+      await client.query('SELECT pg_advisory_lock(hashtext($1), hashtext($2))', [customerId, period]);
+      return await fn();
+    } finally {
+      await client.query('SELECT pg_advisory_unlock(hashtext($1), hashtext($2))', [customerId, period]);
+      client.release();
+    }
+  }
+
+  async closeWithReconciliation(input: {
+    customerId: string;
+    period: string;
+    data: FullReportSnapshot;
+    dataHash: string;
+    createdBy: string;
+    checks: Array<{ ruleCode: string; level: 'block' | 'warn'; passed: boolean; message: string; details: unknown }>;
+  }): Promise<SnapshotVersionRow> {
+    return this.withTransaction(async (client) => {
+      const versionResult = await client.query(
+        `SELECT COALESCE(MAX(version), 0) + 1 AS version
+           FROM seo_report_period_snapshots
+          WHERE customer_id = $1::bigint AND period = $2`,
+        [input.customerId, input.period],
+      );
+      const version = Number(versionResult.rows[0]?.version ?? 1);
+      const inserted = await client.query(
+        `INSERT INTO seo_report_period_snapshots
+           (customer_id, period, version, schema_version, data_json, data_hash, status, created_by)
+         VALUES ($1::bigint, $2, $3, $4, $5::jsonb, $6, 'draft', $7)
+         RETURNING *`,
+        [input.customerId, input.period, version, input.data.schemaVersion, JSON.stringify(input.data), input.dataHash, input.createdBy],
+      );
+      const saved = mapSnapshot(inserted.rows[0]);
+      for (const row of input.checks) {
+        await client.query(
+          `INSERT INTO seo_report_reconciliation_results
+             (snapshot_id, rule_code, level, passed, message, details_json)
+           VALUES ($1::uuid, $2, $3, $4, $5, $6::jsonb)`,
+          [saved.id, row.ruleCode, row.level, row.passed, row.message, JSON.stringify(row.details ?? {})],
+        );
+      }
+      return saved;
+    });
+  }
+
+  async approveVersion(input: {
+    id: string;
+    customerId: string;
+    period: string;
+    actor: string;
+    approvedAt: string;
+  }): Promise<SnapshotVersionRow | null> {
+    return this.withTransaction(async (client) => {
+      await client.query(
+        `SELECT id FROM seo_report_period_snapshots
+          WHERE customer_id = $1::bigint AND period = $2
+          FOR UPDATE`,
+        [input.customerId, input.period],
+      );
+      const current = await client.query(
+        `SELECT id FROM seo_report_period_snapshots
+          WHERE customer_id = $1::bigint AND period = $2 AND status = 'approved'
+          FOR UPDATE`,
+        [input.customerId, input.period],
+      );
+      if (current.rows[0]) {
+        await client.query(
+          `UPDATE seo_report_period_snapshots
+              SET status = 'superseded', withdrawn_by = $2, withdrawn_at = $3, withdraw_reason = 'có bản duyệt mới'
+            WHERE id = $1::uuid AND status = 'approved'`,
+          [current.rows[0].id, input.actor, input.approvedAt],
+        );
+      }
+      const approved = await client.query(
+        `UPDATE seo_report_period_snapshots
+            SET status = 'approved', approved_by = $2, approved_at = $3
+          WHERE id = $1::uuid AND status = 'pending_approval'
+          RETURNING *`,
+        [input.id, input.actor, input.approvedAt],
+      );
+      return approved.rows[0] ? mapSnapshot(approved.rows[0]) : null;
+    });
   }
 
   async replaceReconciliation(snapshotId: string, rows: Array<{

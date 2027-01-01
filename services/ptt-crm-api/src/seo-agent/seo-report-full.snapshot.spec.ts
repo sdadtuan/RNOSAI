@@ -50,6 +50,15 @@ describe('full report snapshot', () => {
     expect(snapshot.narrative.reason).toBe('nhận xét chưa duyệt');
   });
 
+  it('keeps the content source when published articles exist even if the plan is unapproved', () => {
+    const snapshot = assembleFullSnapshot(bag({
+      content: { flagOn: true, period: '2026-11', plannedCount: null, plannedReason: 'Chưa có dữ liệu. Lý do: kế hoạch chưa được CEO/MKL duyệt.', publishedCount: 4, publishedReason: null, indexedCount: 2, indexedReason: null, articlesWithoutIndexData: 0, articles: [], audit: [], auditReason: null, plan: null, manualLabel: null },
+      monthlyReason: null,
+    }));
+    expect(snapshot.sources.find((row) => row.key === 'content')?.status).toBe('ok');
+    expect(snapshot.sources.find((row) => row.key === 'ai')?.route).toBe('/seo/aeo?tab=ai-visibility');
+  });
+
   it('hashes the same snapshot the same way', () => {
     const snapshot = assembleFullSnapshot(bag());
     expect(fullSnapshotHash(snapshot as unknown as Record<string, unknown>))

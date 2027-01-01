@@ -81,13 +81,25 @@ export class SeoReportFullService {
     const customer = await this.assertCustomer(customerId, scope);
     const data = await this.buildSnapshot(customerId, customer.name, period, scope, now);
     const hash = fullSnapshotHash(data as unknown as Record<string, unknown>);
+    return this.repo.withPeriodLock(customerId, period, () => this.closeSnapshotUnlocked(customerId, period, data, hash, actor));
+  }
+
+  private async closeSnapshotUnlocked(customerId: string, period: string, data: FullReportSnapshot, hash: string, actor: string) {
     const bounds = seoReportMonthPeriod(period)!;
     await this.repo.ensurePeriod({ customerId, period, periodStart: bounds.periodStart, periodEnd: bounds.periodEnd });
-    const version = await this.repo.nextVersion(customerId, period);
-    const saved = await this.repo.insertSnapshot({ customerId, period, version, data, dataHash: hash, createdBy: actor });
     const checks = reconcileReport(data, buildFullReportModel(data));
-    await this.repo.replaceReconciliation(saved.id, checks);
-    return { enabled: true, schemaReady: true, snapshot: saved, reconciliation: checks };
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const saved = await this.repo.closeWithReconciliation({ customerId, period, data, dataHash: hash, createdBy: actor, checks });
+        return { enabled: true, schemaReady: true, snapshot: saved, reconciliation: checks };
+      } catch (err) {
+        if (!isUniqueViolation(err) || attempt === 1) {
+          if (isUniqueViolation(err)) throw new ConflictException({ error: 'report_version_conflict' });
+          throw err;
+        }
+      }
+    }
+    throw new ConflictException({ error: 'report_version_conflict' });
   }
 
   async buildSnapshot(customerId: string, customerName: string | null, period: string, scope: ClientScope, now = new Date()): Promise<FullReportSnapshot> {
@@ -170,12 +182,20 @@ export class SeoReportFullService {
     let created = 0;
     let skipped = 0;
     for (const customerId of customers) {
-      if (await this.repo.hasAnyVersion(customerId, period)) {
-        skipped += 1;
-        continue;
-      }
-      const result = await this.closeSnapshot(customerId, period, OPEN, 'seo-report-cron', now);
-      if ('snapshot' in result) created += 1;
+      const outcome = await this.repo.withPeriodLock(customerId, period, async () => {
+        if (await this.repo.hasAnyVersion(customerId, period)) return 'skipped';
+        try {
+          const customer = await this.assertCustomer(customerId, OPEN);
+          const data = await this.buildSnapshot(customerId, customer.name, period, OPEN, now);
+          const hash = fullSnapshotHash(data as unknown as Record<string, unknown>);
+          const result = await this.closeSnapshotUnlocked(customerId, period, data, hash, 'seo-report-cron');
+          return 'snapshot' in result ? 'created' : 'skipped';
+        } catch (err) {
+          if (err instanceof ConflictException) return 'skipped';
+          throw err;
+        }
+      });
+      if (outcome === 'created') created += 1;
       else skipped += 1;
     }
     return { enabled: true, created, skipped, period, reason: null };
@@ -212,21 +232,32 @@ export class SeoReportFullService {
     const row = await this.requireVersion(customerId, periodRaw, version, scope);
     if (row.status !== 'draft') throw new ConflictException({ error: 'invalid_report_status', expected: 'draft' });
     const checks = await this.repo.listReconciliation(row.id);
+    if (checks.length !== 16) throw new ConflictException({ error: 'reconciliation_incomplete' });
     if (hasBlockingFailure(checks.map((item) => ({ ruleCode: item.ruleCode, level: item.level, passed: item.passed, message: item.message, details: {} })))) {
       throw new ConflictException({ error: 'reconciliation_blocked', failures: checks.filter((item) => item.level === 'block' && !item.passed) });
     }
-    return this.repo.updateStatus(row.id, { status: 'pending_approval', submitted_by: actor, submitted_at: new Date().toISOString() });
+    return this.requireUpdated(await this.repo.updateStatus(row.id, { status: 'pending_approval', submitted_by: actor, submitted_at: new Date().toISOString() }, 'draft'), 'draft');
   }
 
   async approve(customerId: string, periodRaw: string | undefined, version: number, scope: ClientScope, actor: string, position: string | null) {
     assertReportApprover(position);
     const row = await this.requireVersion(customerId, periodRaw, version, scope);
     if (row.status !== 'pending_approval') throw new ConflictException({ error: 'invalid_report_status', expected: 'pending_approval' });
-    const current = await this.repo.currentApproved(customerId, row.period);
-    if (current) {
-      await this.repo.updateStatus(current.id, { status: 'superseded', withdrawn_by: actor, withdrawn_at: new Date().toISOString(), withdraw_reason: 'có bản duyệt mới' });
+    const customer = await this.assertCustomer(customerId, scope);
+    const live = await this.buildSnapshot(customerId, customer.name, row.period, scope);
+    if (fullSnapshotHash(live as unknown as Record<string, unknown>) !== row.dataHash) {
+      throw new ConflictException({ error: 'report_data_changed' });
     }
-    return this.repo.updateStatus(row.id, { status: 'approved', approved_by: actor, approved_at: new Date().toISOString() });
+    const checks = await this.repo.listReconciliation(row.id);
+    if (checks.length !== 16) throw new ConflictException({ error: 'reconciliation_incomplete' });
+    if (checks.some((item) => item.level === 'block' && !item.passed)) throw new ConflictException({ error: 'reconciliation_blocked' });
+    return this.requireUpdated(await this.repo.approveVersion({
+      id: row.id,
+      customerId,
+      period: row.period,
+      actor,
+      approvedAt: new Date().toISOString(),
+    }), 'pending_approval');
   }
 
   async reject(customerId: string, periodRaw: string | undefined, version: number, scope: ClientScope, actor: string, position: string | null, reason: string) {
@@ -234,7 +265,7 @@ export class SeoReportFullService {
     const row = await this.requireVersion(customerId, periodRaw, version, scope);
     if (row.status !== 'pending_approval') throw new ConflictException({ error: 'invalid_report_status', expected: 'pending_approval' });
     if (!reason.trim()) throw new BadRequestException({ error: 'reject_reason_required' });
-    return this.repo.updateStatus(row.id, { status: 'rejected', rejected_by: actor, rejected_at: new Date().toISOString(), reject_reason: reason.trim() });
+    return this.requireUpdated(await this.repo.updateStatus(row.id, { status: 'rejected', rejected_by: actor, rejected_at: new Date().toISOString(), reject_reason: reason.trim() }, 'pending_approval'), 'pending_approval');
   }
 
   async withdraw(customerId: string, periodRaw: string | undefined, version: number, scope: ClientScope, actor: string, position: string | null, reason: string) {
@@ -242,7 +273,7 @@ export class SeoReportFullService {
     const row = await this.requireVersion(customerId, periodRaw, version, scope);
     if (row.status !== 'approved') throw new ConflictException({ error: 'invalid_report_status', expected: 'approved' });
     if (!reason.trim()) throw new BadRequestException({ error: 'withdraw_reason_required' });
-    return this.repo.updateStatus(row.id, { status: 'superseded', withdrawn_by: actor, withdrawn_at: new Date().toISOString(), withdraw_reason: reason.trim() });
+    return this.requireUpdated(await this.repo.updateStatus(row.id, { status: 'superseded', withdrawn_by: actor, withdrawn_at: new Date().toISOString(), withdraw_reason: reason.trim() }, 'approved'), 'approved');
   }
 
   async exportPdf(customerId: string, periodRaw: string | undefined, version: number, scope: ClientScope, official: boolean) {
@@ -256,8 +287,14 @@ export class SeoReportFullService {
       const checks = await this.repo.listReconciliation(row.id);
       if (checks.some((item) => item.level === 'block' && !item.passed)) throw new ConflictException({ error: 'reconciliation_blocked' });
     }
-    const rendered = await renderFullReportPdf(row.data, { official: official && row.status === 'approved' });
+    const checks = await this.repo.listReconciliation(row.id);
+    const rendered = await renderFullReportPdf(row.data, { official: official && row.status === 'approved', limits: checks });
     return { buffer: rendered.buffer, filename: `bao-cao-seo-geo_${row.period}_v${row.version}${official ? '' : '_nhap'}.pdf` };
+  }
+
+  private requireUpdated(row: SnapshotVersionRow | null, expected: string): SnapshotVersionRow {
+    if (!row) throw new ConflictException({ error: 'invalid_report_status', expected });
+    return row;
   }
 
   private async requireVersion(customerId: string, periodRaw: string | undefined, version: number, scope: ClientScope) {
@@ -327,6 +364,10 @@ export class SeoReportFullService {
       return { value: null, reason: flagOff ? 'tắt cờ' : (message || 'lỗi nguồn') };
     }
   }
+}
+
+function isUniqueViolation(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && (err as { code?: string }).code === '23505');
 }
 
 function reasonOf(value: unknown): string | null {

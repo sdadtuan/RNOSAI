@@ -55,7 +55,9 @@ import { SeoCronSecretGuard } from '../seo-cron/seo-cron-secret.guard';
 
 @Module({
   imports: [StaffAuthModule, StaffClientScopeModule, StaffNotificationsModule],
-  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController, SeoCompetitorProfilesController, SeoBacklinksController, SeoCompetitorMetricsController, SeoKeywordMappingController, SeoTrendsController, SeoRankDepthController, SeoGscAiController, SeoAiOverviewController, SeoAiVisibilityController, SeoReportFullController, SeoReportFullScheduleController],
+  // Static report routes must register before SeoAgentController `reports/:id`,
+  // otherwise Nest treats "indexing", "ga4", and the other source screens as a report id.
+  controllers: [SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController, SeoCompetitorProfilesController, SeoBacklinksController, SeoCompetitorMetricsController, SeoKeywordMappingController, SeoTrendsController, SeoRankDepthController, SeoGscAiController, SeoAiOverviewController, SeoAiVisibilityController, SeoReportFullController, SeoReportFullScheduleController, SeoAgentController],
   providers: [
     SeoAgentRepository,
     SeoResultsRepository,

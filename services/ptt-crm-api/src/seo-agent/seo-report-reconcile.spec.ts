@@ -25,7 +25,7 @@ function baseBag(): SnapshotReaderBag {
     mapping: { approved: [], reason: null }, mappingReason: null,
     trends: { snapshot: { compare_period_label: 'tháng 11/2025', compare_from: '2025-11-01', compare_to: '2025-11-30' }, reason: null }, trendsReason: null,
     depth: { top10: 1, top100: 1, reason: null }, depthReason: null,
-    ai: { gscAi: { siteImpressions: 20, pages: [{ impressions: 3 }], reason: null }, aiOverview: { checkedQueries: 2, reason: null }, wf05: { total: 4, reason: null } },
+    ai: { gscAi: { siteImpressions: 20, pages: [{ impressions: 3 }], reason: null }, aiOverview: { checkedQueries: 2, reason: null }, wf05: { reason: null, engines: [{ engine: 'openai', results: 4, brandMentioned: 2, ownDomainCited: 1 }] } },
     aiReason: null,
     narrativeText: null, narrativeApproved: false, narrativeUnverified: [], acceptance: [],
   };
@@ -99,6 +99,16 @@ describe('monthly report reconciliation', () => {
     expect(reconcileReport(snapshot, model).find((row) => row.ruleCode === 'CL8')?.passed).toBe(false);
   });
 
+  it('CL8 does not block only because published exceeds planned', () => {
+    const { snapshot, model } = run((bag) => {
+      if (bag.content) {
+        bag.content.plannedCount = 4;
+        bag.content.publishedCount = 10;
+      }
+    });
+    expect(reconcileReport(snapshot, model).find((row) => row.ruleCode === 'CL8')?.passed).toBe(true);
+  });
+
   it('CL9 blocks Trends without a comparison period', () => {
     const row = failed('CL9', (bag) => { bag.trends = { snapshot: { compare_period_label: '' }, reason: null }; });
     expect(row?.passed).toBe(false);
@@ -134,15 +144,39 @@ describe('monthly report reconciliation', () => {
     expect(row?.passed).toBe(false);
   });
 
+  it('CL13 accepts a payload number written with a thousand separator', () => {
+    const row = failed('CL13', (bag) => {
+      if (bag.monthly?.kpis) bag.monthly.kpis['8'] = 4000;
+      bag.narrativeApproved = true;
+      bag.narrativeText = 'Có 4.000 hiển thị.';
+    });
+    expect(row?.passed).toBe(true);
+  });
+
   it('CL14 blocks a number without a source screen', () => {
     const { snapshot, model } = run();
     model.chapters[0].items[0].sourceRoute = '';
     expect(reconcileReport(snapshot, model).find((row) => row.ruleCode === 'CL14')?.passed).toBe(false);
   });
 
+  it('CL14 blocks a source route that is not a CRM screen', () => {
+    const { snapshot, model } = run();
+    model.chapters[0].items[0].sourceRoute = '/seo/khong-co';
+    expect(reconcileReport(snapshot, model).find((row) => row.ruleCode === 'CL14')?.passed).toBe(false);
+  });
+
   it('CL15 blocks a model number that differs from the source snapshot', () => {
     const { snapshot, model } = run();
     model.chapters[0].items[0].value = 1;
+    expect(reconcileReport(snapshot, model).find((row) => row.ruleCode === 'CL15')?.passed).toBe(false);
+  });
+
+  it('CL15 blocks a computed traffic figure that differs from the client payload row', () => {
+    const { snapshot, model } = run((bag) => {
+      bag.metrics = { gaps: [], traffic: [{ domain: 'khach.test', estimated_traffic: 90 }], ranks: [{ client_domain: 'khach.test' }], trafficReason: null };
+    });
+    const traffic = model.chapters.find((chapter) => chapter.id === '07')?.items.find((item) => item.key === 'traffic');
+    if (traffic) { traffic.value = '12'; traffic.display = '12'; traffic.status = 'ok'; }
     expect(reconcileReport(snapshot, model).find((row) => row.ruleCode === 'CL15')?.passed).toBe(false);
   });
 

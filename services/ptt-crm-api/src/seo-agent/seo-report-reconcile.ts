@@ -1,5 +1,22 @@
+import { findUnverifiedNumbers } from './seo-monthly-report.util';
+import { auditCount, clientBacklink, clientTraffic, gapCount, mappingCount, profileCount, snapshotNumberKeys, wf05Display, wf05Engines } from './seo-report-full.figures';
 import { FullReportModel } from './seo-report-full.model';
 import { FullReportSnapshot } from './seo-report-full.types';
+
+const CRM_ROUTES = new Set([
+  '/seo/agent/reports/monthly',
+  '/seo/agent/reports/monthly?tab=inputs',
+  '/seo/technical',
+  '/seo/technical?tab=indexing',
+  '/seo/reports',
+  '/seo/content',
+  '/seo/content?tab=audit',
+  '/seo/authority',
+  '/seo/research',
+  '/seo/research?tab=trends',
+  '/seo/ranks',
+  '/seo/aeo?tab=ai-visibility',
+]);
 
 export interface ReconcileResult {
   ruleCode: string;
@@ -106,13 +123,12 @@ function cl7(snapshot: FullReportSnapshot, model: FullReportModel): ReconcileRes
 }
 
 function cl8(model: FullReportModel): ReconcileResult {
-  const planned = model.chapters.flatMap((chapter) => chapter.items.filter((item) => item.key === 'planned' && item.status === 'ok').map((item) => item.value));
-  const published = model.chapters.find((chapter) => chapter.id === '02')?.items.find((item) => item.key === 'published');
-  const plannedItem = model.chapters.find((chapter) => chapter.id === '02')?.items.find((item) => item.key === 'planned');
-  const mismatch = planned.length > 1 && new Set(planned.map(String)).size > 1;
-  const parts = published?.status === 'ok' && plannedItem?.status === 'ok' && Number(published.value) > Number(plannedItem.value);
-  const passed = !mismatch && !parts;
-  return result('CL8', passed, passed ? 'Sản lượng khớp giữa các chương.' : 'Sản lượng khác nhau giữa các chương hoặc vượt kế hoạch.', { planned, published: published?.value });
+  const keys = ['planned', 'published', 'indexed_articles'];
+  const mismatches = keys.filter((key) => {
+    const values = model.chapters.flatMap((chapter) => chapter.items.filter((item) => item.key === key && item.status === 'ok').map((item) => String(item.value)));
+    return values.length > 1 && new Set(values).size > 1;
+  });
+  return result('CL8', mismatches.length === 0, mismatches.length ? 'Cùng một chỉ tiêu sản lượng lệch giữa các chương.' : 'Sản lượng khớp giữa các chương.', { mismatches });
 }
 
 function cl9(snapshot: FullReportSnapshot): ReconcileResult {
@@ -152,30 +168,44 @@ function cl12(snapshot: FullReportSnapshot, model: FullReportModel): ReconcileRe
 }
 
 function cl13(snapshot: FullReportSnapshot, model: FullReportModel): ReconcileResult {
-  const allowed = new Set(snapshot.values.filter((row) => typeof row.value === 'number').map((row) => String(row.value)));
-  const texts = [snapshot.narrative.text, ...model.chapters.filter((chapter) => chapter.id === '01').flatMap((chapter) => chapter.notes)].filter((text): text is string => Boolean(text));
-  const unknown: string[] = [];
-  for (const text of texts) {
-    if (text.startsWith('Chưa có dữ liệu')) continue;
-    for (const match of text.matchAll(/\d+(?:[.,]\d+)?/g)) {
-      const token = match[0].replace(',', '.');
-      if (!allowed.has(token) && !allowed.has(String(Number(token)))) unknown.push(token);
-    }
-  }
+  const texts = [snapshot.narrative.text, ...model.chapters.filter((chapter) => chapter.id === '01').flatMap((chapter) => chapter.notes)].filter((text): text is string => typeof text === 'string' && text.length > 0 && !text.startsWith('Chưa có dữ liệu'));
+  const unknown = findUnverifiedNumbers(texts, snapshotNumberKeys(snapshot));
   const passed = snapshot.narrative.unverified.length === 0 && unknown.length === 0;
   return result('CL13', passed, passed ? 'Số trong phần chữ thuộc snapshot.' : 'Số trong phần chữ không thuộc snapshot.', { unknown, unverified: snapshot.narrative.unverified });
 }
 
 function cl14(model: FullReportModel): ReconcileResult {
-  const missing = model.chapters.flatMap((chapter) => chapter.items.filter((item) => item.status === 'ok' && (!item.sourceScreen || !item.sourceRoute)));
+  const missing = model.chapters.flatMap((chapter) => chapter.items.filter((item) => item.status === 'ok' && (!item.sourceScreen || !item.sourceRoute || !CRM_ROUTES.has(item.sourceRoute))));
   return result('CL14', missing.length === 0, missing.length ? 'Có số không truy được về màn hình CRM.' : 'Mọi số truy được về màn hình CRM.', { keys: missing.map((item) => item.key) });
 }
 
 function cl15(snapshot: FullReportSnapshot, model: FullReportModel): ReconcileResult {
   const mismatches: string[] = [];
+  const items = model.chapters.flatMap((chapter) => chapter.items);
   for (const value of snapshot.values) {
-    const item = model.chapters.flatMap((chapter) => chapter.items).find((row) => row.key === value.key);
+    const item = items.find((row) => row.key === value.key);
     if (item && item.value !== value.value && String(item.value) !== String(value.value)) mismatches.push(value.key);
+  }
+  const expected: Array<[string, string | null]> = [
+    ['mapping', mappingCount(snapshot) == null ? null : String(mappingCount(snapshot))],
+    ['profiles', profileCount(snapshot) == null ? null : String(profileCount(snapshot))],
+    ['backlinks', clientBacklink(snapshot).backlinks == null ? null : String(clientBacklink(snapshot).backlinks)],
+    ['domain_rank', clientBacklink(snapshot).domainRank == null ? null : String(clientBacklink(snapshot).domainRank)],
+    ['referring', clientBacklink(snapshot).referring == null ? null : String(clientBacklink(snapshot).referring)],
+    ['traffic', clientTraffic(snapshot) == null ? null : String(clientTraffic(snapshot))],
+    ['gap', gapCount(snapshot) == null ? null : String(gapCount(snapshot))],
+    ['audit', auditCount(snapshot) == null ? null : `${auditCount(snapshot)} trang`],
+    ['quality', snapshot.contentQuality.score == null ? null : String(snapshot.contentQuality.score)],
+  ];
+  for (const engine of wf05Engines(snapshot)) expected.push([`wf05_${engine.engine}`, wf05Display(engine)]);
+  for (const [key, value] of expected) {
+    const item = items.find((row) => row.key === key);
+    if (!item) continue;
+    if (value == null) {
+      if (item.status === 'ok') mismatches.push(key);
+    } else if (String(item.value) !== value && item.display !== value) {
+      mismatches.push(key);
+    }
   }
   return result('CL15', mismatches.length === 0, mismatches.length ? 'Số trên report model khác snapshot nguồn.' : 'Số nguồn khớp report model.', { mismatches });
 }

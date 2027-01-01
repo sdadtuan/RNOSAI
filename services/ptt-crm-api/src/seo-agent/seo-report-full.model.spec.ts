@@ -31,9 +31,9 @@ function snapshot() {
     manualsReason: null,
     profiles: { comparison: [{ domain: 'doi-thu.test' }], reason: null },
     profilesReason: null,
-    backlinks: { rows: [{ role: 'client', backlinks: 12, referring_domains: 4, rank: 20 }], reason: null },
+    backlinks: { rows: [{ role: 'client', domain: 'khach.test', backlinks: 12, referring_domains: 4, domain_rank: 20 }], reason: null },
     backlinksReason: null,
-    metrics: { gaps: [{ keyword: 'a' }], traffic: [{ etv: 90 }], gapReason: null, trafficReason: null },
+    metrics: { gaps: [{ keyword: 'a' }], traffic: [{ domain: 'aaa-doi-thu.test', estimated_traffic: 999 }, { domain: 'khach.test', estimated_traffic: 90 }], ranks: [{ client_domain: 'khach.test' }], gapReason: null, trafficReason: null },
     metricsReason: null,
     mapping: { approved: [{ keyword: 'a' }], reason: null },
     mappingReason: null,
@@ -41,7 +41,7 @@ function snapshot() {
     trendsReason: null,
     depth: { top10: 3, top100: 8, top100Reason: null, reason: null },
     depthReason: null,
-    ai: { gscAi: { siteImpressions: 50, reason: null }, aiOverview: { checkedQueries: 6, reason: null }, wf05: { total: 10, reason: null } },
+    ai: { gscAi: { siteImpressions: 50, reason: null }, aiOverview: { checkedQueries: 6, reason: null }, wf05: { reason: null, engines: [{ engine: 'openai', results: 4, brandMentioned: 2, ownDomainCited: 1 }, { engine: 'gemini', results: 3, brandMentioned: 1, ownDomainCited: 0 }] } },
     aiReason: null,
     narrativeText: null,
     narrativeApproved: false,
@@ -67,6 +67,7 @@ describe('full report model chapters', () => {
     ['05', 'mapping', '1'],
     ['06', 'profiles', '1'],
     ['07', 'backlinks', '12'],
+    ['07', 'traffic', '90'],
     ['08', 'quality', '70'],
     ['09', 'ai_impressions', 50],
   ])('chapter %s keeps source value %s', (chapterId, key, expected) => {
@@ -76,6 +77,17 @@ describe('full report model chapters', () => {
     expect(item?.value).toEqual(expected);
     if (source) expect(item?.value).toEqual(source.value);
     expect(item?.sourceRoute).toBeTruthy();
+  });
+
+  it('reads client estimated traffic and WF05 engines from the stored reader shape', () => {
+    const traffic = model.chapters.find((row) => row.id === '07')?.items.find((row) => row.key === 'traffic');
+    expect(traffic?.display).toBe('90');
+    expect(traffic?.display).not.toContain('999');
+    const wf05 = model.chapters.find((row) => row.id === '09')?.items.filter((row) => row.key.startsWith('wf05')) ?? [];
+    expect(wf05.map((row) => row.display).join(' ')).toContain('openai');
+    expect(wf05.map((row) => row.display).join(' ')).toContain('4');
+    expect(wf05.some((row) => row.display === '10')).toBe(false);
+    expect(wf05[0]?.sourceRoute).toBe('/seo/aeo?tab=ai-visibility');
   });
 
   it('uses the shared index rate and keeps chapters 10 to 14 as GĐ5 placeholders', () => {

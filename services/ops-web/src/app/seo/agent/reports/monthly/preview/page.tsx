@@ -54,6 +54,7 @@ function PreviewInner() {
   const [version, setVersion] = useState(params.get('version') || '');
   const [data, setData] = useState<PreviewData | null>(null);
   const [problem, setProblem] = useState('');
+  const [rejectReason, setRejectReason] = useState('');
   const flagOn = seoReportFullEnabled();
 
   const load = useCallback(() => {
@@ -104,7 +105,11 @@ function PreviewInner() {
         {canApprove(user?.position_code) && data?.selected ? (
           <p className="sa-actions">
             <button type="button" onClick={() => void act(`/api/v1/seo-agent/reports/full/snapshots/${data.selected?.version}/approve`, { customer_id: scope.customerId, period })}>Duyệt</button>
-            <button type="button" onClick={() => void act(`/api/v1/seo-agent/reports/full/snapshots/${data.selected?.version}/reject`, { customer_id: scope.customerId, period, reason: 'Từ chối trên MH02' })}>Từ chối</button>
+            <label>
+              Lý do từ chối
+              <input value={rejectReason} onChange={(event) => setRejectReason(event.target.value)} />
+            </label>
+            <button type="button" onClick={() => void act(`/api/v1/seo-agent/reports/full/snapshots/${data.selected?.version}/reject`, { customer_id: scope.customerId, period, reason: rejectReason })}>Từ chối</button>
             <button type="button" onClick={() => void act(`/api/v1/seo-agent/reports/full/snapshots/${data.selected?.version}/withdraw`, { customer_id: scope.customerId, period, reason: 'Rút duyệt trên MH02' })}>Rút duyệt</button>
           </p>
         ) : null}
