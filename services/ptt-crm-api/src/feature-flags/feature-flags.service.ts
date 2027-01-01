@@ -15,6 +15,7 @@ import type { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import {
   ALL_META_FLAGS,
   DANGEROUS_FLAGS,
+  LLM_PROVIDER_KEYS,
   DEFAULT_TENANT_WRITE_FLAGS,
   FLAG_DEPENDS_ON,
   FLAG_LABELS,
@@ -446,7 +447,15 @@ export class FeatureFlagsService implements OnModuleDestroy {
     for (const version of needed) {
       checks.push({ id: `migration:${version}`, ok: versions.has(version), blocking: true, hint: `Áp ${version}` });
     }
-    if (flagName.includes('GENERATION') || flagName.includes('LLM_')) {
+    const providerKey = LLM_PROVIDER_KEYS[flagName];
+    if (providerKey) {
+      checks.push({
+        id: `secret:${providerKey}`,
+        ok: Boolean((process.env[providerKey] ?? '').trim()),
+        blocking: true,
+        hint: `${providerKey} chưa có`,
+      });
+    } else if (flagName.includes('GENERATION') || flagName.includes('LLM_')) {
       checks.push({
         id: 'secret:llm',
         ok: Boolean((process.env.ANTHROPIC_API_KEY ?? '').trim()),

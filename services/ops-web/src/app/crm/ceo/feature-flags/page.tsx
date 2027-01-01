@@ -50,6 +50,9 @@ export default function FeatureFlagsPage() {
   return (
     <StaffPageShell user={user} onLogout={logout} breadcrumb={[{ label: 'CEO', href: '/crm/ceo' }, { label: 'Quản lý cờ tính năng' }]}>
       {error ? <p>{error}</p> : null}
+      <p>
+        <a href="/crm/ceo/feature-flags/llm">Nhà cung cấp LLM</a>
+      </p>
       <FeatureFlagAdminView
         flags={flags}
         canWrite={canWrite}

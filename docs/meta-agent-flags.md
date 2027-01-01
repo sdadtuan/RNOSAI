@@ -112,6 +112,12 @@ Các cờ này nằm ở `CONTENT_CATALOG` (Python) / `META_AGENT_CONTENT_FLAG_C
 | `PTT_META_AGENT_CONTENT_PLANNING_ENABLED` | OFF | TC.1 | Đã gắn ở E2: pillar, lịch nội dung, đề xuất và duyệt lịch, template theo pillar (FR-17.1, 17.2, 17.7) |
 | `PTT_META_AGENT_CONTENT_GENERATION_ENABLED` | OFF | TC.2 | Đã gắn ở E3: caption, kịch bản Reels, biến thể qua LLMGateway. Chỉ có hiệu lực khi `PTT_META_AGENT_LLM_ENABLED` bật |
 | `PTT_META_AGENT_CONTENT_LLM_LIVE_ENABLED` | OFF | TC.2 | Cờ riêng cho transport Anthropic của Content Agent E3. Tắt thì không gọi mạng. Bật thì gửi model, prompt, max_tokens và trả ok, text, token. Không đổi `default_transport` của các chức năng khác |
+| `PTT_META_AGENT_LLM_PROVIDER_ANTHROPIC_ENABLED` | OFF | TC.2 | Cờ hãng Anthropic. Chỉ có hiệu lực khi `PTT_META_AGENT_LLM_ENABLED` bật. Nest kiểm tra `ANTHROPIC_API_KEY` |
+| `PTT_META_AGENT_LLM_PROVIDER_OPENAI_ENABLED` | OFF | TC.2 | Cờ hãng OpenAI. Chỉ có hiệu lực khi `PTT_META_AGENT_LLM_ENABLED` bật. Nest kiểm tra `OPENAI_API_KEY` |
+| `PTT_META_AGENT_LLM_PROVIDER_GEMINI_ENABLED` | OFF | TC.2 | Cờ hãng Gemini. Chỉ có hiệu lực khi `PTT_META_AGENT_LLM_ENABLED` bật. Nest kiểm tra `GEMINI_API_KEY` |
+| `PTT_META_AGENT_LLM_PROVIDER_XAI_ENABLED` | OFF | TC.2 | Cờ hãng xAI. Chỉ có hiệu lực khi `PTT_META_AGENT_LLM_ENABLED` bật. Nest kiểm tra `XAI_API_KEY` |
+
+Chọn nhà cung cấp và model cho caption, reels, biến thể nằm ở `/crm/ceo/feature-flags/llm`. Chi tiết, GRANT và process cần nạp key: `docs/meta-llm-providers.md`.
 
 Nếu `rnosai_meta_app` không phải owner bảng, luồng E3 cần các quyền sau. Không chạy GRANT này trên production từ thay đổi này. Kiểm tra bằng `has_table_privilege`.
 

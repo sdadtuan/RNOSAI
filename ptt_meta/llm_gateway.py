@@ -7,6 +7,7 @@ by the rule verifier. A model cross-check can only add a block.
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Callable
@@ -38,7 +39,9 @@ _SENTENCES = {
     "ledger_required": "Chưa có sổ chi phí.",
     "llm_error": "Lời gọi mô hình không thành công.",
     "token_estimate_required": "Chưa có ước tính token đầu vào.",
+    "model_price_missing": "Model chưa có giá.",
 }
+_PRICE_OVERRIDE = threading.local()
 LIGHT_TASKS = frozenset({"summary", "report", "classify", "monitor"})
 STRONG_TASKS = frozenset({"analysis", "recommendation", "creative", "content"})
 MEDIA_TASKS = frozenset({"image", "video"})
@@ -91,6 +94,18 @@ def os_environ_key() -> str:
     return os.environ.get("ANTHROPIC_API_KEY", "").strip()
 
 
+def set_price_override(table: dict[str, dict[str, str]] | None) -> None:
+    """Content E3 sets prices for a selected non-policy model. Other callers leave this unset."""
+    _PRICE_OVERRIDE.table = table
+
+
+def _price_row(model: str) -> dict[str, Any]:
+    override = getattr(_PRICE_OVERRIDE, "table", None) or {}
+    if model in override:
+        return override[model]
+    return policy_param("llm.prices").value["usd_per_million"][model]
+
+
 def quote(
     model: str,
     input_tokens: int,
@@ -99,7 +114,7 @@ def quote(
     cache_read_tokens: int = 0,
     cache_write_tokens: int = 0,
 ) -> tuple[Decimal, list[str]]:
-    table = policy_param("llm.prices").value["usd_per_million"][model]
+    table = _price_row(model)
     warnings: list[str] = []
     if "break_tokens" in table:
         over = Decimal(input_tokens) > Decimal(table["break_tokens"])
@@ -115,7 +130,7 @@ def quote(
 
 
 def _unit_prices(model: str, input_tokens: int) -> tuple[Decimal, Decimal]:
-    table = policy_param("llm.prices").value["usd_per_million"][model]
+    table = _price_row(model)
     if "break_tokens" in table:
         over = Decimal(input_tokens) > Decimal(table["break_tokens"])
         return (
@@ -256,18 +271,28 @@ def complete(
     cache_write_tokens: int = 0,
     now: datetime | None = None,
     cross_check: bool = True,
+    model_override: str | None = None,
 ) -> dict[str, Any]:
     if not llm_enabled():
         return _stopped("llm_disabled")
     if task in MEDIA_TASKS:
         return _stopped("media_not_configured")
     provider = policy_param("agents.model_routing.provider").value
-    if provider != "anthropic" or policy_param("agents.model_routing.fallback_provider").value is not None:
+    if model_override is None and (
+        provider != "anthropic" or policy_param("agents.model_routing.fallback_provider").value is not None
+    ):
         return _stopped("provider_rejected")
     if usage == "chat" and role_name not in (policy_param("agents.role_monthly_cap_usd").value or {}):
         return _stopped("role_unmapped", extra={"role_name": role_name})
     masked = mask_text(prompt)
-    model, route_reason = choose_model(task, risk_tier)
+    if model_override:
+        model, route_reason = model_override, "content_selection"
+        try:
+            _price_row(model)
+        except KeyError:
+            return _stopped("model_price_missing")
+    else:
+        model, route_reason = choose_model(task, risk_tier)
     if model is None:
         return _stopped("unknown_task")
     if input_tokens is None:
@@ -424,10 +449,11 @@ def _complete_memory(ledger: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
     )
     reply = kwargs["transport"](_request(model, kwargs["masked"], "primary", plan["primary_max"]))
     _log_call(model, kwargs["input_tokens"], reply.get("output_tokens"), plan["reserve"])
+    billed = str(reply.get("model") or model)
     judged = _judge_primary(
         reply,
         plan["primary_max"],
-        model,
+        billed,
         kwargs["input_tokens"],
         plan["reserve"],
         cache_read_tokens=kwargs["cache_read_tokens"],
@@ -441,7 +467,7 @@ def _complete_memory(ledger: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         judged["actual"] - plan["reserve"],
         {
             "task": kwargs["task"],
-            "model": model,
+            "model": billed,
             "status": "posted",
             "cost": judged["actual"],
             "warning": ",".join(judged["warnings"]),
@@ -451,12 +477,12 @@ def _complete_memory(ledger: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
     )
     if judged["action"] == "block":
         return _stopped("max_tokens")
-    return _finish_answer(
+    answer = _finish_answer(
         judged["text"],
         kwargs,
         ledger=ledger,
         conn=None,
-        model=model,
+        model=billed,
         route_reason=route_reason,
         decision=decision,
         plan=plan,
@@ -464,6 +490,10 @@ def _complete_memory(ledger: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         out=judged["out"],
         warnings=judged["warnings"],
     )
+    if reply.get("provider"):
+        answer["provider"] = reply.get("provider")
+    answer["model"] = billed
+    return answer
 
 
 def cap_decision(spent: dict[str, Decimal], estimate: Decimal, *, usage: str) -> dict[str, Any]:
@@ -562,10 +592,11 @@ def _complete_locked(conn: Any, **kwargs: Any) -> dict[str, Any]:
         conn.autocommit = previous
     reply = kwargs["transport"](_request(model, kwargs["masked"], "primary", plan["primary_max"]))
     _log_call(model, kwargs["input_tokens"], reply.get("output_tokens"), plan["reserve"])
+    billed = str(reply.get("model") or model)
     judged = _judge_primary(
         reply,
         plan["primary_max"],
-        model,
+        billed,
         kwargs["input_tokens"],
         plan["reserve"],
         cache_read_tokens=kwargs["cache_read_tokens"],
@@ -574,7 +605,18 @@ def _complete_locked(conn: Any, **kwargs: Any) -> dict[str, Any]:
     if judged["action"] == "release":
         _release(conn, tenant_id, row_id, plan["reserve"], now)
         return _stopped(str(judged["reason"]))
-    _settle(conn, tenant_id, row_id, plan["reserve"], judged["actual"], judged["out"], ",".join(judged["warnings"]), now)
+    _settle(
+        conn,
+        tenant_id,
+        row_id,
+        plan["reserve"],
+        judged["actual"],
+        judged["out"],
+        ",".join(judged["warnings"]),
+        now,
+        model=billed,
+        provider=str(reply.get("provider") or ""),
+    )
     if judged["action"] == "block":
         return _stopped("max_tokens")
     accepted = _finish_answer(
@@ -582,7 +624,7 @@ def _complete_locked(conn: Any, **kwargs: Any) -> dict[str, Any]:
         kwargs,
         ledger=None,
         conn=conn,
-        model=model,
+        model=billed,
         route_reason=route_reason,
         decision=decision,
         plan=plan,
@@ -591,6 +633,8 @@ def _complete_locked(conn: Any, **kwargs: Any) -> dict[str, Any]:
         warnings=judged["warnings"],
     )
     accepted["cost_usd"] = str(judged["actual"])
+    if reply.get("provider"):
+        accepted["provider"] = reply.get("provider")
     return accepted
 
 
@@ -928,6 +972,8 @@ def _settle(
     output_tokens: int,
     warning: str,
     now: datetime | None,
+    model: str = "",
+    provider: str = "",
 ) -> None:
     previous = getattr(conn, "autocommit", True)
     conn.autocommit = False
@@ -945,6 +991,23 @@ def _settle(
                     """,
                     (actual, output_tokens, warning, row_id),
                 )
+                if model or provider:
+                    cur.execute(
+                        """
+                        SELECT 1 FROM information_schema.columns
+                        WHERE table_name = 'meta_llm_spend' AND column_name = 'provider'
+                        """
+                    )
+                    if cur.fetchone():
+                        cur.execute(
+                            """
+                            UPDATE meta_llm_spend
+                            SET model_name = COALESCE(NULLIF(%s, ''), model_name),
+                                provider = NULLIF(%s, '')
+                            WHERE id = %s::uuid
+                            """,
+                            (model, provider, row_id),
+                        )
             _add_platform(conn, day, month, actual - estimate)
         conn.commit()
     except Exception:

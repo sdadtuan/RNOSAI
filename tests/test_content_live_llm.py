@@ -42,6 +42,7 @@ BASE_FLAGS = {
     "PTT_META_AGENT_BRAND_KB_ENABLED": "1",
     "PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED": "1",
     "PTT_META_AGENT_CONTENT_PLANNING_ENABLED": "1",
+    "PTT_META_AGENT_LLM_PROVIDER_ANTHROPIC_ENABLED": "1",
 }
 
 CAPTION_JSON = {
@@ -146,7 +147,16 @@ class TestLiveTransportUnit(unittest.TestCase):
     def setUp(self) -> None:
         self.guard = block_outbound_network()
         self.guard.__enter__()
-        self.env = mock.patch.dict(os.environ, {LIVE_FLAG: "1", "ANTHROPIC_API_KEY": FAKE_KEY}, clear=False)
+        self.env = mock.patch.dict(
+            os.environ,
+            {
+                LIVE_FLAG: "1",
+                "ANTHROPIC_API_KEY": FAKE_KEY,
+                "PTT_META_AGENT_LLM_ENABLED": "1",
+                "PTT_META_AGENT_LLM_PROVIDER_ANTHROPIC_ENABLED": "1",
+            },
+            clear=False,
+        )
         self.env.start()
 
     def tearDown(self) -> None:

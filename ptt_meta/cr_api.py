@@ -1159,7 +1159,9 @@ def _on(name: str, environ: Mapping[str, str]) -> bool:
         return gd4_flag_enabled(name, environ)
     from ptt_meta.agent_flags import CONTENT_LLM_LIVE
 
-    if name in {GD3_STUB_RUNTIME, GD3_WORKER, GD3_REAL_WRITE, CONTENT_LLM_LIVE}:
+    from ptt_meta.agent_flags import LLM_PROVIDER_FLAGS
+
+    if name in {GD3_STUB_RUNTIME, GD3_WORKER, GD3_REAL_WRITE, CONTENT_LLM_LIVE} or name in LLM_PROVIDER_FLAGS:
         return effective_flag_runtime(name, environ).enabled
     # Names outside the Python catalogs, including PTT_META_AGENT_PORTAL_SUMMARY_ENABLED,
     # keep the original truthy check when the env is set. Unset env may read the DB.
@@ -1231,6 +1233,9 @@ def _bind_request_flags(deps: Deps, who: Identity) -> Any:
 
     watched = [flag.name for flag in CATALOG] + [flag.name for flag in CONTENT_CATALOG] + [flag.name for flag in GD4_CATALOG]
     watched.append(CONTENT_LLM_LIVE)
+    from ptt_meta.agent_flags import LLM_PROVIDER_FLAGS
+
+    watched.extend(LLM_PROVIDER_FLAGS)
     watched.extend(FLAGS.values())
     if not any(env_decision(deps.environ.get(name)) == "unset" for name in watched):
         return None

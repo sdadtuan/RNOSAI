@@ -4,16 +4,19 @@ import { MetaPrincipalService } from '../meta-agent/meta-principal.service';
 import { StaffOnlyGuard } from '../meta-agent/staff-only.guard';
 import { StaffAuthModule } from '../staff-auth/staff-auth.module';
 import { FeatureFlagsController } from './feature-flags.controller';
+import { LlmProvidersController } from './llm-providers.controller';
+import { LlmProvidersService } from './llm-providers.service';
 import { FeatureFlagsInterceptor } from './feature-flags.interceptor';
 import { FeatureFlagsRuntimeService } from './feature-flags.runtime';
 import { FeatureFlagsService } from './feature-flags.service';
 
 @Module({
   imports: [StaffAuthModule],
-  controllers: [FeatureFlagsController],
+  controllers: [FeatureFlagsController, LlmProvidersController],
   providers: [
     FeatureFlagsRuntimeService,
     FeatureFlagsService,
+    LlmProvidersService,
     FeatureFlagsInterceptor,
     MetaPrincipalService,
     StaffOnlyGuard,

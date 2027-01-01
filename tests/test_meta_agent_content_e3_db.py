@@ -137,6 +137,8 @@ class TestMigration(_Base):
             cur.execute("INSERT INTO tenants (id, name) VALUES (%s, 'FAKE E3') ON CONFLICT DO NOTHING", (TENANT_A,))
             cur.execute("INSERT INTO clients (id, code, name, tenant_id) VALUES (%s, 'E3A', 'FAKE E3 A', %s) "
                         "ON CONFLICT DO NOTHING", (CLIENT_A, TENANT_A))
+            cur.execute("DELETE FROM content_generation_costs WHERE tenant_id = %s", (TENANT_A,))
+            cur.execute("DELETE FROM content_items WHERE tenant_id = %s", (TENANT_A,))
             cur.execute("DELETE FROM content_calendar WHERE tenant_id = %s", (TENANT_A,))
             slot = str(uuid.uuid4())
             cur.execute(
