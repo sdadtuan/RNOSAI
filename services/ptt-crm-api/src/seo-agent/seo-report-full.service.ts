@@ -21,6 +21,8 @@ import { assembleFullSnapshot, SnapshotReaderBag } from './seo-report-full.snaps
 import { fullSnapshotHash } from './seo-report-full.hash';
 import { SeoReportFullRepository } from './seo-report-full.repository';
 import { FullReportSnapshot, SnapshotVersionRow } from './seo-report-full.types';
+import { buildFullReportModel } from './seo-report-full.model';
+import { reconcileReport } from './seo-report-reconcile';
 
 const OPEN: ClientScope = { restricted: false, allowedClientIds: [] };
 
@@ -81,7 +83,9 @@ export class SeoReportFullService {
     await this.repo.ensurePeriod({ customerId, period, periodStart: bounds.periodStart, periodEnd: bounds.periodEnd });
     const version = await this.repo.nextVersion(customerId, period);
     const saved = await this.repo.insertSnapshot({ customerId, period, version, data, dataHash: hash, createdBy: actor });
-    return { enabled: true, schemaReady: true, snapshot: saved };
+    const checks = reconcileReport(data, buildFullReportModel(data));
+    await this.repo.replaceReconciliation(saved.id, checks);
+    return { enabled: true, schemaReady: true, snapshot: saved, reconciliation: checks };
   }
 
   async buildSnapshot(customerId: string, customerName: string | null, period: string, scope: ClientScope, now = new Date()): Promise<FullReportSnapshot> {

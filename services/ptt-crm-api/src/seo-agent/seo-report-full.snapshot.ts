@@ -62,7 +62,7 @@ export function assembleFullSnapshot(bag: SnapshotReaderBag): FullReportSnapshot
     source('backlinks', 'MH12', '/seo/authority', 'seo_backlink_snapshots', bag.period, range, bag.backlinks, bag.backlinksReason),
     source('metrics', 'MH13', '/seo/authority', 'seo_competitor_metric_snapshots', bag.period, range, bag.metrics, bag.metricsReason),
     source('mapping', 'MH09', '/seo/research', 'seo_keyword_url_map', bag.period, range, bag.mapping, bag.mappingReason),
-    source('trends', 'MH10', '/seo/research?tab=trends', 'seo_trends_snapshots', bag.period, trendsRange(bag.trends, range), bag.trends, bag.trendsReason),
+    source('trends', 'MH10', '/seo/research?tab=trends', 'seo_trends_snapshots', bag.period, range, bag.trends, bag.trendsReason),
     source('depth', 'MH11', '/seo/ranks', 'seo_agent_rank_history', bag.period, range, bag.depth, bag.depthReason),
     source('ai', 'MH14', '/seo/reports?tab=ai', 'seo_gsc_ai_daily', bag.period, range, bag.ai, bag.aiReason),
   ];

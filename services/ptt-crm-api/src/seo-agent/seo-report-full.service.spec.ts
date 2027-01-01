@@ -46,6 +46,7 @@ describe('full report snapshot close', () => {
         nextVersion: async () => 1,
         insertSnapshot,
         listAcceptance: async () => [],
+        replaceReconciliation: async () => undefined,
       } as never,
       { customerSites: async () => ({ name: 'Khách', sites: [{ id: 's', domain: 'example.test', clientId: 'c1', projectId: null }] }) } as never,
       { context: async () => ({ snapshot: null, narrativeValid: false, state: { kind: 'none' } }) } as never,
