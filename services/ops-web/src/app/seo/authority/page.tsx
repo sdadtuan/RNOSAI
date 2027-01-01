@@ -24,6 +24,7 @@ import {
 import { canViewSeoAuthority, canWriteSeo } from '@/lib/seo/caps';
 import { seoCompetitorEnabled } from '@/lib/seo/flags';
 import { CompetitorProfilesTab } from '@/components/seo-report/CompetitorProfilesTab';
+import { BacklinkMonthBlock } from '@/components/seo-report/BacklinkMonthBlock';
 import { nextSeoCustomerSearch, pickSeoCustomerId } from '@/lib/seo-uat-batch3';
 import { seoClientOptionLabel } from '@/lib/seo-uat-batch5-5';
 import { useUploadProgress } from '@/components/ui/FileUploadProgress';
@@ -58,6 +59,12 @@ function SeoAuthorityContent() {
   const [period, setPeriod] = useState('2026-12');
   const competitorOn = seoCompetitorEnabled();
   const competitorTab = competitorOn && searchParams.get('tab') === 'competitors';
+  const periodField = competitorOn ? (
+          <label>
+            Kỳ
+            <input value={period} onChange={(event) => setPeriod(event.target.value)} style={{ display: 'block', marginTop: 4 }} />
+          </label>
+  ) : null;
 
   const ensureAuth = useCallback(async (): Promise<string | null> => {
     let access = getAccessToken();
@@ -143,12 +150,7 @@ function SeoAuthorityContent() {
             <button type="button" onClick={() => router.replace(`?tab=competitors${customerId ? `&customer_id=${customerId}` : ''}`, { scroll: false })}>Hồ sơ & so sánh đối thủ</button>
           </div>
         )}
-        {competitorTab && customerId && (
-          <label>
-            Kỳ
-            <input value={period} onChange={(event) => setPeriod(event.target.value)} style={{ display: 'block', marginTop: 4 }} />
-          </label>
-        )}
+        {periodField}
         <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'end' }}>
           <label>
             Client
@@ -196,6 +198,16 @@ function SeoAuthorityContent() {
             period={period}
             canWrite={canWriteSeo(user)}
             canApprove={user?.position_code === 'ceo' || user?.position_code === 'mkl' || String(user?.position_code || '').startsWith('ceo')}
+          />
+        )}
+        {competitorOn && !competitorTab && customerId && getAccessToken() && (
+          <BacklinkMonthBlock
+            token={getAccessToken() || ''}
+            customerId={customerId}
+            period={period}
+            canWrite={canWriteSeo(user)}
+            canApprove={user?.position_code === 'ceo' || user?.position_code === 'mkl' || String(user?.position_code || '').startsWith('ceo')}
+            title="Snapshot backlink theo tháng"
           />
         )}
         {!competitorTab && (

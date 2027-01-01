@@ -8,6 +8,7 @@ import {
   updateCompetitorProfile,
   type CompetitorScreen,
 } from '@/lib/seo-agent-api';
+import { BacklinkMonthBlock } from '@/components/seo-report/BacklinkMonthBlock';
 
 const GROUPS = ['trực tiếp', 'gián tiếp', 'thị trường', 'tìm kiếm'];
 
@@ -117,6 +118,7 @@ export function CompetitorProfilesTab({
           </tbody>
         </table>
       </div>
+      <BacklinkMonthBlock token={token} customerId={customerId} period={period} canWrite={canWrite} canApprove={canApprove} title="So sánh backlink" />
     </div>
   );
 }

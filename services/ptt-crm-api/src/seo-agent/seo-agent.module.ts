@@ -28,10 +28,13 @@ import { SeoContentAuditService } from './seo-content-audit.service';
 import { SeoCompetitorProfilesController } from './seo-competitor-profiles.controller';
 import { SeoCompetitorProfilesRepository } from './seo-competitor-profiles.repository';
 import { SeoCompetitorProfilesService } from './seo-competitor-profiles.service';
+import { SeoBacklinksController } from './seo-backlinks.controller';
+import { SeoBacklinksRepository } from './seo-backlinks.repository';
+import { SeoBacklinksService } from './seo-backlinks.service';
 
 @Module({
   imports: [StaffAuthModule, StaffClientScopeModule, StaffNotificationsModule],
-  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController, SeoCompetitorProfilesController],
+  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController, SeoCompetitorProfilesController, SeoBacklinksController],
   providers: [
     SeoAgentRepository,
     SeoResultsRepository,
@@ -51,6 +54,8 @@ import { SeoCompetitorProfilesService } from './seo-competitor-profiles.service'
     SeoContentAuditService,
     SeoCompetitorProfilesRepository,
     SeoCompetitorProfilesService,
+    SeoBacklinksRepository,
+    SeoBacklinksService,
     StaffSeoViewGuard,
     StaffSeoWriteGuard,
     StaffSeoSettingsGuard,

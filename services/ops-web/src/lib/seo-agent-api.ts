@@ -485,3 +485,35 @@ export function updateCompetitorProfile(token: string, id: string, body: { compe
 export function decideCompetitorProfile(token: string, id: string, decision: 'approve' | 'reject') {
   return seoFetch<{ data: CompetitorProfile }>(token, `/api/v1/seo-agent/reports/competitors/${id}/${decision}`, { method: 'POST', body: '{}' });
 }
+
+export interface BacklinkRow {
+  domain: string;
+  role: string;
+  backlinks: number | null;
+  referring_domains: number | null;
+  dofollow_ratio: number | null;
+  domain_rank: number | null;
+  source: string;
+  rank_label: string;
+  fetched_at: string;
+}
+
+export interface BacklinkScreen {
+  label: string;
+  reason: string | null;
+  rows: BacklinkRow[];
+  manualInputs: Array<{ id: string; input_type: string; approval_status: string; entered_by: string; entered_at: string; file_name: string | null }>;
+}
+
+export function fetchBacklinkReport(token: string, query: { customerId: string; period: string }) {
+  const params = new URLSearchParams({ customer_id: query.customerId, period: query.period });
+  return seoFetch<{ data: BacklinkScreen }>(token, `/api/v1/seo-agent/reports/backlinks?${params.toString()}`);
+}
+
+export function importBacklinkCsv(token: string, body: { customer_id: string; period: string; input_type: string; csv: string; file_name?: string }) {
+  return seoFetch<{ data: { id: string } }>(token, '/api/v1/seo-agent/reports/backlinks/csv', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export function decideBacklinkCsv(token: string, id: string, decision: 'approve' | 'reject') {
+  return seoFetch<{ data: unknown }>(token, `/api/v1/seo-agent/reports/backlinks/csv/${id}/${decision}`, { method: 'POST', body: '{}' });
+}
