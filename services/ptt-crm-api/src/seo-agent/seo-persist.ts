@@ -144,6 +144,7 @@ export type SeoPersist =
         targetMatch: boolean | null;
         top10: unknown[];
         serpFeatures: string[];
+        depthUsed?: number | null;
       }>;
     }
   | { kind: 'onpage'; issues: PersistIssue[] }

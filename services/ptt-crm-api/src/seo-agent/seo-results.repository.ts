@@ -437,6 +437,21 @@ export class SeoResultsRepository implements OnModuleDestroy {
         const nextRank = sanitizeRankAbsolute(row.rankAbsolute);
         const incomingPresent = row.rankAbsolute != null && String(row.rankAbsolute).trim() !== '';
         if (incomingPresent && nextRank == null) continue;
+        if (row.depthUsed != null) {
+          await client.query(
+            `INSERT INTO seo_agent_rank_history (
+               site_id, tracked_id, keyword, check_date, rank_absolute, found_url, cost_usd, device, target_match, top10, serp_features, depth_used
+             ) VALUES ($1::uuid, $2::uuid, $3, $4::date, $5, $6, $7, $8, $9, $10::jsonb, $11, $12)
+             ON CONFLICT (tracked_id, check_date) DO UPDATE
+               SET rank_absolute = EXCLUDED.rank_absolute, found_url = EXCLUDED.found_url, cost_usd = EXCLUDED.cost_usd,
+                   device = EXCLUDED.device, target_match = EXCLUDED.target_match, top10 = EXCLUDED.top10,
+                   serp_features = EXCLUDED.serp_features, depth_used = EXCLUDED.depth_used`,
+            [
+              input.siteId, trackedId, row.keyword, row.checkDate, nextRank, row.foundUrl, row.costUsd,
+              row.device, row.targetMatch, JSON.stringify(row.top10 ?? []), row.serpFeatures ?? [], row.depthUsed,
+            ],
+          );
+        } else {
         await client.query(
           `INSERT INTO seo_agent_rank_history (
              site_id, tracked_id, keyword, check_date, rank_absolute, found_url, cost_usd, device, target_match, top10, serp_features
@@ -450,6 +465,7 @@ export class SeoResultsRepository implements OnModuleDestroy {
             row.device, row.targetMatch, JSON.stringify(row.top10 ?? []), row.serpFeatures ?? [],
           ],
         );
+        }
       }
       return;
     }

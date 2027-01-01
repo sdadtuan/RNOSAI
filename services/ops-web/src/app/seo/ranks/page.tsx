@@ -26,7 +26,8 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canViewSeoRanks, canWriteSeo } from '@/lib/seo/caps';
-import { seoCompetitorEnabled } from '@/lib/seo/flags';
+import { seoCompetitorEnabled, seoRankDepth100Enabled } from '@/lib/seo/flags';
+import { seoFetch } from '@/lib/seo-agent-api';
 import { fetchCompetitorMetrics, type CompetitorMetricsScreen } from '@/lib/seo-agent-api';
 import { downloadSeoRankCsvSample, nextSeoCustomerSearch, pickSeoCustomerId } from '@/lib/seo-uat-batch3';
 import { normalizeRankPhrase } from '@/lib/seo-uat-consolidated';
@@ -64,6 +65,8 @@ function SeoRanksContent() {
   const [period, setPeriod] = useState('2026-12');
   const [competitorMetrics, setCompetitorMetrics] = useState<CompetitorMetricsScreen | null>(null);
   const competitorOn = seoCompetitorEnabled();
+  const depthOn = seoRankDepth100Enabled();
+  const [depthView, setDepthView] = useState<{ top10: number | null; top100: number | null; top100Reason: string | null; rows: Array<{ keyword: string; rank: number | null; depth_used: number | null; source: string }> } | null>(null);
   const seoUpload = useUploadProgress();
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
@@ -331,6 +334,18 @@ function SeoRanksContent() {
           </div>
         ) : null}
 
+        {depthOn && customerId && (
+          <div className="stack-gap">
+            <button type="button" onClick={() => void (async () => {
+              const access = getAccessToken();
+              if (!access) return;
+              const out = await seoFetch<{ data: { top10: number | null; top100: number | null; top100Reason: string | null; rows: Array<{ keyword: string; rank: number | null; depth_used: number | null; source: string }> } }>(access, `/api/v1/seo-agent/reports/rank-depth?customer_id=${customerId}&period=${period}`);
+              setDepthView(out.data);
+            })()}>Tải Top 10 / Top 100</button>
+            {depthView && <p>Top 10: {depthView.top10 == null ? 'Chưa có dữ liệu' : depthView.top10}. Top 100: {depthView.top100 == null ? `Chưa có dữ liệu. Lý do: ${depthView.top100Reason}` : depthView.top100}.</p>}
+            <ul>{(depthView?.rows ?? []).map((row) => <li key={row.keyword}>{row.keyword} · hạng {row.rank == null ? 'Chưa có dữ liệu' : row.rank} · depth {row.depth_used == null ? 'Chưa có dữ liệu' : row.depth_used} · nguồn {row.source}</li>)}</ul>
+          </div>
+        )}
         {competitorOn && customerId && (
           <div className="stack-gap">
             <label>Kỳ <input value={period} onChange={(event) => setPeriod(event.target.value)} /></label>
