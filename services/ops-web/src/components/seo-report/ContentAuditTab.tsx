@@ -3,6 +3,8 @@
 import { useEffect, useState } from 'react';
 import { fetchContentAuditReport, type ContentPeriodReport } from '@/lib/seo-agent-api';
 import { ErrorCard, SkeletonRows } from '@/components/seo-agent/bits';
+import { seoReportFullEnabled } from '@/lib/seo/flags';
+import { AcceptanceChecklist } from '@/components/seo-report/AcceptanceChecklist';
 
 function showCount(value: number | null | undefined): string {
   if (value == null) return 'Chưa có dữ liệu';
@@ -14,11 +16,15 @@ export function ContentAuditTab({
   customerId,
   period,
   onPeriodChange,
+  canWrite = false,
+  canApprove = false,
 }: {
   token: string;
   customerId: string;
   period: string;
   onPeriodChange: (period: string) => void;
+  canWrite?: boolean;
+  canApprove?: boolean;
 }) {
   const [pageType, setPageType] = useState('');
   const [data, setData] = useState<ContentPeriodReport | null>(null);
@@ -101,6 +107,9 @@ export function ContentAuditTab({
         </div>
       ) : null}
       <p className="muted">Điểm chất lượng tính từ số liệu crawl. LLM không tạo số này.</p>
+      {seoReportFullEnabled() ? (
+        <AcceptanceChecklist token={token} customerId={customerId} period={period} canWrite={canWrite} canApprove={canApprove} />
+      ) : null}
     </div>
   );
 }

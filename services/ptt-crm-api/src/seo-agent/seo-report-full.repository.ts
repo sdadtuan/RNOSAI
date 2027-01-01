@@ -240,6 +240,16 @@ export class SeoReportFullRepository implements OnModuleDestroy {
     return String(result.rows[0].id);
   }
 
+  async listAcceptanceById(id: string): Promise<{ customerId: string; approvalStatus: string } | null> {
+    if (!(await this.tableReady('seo_content_acceptance_checks'))) return null;
+    const result = await this.db().query(
+      `SELECT customer_id::text, approval_status FROM seo_content_acceptance_checks WHERE id = $1::uuid`,
+      [id],
+    );
+    if (!result.rows[0]) return null;
+    return { customerId: String(result.rows[0].customer_id), approvalStatus: String(result.rows[0].approval_status) };
+  }
+
   async decideAcceptance(id: string, status: 'approved' | 'rejected', actor: string) {
     await this.db().query(
       `UPDATE seo_content_acceptance_checks

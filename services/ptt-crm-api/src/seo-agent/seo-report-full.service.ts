@@ -155,6 +155,54 @@ export class SeoReportFullService {
     return null;
   }
 
+  async listAcceptance(customerId: string, periodRaw: string | undefined, scope: ClientScope) {
+    if (!seoReportFullEnabled()) return { enabled: false, reason: 'SEO_REPORT_FULL_ENABLED đang tắt.', rows: [] };
+    const period = this.resolvePeriod(periodRaw);
+    await this.assertCustomer(customerId, scope);
+    if (!(await this.repo.tableReady('seo_content_acceptance_checks'))) {
+      return { enabled: true, schemaReady: false, reason: 'bảng checklist chưa có', rows: [] };
+    }
+    return { enabled: true, schemaReady: true, rows: await this.repo.listAcceptance(customerId, period, false) };
+  }
+
+  async saveAcceptance(body: Record<string, unknown>, scope: ClientScope, actor: string) {
+    const gate = await this.guardWrite();
+    if (gate) return gate;
+    const customerId = String(body.customer_id ?? '');
+    const period = this.resolvePeriod(String(body.period ?? ''));
+    await this.assertCustomer(customerId, scope);
+    const url = String(body.url ?? '').trim();
+    const checkItem = String(body.check_item ?? '').trim();
+    if (!/^https?:\/\//i.test(url)) throw new BadRequestException({ error: 'invalid_url' });
+    if (!checkItem) throw new BadRequestException({ error: 'check_item_required' });
+    if (typeof body.passed !== 'boolean') throw new BadRequestException({ error: 'passed_required' });
+    const id = await this.repo.upsertAcceptance({
+      customerId,
+      period,
+      url,
+      checkItem,
+      passed: body.passed,
+      note: String(body.note ?? '').trim(),
+      checkedBy: actor,
+    });
+    return { enabled: true, schemaReady: true, id };
+  }
+
+  async decideAcceptance(id: string, decision: 'approved' | 'rejected', scope: ClientScope, actor: string, position: string | null) {
+    const gate = await this.guardWrite();
+    if (gate) return gate;
+    assertReportApprover(position);
+    if (!(await this.repo.tableReady('seo_content_acceptance_checks'))) {
+      return { enabled: true, schemaReady: false, reason: 'bảng checklist chưa có' };
+    }
+    const rows = await this.repo.listAcceptanceById(id);
+    if (!rows) throw new NotFoundException({ error: 'acceptance_not_found' });
+    await this.assertCustomer(rows.customerId, scope);
+    if (rows.approvalStatus !== 'pending') throw new ConflictException({ error: 'invalid_acceptance_status' });
+    await this.repo.decideAcceptance(id, decision, actor);
+    return { enabled: true, id, approvalStatus: decision };
+  }
+
   private async safe<T>(fn: () => Promise<T>): Promise<{ value: T | null; reason: string | null }> {
     try {
       return { value: await fn(), reason: null };

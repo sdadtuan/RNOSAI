@@ -47,10 +47,13 @@ import { SeoAiOverviewController } from './seo-ai-overview.controller';
 import { SeoAiOverviewService } from './seo-ai-overview.service';
 import { SeoAiVisibilityController } from './seo-ai-visibility.controller';
 import { SeoAiVisibilityService } from './seo-ai-visibility.service';
+import { SeoReportFullController } from './seo-report-full.controller';
+import { SeoReportFullRepository } from './seo-report-full.repository';
+import { SeoReportFullService } from './seo-report-full.service';
 
 @Module({
   imports: [StaffAuthModule, StaffClientScopeModule, StaffNotificationsModule],
-  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController, SeoCompetitorProfilesController, SeoBacklinksController, SeoCompetitorMetricsController, SeoKeywordMappingController, SeoTrendsController, SeoRankDepthController, SeoGscAiController, SeoAiOverviewController, SeoAiVisibilityController],
+  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController, SeoCompetitorProfilesController, SeoBacklinksController, SeoCompetitorMetricsController, SeoKeywordMappingController, SeoTrendsController, SeoRankDepthController, SeoGscAiController, SeoAiOverviewController, SeoAiVisibilityController, SeoReportFullController],
   providers: [
     SeoAgentRepository,
     SeoResultsRepository,
@@ -81,6 +84,8 @@ import { SeoAiVisibilityService } from './seo-ai-visibility.service';
     SeoGscAiService,
     SeoAiOverviewService,
     SeoAiVisibilityService,
+    SeoReportFullRepository,
+    SeoReportFullService,
     StaffSeoViewGuard,
     StaffSeoWriteGuard,
     StaffSeoSettingsGuard,

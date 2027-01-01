@@ -68,6 +68,7 @@ export function IndexingTab({
         <li>Tỷ lệ URL đã kiểm: {data.inspectionRatio == null ? show(null, reason) : `${Math.round(data.inspectionRatio * 1000) / 10}%`}</li>
         <li>URL đã index: {show(data.indexedUrlCount, reason)}</li>
         <li>Tỷ lệ index: {data.indexRate == null ? show(null, reason) : `${Math.round(data.indexRate * 1000) / 10}%`}</li>
+        <li>Tỷ lệ index báo cáo: {data.reportIndexRateDisplay || show(null, reason)}</li>
         <li>Tất cả URL đã biết: {data.knownUrlCount == null ? (data.knownUrlReason || show(null, 'chưa nhập')) : data.knownUrlCount}</li>
         <li>Trạng thái nguồn: {data.sourceStatus}{data.sourceReason ? ` · ${data.sourceReason}` : ''}</li>
       </ul>
