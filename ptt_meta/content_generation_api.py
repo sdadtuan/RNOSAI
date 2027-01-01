@@ -11,6 +11,7 @@ from typing import Any, Mapping
 
 from ptt_meta.content_claim_verifier import VerifierError, load_claim_sets, require_verifier, verifier_enabled, verify_text
 from ptt_meta.content_generation import ContentGeneration, GenerationError, generation_enabled
+from ptt_meta.content_llm_transport import content_llm_transport
 
 _ITEM = r"[0-9a-fA-F-]{36}"
 ROUTES = (
@@ -80,7 +81,7 @@ def dispatch_content(deps: Any, who: Any, method: str, path: str, query: Mapping
         return 400, {"error": "client_id_required"}
     if not _scope_ok(who, client_id):
         return 403, {"error": "client_scope_denied"}
-    service = ContentGeneration(deps.connect)
+    service = ContentGeneration(deps.connect, transport=content_llm_transport)
     try:
         if path == "/content-generation/briefs":
             return 200, {"ok": True, "item": service.save_brief(who.tenant, client_id, payload, actor=who.actor)}
