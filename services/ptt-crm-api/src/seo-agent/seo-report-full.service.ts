@@ -1,0 +1,186 @@
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { assertAutomationApprover } from '../automation-engine/automation-approver.util';
+import { ClientScope, assertClientAllowed } from './seo-scope.util';
+import { SeoMonthlyReportRepository } from './seo-monthly-report.repository';
+import { SeoMonthlyReportService } from './seo-monthly-report.service';
+import { SeoGscIndexService } from './seo-gsc-index.service';
+import { SeoGa4ReportService } from './seo-ga4-report.service';
+import { SeoContentAuditService } from './seo-content-audit.service';
+import { SeoReportInputsService } from './seo-report-inputs.service';
+import { SeoCompetitorProfilesService } from './seo-competitor-profiles.service';
+import { SeoBacklinksService } from './seo-backlinks.service';
+import { SeoCompetitorMetricsService } from './seo-competitor-metrics.service';
+import { SeoKeywordMappingService } from './seo-keyword-mapping.service';
+import { SeoTrendsService } from './seo-trends.service';
+import { SeoRankDepthService } from './seo-rank-depth.service';
+import { SeoAiVisibilityService } from './seo-ai-visibility.service';
+import { allowedNumberKeys, findUnverifiedNumbers } from './seo-monthly-report.util';
+import { seoReportFullEnabled } from './seo-report-flags';
+import { previousSeoReportPeriod, seoReportMonthPeriod } from './seo-report-period';
+import { assembleFullSnapshot, SnapshotReaderBag } from './seo-report-full.snapshot';
+import { fullSnapshotHash } from './seo-report-full.hash';
+import { SeoReportFullRepository } from './seo-report-full.repository';
+import { FullReportSnapshot, SnapshotVersionRow } from './seo-report-full.types';
+
+const OPEN: ClientScope = { restricted: false, allowedClientIds: [] };
+
+@Injectable()
+export class SeoReportFullService {
+  constructor(
+    private readonly repo: SeoReportFullRepository,
+    private readonly monthlyRepo: SeoMonthlyReportRepository,
+    private readonly monthly: SeoMonthlyReportService,
+    private readonly indexing: SeoGscIndexService,
+    private readonly ga4: SeoGa4ReportService,
+    private readonly content: SeoContentAuditService,
+    private readonly inputs: SeoReportInputsService,
+    private readonly profiles: SeoCompetitorProfilesService,
+    private readonly backlinks: SeoBacklinksService,
+    private readonly metrics: SeoCompetitorMetricsService,
+    private readonly mapping: SeoKeywordMappingService,
+    private readonly trends: SeoTrendsService,
+    private readonly depth: SeoRankDepthService,
+    private readonly ai: SeoAiVisibilityService,
+  ) {}
+
+  enabledState() {
+    if (!seoReportFullEnabled()) return { enabled: false, reason: 'SEO_REPORT_FULL_ENABLED đang tắt.' };
+    return { enabled: true, reason: null };
+  }
+
+  async assertCustomer(customerId: string, scope: ClientScope): Promise<{ name: string | null }> {
+    if (!/^[1-9]\d*$/.test(customerId)) throw new BadRequestException({ error: 'invalid_customer_id' });
+    const customer = await this.monthlyRepo.customerSites(customerId);
+    if (!customer) throw new NotFoundException({ error: 'seo_customer_not_found', customer_id: customerId });
+    if (scope.restricted && !customer.sites.some((site) => assertClientAllowed(site.clientId, scope))) {
+      throw new ForbiddenException({ error: 'client_scope_denied' });
+    }
+    return { name: customer.name };
+  }
+
+  resolvePeriod(period?: string): string {
+    const raw = String(period ?? '').trim() || previousSeoReportPeriod();
+    if (!seoReportMonthPeriod(raw)) throw new BadRequestException({ error: 'invalid_period' });
+    return raw;
+  }
+
+  async schemaState() {
+    const ready = await this.repo.tablesReady();
+    return ready ? { ready: true, reason: null } : { ready: false, reason: 'bảng GĐ4 chưa có' };
+  }
+
+  /** Close a new draft snapshot. Reads shared CRM readers only. */
+  async closeSnapshot(customerId: string, periodRaw: string | undefined, scope: ClientScope, actor: string, now = new Date()) {
+    const gate = await this.guardWrite();
+    if (gate) return gate;
+    const period = this.resolvePeriod(periodRaw);
+    const customer = await this.assertCustomer(customerId, scope);
+    const data = await this.buildSnapshot(customerId, customer.name, period, scope, now);
+    const hash = fullSnapshotHash(data as unknown as Record<string, unknown>);
+    const bounds = seoReportMonthPeriod(period)!;
+    await this.repo.ensurePeriod({ customerId, period, periodStart: bounds.periodStart, periodEnd: bounds.periodEnd });
+    const version = await this.repo.nextVersion(customerId, period);
+    const saved = await this.repo.insertSnapshot({ customerId, period, version, data, dataHash: hash, createdBy: actor });
+    return { enabled: true, schemaReady: true, snapshot: saved };
+  }
+
+  async buildSnapshot(customerId: string, customerName: string | null, period: string, scope: ClientScope, now = new Date()): Promise<FullReportSnapshot> {
+    const bag = await this.readReaders(customerId, customerName, period, scope, now);
+    return assembleFullSnapshot(bag);
+  }
+
+  async readReaders(customerId: string, customerName: string | null, period: string, scope: ClientScope, now = new Date()): Promise<SnapshotReaderBag> {
+    const monthly = await this.safe(() => this.monthly.context(customerId, period, scope));
+    const indexing = await this.safe(() => this.indexing.readForCustomer(customerId, period));
+    const ga4 = await this.safe(() => this.ga4.readForCustomer(customerId, period));
+    const content = await this.safe(() => this.content.readForCustomer(customerId, period));
+    const manuals = await this.safe(() => this.inputs.readManualInputsForReport(customerId, period, scope));
+    const profiles = await this.safe(() => this.profiles.readProfilesForReport(customerId, period, scope));
+    const backlinks = await this.safe(() => this.backlinks.readBacklinksForReport(customerId, period, scope));
+    const metrics = await this.safe(() => this.metrics.readMetricsForReport(customerId, period, scope));
+    const mapping = await this.safe(() => this.mapping.readMappingForReport(customerId, period, scope));
+    const trends = await this.safe(() => this.trends.readTrendsForReport(customerId, period, scope));
+    const depth = await this.safe(() => this.depth.readDepthForReport(customerId, period, scope));
+    const ai = await this.safe(() => this.ai.readAiVisibilityForReport(customerId, period));
+    const acceptanceRows = await this.repo.listAcceptance(customerId, period, true);
+    const narrativeText = narrativeTextOf(monthly.value);
+    const unverified = monthly.value?.snapshot
+      ? findUnverifiedNumbers(narrativeText ? [narrativeText] : [], allowedNumberKeys(monthly.value.snapshot))
+      : [];
+    return {
+      customerId,
+      customerName,
+      period,
+      closedAt: now.toISOString(),
+      monthly: monthly.value?.snapshot ?? null,
+      monthlyReason: monthly.reason,
+      indexing: indexing.value,
+      indexingReason: indexing.reason || indexing.value?.sourceReason || null,
+      ga4: ga4.value,
+      content: content.value,
+      manuals: manuals.value,
+      manualsReason: manuals.reason,
+      profiles: profiles.value,
+      profilesReason: profiles.reason || reasonOf(profiles.value),
+      backlinks: backlinks.value,
+      backlinksReason: backlinks.reason || reasonOf(backlinks.value),
+      metrics: metrics.value,
+      metricsReason: metrics.reason || reasonOf(metrics.value),
+      mapping: mapping.value,
+      mappingReason: mapping.reason || reasonOf(mapping.value),
+      trends: trends.value,
+      trendsReason: trends.reason || reasonOf(trends.value),
+      depth: depth.value,
+      depthReason: depth.reason || reasonOf(depth.value),
+      ai: ai.value,
+      aiReason: ai.reason,
+      narrativeText,
+      narrativeApproved: monthly.value?.narrativeValid === true,
+      narrativeUnverified: unverified,
+      acceptance: acceptanceRows.map((row) => ({
+        id: row.id,
+        url: row.url,
+        checkItem: row.checkItem,
+        passed: row.passed,
+        note: row.note,
+        checkedBy: row.checkedBy,
+        checkedAt: row.checkedAt,
+      })),
+    };
+  }
+
+  async guardWrite(): Promise<{ enabled: boolean; schemaReady: boolean; reason: string } | null> {
+    if (!seoReportFullEnabled()) return { enabled: false, schemaReady: false, reason: 'SEO_REPORT_FULL_ENABLED đang tắt.' };
+    if (!(await this.repo.tablesReady())) return { enabled: true, schemaReady: false, reason: 'bảng GĐ4 chưa có' };
+    return null;
+  }
+
+  private async safe<T>(fn: () => Promise<T>): Promise<{ value: T | null; reason: string | null }> {
+    try {
+      return { value: await fn(), reason: null };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'lỗi nguồn';
+      const flagOff = /disabled|tắt cờ|Not Found/i.test(message) || (err as { status?: number }).status === 404;
+      return { value: null, reason: flagOff ? 'tắt cờ' : (message || 'lỗi nguồn') };
+    }
+  }
+}
+
+function reasonOf(value: unknown): string | null {
+  if (!value || typeof value !== 'object') return null;
+  const reason = (value as { reason?: unknown }).reason;
+  return reason == null || reason === '' ? null : String(reason);
+}
+
+function narrativeTextOf(context: { narrativeValid: boolean; state: { kind: string; sections?: { summary_lines?: string[] } } } | null): string | null {
+  if (!context || context.state.kind !== 'approved') return null;
+  const lines = context.state.sections?.summary_lines ?? [];
+  return lines.join('\n') || null;
+}
+
+export function assertReportApprover(position: string | null): void {
+  assertAutomationApprover(position, 'ceo_or_mkl_required');
+}
+
+export { OPEN };
+export type { SnapshotVersionRow };

@@ -1,0 +1,78 @@
+import { SeoReportFullService } from './seo-report-full.service';
+
+describe('full report snapshot close', () => {
+  const previous = process.env.SEO_REPORT_FULL_ENABLED;
+
+  afterEach(() => {
+    if (previous === undefined) delete process.env.SEO_REPORT_FULL_ENABLED;
+    else process.env.SEO_REPORT_FULL_ENABLED = previous;
+  });
+
+  function service(repo: Partial<{ tablesReady: () => Promise<boolean>; insertSnapshot: jest.Mock; ensurePeriod: jest.Mock; nextVersion: jest.Mock }>) {
+    return new SeoReportFullService(
+      repo as never,
+      { customerSites: async () => ({ name: 'Khách', sites: [{ id: 's', domain: 'example.test', clientId: 'c1', projectId: null }] }) } as never,
+      {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never,
+    );
+  }
+
+  it('does not write when the flag is off', async () => {
+    delete process.env.SEO_REPORT_FULL_ENABLED;
+    const insertSnapshot = jest.fn();
+    const result = await service({ tablesReady: async () => true, insertSnapshot }).closeSnapshot('5', '2026-11', { restricted: false, allowedClientIds: [] }, 'seo@example.test');
+    expect(result).toMatchObject({ enabled: false });
+    expect(insertSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('returns a clear status when GĐ4 tables are missing', async () => {
+    process.env.SEO_REPORT_FULL_ENABLED = '1';
+    const insertSnapshot = jest.fn();
+    const result = await service({ tablesReady: async () => false, insertSnapshot }).closeSnapshot('5', '2026-11', { restricted: false, allowedClientIds: [] }, 'seo@example.test');
+    expect(result).toMatchObject({ enabled: true, schemaReady: false, reason: 'bảng GĐ4 chưa có' });
+    expect(insertSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('closes a snapshot while network calls are blocked', async () => {
+    process.env.SEO_REPORT_FULL_ENABLED = '1';
+    const original = global.fetch;
+    global.fetch = (async () => { throw new Error('network blocked'); }) as typeof fetch;
+    const insertSnapshot = jest.fn(async (input: { data: unknown; dataHash: string; version: number }) => ({
+      id: 'snap', version: input.version, data: input.data, dataHash: input.dataHash, status: 'draft',
+    }));
+    const svc = new SeoReportFullService(
+      {
+        tablesReady: async () => true,
+        ensurePeriod: async () => undefined,
+        nextVersion: async () => 1,
+        insertSnapshot,
+        listAcceptance: async () => [],
+      } as never,
+      { customerSites: async () => ({ name: 'Khách', sites: [{ id: 's', domain: 'example.test', clientId: 'c1', projectId: null }] }) } as never,
+      { context: async () => ({ snapshot: null, narrativeValid: false, state: { kind: 'none' } }) } as never,
+      { readForCustomer: async () => null } as never,
+      { readForCustomer: async () => null } as never,
+      { readForCustomer: async () => null } as never,
+      { readManualInputsForReport: async () => [] } as never,
+      { readProfilesForReport: async () => ({ reason: 'chưa nhập' }) } as never,
+      { readBacklinksForReport: async () => ({ reason: 'lỗi nguồn' }) } as never,
+      { readMetricsForReport: async () => ({ reason: 'tắt cờ' }) } as never,
+      { readMappingForReport: async () => ({ reason: 'chưa có mapping' }) } as never,
+      { readTrendsForReport: async () => ({ reason: 'chưa có Trends' }) } as never,
+      { readDepthForReport: async () => ({ reason: 'tắt cờ' }) } as never,
+      { readAiVisibilityForReport: async () => ({ gscAi: { siteImpressions: null, reason: 'tắt cờ' } }) } as never,
+    );
+    try {
+      const result = await svc.closeSnapshot('5', '2026-11', { restricted: false, allowedClientIds: [] }, 'seo@example.test', new Date('2026-12-01T01:00:00Z'));
+      expect(result).toMatchObject({ enabled: true, schemaReady: true });
+      expect(insertSnapshot).toHaveBeenCalled();
+    } finally {
+      global.fetch = original;
+    }
+  });
+
+  it('rejects a customer outside the staff scope', async () => {
+    process.env.SEO_REPORT_FULL_ENABLED = '1';
+    await expect(service({ tablesReady: async () => true }).assertCustomer('5', { restricted: true, allowedClientIds: ['other'] }))
+      .rejects.toMatchObject({ response: { error: 'client_scope_denied' } });
+  });
+});
