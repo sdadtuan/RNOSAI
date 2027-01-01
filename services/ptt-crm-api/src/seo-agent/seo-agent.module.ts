@@ -25,10 +25,26 @@ import { SeoGa4ReportService } from './seo-ga4-report.service';
 import { SeoContentAuditController } from './seo-content-audit.controller';
 import { SeoContentAuditRepository } from './seo-content-audit.repository';
 import { SeoContentAuditService } from './seo-content-audit.service';
+import { SeoCompetitorProfilesController } from './seo-competitor-profiles.controller';
+import { SeoCompetitorProfilesRepository } from './seo-competitor-profiles.repository';
+import { SeoCompetitorProfilesService } from './seo-competitor-profiles.service';
+import { SeoBacklinksController } from './seo-backlinks.controller';
+import { SeoBacklinksRepository } from './seo-backlinks.repository';
+import { SeoBacklinksService } from './seo-backlinks.service';
+import { SeoCompetitorMetricsController } from './seo-competitor-metrics.controller';
+import { SeoCompetitorMetricsRepository } from './seo-competitor-metrics.repository';
+import { SeoCompetitorMetricsService } from './seo-competitor-metrics.service';
+import { SeoKeywordMappingController } from './seo-keyword-mapping.controller';
+import { SeoKeywordMappingRepository } from './seo-keyword-mapping.repository';
+import { SeoKeywordMappingService } from './seo-keyword-mapping.service';
+import { SeoTrendsController } from './seo-trends.controller';
+import { SeoTrendsService } from './seo-trends.service';
+import { SeoRankDepthController } from './seo-rank-depth.controller';
+import { SeoRankDepthService } from './seo-rank-depth.service';
 
 @Module({
   imports: [StaffAuthModule, StaffClientScopeModule, StaffNotificationsModule],
-  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController],
+  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController, SeoCompetitorProfilesController, SeoBacklinksController, SeoCompetitorMetricsController, SeoKeywordMappingController, SeoTrendsController, SeoRankDepthController],
   providers: [
     SeoAgentRepository,
     SeoResultsRepository,
@@ -46,6 +62,16 @@ import { SeoContentAuditService } from './seo-content-audit.service';
     SeoGa4ReportService,
     SeoContentAuditRepository,
     SeoContentAuditService,
+    SeoCompetitorProfilesRepository,
+    SeoCompetitorProfilesService,
+    SeoBacklinksRepository,
+    SeoBacklinksService,
+    SeoCompetitorMetricsRepository,
+    SeoCompetitorMetricsService,
+    SeoKeywordMappingRepository,
+    SeoKeywordMappingService,
+    SeoTrendsService,
+    SeoRankDepthService,
     StaffSeoViewGuard,
     StaffSeoWriteGuard,
     StaffSeoSettingsGuard,

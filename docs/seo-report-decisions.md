@@ -45,3 +45,28 @@ Cờ `SEO_CONTENT_AUDIT_DETAIL_ENABLED` mặc định TẮT. Audit on-page chỉ
 URL bài để nối với kết quả kiểm index của MH04 (`seo_gsc_url_inspections`): dùng `seo_aeo.seo_content.published_url` nếu có; nếu trống và `slug` đã là URL thì dùng `slug`; nếu không thì ghép `base_url` của site với `slug`.
 
 Kế hoạch số bài là dữ liệu nhập tay. Chỉ số kế hoạch đi vào số liệu gửi khách khi `approval_status = approved` bởi CEO/MKL.
+
+## GĐ2
+
+| # | Quyết định |
+|---|---|
+| D1 | 4 cờ mặc định tắt: `SEO_COMPETITOR_ENABLED`, `SEO_KEYWORD_MAPPING_ENABLED`, `SEO_TRENDS_ENABLED`, `SEO_RANK_DEPTH_100_ENABLED`, mỗi cờ có bản `NEXT_PUBLIC_` |
+| D2 | Migration tách `seo-report-gd2a.sql` đến `seo-report-gd2e.sql`, mỗi file có rollback |
+| D3 | Chu kỳ up, up lại, rollback ngược, up lại |
+| D4 | Mã mới nằm trong `services/ptt-crm-api/src/seo-agent/` |
+| D5 | WF20 Xu hướng tìm kiếm, bản nháp |
+| D6 | WF17 Đối thủ và liên kết, bản nháp, lịch `0 6 2 * *` |
+| D7 | 4 nhóm đối thủ. Nút lấy từ cấu hình site tạo hồ sơ `pending` và không ghi đè hồ sơ đã có |
+| D8 | Không dùng LLM cho mô tả đối thủ |
+| D9 | Keyword gap tính từ `top10` đã lưu |
+| D10 | Lưu lượng ước tính là `organic.etv` của DataForSEO Labs |
+| D11 | Domain Rank lấy trường `rank` của Backlinks summary |
+| D12 | Depth 100 chỉ khi cờ bật, tối đa 20 từ khoá, không sửa `depth` đã lưu |
+| D13 | Top 100 chỉ đếm khi depth đã dùng từ 100 |
+| D14 | Thêm trạng thái nguồn `vượt ngân sách` |
+| D15 | CSV GĐ2 lưu `seo_report_manual_inputs`. API CSV GĐ2 không phụ thuộc cờ MH20 |
+| D16 | Mapping gắn kỳ. Sao chép kỳ trước thành `pending` |
+| D17 | Trends bắt buộc có kỳ so sánh. Mặc định cùng tháng năm trước |
+| D18 | Thứ tự bật đề xuất: mapping, đối thủ, Trends, depth 100 |
+| D19 | Cờ tắt thì không ghi bảng/cột mới |
+| D20 | GĐ2 không đổi Excel/PDF báo cáo tháng, báo cáo tuần, xuất Excel |

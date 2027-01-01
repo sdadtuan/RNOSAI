@@ -435,3 +435,99 @@ export function saveContentPlan(token: string, body: { customer_id: string; peri
 export function decideContentPlan(token: string, body: { customer_id: string; period: string }, decision: 'approve' | 'reject') {
   return seoFetch<{ data: ContentPeriodReport }>(token, `/api/v1/seo-agent/reports/content-plan/${decision}`, { method: 'POST', body: JSON.stringify(body) });
 }
+
+export interface CompetitorProfile {
+  id: string;
+  domain: string;
+  name: string;
+  competitor_group: string;
+  selection_reason: string;
+  notes: string;
+  source: string;
+  entered_by: string;
+  entered_at: string;
+  updated_by: string;
+  updated_at: string;
+  approval_status: string;
+  approved_by: string | null;
+  approved_at: string | null;
+}
+
+export interface CompetitorScreen {
+  customerId: string;
+  period: string;
+  flagOn: boolean;
+  label: string;
+  reason: string | null;
+  rows: CompetitorProfile[];
+  comparison: CompetitorProfile[];
+}
+
+export function fetchCompetitorProfiles(token: string, query: { customerId: string; period: string }) {
+  const params = new URLSearchParams({ customer_id: query.customerId, period: query.period });
+  return seoFetch<{ data: CompetitorScreen }>(token, `/api/v1/seo-agent/reports/competitors?${params.toString()}`);
+}
+
+export function importCompetitorProfiles(token: string, customerId: string) {
+  return seoFetch<{ data: { created: number } }>(token, '/api/v1/seo-agent/reports/competitors/import-site', {
+    method: 'POST',
+    body: JSON.stringify({ customer_id: customerId }),
+  });
+}
+
+export function updateCompetitorProfile(token: string, id: string, body: { competitor_group?: string; selection_reason?: string; notes?: string; name?: string }) {
+  return seoFetch<{ data: CompetitorProfile }>(token, `/api/v1/seo-agent/reports/competitors/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+  });
+}
+
+export function decideCompetitorProfile(token: string, id: string, decision: 'approve' | 'reject') {
+  return seoFetch<{ data: CompetitorProfile }>(token, `/api/v1/seo-agent/reports/competitors/${id}/${decision}`, { method: 'POST', body: '{}' });
+}
+
+export interface BacklinkRow {
+  domain: string;
+  role: string;
+  backlinks: number | null;
+  referring_domains: number | null;
+  dofollow_ratio: number | null;
+  domain_rank: number | null;
+  source: string;
+  rank_label: string;
+  fetched_at: string;
+}
+
+export interface BacklinkScreen {
+  label: string;
+  reason: string | null;
+  rows: BacklinkRow[];
+  manualInputs: Array<{ id: string; input_type: string; approval_status: string; entered_by: string; entered_at: string; file_name: string | null }>;
+}
+
+export function fetchBacklinkReport(token: string, query: { customerId: string; period: string }) {
+  const params = new URLSearchParams({ customer_id: query.customerId, period: query.period });
+  return seoFetch<{ data: BacklinkScreen }>(token, `/api/v1/seo-agent/reports/backlinks?${params.toString()}`);
+}
+
+export function importBacklinkCsv(token: string, body: { customer_id: string; period: string; input_type: string; csv: string; file_name?: string }) {
+  return seoFetch<{ data: { id: string } }>(token, '/api/v1/seo-agent/reports/backlinks/csv', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export function decideBacklinkCsv(token: string, id: string, decision: 'approve' | 'reject') {
+  return seoFetch<{ data: unknown }>(token, `/api/v1/seo-agent/reports/backlinks/csv/${id}/${decision}`, { method: 'POST', body: '{}' });
+}
+
+export interface CompetitorMetricsScreen {
+  gapReason: string | null;
+  trafficReason: string | null;
+  trafficLabel: string;
+  gaps: Array<{ keyword: string; client_rank: number | null; competitor_domain: string; competitor_position: number; rank_check_date: string }>;
+  traffic: Array<{ domain: string; estimated_traffic: number | null; label: string; fetched_at: string }>;
+  ranks: Array<{ keyword: string; client_rank: number | null; check_date: string; competitors: Array<{ domain: string; position: number }>; source: string }>;
+}
+
+export function fetchCompetitorMetrics(token: string, query: { customerId: string; period: string }) {
+  const params = new URLSearchParams({ customer_id: query.customerId, period: query.period });
+  return seoFetch<{ data: CompetitorMetricsScreen }>(token, `/api/v1/seo-agent/reports/competitor-metrics?${params.toString()}`);
+}

@@ -3,11 +3,15 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  seoCompetitorEnabled,
   seoContentAuditDetailEnabled,
   seoGa4ReportEnabled,
   seoGscIndexEnabled,
+  seoKeywordMappingEnabled,
   seoPsiDesktopEnabled,
+  seoRankDepth100Enabled,
   seoReportManualInputsEnabled,
+  seoTrendsEnabled,
 } from './flags';
 
 const root = resolve(__dirname, '../../app/seo');
@@ -42,6 +46,10 @@ describe('SEO report regression baseline with flags off', () => {
       'NEXT_PUBLIC_SEO_GA4_REPORT_ENABLED',
       'NEXT_PUBLIC_SEO_PSI_DESKTOP_ENABLED',
       'NEXT_PUBLIC_SEO_CONTENT_AUDIT_DETAIL_ENABLED',
+      'NEXT_PUBLIC_SEO_COMPETITOR_ENABLED',
+      'NEXT_PUBLIC_SEO_KEYWORD_MAPPING_ENABLED',
+      'NEXT_PUBLIC_SEO_TRENDS_ENABLED',
+      'NEXT_PUBLIC_SEO_RANK_DEPTH_100_ENABLED',
     ] as const;
     const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
     for (const key of keys) delete process.env[key];
@@ -50,6 +58,10 @@ describe('SEO report regression baseline with flags off', () => {
     expect(seoGa4ReportEnabled()).toBe(false);
     expect(seoPsiDesktopEnabled()).toBe(false);
     expect(seoContentAuditDetailEnabled()).toBe(false);
+    expect(seoCompetitorEnabled()).toBe(false);
+    expect(seoKeywordMappingEnabled()).toBe(false);
+    expect(seoTrendsEnabled()).toBe(false);
+    expect(seoRankDepth100Enabled()).toBe(false);
     for (const key of keys) {
       if (previous[key] === undefined) delete process.env[key];
       else process.env[key] = previous[key];
@@ -92,8 +104,30 @@ describe('SEO report regression baseline with flags off', () => {
         || page === 'bi/page.tsx'
         || page === 'content/page.tsx'
         || page === 'content/[id]/page.tsx'
+        || page === 'research/page.tsx'
+        || page === 'ranks/page.tsx'
+        || page === 'authority/page.tsx'
       ) continue;
       expect(sha(resolve(root, page))).toBe(snapshot.pageHashes[page]);
     }
+  });
+
+  it('keeps research, ranks, and authority on their old tabs while the GĐ2 flags are off', () => {
+    const research = readFileSync(resolve(root, 'research/page.tsx'), 'utf8');
+    expect(research).toContain("key: 'keywords'");
+    expect(research).toContain("key: 'opportunities'");
+    expect(research).toContain('mappingOn ? [{ key: \'mapping\'');
+    expect(research).toContain('trendsOn ? [{ key: \'trends\'');
+    expect(research).toContain("mappingOn ? (sources[k.phrase]?.source || 'Chưa có dữ liệu') : 'N/A'");
+    const ranks = readFileSync(resolve(root, 'ranks/page.tsx'), 'utf8');
+    expect(ranks).toContain('depthOn && customerId');
+    expect(ranks).toContain('competitorOn && customerId');
+    const authority = readFileSync(resolve(root, 'authority/page.tsx'), 'utf8');
+    expect(authority).toContain('Avg DR');
+    expect(authority).toContain("competitorOn && searchParams.get('tab') === 'competitors'");
+    const menu = readFileSync(resolve(__dirname, '../seo-uat-batch5-5.ts'), 'utf8');
+    expect(menu).not.toContain('tab=mapping');
+    expect(menu).not.toContain('tab=trends');
+    expect(menu).not.toContain('tab=competitors');
   });
 });

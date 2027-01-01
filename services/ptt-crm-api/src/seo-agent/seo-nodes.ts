@@ -14,10 +14,10 @@ import { PersistIssue, PersistPage, SeoPersist } from './seo-persist';
 import { normalizeContentBrief } from './seo-brief.util';
 import { clusterKeywords, KeywordRow } from './seo-cluster.util';
 import { detectBrandMention } from './seo-geo.util';
-import { costFromUsage, DATAFORSEO_USD_PER_TASK, GEMINI_USD_PER_1K, openaiEstimateUsd, OPENAI_WEB_SEARCH_USD_PER_CALL, PERPLEXITY_USD_PER_CALL, SEO_EMBEDDING_DIMS, SEO_MODEL_EMBEDDING, SEO_MODEL_GEMINI, SEO_MODEL_OPENAI, SEO_MODEL_PERPLEXITY } from './seo-pricing';
+import { costFromUsage, DATAFORSEO_USD_PER_DEPTH_100_TASK, DATAFORSEO_USD_PER_TASK, GEMINI_USD_PER_1K, openaiEstimateUsd, OPENAI_WEB_SEARCH_USD_PER_CALL, PERPLEXITY_USD_PER_CALL, SEO_EMBEDDING_DIMS, SEO_MODEL_EMBEDDING, SEO_MODEL_GEMINI, SEO_MODEL_OPENAI, SEO_MODEL_PERPLEXITY } from './seo-pricing';
 import { cannibalizedQueries, clickDropAlert, gscAccessToken, gscDateRange, resetGscTokenCache } from './seo-gsc';
 import { listGscSitemaps } from './seo-gsc-sitemaps';
-import { seoContentAuditDetailEnabled, seoGscIndexEnabled, seoPsiDesktopEnabled } from './seo-report-flags';
+import { seoContentAuditDetailEnabled, seoGscIndexEnabled, seoPsiDesktopEnabled, seoRankDepth100Enabled } from './seo-report-flags';
 import { contentAuditFromHtml } from './seo-content-audit';
 import { httpsFromCrawl } from './seo-https.util';
 import { hostOf, redactSecrets, sameSiteHost, SeoHttp } from './seo-http';
@@ -1229,13 +1229,17 @@ async function runRanks(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   }))).filter((row) => !measured.has(row.keyword.toLowerCase()));
   const login = String(input.env[SEO_ENV_KEYS.dataforseoLogin] || '');
   const password = String(input.env[SEO_ENV_KEYS.dataforseoPassword] || '');
+  const depth100 = seoRankDepth100Enabled(input.env as NodeJS.ProcessEnv);
+  const depth100Keywords = new Set((input.store.rankKeywords || []).slice(0, 20).map((row) => row.keyword));
   const previous = new Map(input.store.ranks.map((row) => [row.keyword, row.rank]));
   const rows: Array<Record<string, unknown>> = [];
   const costs: SeoNodeResult['costs'] = [];
   const day = saigonDay(input.now ?? new Date());
   for (let index = 0; index < tracked.length; index += 1) {
     const row = tracked[index];
-    const decision = await budgetFor(input, 'dataforseo', DATAFORSEO_USD_PER_TASK);
+    const depth = depth100 && depth100Keywords.has(row.keyword) ? 100 : (toIntOrNull(row.depth) ?? 30);
+    const reserveUsd = depth >= 100 ? DATAFORSEO_USD_PER_DEPTH_100_TASK : DATAFORSEO_USD_PER_TASK;
+    const decision = await budgetFor(input, 'dataforseo', reserveUsd);
     if (!decision.allow) {
       return { status: 'waiting_budget', error: decision.allow ? undefined : decision.reason, output: { provider: 'dataforseo', rows, persist: rankPersist(rows, day) }, costs };
     }
@@ -1246,7 +1250,7 @@ async function runRanks(input: ExecuteSeoInput): Promise<SeoNodeResult> {
         url: 'https://api.dataforseo.com/v3/serp/google/organic/live/advanced',
         method: 'POST',
         headers: { authorization: `Basic ${Buffer.from(`${login}:${password}`).toString('base64')}`, 'content-type': 'application/json' },
-        body: JSON.stringify([{ keyword: row.keyword, location_code: toIntOrNull(row.locationCode) ?? 2704, language_code: row.languageCode, device: row.device, depth: toIntOrNull(row.depth) ?? 30 }]),
+        body: JSON.stringify([{ keyword: row.keyword, location_code: toIntOrNull(row.locationCode) ?? 2704, language_code: row.languageCode, device: row.device, depth }]),
         timeoutMs: nodeTimeoutMs(input.config),
       });
     } catch (err) {
@@ -1281,6 +1285,7 @@ async function runRanks(input: ExecuteSeoInput): Promise<SeoNodeResult> {
       targetMatch: hit?.url ? sameTarget(String(hit.url), row.targetUrl) : false,
       top10: organic.slice(0, 10).map((item) => item.url).filter(Boolean),
       serpFeatures: [...new Set(items.map((item) => item.type).filter(Boolean))],
+      depthUsed: depth100 ? (depth100Keywords.has(row.keyword) ? 100 : (toIntOrNull(row.depth) ?? 30)) : null,
     });
   }
   const cost = costs.reduce((sum, row) => sum + row.costUsd, 0);
@@ -1309,6 +1314,7 @@ function rankPersist(rows: Array<Record<string, unknown>>, day: string): SeoPers
       targetMatch: row.targetMatch === true,
       top10: (row.top10 as string[]) || [],
       serpFeatures: (row.serpFeatures as string[]) || [],
+      depthUsed: row.depthUsed == null ? null : Number(row.depthUsed),
     })),
   };
 }

@@ -112,3 +112,23 @@ export function seoPsiDesktopEnabled(): boolean {
 export function seoContentAuditDetailEnabled(): boolean {
   return reportFlagOn(process.env.NEXT_PUBLIC_SEO_CONTENT_AUDIT_DETAIL_ENABLED);
 }
+
+/** GĐ2 MH12/MH13. Default off. Only 1 or true shows competitor screens. */
+export function seoCompetitorEnabled(): boolean {
+  return reportFlagOn(process.env.NEXT_PUBLIC_SEO_COMPETITOR_ENABLED);
+}
+
+/** GĐ2 MH08/MH09. Default off. */
+export function seoKeywordMappingEnabled(): boolean {
+  return reportFlagOn(process.env.NEXT_PUBLIC_SEO_KEYWORD_MAPPING_ENABLED);
+}
+
+/** GĐ2 MH10. Default off. */
+export function seoTrendsEnabled(): boolean {
+  return reportFlagOn(process.env.NEXT_PUBLIC_SEO_TRENDS_ENABLED);
+}
+
+/** GĐ2 MH11 Top 100 and depth. Default off. */
+export function seoRankDepth100Enabled(): boolean {
+  return reportFlagOn(process.env.NEXT_PUBLIC_SEO_RANK_DEPTH_100_ENABLED);
+}

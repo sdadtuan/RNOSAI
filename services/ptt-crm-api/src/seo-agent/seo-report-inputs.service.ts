@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { assertAutomationApprover } from '../automation-engine/automation-approver.util';
 import { SeoMonthlyReportRepository } from './seo-monthly-report.repository';
 import { ClientScope, assertClientAllowed } from './seo-scope.util';
@@ -8,12 +8,18 @@ import {
   isSeoReportPeriod,
   seoReportManualInputsEnabled,
 } from './seo-report-inputs.flag';
+import { SeoTrendsService } from './seo-trends.service';
+import { SeoBacklinksService } from './seo-backlinks.service';
+
+const GD2_CSV_TYPES = new Set(['trends_csv', 'competitor_backlinks_csv', 'ahrefs_backlinks_csv']);
 
 @Injectable()
 export class SeoReportInputsService {
   constructor(
     private readonly repo: SeoReportInputsRepository,
     private readonly monthly: SeoMonthlyReportRepository,
+    @Optional() private readonly trends?: SeoTrendsService,
+    @Optional() private readonly backlinks?: SeoBacklinksService,
   ) {}
 
   private assertEnabled(): void {
@@ -80,6 +86,7 @@ export class SeoReportInputsService {
     const period = String(body.period ?? '');
     const inputType = String(body.input_type ?? '').trim();
     if (!inputType) throw new BadRequestException({ error: 'input_type_required' });
+    if (GD2_CSV_TYPES.has(inputType)) throw new BadRequestException({ error: 'gd2_csv_use_gd2_screen' });
     if (!isSeoReportPeriod(period)) throw new BadRequestException({ error: 'invalid_period' });
     await this.assertCustomer(customerId, scope);
     const row = await this.repo.insertManualInput({
@@ -122,6 +129,18 @@ export class SeoReportInputsService {
     const current = await this.repo.getManualInput(id);
     if (!current) throw new NotFoundException({ error: 'manual_input_not_found' });
     await this.assertCustomer(current.customer_id, scope);
+    if (current.input_type === 'trends_csv') {
+      if (!this.trends) throw new BadRequestException({ error: 'gd2_csv_use_gd2_screen' });
+      const row = await this.trends.decideCsv(id, decision, scope, actor, positionCode);
+      if (!row) throw new NotFoundException({ error: 'manual_input_not_found' });
+      return { ...row, manual_label: 'nhập tay' };
+    }
+    if (current.input_type === 'competitor_backlinks_csv' || current.input_type === 'ahrefs_backlinks_csv') {
+      if (!this.backlinks) throw new BadRequestException({ error: 'gd2_csv_use_gd2_screen' });
+      const row = await this.backlinks.decideCsv(id, decision, scope, actor, positionCode);
+      if (!row) throw new NotFoundException({ error: 'manual_input_not_found' });
+      return { ...row, manual_label: 'nhập tay' };
+    }
     const row = await this.repo.decideManualInput(id, decision, actor);
     if (!row) throw new NotFoundException({ error: 'manual_input_not_found' });
     return { ...row, manual_label: 'nhập tay' };

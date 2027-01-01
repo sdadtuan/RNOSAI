@@ -22,6 +22,10 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canViewSeoAuthority, canWriteSeo } from '@/lib/seo/caps';
+import { seoCompetitorEnabled } from '@/lib/seo/flags';
+import { previousSeoReportPeriod } from '@/lib/seo/report-period';
+import { CompetitorProfilesTab } from '@/components/seo-report/CompetitorProfilesTab';
+import { BacklinkMonthBlock } from '@/components/seo-report/BacklinkMonthBlock';
 import { nextSeoCustomerSearch, pickSeoCustomerId } from '@/lib/seo-uat-batch3';
 import { seoClientOptionLabel } from '@/lib/seo-uat-batch5-5';
 import { useUploadProgress } from '@/components/ui/FileUploadProgress';
@@ -53,6 +57,15 @@ function SeoAuthorityContent() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
+  const [period, setPeriod] = useState(previousSeoReportPeriod);
+  const competitorOn = seoCompetitorEnabled();
+  const competitorTab = competitorOn && searchParams.get('tab') === 'competitors';
+  const periodField = competitorOn ? (
+          <label>
+            Kỳ
+            <input value={period} onChange={(event) => setPeriod(event.target.value)} style={{ display: 'block', marginTop: 4 }} />
+          </label>
+  ) : null;
 
   const ensureAuth = useCallback(async (): Promise<string | null> => {
     let access = getAccessToken();
@@ -132,6 +145,13 @@ function SeoAuthorityContent() {
       subtitle="Backlinks, citations, brand mentions — S-11"
     >
       <div className="page-card stack-gap">
+        {competitorOn && (
+          <div style={{ display: 'flex', gap: '0.75rem' }}>
+            <button type="button" onClick={() => router.replace(customerId ? `?customer_id=${customerId}` : '?', { scroll: false })}>Authority</button>
+            <button type="button" onClick={() => router.replace(`?tab=competitors${customerId ? `&customer_id=${customerId}` : ''}`, { scroll: false })}>Hồ sơ & so sánh đối thủ</button>
+          </div>
+        )}
+        {periodField}
         <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'end' }}>
           <label>
             Client
@@ -151,7 +171,7 @@ function SeoAuthorityContent() {
               ))}
             </select>
           </label>
-          {canWriteSeo(user) && customerId && (
+          {!competitorTab && canWriteSeo(user) && customerId && (
             <>
               <input ref={fileRef} type="file" accept=".csv,text/csv" style={{ display: 'none' }} onChange={() => void (async () => {
                 const file = fileRef.current?.files?.[0];
@@ -172,6 +192,27 @@ function SeoAuthorityContent() {
           )}
         </div>
 
+        {competitorTab && customerId && getAccessToken() && (
+          <CompetitorProfilesTab
+            token={getAccessToken() || ''}
+            customerId={customerId}
+            period={period}
+            canWrite={canWriteSeo(user)}
+            canApprove={user?.position_code === 'ceo' || user?.position_code === 'mkl' || String(user?.position_code || '').startsWith('ceo')}
+          />
+        )}
+        {competitorOn && !competitorTab && customerId && getAccessToken() && (
+          <BacklinkMonthBlock
+            token={getAccessToken() || ''}
+            customerId={customerId}
+            period={period}
+            canWrite={canWriteSeo(user)}
+            canApprove={user?.position_code === 'ceo' || user?.position_code === 'mkl' || String(user?.position_code || '').startsWith('ceo')}
+            title="Snapshot backlink theo tháng"
+          />
+        )}
+        {!competitorTab && (
+        <>
         {summary.total_signals != null && (
           <div className="channel-hub-summary">
             <div className="summary-card">
@@ -232,6 +273,8 @@ function SeoAuthorityContent() {
               </tbody>
             </table>
           </div>
+        )}
+        </>
         )}
       </div>
     </SeoPageShell>

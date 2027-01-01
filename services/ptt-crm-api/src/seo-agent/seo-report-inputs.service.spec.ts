@@ -52,6 +52,18 @@ describe('SEO report manual inputs approval', () => {
     expect(service.displayManualInputs([])).toEqual({ label: 'Chưa có dữ liệu', reason: 'chưa nhập', rows: [] });
   });
 
+  it('sends a GĐ2 CSV approval through the Trends snapshot path', async () => {
+    const calls: string[] = [];
+    const service = new SeoReportInputsService(
+      { getManualInput: async () => ({ id: '11111111-1111-4111-8111-111111111111', customer_id: '5', input_type: 'trends_csv' }) } as never,
+      { customerSites: async () => ({ name: 'Mẫu', sites: [{ clientId: null }] }) } as never,
+      { decideCsv: async () => { calls.push('trends'); return { id: '11111111-1111-4111-8111-111111111111', approval_status: 'approved' }; } } as never,
+    );
+    const row = await service.decideManualInput('11111111-1111-4111-8111-111111111111', 'approved', OPEN, 'ceo@example.test', 'ceo');
+    expect(calls).toEqual(['trends']);
+    expect(row.approval_status).toBe('approved');
+  });
+
   it('rejects an Account Manager approval', async () => {
     const service = new SeoReportInputsService(
       { getManualInput: async () => ({ id: '11111111-1111-4111-8111-111111111111', customer_id: '5' }) } as never,
