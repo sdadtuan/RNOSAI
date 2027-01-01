@@ -19,6 +19,7 @@ import { SeoResultsRepository } from './seo-results.repository';
 import { SeoGscIndexService } from './seo-gsc-index.service';
 import { seoCompetitorEnabled, seoGscIndexEnabled } from './seo-report-flags';
 import { SeoBacklinksService } from './seo-backlinks.service';
+import { SeoCompetitorMetricsService } from './seo-competitor-metrics.service';
 import { saigonDate } from './seo-gsc';
 
 @Injectable()
@@ -31,6 +32,7 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
     @Optional() private readonly reports?: SeoAgentService,
     @Optional() private readonly indexing?: SeoGscIndexService,
     @Optional() private readonly backlinks?: SeoBacklinksService,
+    @Optional() private readonly competitorMetrics?: SeoCompetitorMetricsService,
   ) {}
 
   /** Production uses dispatchSeoHttp. Tests replace this so no paid call leaves the process. */
@@ -84,31 +86,30 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       const customerId = String(request.execution.customer_id ?? siteRow?.customer_id ?? '');
       const period = String(request.config.period ?? saigonDate(new Date()).slice(0, 7));
       const caps = await this.caps();
-      const ran = await this.backlinks.runJob({
-        customerId,
-        period,
-        env: this.env,
-        http: this.http,
-        budget: async (costUsd) => {
-          if (!this.links || !request.execution.id) return { allow: true };
-          const hold = await this.links.reserve({
-            executionId: request.execution.id,
-            nodeKey: request.nodeKey,
-            provider: 'dataforseo',
-            costUsd,
-            customerId: request.execution.customer_id,
-            projectId: request.execution.project_id,
-            caps,
-          });
-          if (hold.ledgerId && hold.allow) await this.links.settle(hold.ledgerId, costUsd);
-          else if (hold.ledgerId) await this.links.release(hold.ledgerId);
-          return { allow: hold.allow, reason: hold.reason };
-        },
-      });
+      const budget = async (costUsd: number) => {
+        if (!this.links || !request.execution.id) return { allow: true };
+        const hold = await this.links.reserve({
+          executionId: request.execution.id,
+          nodeKey: request.nodeKey,
+          provider: 'dataforseo' as const,
+          costUsd,
+          customerId: request.execution.customer_id,
+          projectId: request.execution.project_id,
+          caps,
+        });
+        if (hold.ledgerId && hold.allow) await this.links.settle(hold.ledgerId, costUsd);
+        else if (hold.ledgerId) await this.links.release(hold.ledgerId);
+        return { allow: hold.allow, reason: hold.reason };
+      };
+      const ran = await this.backlinks.runJob({ customerId, period, env: this.env, http: this.http, budget });
+      const metrics = this.competitorMetrics
+        ? await this.competitorMetrics.runJob({ customerId, period, env: this.env, http: this.http, budget })
+        : null;
+      const status = metrics?.status ?? ran.status;
       return {
-        status: ran.status === 'ok' || ran.status === 'vượt ngân sách' ? 'ok' : 'error',
-        error: ran.status === 'ok' || ran.status === 'vượt ngân sách' ? undefined : ran.reason,
-        output: { ...ran },
+        status: status === 'ok' || status === 'vượt ngân sách' ? 'ok' : 'error',
+        error: status === 'ok' || status === 'vượt ngân sách' ? undefined : (metrics?.reason ?? ran.reason),
+        output: { backlinks: ran, metrics },
       };
     }
     const store = buildStore(loaded);

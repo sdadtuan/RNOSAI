@@ -517,3 +517,17 @@ export function importBacklinkCsv(token: string, body: { customer_id: string; pe
 export function decideBacklinkCsv(token: string, id: string, decision: 'approve' | 'reject') {
   return seoFetch<{ data: unknown }>(token, `/api/v1/seo-agent/reports/backlinks/csv/${id}/${decision}`, { method: 'POST', body: '{}' });
 }
+
+export interface CompetitorMetricsScreen {
+  gapReason: string | null;
+  trafficReason: string | null;
+  trafficLabel: string;
+  gaps: Array<{ keyword: string; client_rank: number | null; competitor_domain: string; competitor_position: number; rank_check_date: string }>;
+  traffic: Array<{ domain: string; estimated_traffic: number | null; label: string; fetched_at: string }>;
+  ranks: Array<{ keyword: string; client_rank: number | null; check_date: string; competitors: Array<{ domain: string; position: number }>; source: string }>;
+}
+
+export function fetchCompetitorMetrics(token: string, query: { customerId: string; period: string }) {
+  const params = new URLSearchParams({ customer_id: query.customerId, period: query.period });
+  return seoFetch<{ data: CompetitorMetricsScreen }>(token, `/api/v1/seo-agent/reports/competitor-metrics?${params.toString()}`);
+}

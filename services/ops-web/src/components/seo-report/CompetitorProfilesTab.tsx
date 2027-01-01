@@ -9,6 +9,7 @@ import {
   type CompetitorScreen,
 } from '@/lib/seo-agent-api';
 import { BacklinkMonthBlock } from '@/components/seo-report/BacklinkMonthBlock';
+import { fetchCompetitorMetrics, type CompetitorMetricsScreen } from '@/lib/seo-agent-api';
 
 const GROUPS = ['trực tiếp', 'gián tiếp', 'thị trường', 'tìm kiếm'];
 
@@ -28,6 +29,7 @@ export function CompetitorProfilesTab({
   const [data, setData] = useState<CompetitorScreen | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [metrics, setMetrics] = useState<CompetitorMetricsScreen | null>(null);
 
   async function reload() {
     const out = await fetchCompetitorProfiles(token, { customerId, period });
@@ -41,6 +43,9 @@ export function CompetitorProfilesTab({
     fetchCompetitorProfiles(token, { customerId, period })
       .then((out) => { if (!cancelled) setData(out.data); })
       .catch((err: unknown) => { if (!cancelled) setError(err instanceof Error ? err.message : 'Không tải được hồ sơ đối thủ.'); });
+    fetchCompetitorMetrics(token, { customerId, period })
+      .then((out) => { if (!cancelled) setMetrics(out.data); })
+      .catch(() => { if (!cancelled) setMetrics(null); });
     return () => { cancelled = true; };
   }, [token, customerId, period]);
 
@@ -119,6 +124,12 @@ export function CompetitorProfilesTab({
         </table>
       </div>
       <BacklinkMonthBlock token={token} customerId={customerId} period={period} canWrite={canWrite} canApprove={canApprove} title="So sánh backlink" />
+      <h3>Keyword gap</h3>
+      {metrics?.gapReason && <p>Chưa có dữ liệu. Lý do: {metrics.gapReason}.</p>}
+      <ul>{(metrics?.gaps ?? []).map((row) => <li key={`${row.keyword}-${row.competitor_domain}`}>{row.keyword} · {row.competitor_domain} vị trí {row.competitor_position} · {row.rank_check_date}</li>)}</ul>
+      <h3>{metrics?.trafficLabel || 'Lưu lượng ước tính (DataForSEO Labs)'}</h3>
+      {metrics?.trafficReason && <p>Chưa có dữ liệu. Lý do: {metrics.trafficReason}.</p>}
+      <ul>{(metrics?.traffic ?? []).map((row) => <li key={row.domain}>{row.domain}: {row.estimated_traffic == null ? 'Chưa có dữ liệu' : row.estimated_traffic} · {row.label}</li>)}</ul>
     </div>
   );
 }
