@@ -22,6 +22,8 @@ import { SeoBacklinksService } from './seo-backlinks.service';
 import { SeoCompetitorMetricsService } from './seo-competitor-metrics.service';
 import { SeoTrendsService } from './seo-trends.service';
 import { seoTrendsEnabled } from './seo-report-flags';
+import { SeoGscAiService } from './seo-gsc-ai.service';
+import { seoGscAiEnabled } from './seo-report-flags';
 import { saigonDate } from './seo-gsc';
 import { previousSeoReportPeriod } from './seo-report-period';
 
@@ -37,6 +39,7 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
     @Optional() private readonly backlinks?: SeoBacklinksService,
     @Optional() private readonly competitorMetrics?: SeoCompetitorMetricsService,
     @Optional() private readonly trends?: SeoTrendsService,
+    @Optional() private readonly gscAi?: SeoGscAiService,
   ) {}
 
   /** Production uses dispatchSeoHttp. Tests replace this so no paid call leaves the process. */
@@ -142,6 +145,18 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
         },
       });
       return { status: ran.status === 'ok' || ran.status === 'vượt ngân sách' ? 'ok' : 'error', error: ran.status === 'ok' || ran.status === 'vượt ngân sách' ? undefined : ran.reason, output: { ...ran } };
+    }
+    if (request.nodeType === 'seo_gsc_ai_pull') {
+      if (!seoGscAiEnabled()) return { status: 'error', error: 'seo_gsc_ai_disabled', output: { flag: 'SEO_GSC_AI_ENABLED' } };
+      if (!this.gscAi) return { status: 'error', error: 'seo_gsc_ai_unavailable', output: {} };
+      const customerId = String(request.execution.customer_id ?? siteRow?.customer_id ?? '');
+      const period = String(request.config.period ?? previousSeoReportPeriod());
+      const ran = await this.gscAi.runJob({ customerId, period, env: this.env, http: this.http });
+      return {
+        status: ran.status === 'ok' || ran.status === 'chưa đồng bộ' ? 'ok' : 'error',
+        error: ran.status === 'ok' || ran.status === 'chưa đồng bộ' ? undefined : ran.reason,
+        output: { ...ran },
+      };
     }
     const store = buildStore(loaded);
     const caps = await this.caps();
@@ -674,6 +689,7 @@ function workflowOf(nodeType: string): string | null {
     seo_schema_proposal: 'WF13',
     seo_internal_links: 'WF14',
     seo_rank_tracking: 'WF15',
+    seo_gsc_ai_pull: 'WF21',
   };
   return map[nodeType] ?? null;
 }

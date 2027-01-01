@@ -41,10 +41,12 @@ import { SeoTrendsController } from './seo-trends.controller';
 import { SeoTrendsService } from './seo-trends.service';
 import { SeoRankDepthController } from './seo-rank-depth.controller';
 import { SeoRankDepthService } from './seo-rank-depth.service';
+import { SeoGscAiController } from './seo-gsc-ai.controller';
+import { SeoGscAiService } from './seo-gsc-ai.service';
 
 @Module({
   imports: [StaffAuthModule, StaffClientScopeModule, StaffNotificationsModule],
-  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController, SeoCompetitorProfilesController, SeoBacklinksController, SeoCompetitorMetricsController, SeoKeywordMappingController, SeoTrendsController, SeoRankDepthController],
+  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController, SeoCompetitorProfilesController, SeoBacklinksController, SeoCompetitorMetricsController, SeoKeywordMappingController, SeoTrendsController, SeoRankDepthController, SeoGscAiController],
   providers: [
     SeoAgentRepository,
     SeoResultsRepository,
@@ -72,6 +74,7 @@ import { SeoRankDepthService } from './seo-rank-depth.service';
     SeoKeywordMappingService,
     SeoTrendsService,
     SeoRankDepthService,
+    SeoGscAiService,
     StaffSeoViewGuard,
     StaffSeoWriteGuard,
     StaffSeoSettingsGuard,
