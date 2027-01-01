@@ -3,7 +3,7 @@ import { StaffAuthModule } from '../staff-auth/staff-auth.module';
 import { StaffNotificationsModule } from '../staff-notifications/staff-notifications.module';
 import { StaffClientScopeModule } from '../staff-client-scope/staff-client-scope.module';
 import { AutomationEngineRepository } from '../automation-engine/automation-engine.repository';
-import { StaffSeoSettingsGuard, StaffSeoViewGuard } from '../seo-admin/guards/staff-seo-view.guard';
+import { StaffSeoSettingsGuard, StaffSeoViewGuard, StaffSeoWriteGuard } from '../seo-admin/guards/staff-seo-view.guard';
 import { StaffSeoApproverGuard, StaffSeoDecisionGuard } from './guards/staff-seo-approver.guard';
 import { SeoAgentController } from './seo-agent.controller';
 import { SeoAgentRepository } from './seo-agent.repository';
@@ -13,10 +13,22 @@ import { SeoAgentService } from './seo-agent.service';
 import { SeoMonthlyReportRepository } from './seo-monthly-report.repository';
 import { SeoMonthlyReportService } from './seo-monthly-report.service';
 import { SeoReportNarrativeService } from './seo-report-narrative.service';
+import { SeoReportInputsController } from './seo-report-inputs.controller';
+import { SeoReportInputsRepository } from './seo-report-inputs.repository';
+import { SeoReportInputsService } from './seo-report-inputs.service';
+import { SeoGscIndexController } from './seo-gsc-index.controller';
+import { SeoGscIndexRepository } from './seo-gsc-index.repository';
+import { SeoGscIndexService } from './seo-gsc-index.service';
+import { SeoGa4ReportController } from './seo-ga4-report.controller';
+import { SeoGa4ReportRepository } from './seo-ga4-report.repository';
+import { SeoGa4ReportService } from './seo-ga4-report.service';
+import { SeoContentAuditController } from './seo-content-audit.controller';
+import { SeoContentAuditRepository } from './seo-content-audit.repository';
+import { SeoContentAuditService } from './seo-content-audit.service';
 
 @Module({
   imports: [StaffAuthModule, StaffClientScopeModule, StaffNotificationsModule],
-  controllers: [SeoAgentController],
+  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController],
   providers: [
     SeoAgentRepository,
     SeoResultsRepository,
@@ -26,7 +38,16 @@ import { SeoReportNarrativeService } from './seo-report-narrative.service';
     SeoMonthlyReportRepository,
     SeoReportNarrativeService,
     SeoMonthlyReportService,
+    SeoReportInputsRepository,
+    SeoReportInputsService,
+    SeoGscIndexRepository,
+    SeoGscIndexService,
+    SeoGa4ReportRepository,
+    SeoGa4ReportService,
+    SeoContentAuditRepository,
+    SeoContentAuditService,
     StaffSeoViewGuard,
+    StaffSeoWriteGuard,
     StaffSeoSettingsGuard,
     StaffSeoApproverGuard,
     StaffSeoDecisionGuard,

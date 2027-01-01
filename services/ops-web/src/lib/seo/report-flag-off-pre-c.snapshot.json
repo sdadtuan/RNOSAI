@@ -1,0 +1,57 @@
+{
+  "reports": {
+    "headings": [
+      "Organic attribution (28 ngày) · nguồn GA4",
+      "Lịch báo cáo",
+      "Open alerts"
+    ],
+    "kpiLabels": [
+      "GSC Clicks (28d) · nguồn GSC",
+      "Impressions · nguồn GSC",
+      "Avg CTR · nguồn GSC",
+      "Vị trí TB · nguồn GSC"
+    ],
+    "tables": [
+      {
+        "headers": ["Landing page", "Sessions", "Conversions", "Revenue"],
+        "rows": 1
+      },
+      {
+        "headers": ["Dashboard", "Cadence", "Recipients", "Active", "Next run", "Last run"],
+        "rows": 1
+      }
+    ],
+    "api": [
+      "fetchSeoAlerts",
+      "fetchSeoAttribution",
+      "fetchSeoClients",
+      "fetchSeoDashboard",
+      "fetchSeoReportSchedules",
+      "staffMe"
+    ]
+  },
+  "bi": {
+    "headings": [
+      "Infra status",
+      "Client filter",
+      "GSC trend (28 ngày) · nguồn Google Search Console",
+      "BI parity sample (7 ngày)",
+      "Organic attribution — PTT — ptt.test · nguồn GA4"
+    ],
+    "kpiLabels": [],
+    "tables": [
+      {
+        "headers": ["Ngày", "Clicks", "Impressions"],
+        "rows": 28
+      }
+    ],
+    "api": [
+      "fetchSeoAttribution",
+      "fetchSeoBiDashboard",
+      "fetchSeoBiParity",
+      "fetchSeoBiStatus",
+      "fetchSeoClients",
+      "staffMe"
+    ]
+  }
+}

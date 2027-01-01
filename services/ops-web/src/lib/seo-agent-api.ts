@@ -271,3 +271,167 @@ export function editMonthlyNarrative(token: string, itemId: string, sections: Re
     body: JSON.stringify({ sections }),
   });
 }
+
+export interface ManualInputRow {
+  id: string;
+  customer_id: string;
+  period: string;
+  input_type: string;
+  value_json: unknown;
+  file_name: string | null;
+  note: string;
+  entered_by: string;
+  entered_at: string;
+  updated_by: string;
+  updated_at: string;
+  approval_status: string;
+  approved_by: string | null;
+  approved_at: string | null;
+  manual_label: string;
+}
+
+export interface SourceStatusRow {
+  customer_id: string;
+  period: string;
+  source: string;
+  status: string;
+  reason: string;
+  updated_at: string;
+}
+
+export function fetchManualInputs(token: string, query: { customerId?: string; period?: string; inputType?: string }) {
+  const params = new URLSearchParams();
+  if (query.customerId) params.set('customer_id', query.customerId);
+  if (query.period) params.set('period', query.period);
+  if (query.inputType) params.set('input_type', query.inputType);
+  const suffix = params.toString() ? `?${params.toString()}` : '';
+  return seoFetch<{ data: ManualInputRow[] }>(token, `/api/v1/seo-agent/reports/manual-inputs${suffix}`);
+}
+
+export function createManualInput(token: string, body: { customer_id: string; period: string; input_type: string; value_json: unknown; file_name?: string | null; note?: string }) {
+  return seoFetch<{ data: ManualInputRow }>(token, '/api/v1/seo-agent/reports/manual-inputs', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export function updateManualInput(token: string, id: string, body: { value_json?: unknown; file_name?: string | null; note?: string }) {
+  return seoFetch<{ data: ManualInputRow }>(token, `/api/v1/seo-agent/reports/manual-inputs/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) });
+}
+
+export function decideManualInput(token: string, id: string, decision: 'approve' | 'reject') {
+  return seoFetch<{ data: ManualInputRow }>(token, `/api/v1/seo-agent/reports/manual-inputs/${encodeURIComponent(id)}/${decision}`, { method: 'POST', body: '{}' });
+}
+
+export function fetchSourceStatus(token: string, customerId: string, period: string) {
+  const params = new URLSearchParams({ customer_id: customerId, period });
+  return seoFetch<{ data: SourceStatusRow[] }>(token, `/api/v1/seo-agent/reports/source-status?${params.toString()}`);
+}
+
+export interface IndexingReport {
+  customerId: string;
+  period: string;
+  flagOn: boolean;
+  sitemapUrlCount: number | null;
+  sitemapUrlReason: string | null;
+  submittedUrlCount: number | null;
+  sitemapXmlUrlCount: number | null;
+  inspectedUrlCount: number | null;
+  indexedUrlCount: number | null;
+  indexRate: number | null;
+  inspectionRatio: number | null;
+  inspectionProgress: string | null;
+  notIndexedByReason: Record<string, number>;
+  knownUrlCount: number | null;
+  knownUrlReason: string | null;
+  sourceStatus: string;
+  sourceReason: string;
+  daily: Array<{ day: string; inspected: number; indexed: number }>;
+  rows: Array<{ url: string; coverageState: string | null; indexed: boolean; inspectedAt: string }>;
+  sitemapCompare: Array<{ source: string; urlCount: number | null; asOf: string | null }>;
+}
+
+export interface Ga4Report {
+  flagOn: boolean;
+  period: string;
+  synced: boolean;
+  reason: string | null;
+  channels: Array<{ channel: string; sessions: number; engagedSessions: number; engagementRate: number | null; eventCount: number; keyEvents: number }>;
+  channelTotals: { sessions: number; engagedSessions: number; engagementRate: number | null; eventCount: number; keyEvents: number } | null;
+  propertyTotals: { sessions: number; engagedSessions: number; engagementRate: number | null; eventCount: number; keyEvents: number } | null;
+  reconciled: boolean | null;
+  reconcileNote: string | null;
+  previousPropertySessions: number | null;
+  sessionsChangeLabel: string | null;
+}
+
+export function fetchGa4Report(token: string, query: { customerId: string; period: string }) {
+  const params = new URLSearchParams({ customer_id: query.customerId, period: query.period });
+  return seoFetch<{ data: Ga4Report }>(token, `/api/v1/seo-agent/reports/ga4?${params.toString()}`);
+}
+
+export function fetchIndexingReport(token: string, query: { customerId: string; period: string; status?: string }) {
+  const params = new URLSearchParams({ customer_id: query.customerId, period: query.period });
+  if (query.status) params.set('status', query.status);
+  return seoFetch<{ data: IndexingReport }>(token, `/api/v1/seo-agent/reports/indexing?${params.toString()}`);
+}
+
+export function saveSourceStatus(token: string, body: { customer_id: string; period: string; source: string; status: string; reason?: string }) {
+  return seoFetch<{ data: SourceStatusRow }>(token, '/api/v1/seo-agent/reports/source-status', { method: 'PUT', body: JSON.stringify(body) });
+}
+
+export interface ContentPeriodReport {
+  flagOn: boolean;
+  period: string;
+  plannedCount: number | null;
+  plannedReason: string | null;
+  publishedCount: number | null;
+  publishedReason: string | null;
+  indexedCount: number | null;
+  indexedReason: string | null;
+  articlesWithoutIndexData: number | null;
+  articles: Array<{ id: number; title: string; url: string | null; published: boolean; indexed: boolean | null; indexDisplay: string }>;
+  audit: Array<{
+    url: string;
+    pageType: string | null;
+    h2Count: number | null;
+    imageCount: number | null;
+    imagesMissingAlt: number | null;
+    internalLinks: number | null;
+    externalLinks: number | null;
+    faqCount: number | null;
+    titleLength: number | null;
+    metaDescLength: number | null;
+    wordCount: number | null;
+    schemaTypes: string[];
+    qualityScore: number | null;
+  }>;
+  auditReason: string | null;
+  plan: {
+    plannedCount: number;
+    approvalStatus: string;
+    enteredBy: string;
+    enteredAt: string;
+    updatedBy: string;
+    updatedAt: string;
+    approvedBy: string | null;
+    approvedAt: string | null;
+  } | null;
+  manualLabel: string | null;
+}
+
+export function fetchContentAuditReport(token: string, query: { customerId: string; period: string; pageType?: string }) {
+  const params = new URLSearchParams({ customer_id: query.customerId, period: query.period });
+  if (query.pageType) params.set('page_type', query.pageType);
+  return seoFetch<{ data: ContentPeriodReport }>(token, `/api/v1/seo-agent/reports/content-audit?${params.toString()}`);
+}
+
+export function fetchContentPeriodReport(token: string, query: { customerId: string; period: string }) {
+  const params = new URLSearchParams({ customer_id: query.customerId, period: query.period });
+  return seoFetch<{ data: ContentPeriodReport }>(token, `/api/v1/seo-agent/reports/content-period?${params.toString()}`);
+}
+
+export function saveContentPlan(token: string, body: { customer_id: string; period: string; planned_count: number; note?: string }) {
+  return seoFetch<{ data: ContentPeriodReport }>(token, '/api/v1/seo-agent/reports/content-plan', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export function decideContentPlan(token: string, body: { customer_id: string; period: string }, decision: 'approve' | 'reject') {
+  return seoFetch<{ data: ContentPeriodReport }>(token, `/api/v1/seo-agent/reports/content-plan/${decision}`, { method: 'POST', body: JSON.stringify(body) });
+}

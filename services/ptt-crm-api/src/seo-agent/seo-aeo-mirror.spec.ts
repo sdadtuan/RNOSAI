@@ -57,7 +57,7 @@ function fakeDb(options: { customerId?: unknown; domain?: unknown; measuredAt?: 
         return { rows: measuredAt ? [{ measured_at: measuredAt }] : [] };
       }
       if (sql.startsWith('INSERT INTO seo_aeo.seo_cwv_snapshots')) {
-        const key = `${values[0]}|${values[1]}|${values[7]}`;
+        const key = `${values[0]}|${values[1]}|${values[7]}|${values[8] ?? 'mobile'}`;
         if (cwvKeys.has(key)) return { rows: [], rowCount: 0 };
         cwvKeys.add(key);
         counts.cwv += 1;
@@ -134,16 +134,19 @@ describe('mapping helpers', () => {
 });
 
 describe('mirror a) page_metrics -> seo_cwv_snapshots', () => {
-  it('writes only the mobile row with the mapped columns', async () => {
+  it('writes mobile and desktop as separate devices and keeps CrUX field beside lab', async () => {
     const db = fakeDb();
     await mirrorPayloadToSeoAeo(db.client, 'site-1', metricsPayload);
     const rows = db.inserts();
-    expect(rows).toHaveLength(1);
+    expect(rows).toHaveLength(2);
     expect(rows[0].text).toContain('seo_aeo.seo_cwv_snapshots');
     expect(rows[0].text).toContain("'pagespeed'");
     expect(rows[0].text).toContain('NOT EXISTS');
-    // customer_id, url, lcp_ms, cls, inp_ms, performance_score, cwv_rating, checked_at
-    expect(rows[0].values).toEqual([5, 'https://pttstore.com', 1524, 0.0003, null, 95, 'incomplete', '2026-12-17T09:10:46.919Z']);
+    expect(rows[0].text).toContain('COALESCE(device');
+    // customer_id, url, lcp_ms, cls, inp_ms, performance_score, cwv_rating, checked_at, device, field_*
+    expect(rows[0].values.slice(0, 9)).toEqual([5, 'https://pttstore.com', 1524, 0.0003, null, 95, 'incomplete', '2026-12-17T09:10:46.919Z', 'mobile']);
+    expect(rows[1].values[8]).toBe('desktop');
+    expect(rows[1].values[2]).toBe(900);
   });
 
   it('rates with cwvRating: slow LCP fails, all-null is unknown', async () => {
@@ -155,11 +158,12 @@ describe('mirror a) page_metrics -> seo_cwv_snapshots', () => {
     expect(none.inserts()[0].values[6]).toBe('unknown');
   });
 
-  it('a desktop-only payload writes nothing and opens no savepoint', async () => {
+  it('a desktop-only payload writes a desktop snapshot and does not replace mobile', async () => {
     const db = fakeDb();
     const payload = { kind: 'page_metrics', rows: [(metricsPayload as { rows: unknown[] }).rows[1]] } as SeoPersist;
-    expect(await mirrorPayloadToSeoAeo(db.client, 'site-1', payload)).toBe(false);
-    expect(db.calls).toHaveLength(0);
+    expect(await mirrorPayloadToSeoAeo(db.client, 'site-1', payload)).toBe(true);
+    expect(db.inserts()).toHaveLength(1);
+    expect(db.inserts()[0].values[8]).toBe('desktop');
   });
 });
 
@@ -268,7 +272,7 @@ describe('mirror guards', () => {
     const db = fakeDb();
     for (const payload of [metricsPayload, gscPayload, crawlPayload]) await mirrorPayloadToSeoAeo(db.client, 'site-1', payload);
     const first = { ...db.counts };
-    expect(first).toEqual({ cwv: 1, gsc: 2, issues: 2 });
+    expect(first).toEqual({ cwv: 2, gsc: 2, issues: 2 });
     for (const payload of [metricsPayload, gscPayload, crawlPayload]) await mirrorPayloadToSeoAeo(db.client, 'site-1', payload);
     expect(db.counts).toEqual(first);
   });

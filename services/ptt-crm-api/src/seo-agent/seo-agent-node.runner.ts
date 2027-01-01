@@ -1,6 +1,6 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { BudgetCap, BudgetProvider } from '../automation-engine/budget-guard.util';
-import { requiredProviders, SEO_ESTIMATE_USD } from './seo-providers';
+import { pagespeedReserveCount, requiredProviders, SEO_ESTIMATE_USD } from './seo-providers';
 import { AutomationEngineRepository } from '../automation-engine/automation-engine.repository';
 import { SeoNodeExecutor, SeoNodeRunRequest, SeoNodeRunResult } from '../automation-engine/seo-node.port';
 import { dispatchSeoHttp, SeoHttp } from './seo-http';
@@ -16,6 +16,9 @@ import { evaluateSeoAiBudget, seoAiBudgetAlertTitle, seoAiBudgetMessage } from '
 import { translateSeoJobError } from './seo-serp-fallback';
 import { SeoLinkRepository } from './seo-link.repository';
 import { SeoResultsRepository } from './seo-results.repository';
+import { SeoGscIndexService } from './seo-gsc-index.service';
+import { seoGscIndexEnabled } from './seo-report-flags';
+import { saigonDate } from './seo-gsc';
 
 @Injectable()
 export class SeoAgentNodeRunner implements SeoNodeExecutor {
@@ -25,6 +28,7 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
     private readonly results: SeoResultsRepository,
     private readonly links?: SeoLinkRepository,
     @Optional() private readonly reports?: SeoAgentService,
+    @Optional() private readonly indexing?: SeoGscIndexService,
   ) {}
 
   /** Production uses dispatchSeoHttp. Tests replace this so no paid call leaves the process. */
@@ -56,10 +60,24 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
     if (request.nodeType === 'seo_weekly_report' && this.reports) {
       return this.runWeeklyReport(request, site, siteRow ?? null);
     }
+    if (request.nodeType === 'seo_index_coverage') {
+      if (!seoGscIndexEnabled()) {
+        return { status: 'error', error: 'seo_gsc_index_disabled', output: { flag: 'SEO_GSC_INDEX_ENABLED' } };
+      }
+      if (!this.indexing) return { status: 'error', error: 'seo_gsc_index_unavailable', output: {} };
+      const customerId = String(request.execution.customer_id ?? siteRow?.customer_id ?? '');
+      const period = String(request.config.period ?? saigonDate(new Date()).slice(0, 7));
+      const ran = await this.indexing.runJob({ customerId, period, env: this.env, http: this.http });
+      return {
+        status: ran.status === 'ok' || ran.status === 'vượt hạn mức' ? 'ok' : 'error',
+        error: ran.status === 'ok' || ran.status === 'vượt hạn mức' ? undefined : ran.reason,
+        output: { ...ran },
+      };
+    }
     const store = buildStore(loaded);
     const caps = await this.caps();
     const reserved: Array<{ id: string; provider: BudgetProvider }> = [];
-    const providers = providersFor(request.nodeType, request.config);
+    const providers = providersFor(request.nodeType, request.config, this.env);
     const skipped = new Set<BudgetProvider>();
     let deniedReason = 'waiting_budget';
     for (const provider of providers) {
@@ -559,8 +577,10 @@ function buildStore(loaded: Record<string, unknown> | null): SeoWorkStore {
   };
 }
 
-function providersFor(nodeType: string, config: Record<string, unknown>): BudgetProvider[] {
-  return requiredProviders(nodeType, config);
+function providersFor(nodeType: string, config: Record<string, unknown>, env: NodeJS.ProcessEnv): BudgetProvider[] {
+  const providers = requiredProviders(nodeType, config);
+  if (nodeType === 'seo_pagespeed' && pagespeedReserveCount(env) === 2) return ['pagespeed', 'pagespeed'];
+  return providers;
 }
 
 function vnDay(): string {

@@ -73,8 +73,8 @@ export function stubPageSpeed(url: string): Record<string, unknown> {
   };
 }
 
-export async function effectivePageSpeed(url: string): Promise<Record<string, unknown>> {
+export async function effectivePageSpeed(url: string, strategy = 'mobile'): Promise<Record<string, unknown>> {
   const stub = (process.env.PTT_CWV_STUB ?? '0').trim().toLowerCase();
-  if (['1', 'true', 'yes'].includes(stub)) return stubPageSpeed(url);
-  return fetchPageSpeed(url);
+  if (['1', 'true', 'yes'].includes(stub)) return { ...stubPageSpeed(url), strategy };
+  return { ...(await fetchPageSpeed(url, strategy)), strategy };
 }

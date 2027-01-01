@@ -27,6 +27,8 @@ import {
   type StoredStaffUser,
 } from '@/lib/auth';
 import { canViewSeoReports } from '@/lib/seo/caps';
+import { seoGa4ReportEnabled } from '@/lib/seo/flags';
+import { Ga4ChannelReport } from '@/components/seo-report/Ga4ChannelReport';
 import { SeoGscTrendChart } from '@/lib/seo/charts';
 import { formatAvgCtr, formatIctDateTime, nextSeoCustomerSearch, pickSeoCustomerId, withSeoCustomerHref } from '@/lib/seo-uat-batch3';
 import { seoClientOptionLabel } from '@/lib/seo-uat-batch5-5';
@@ -388,6 +390,8 @@ function SeoReportsContent() {
             {dashboard?.severity_chart && dashboard.severity_chart.length > 0 && (
               <BarChart items={dashboard.severity_chart} title="Issues theo severity" />
             )}
+
+            {seoGa4ReportEnabled() && customerId ? <Ga4ChannelReport token={getAccessToken() || ''} customerId={customerId} /> : null}
 
             {attribution && (
               <div className="page-card stack-gap">

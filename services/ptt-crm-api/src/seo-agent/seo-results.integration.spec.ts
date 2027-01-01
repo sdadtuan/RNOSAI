@@ -94,6 +94,12 @@ const pgliteReady = [...process.execArgv, process.env.NODE_OPTIONS ?? ''].join('
     await pg.exec(readFileSync(join(SQL_ROOT, 'automation-engine-w1.sql'), 'utf8'));
     await pg.exec(readFileSync(join(SQL_ROOT, 'seo-agent.sql'), 'utf8'));
     await pg.exec(readFileSync(join(SQL_ROOT, 'seo-agent-batch2.sql'), 'utf8'));
+    // Current crawl persist writes these UAT columns. The older batch files do not add them.
+    await pg.exec(`
+      ALTER TABLE seo_agent_issues ADD COLUMN IF NOT EXISTS last_checked_at TIMESTAMPTZ;
+      ALTER TABLE seo_agent_issues ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMPTZ;
+      ALTER TABLE seo_agent_issues ADD COLUMN IF NOT EXISTS http_status INT;
+    `);
     const executor = { query, connect: async () => ({ query, release() {} }) };
     const config = { databaseUrl: 'postgres://unused' } as AppConfigService;
     const repo = new SeoAgentRepository(config);

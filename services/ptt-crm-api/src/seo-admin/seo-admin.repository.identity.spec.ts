@@ -70,6 +70,7 @@ CREATE TABLE seo_aeo.seo_initiatives (
 );
 CREATE TABLE seo_aeo.seo_alerts (
   id BIGSERIAL PRIMARY KEY,
+  customer_id BIGINT,
   status TEXT NOT NULL DEFAULT 'open'
 );
 CREATE TABLE seo_aeo.seo_sync_runs (

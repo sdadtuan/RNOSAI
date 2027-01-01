@@ -7,6 +7,8 @@ import { SeoPageShell } from '@/components/seo';
 import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
 import { ApiError } from '@/lib/api';
 import { canConfigureSeoSettings, canViewSeoHub } from '@/lib/seo/caps';
+import { seoReportManualInputsEnabled } from '@/lib/seo/flags';
+import { ManualInputsTab } from '@/components/seo-report/ManualInputsTab';
 import {
   downloadMonthlyReport,
   fetchMonthlyReportStatus,
@@ -60,6 +62,8 @@ function MonthlyInner() {
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState('');
   const canConfigure = canConfigureSeoSettings(user);
+  const inputsOn = seoReportManualInputsEnabled();
+  const inputsTab = inputsOn && params.get('tab') === 'inputs';
 
   const setMonth = (value: string) => {
     const query = new URLSearchParams(params.toString());
@@ -124,7 +128,15 @@ function MonthlyInner() {
         </div>
         {loading ? <SkeletonRows count={3} /> : null}
         {error ? <ErrorCard message={error} /> : null}
-        {!scope.customerId ? <EmptyState>Chọn khách hàng ở thanh phía trên để xem báo cáo tháng.</EmptyState> : (
+        {inputsOn ? (
+          <p className="sa-actions" data-sa="monthly-tabs">
+            <Link className="btn btn-secondary sm" href={`?${(() => { const query = new URLSearchParams(params.toString()); query.delete('tab'); return query.toString(); })()}`}>Báo cáo</Link>
+            <Link className="btn btn-secondary sm" href={`?${(() => { const query = new URLSearchParams(params.toString()); query.set('tab', 'inputs'); return query.toString(); })()}`}>Dữ liệu nhập tay</Link>
+          </p>
+        ) : null}
+        {inputsTab ? (
+          token ? <ManualInputsTab token={token} user={user} customerId={scope.customerId} period={month} /> : null
+        ) : !scope.customerId ? <EmptyState>Chọn khách hàng ở thanh phía trên để xem báo cáo tháng.</EmptyState> : (
           <div className="card2">
             <div className="ch">
               <h3>{status?.customer.name || scope.customerName || 'Khách hàng'}</h3>

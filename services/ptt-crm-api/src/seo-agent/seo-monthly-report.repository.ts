@@ -15,6 +15,8 @@ import {
   ProposalRow,
 } from './seo-monthly-report.types';
 import { GscWindowRow, aggregateGsc, pickNonOverlappingWindows, ictDate } from './seo-monthly-report.util';
+import { seoPsiDesktopEnabled } from './seo-report-flags';
+import { cwvFieldNote } from './seo-cwv-field';
 
 export interface SqlQuery {
   query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>>; rowCount?: number | null }>;
@@ -173,23 +175,70 @@ export class SeoMonthlyReportRepository implements OnModuleDestroy {
   }
 
   private async cwv(customerId: string, period: MonthPeriod): Promise<CwvRow[]> {
+    const desktopOn = seoPsiDesktopEnabled();
+    const deviceCol = await this.db.query(
+      `SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'seo_aeo' AND table_name = 'seo_cwv_snapshots' AND column_name = 'device'`,
+    );
+    if (!deviceCol.rows.length) {
+      const result = await this.db.query(
+        `SELECT DISTINCT ON (url) url, performance_score, lcp_ms, cls, inp_ms, checked_at
+           FROM seo_aeo.seo_cwv_snapshots
+          WHERE customer_id = $1::int AND checked_at >= $2::timestamptz AND checked_at < $3::timestamptz
+          ORDER BY url, checked_at DESC`,
+        [customerId, period.startsAt, period.endsAt],
+      );
+      return result.rows.map((row) => ({
+        url: String(row.url ?? ''),
+        device: 'Mobile',
+        measuredAt: iso(row.checked_at) as string,
+        performance: num(row.performance_score),
+        lcpMs: num(row.lcp_ms),
+        cls: num(row.cls),
+        inpMs: num(row.inp_ms),
+        ttfbMs: null,
+      }));
+    }
+    const fieldCol = desktopOn
+      ? await this.db.query(
+        `SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'seo_aeo' AND table_name = 'seo_cwv_snapshots' AND column_name = 'field_lcp_ms'`,
+      )
+      : { rows: [] as Array<Record<string, unknown>> };
+    const fieldReady = fieldCol.rows.length > 0;
     const result = await this.db.query(
-      `SELECT DISTINCT ON (url) url, performance_score, lcp_ms, cls, inp_ms, checked_at
+      `SELECT DISTINCT ON (url, COALESCE(device, 'mobile'))
+              url, COALESCE(device, 'mobile') AS device, performance_score, lcp_ms, cls, inp_ms, checked_at
+              ${fieldReady ? ', field_lcp_ms, field_inp_ms, field_cls, field_available' : ''}
          FROM seo_aeo.seo_cwv_snapshots
         WHERE customer_id = $1::int AND checked_at >= $2::timestamptz AND checked_at < $3::timestamptz
-        ORDER BY url, checked_at DESC`,
-      [customerId, period.startsAt, period.endsAt],
+          AND ($4::boolean OR COALESCE(device, 'mobile') = 'mobile')
+        ORDER BY url, COALESCE(device, 'mobile'), checked_at DESC`,
+      [customerId, period.startsAt, period.endsAt, desktopOn],
     );
-    return result.rows.map((row) => ({
-      url: String(row.url ?? ''),
-      device: 'Mobile',
-      measuredAt: iso(row.checked_at) as string,
-      performance: num(row.performance_score),
-      lcpMs: num(row.lcp_ms),
-      cls: num(row.cls),
-      inpMs: num(row.inp_ms),
-      ttfbMs: null,
-    }));
+    return result.rows.map((row) => {
+      const fieldAvailable = fieldReady && row.field_available === true;
+      const fieldLcpMs = fieldReady ? num(row.field_lcp_ms) : null;
+      const fieldInpMs = fieldReady ? num(row.field_inp_ms) : null;
+      const fieldCls = fieldReady ? num(row.field_cls) : null;
+      return {
+        url: String(row.url ?? ''),
+        device: String(row.device ?? 'mobile') === 'desktop' ? 'Desktop' : 'Mobile',
+        measuredAt: iso(row.checked_at) as string,
+        performance: num(row.performance_score),
+        lcpMs: num(row.lcp_ms),
+        cls: num(row.cls),
+        inpMs: num(row.inp_ms),
+        ttfbMs: null,
+        ...(desktopOn ? {
+          fieldLcpMs,
+          fieldInpMs,
+          fieldCls,
+          fieldAvailable,
+          fieldNote: cwvFieldNote(fieldLcpMs, fieldAvailable),
+        } : {}),
+      };
+    });
   }
 
   private async gscDaily(customerId: string, period: MonthPeriod): Promise<GscDay[]> {

@@ -26,6 +26,12 @@ export interface CwvRow {
   cls: number | null;
   inpMs: number | null;
   ttfbMs: number | null;
+  /** Present when SEO_PSI_DESKTOP_ENABLED is on. Null when CrUX has no sample. Never a copy of the lab number. */
+  fieldLcpMs?: number | null;
+  fieldInpMs?: number | null;
+  fieldCls?: number | null;
+  fieldAvailable?: boolean;
+  fieldNote?: string | null;
 }
 
 export interface GscDay {
@@ -120,6 +126,16 @@ export interface MonthData {
   geo: GeoRow[];
   proposals: ProposalRow[];
   approvals: ApprovalLogRow[];
+  /** KPI 11. null when the index flag is off or CRM has no Sitemaps API snapshot. */
+  sitemapPages?: number | null;
+  /** KPI 12. null when the index flag is off or CRM has no inspection rows in the sitemap URL set. */
+  indexedPages?: number | null;
+  kpi11Note?: string | null;
+  kpi12Note?: string | null;
+  /** GA4 channel and property totals for the month. Absent when SEO_GA4_REPORT_ENABLED is off. */
+  ga4?: import('./seo-ga4-report').Ga4Report | null;
+  /** Content plan, published articles, and crawl audit. Absent when SEO_CONTENT_AUDIT_DETAIL_ENABLED is off. */
+  content?: import('./seo-content-period').ContentPeriodReport | null;
 }
 
 export interface MonthlySnapshot {
@@ -142,6 +158,12 @@ export interface MonthlySnapshot {
   /** Number of the KPI row (1..20) to its value. null = no data. */
   kpis: Record<string, number | null>;
   previousKpis: Record<string, number | null>;
+  kpi11Note?: string | null;
+  kpi12Note?: string | null;
+  /** Present only when SEO_GA4_REPORT_ENABLED is on. Same numbers as MH05. */
+  ga4?: import('./seo-ga4-report').Ga4Report | null;
+  /** Present only when SEO_CONTENT_AUDIT_DETAIL_ENABLED is on. Same numbers as MH06 and MH07. */
+  content?: import('./seo-content-period').ContentPeriodReport | null;
 }
 
 export interface NarrativePlanRow {

@@ -94,6 +94,7 @@ export const SEO_TEMPLATES: SeoTemplate[] = [
   { code: 'WF13', name: 'WF13 Schema JSON-LD', group: 'Đề xuất nội dung', triggerType: 'schedule', cron: '0 3 * * 2', summary: 'JSON-LD chỉ từ hồ sơ thật. Không dùng LLM.', nodes: chain('seo_schema_proposal', { timeout_ms: 15000 }, 'Duyệt schema JSON-LD') },
   { code: 'WF14', name: 'WF14 Gợi ý link nội bộ', group: 'Đề xuất nội dung', triggerType: 'schedule', cron: '30 2 * * 1', summary: 'Trang mồ côi, 3–5 trang nguồn.', nodes: chain('seo_internal_links', { timeout_ms: 20000 }, 'Duyệt link nội bộ') },
   { code: 'WF15', name: 'WF15 Thứ hạng DataForSEO', group: 'Theo dõi & GEO', triggerType: 'schedule', cron: '0 5 * * 1', summary: 'Google Việt Nam, location 2704, ngôn ngữ vi, desktop, top 30. Không cào Google.', nodes: measure('seo_rank_tracking', paid('dataforseo', 0.02)) },
+  { code: 'WF16', name: 'WF16 Lập chỉ mục', group: 'Theo dõi & GEO', triggerType: 'schedule', cron: '0 4 * * *', summary: 'Sitemaps API và URL Inspection. Chỉ chạy khi SEO_GSC_INDEX_ENABLED bật. Bản nháp.', nodes: measure('seo_index_coverage', paid('gsc', 0)) },
 ];
 
 export function findSeoTemplate(code: string): SeoTemplate | null {

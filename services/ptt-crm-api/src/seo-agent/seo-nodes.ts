@@ -16,6 +16,10 @@ import { clusterKeywords, KeywordRow } from './seo-cluster.util';
 import { detectBrandMention } from './seo-geo.util';
 import { costFromUsage, DATAFORSEO_USD_PER_TASK, GEMINI_USD_PER_1K, openaiEstimateUsd, OPENAI_WEB_SEARCH_USD_PER_CALL, PERPLEXITY_USD_PER_CALL, SEO_EMBEDDING_DIMS, SEO_MODEL_EMBEDDING, SEO_MODEL_GEMINI, SEO_MODEL_OPENAI, SEO_MODEL_PERPLEXITY } from './seo-pricing';
 import { cannibalizedQueries, clickDropAlert, gscAccessToken, gscDateRange, resetGscTokenCache } from './seo-gsc';
+import { listGscSitemaps } from './seo-gsc-sitemaps';
+import { seoContentAuditDetailEnabled, seoGscIndexEnabled, seoPsiDesktopEnabled } from './seo-report-flags';
+import { contentAuditFromHtml } from './seo-content-audit';
+import { httpsFromCrawl } from './seo-https.util';
 import { hostOf, redactSecrets, sameSiteHost, SeoHttp } from './seo-http';
 import { roundMs, toDecimalOrNull, toIntOrNull, toIntOrZero } from './seo-number.util';
 import { seoOpenAiAuthHeader } from './seo-openai-key';
@@ -225,6 +229,7 @@ export async function executeSeoNode(input: ExecuteSeoInput): Promise<SeoNodeRes
     if (input.nodeType === 'seo_internal_links') return runLinks(input);
     if (input.nodeType === 'seo_rank_tracking') return await runRanks(input);
     if (input.nodeType === 'seo_weekly_report') return runReport(input);
+    if (input.nodeType === 'seo_index_coverage') return await runIndexCoverage(input);
     return { status: 'error', error: 'not_implemented', output: {}, costs: [] };
   } catch (err) {
     const message = err instanceof Error ? err.message : 'seo_node_failed';
@@ -242,6 +247,25 @@ function scrubFabricatedNumbers(text: string, context: unknown): string {
     out = out.split(token).join('chưa có dữ liệu');
   }
   return out;
+}
+
+/** WF16. Lists submitted sitemap URLs. The workflow runner persists inspections and resumes the job. */
+async function runIndexCoverage(input: ExecuteSeoInput): Promise<SeoNodeResult> {
+  if (!seoGscIndexEnabled()) {
+    return { status: 'error', error: 'seo_gsc_index_disabled', output: { flag: 'SEO_GSC_INDEX_ENABLED' }, costs: [] };
+  }
+  const site = input.site;
+  if (!site?.gscProperty) return { status: 'error', error: 'gsc_property_missing', output: {}, costs: [] };
+  const sitemaps = await listGscSitemaps(input.env, input.http, site.gscProperty, Date.now());
+  const submitted = sitemaps.reduce<number | null>((sum, row) => {
+    if (row.submittedUrls == null) return sum;
+    return (sum ?? 0) + row.submittedUrls;
+  }, null);
+  return {
+    status: 'ok',
+    output: { sitemap_count: sitemaps.length, submitted_urls: submitted, inspected_by: 'seo-agent-node.runner' },
+    costs: [{ provider: 'gsc', costUsd: 0 }],
+  };
 }
 
 async function runCrawl(input: ExecuteSeoInput): Promise<SeoNodeResult> {
@@ -292,6 +316,7 @@ async function runCrawl(input: ExecuteSeoInput): Promise<SeoNodeResult> {
     };
   }
   const pages: ParsedPage[] = [];
+  const htmlByUrl = new Map<string, string>();
   const list = [...urls].slice(0, site.maxUrls || 500);
   for (let index = 0; index < list.length; index += 1) {
     if (index > 0 && index % 5 === 0) await pause(input, 1000);
@@ -305,8 +330,12 @@ async function runCrawl(input: ExecuteSeoInput): Promise<SeoNodeResult> {
     const page = parsePage(url, fetched.status, fetched.headers, fetched.body, blockedRobots);
     page.fetchError = fetched.fetchError || '';
     pages.push(page);
+    htmlByUrl.set(url, fetched.body);
   }
   const scored = scoreTechnical(pages, base, robotsTxt);
+  const contentStats = seoContentAuditDetailEnabled(input.env)
+    ? pages.map((page) => contentAuditFromHtml(page.url, htmlByUrl.get(page.url) || ''))
+    : undefined;
   return {
     status: 'ok',
     output: {
@@ -316,7 +345,7 @@ async function runCrawl(input: ExecuteSeoInput): Promise<SeoNodeResult> {
       issues: scored.issues,
       notes,
       pages: pages.map((page) => ({ url: page.url, status: page.status, title: page.title, canonical: page.canonical, noindex: page.noindex, wordCount: page.wordCount, redirectTo: page.status >= 300 && page.status < 400 ? page.location : '' })),
-      persist: crawlPersist(base, pages, scored, { notes }),
+      persist: crawlPersist(base, pages, scored, { notes, ...(contentStats ? { contentStats } : {}) }),
       seo_approval_title: `Audit kỹ thuật ${site.domain}`,
       seo_approval_summary: `${scored.issues.length} vấn đề, điểm ${scored.score}`,
     },
@@ -340,8 +369,11 @@ function pagespeedTargets(site: SeoSiteContext, store: SeoWorkStore): string[] {
   return urls.slice(0, 60);
 }
 
-function readCrux(json: { loadingExperience?: { metrics?: Record<string, { percentile?: number }> } }): { lcp: number | null; inp: number | null; cls: number | null; available: boolean } {
-  const metrics = json.loadingExperience?.metrics;
+function readCrux(json: {
+  loadingExperience?: { metrics?: Record<string, { percentile?: number }> };
+  originLoadingExperience?: { metrics?: Record<string, { percentile?: number }> };
+}): { lcp: number | null; inp: number | null; cls: number | null; available: boolean } {
+  const metrics = json.loadingExperience?.metrics ?? json.originLoadingExperience?.metrics;
   if (!metrics) return { lcp: null, inp: null, cls: null, available: false };
   const lcp = metrics.LARGEST_CONTENTFUL_PAINT_MS?.percentile;
   const inp = metrics.INTERACTION_TO_NEXT_PAINT?.percentile ?? metrics.INTERACTION_TO_NEXT_PAINT_MS?.percentile;
@@ -361,44 +393,53 @@ async function runPagespeed(input: ExecuteSeoInput): Promise<SeoNodeResult> {
   const targets = pagespeedTargets(site, input.store);
   const rows: Extract<SeoPersist, { kind: 'page_metrics' }>['rows'] = [];
   const fetchErrors: Array<{ url: string; status: number }> = [];
+  const strategies = seoPsiDesktopEnabled(input.env) ? ['mobile', 'desktop'] : ['mobile'];
+  let calls = 0;
   for (let index = 0; index < targets.length; index += 1) {
-    if (index > 0) await pause(input, 2000);
     const pageUrl = targets[index];
-    let response: { status: number; body: string };
-    try {
-      response = await input.http({
-        url: `https://www.googleapis.com/pagespeedonline/v5/runPagespeed?url=${encodeURIComponent(pageUrl)}&strategy=mobile&key=${encodeURIComponent(key)}`,
-        timeoutMs: nodeTimeoutMs(input.config),
+    for (const strategy of strategies) {
+      if (calls > 0) await pause(input, 2000);
+      calls += 1;
+      let response: { status: number; body: string };
+      try {
+        response = await input.http({
+          url: `https://www.googleapis.com/pagespeedonline/v5/runPagespeed?url=${encodeURIComponent(pageUrl)}&strategy=${strategy}&key=${encodeURIComponent(key)}`,
+          timeoutMs: nodeTimeoutMs(input.config),
+        });
+      } catch {
+        fetchErrors.push({ url: pageUrl, status: 0 });
+        continue;
+      }
+      if (response.status >= 400) {
+        fetchErrors.push({ url: pageUrl, status: response.status });
+        continue;
+      }
+      let json: {
+        lighthouseResult?: { categories?: { performance?: { score?: number } }; audits?: Record<string, { numericValue?: number }> };
+        loadingExperience?: { metrics?: Record<string, { percentile?: number }> };
+        originLoadingExperience?: { metrics?: Record<string, { percentile?: number }> };
+      };
+      try { json = JSON.parse(response.body); } catch {
+        fetchErrors.push({ url: pageUrl, status: response.status });
+        continue;
+      }
+      const perf = json.lighthouseResult?.categories?.performance?.score;
+      const audits = json.lighthouseResult?.audits || {};
+      const crux = readCrux(json);
+      rows.push({
+        url: pageUrl,
+        strategy,
+        perfScore: perf == null ? null : Math.round(perf * 1000) / 10,
+        // Lighthouse numericValue is fractional (e.g. 1970.0098 ms). lcp_ms and inp_ms are INT, cls is NUMERIC(8,4).
+        lcpMs: roundMs(audits['largest-contentful-paint']?.numericValue),
+        inpMs: roundMs(audits['interaction-to-next-paint']?.numericValue),
+        cls: toDecimalOrNull(audits['cumulative-layout-shift']?.numericValue, 4),
+        cruxLcp: crux.lcp,
+        cruxInp: crux.inp,
+        cruxCls: crux.cls,
+        cruxAvailable: crux.available,
       });
-    } catch {
-      fetchErrors.push({ url: pageUrl, status: 0 });
-      continue;
     }
-    if (response.status >= 400) {
-      fetchErrors.push({ url: pageUrl, status: response.status });
-      continue;
-    }
-    let json: { lighthouseResult?: { categories?: { performance?: { score?: number } }; audits?: Record<string, { numericValue?: number }> }; loadingExperience?: { metrics?: Record<string, { percentile?: number }> } };
-    try { json = JSON.parse(response.body); } catch {
-      fetchErrors.push({ url: pageUrl, status: response.status });
-      continue;
-    }
-    const perf = json.lighthouseResult?.categories?.performance?.score;
-    const audits = json.lighthouseResult?.audits || {};
-    const crux = readCrux(json);
-    rows.push({
-      url: pageUrl,
-      strategy: 'mobile',
-      perfScore: perf == null ? null : Math.round(perf * 1000) / 10,
-      // Lighthouse numericValue is fractional (e.g. 1970.0098 ms). lcp_ms and inp_ms are INT, cls is NUMERIC(8,4).
-      lcpMs: roundMs(audits['largest-contentful-paint']?.numericValue),
-      inpMs: roundMs(audits['interaction-to-next-paint']?.numericValue),
-      cls: toDecimalOrNull(audits['cumulative-layout-shift']?.numericValue, 4),
-      cruxLcp: crux.lcp,
-      cruxInp: crux.inp,
-      cruxCls: crux.cls,
-      cruxAvailable: crux.available,
-    });
   }
   const first = rows[0];
   return {
@@ -1324,7 +1365,12 @@ function toPersistIssue(issue: AuditIssue): PersistIssue {
   };
 }
 
-function crawlPersist(base: string, pages: ParsedPage[], scored: { score: number; issues: AuditIssue[]; capped: boolean }, extra: Record<string, unknown> = {}): SeoPersist {
+function crawlPersist(
+  base: string,
+  pages: ParsedPage[],
+  scored: { score: number; issues: AuditIssue[]; capped: boolean },
+  extra: Record<string, unknown> & { contentStats?: Extract<SeoPersist, { kind: 'crawl' }>['contentStats'] } = {},
+): SeoPersist {
   const inl: Record<string, number> = {};
   pages.forEach((page) => page.internalLinks.forEach((link) => {
     if (normUrl(link) !== normUrl(page.url)) inl[normUrl(link)] = (inl[normUrl(link)] || 0) + 1;
@@ -1355,9 +1401,11 @@ function crawlPersist(base: string, pages: ParsedPage[], scored: { score: number
   return {
     kind: 'crawl',
     pages: stored,
+    https: stored.map((page) => ({ url: page.url, https: httpsFromCrawl(page.url, page.redirectTo), redirectTo: page.redirectTo })),
+    ...(extra.contentStats ? { contentStats: extra.contentStats } : {}),
     score: scored.score,
     pagesChecked: pages.length,
-    summary: { capped: scored.capped, ...extra },
+    summary: { capped: scored.capped, ...Object.fromEntries(Object.entries(extra).filter(([key]) => key !== 'contentStats')) },
     issues: scored.issues.map(toPersistIssue),
   };
 }

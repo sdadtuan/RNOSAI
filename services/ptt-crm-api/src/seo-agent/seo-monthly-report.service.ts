@@ -6,9 +6,14 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { SeoAgentRepository } from './seo-agent.repository';
 import { SeoMonthlyReportRepository, NarrativeItem, CustomerSites } from './seo-monthly-report.repository';
+import { SeoGscIndexService } from './seo-gsc-index.service';
+import { SeoGa4ReportService } from './seo-ga4-report.service';
+import { seoContentAuditDetailEnabled, seoGa4ReportEnabled } from './seo-report-flags';
+import { SeoContentAuditService } from './seo-content-audit.service';
 import { SeoReportNarrativeService, NarrativeResult, snapshotHasData } from './seo-report-narrative.service';
 import { buildFieldValues } from './seo-monthly-report.fields';
 import { renderMonthlyReportPdf, planMonthlyPdf } from './seo-report-pdf';
@@ -59,6 +64,9 @@ export class SeoMonthlyReportService {
     private readonly repo: SeoMonthlyReportRepository,
     private readonly narrative: SeoReportNarrativeService,
     private readonly agent: SeoAgentRepository,
+    @Optional() private readonly indexing?: SeoGscIndexService,
+    @Optional() private readonly ga4Report?: SeoGa4ReportService,
+    @Optional() private readonly contentAudit?: SeoContentAuditService,
   ) {}
 
   private parse(month: string) {
@@ -84,6 +92,23 @@ export class SeoMonthlyReportService {
       this.repo.loadMonth(customerId, siteIds, period),
       this.repo.loadMonth(customerId, siteIds, previousMonth(period)),
     ]);
+    if (this.indexing) {
+      const currentIndex = await this.indexing.reportKpis(customerId, period.month);
+      const previousPeriod = previousMonth(period);
+      const previousIndex = await this.indexing.reportKpis(customerId, previousPeriod.month);
+      current.sitemapPages = currentIndex.sitemapPages;
+      current.indexedPages = currentIndex.indexedPages;
+      current.kpi11Note = currentIndex.sitemapReason;
+      current.kpi12Note = currentIndex.indexedReason;
+      previous.sitemapPages = previousIndex.sitemapPages;
+      previous.indexedPages = previousIndex.indexedPages;
+    }
+    if (this.ga4Report && seoGa4ReportEnabled()) {
+      current.ga4 = await this.ga4Report.readForCustomer(customerId, period.month);
+    }
+    if (this.contentAudit && seoContentAuditDetailEnabled()) {
+      current.content = await this.contentAudit.readForCustomer(customerId, period.month);
+    }
     const snapshot = buildSnapshot({
       customer: {
         id: customerId,

@@ -160,6 +160,8 @@ export function computeKpis(data: MonthData): Record<string, number | null> {
     const weight = weighted.reduce((s, d) => s + d.impressions, 0);
     kpis['10'] = weight > 0 ? weighted.reduce((s, d) => s + (d.position as number) * d.impressions, 0) / weight : null;
   }
+  kpis['11'] = data.sitemapPages ?? null;
+  kpis['12'] = data.indexedPages ?? null;
   kpis['13'] = data.technicalAudit?.score ?? null;
   const counts = issueCounts(data);
   kpis['14'] = counts.technical == null && counts.geo == null ? null : (counts.technical ?? 0) + (counts.geo ?? 0);
@@ -208,6 +210,10 @@ export function buildSnapshot(input: SnapshotInput): MonthlySnapshot {
     approvals: [...current.approvals].sort((a, b) => a.at.localeCompare(b.at)).slice(0, LIMITS.approvals),
     kpis: computeKpis(current),
     previousKpis: previous ? computeKpis(previous) : Object.fromEntries(Array.from({ length: 20 }, (_, i) => [String(i + 1), null])),
+    kpi11Note: current.kpi11Note ?? null,
+    kpi12Note: current.kpi12Note ?? null,
+    ...(current.ga4 !== undefined ? { ga4: current.ga4 } : {}),
+    ...(current.content !== undefined ? { content: current.content } : {}),
   };
 }
 

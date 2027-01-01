@@ -22,9 +22,23 @@ import {
   updateStoredUser,
   type StoredStaffUser,
 } from '@/lib/auth';
-import { canViewSeoContent } from '@/lib/seo/caps';
+import { canViewSeoContent, canWriteSeo } from '@/lib/seo/caps';
+import { seoContentAuditDetailEnabled } from '@/lib/seo/flags';
+import { ContentAuditTab } from '@/components/seo-report/ContentAuditTab';
+import { ContentPeriodBar } from '@/components/seo-report/ContentPeriodBar';
 import { withSeoCustomerHref } from '@/lib/seo-uat-batch3';
 import { seoClientOptionLabel, seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
+
+function previousMonthValue(): string {
+  const now = new Date(Date.now() + 7 * 3600_000);
+  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function canApproveContentPlan(user: StoredStaffUser | null): boolean {
+  const code = (user?.position_code ?? '').trim().toLowerCase().replace(/\s+/g, '');
+  return code === 'ceo' || code.startsWith('ceo-') || code.startsWith('ceo_') || code === 'mkl';
+}
 
 export default function SeoContentPipelinePage() {
   return (
@@ -60,6 +74,10 @@ function SeoContentPipelineContent() {
   const highlightId = searchParams.get('highlight');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [token, setToken] = useState('');
+  const [period, setPeriod] = useState(previousMonthValue);
+  const auditOn = seoContentAuditDetailEnabled();
+  const auditTab = auditOn && searchParams.get('tab') === 'audit';
 
   const ensureAuth = useCallback(async (): Promise<string | null> => {
     let access = getAccessToken();
@@ -116,6 +134,8 @@ function SeoContentPipelineContent() {
   useEffect(() => {
     const cid = searchParams.get('customer_id');
     if (cid) setCustomerId(cid);
+    const nextPeriod = searchParams.get('period');
+    if (nextPeriod && /^\d{4}-\d{2}$/.test(nextPeriod)) setPeriod(nextPeriod);
     const rawView = searchParams.get('view');
     if (rawView === 'review' || rawView === 'refresh') setView(rawView);
   }, [searchParams]);
@@ -148,10 +168,12 @@ function SeoContentPipelineContent() {
     void (async () => {
       const access = await ensureAuth();
       if (!access) return;
+      setToken(access);
+      if (auditTab) return;
       const cid = customerId ? Number.parseInt(customerId, 10) : undefined;
       await loadBoard(access, Number.isNaN(cid!) ? undefined : cid);
     })();
-  }, [customerId, ensureAuth, loadBoard]);
+  }, [customerId, ensureAuth, loadBoard, auditTab]);
 
   const logout = () => {
     clearSession();
@@ -186,6 +208,52 @@ function SeoContentPipelineContent() {
       }
     >
       <div className="page-card stack-gap">
+        {auditOn ? (
+          <p className="sa-actions" data-sa="content-tabs">
+            <Link className="btn btn-secondary sm" href={customerId ? `/seo/content?customer_id=${customerId}` : '/seo/content'}>Pipeline</Link>
+            <Link className="btn btn-secondary sm" href={customerId ? `/seo/content?customer_id=${customerId}&tab=audit` : '/seo/content?tab=audit'}>Audit nội dung</Link>
+          </p>
+        ) : null}
+        {auditTab ? (
+          <>
+            <label>
+              Lọc dự án
+              <select
+                value={customerId}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setCustomerId(next);
+                  const qs = new URLSearchParams();
+                  if (next) qs.set('customer_id', next);
+                  qs.set('tab', 'audit');
+                  if (period) qs.set('period', period);
+                  router.replace(`/seo/content?${qs.toString()}`);
+                }}
+              >
+                <option value="">Tất cả dự án</option>
+                {clients.map((c) => (
+                  <option key={c.customer_id} value={c.customer_id}>
+                    {seoClientOptionLabel(c, clients)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {token ? (
+              <ContentAuditTab token={token} customerId={customerId} period={period} onPeriodChange={setPeriod} />
+            ) : null}
+          </>
+        ) : (
+        <>
+        {auditOn && token ? (
+          <ContentPeriodBar
+            token={token}
+            customerId={customerId}
+            period={period}
+            canWrite={canWriteSeo(user)}
+            canApprove={canApproveContentPlan(user)}
+            onPeriodChange={setPeriod}
+          />
+        ) : null}
         <div className="form-row" style={{ alignItems: 'end', gap: '1rem', flexWrap: 'wrap' }}>
             <label>
               Lọc dự án
@@ -257,6 +325,8 @@ function SeoContentPipelineContent() {
               </div>
             ))}
           </div>
+        )}
+        </>
         )}
       </div>
     </SeoPageShell>

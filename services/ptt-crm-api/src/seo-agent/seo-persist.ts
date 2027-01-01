@@ -39,7 +39,26 @@ export interface PersistAudit {
 }
 
 export type SeoPersist =
-  | ({ kind: 'crawl'; pages: PersistPage[] } & PersistAudit)
+  | ({
+      kind: 'crawl';
+      pages: PersistPage[];
+      https?: Array<{ url: string; https: boolean | null; redirectTo: string | null }>;
+      contentStats?: Array<{
+        url: string;
+        h2Count: number;
+        imageCount: number;
+        imagesMissingAlt: number;
+        internalLinks: number;
+        externalLinks: number;
+        faqCount: number;
+        titleLength: number;
+        metaDescLength: number;
+        wordCount: number;
+        schemaTypes: string[];
+        pageType: string;
+        qualityScore: number;
+      }>;
+    } & PersistAudit)
   | ({ kind: 'geo_onsite' } & PersistAudit)
   | {
       kind: 'page_metrics';

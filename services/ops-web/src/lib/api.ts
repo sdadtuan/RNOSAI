@@ -9264,6 +9264,8 @@ export async function fetchSeoCwv(
   ok: boolean;
   summary: Record<string, unknown>;
   snapshots: Array<Record<string, unknown>>;
+  desktop?: Record<string, unknown>;
+  https?: Record<string, unknown>;
 }> {
   return agencyFetch(token, `/api/v1/seo/clients/${customerId}/cwv`);
 }

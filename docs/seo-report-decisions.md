@@ -1,0 +1,47 @@
+# Quyết định đã chốt cho báo cáo SEO tháng
+
+Nguồn: prompt GĐ0+GĐ1 theo kế hoạch v2.2. File kế hoạch đầy đủ không nằm trong repo. Q1, Q6 và Q7 được ghi theo mô tả trong prompt: backlink, Trends, độ sâu thứ hạng. Ba quyết định đó thuộc GĐ2.
+
+| # | Quyết định | Phạm vi |
+|---|---|---|
+| Q1 | Backlink thuộc GĐ2. GĐ0/GĐ1 không làm. | GĐ2 |
+| Q2 | PDF 16:9 như mẫu trước. PPTX làm sau, ngoài phạm vi prompt này. | GĐ0–GĐ1 |
+| Q3 | Báo cáo hằng tháng, tự tạo bản nháp trong 3 ngày làm việc đầu của tháng sau, giờ Việt Nam (UTC+7), và cho chạy tay. Lịch này thuộc GĐ4. GĐ1 không làm lịch, chỉ không cản trở. | GĐ4 |
+| Q4 | CEO/MKL duyệt báo cáo gửi khách. | GĐ0–GĐ1 |
+| Q5 | Kỳ báo cáo là tháng dương lịch. Kỳ tuỳ chỉnh chỉ cho khách thử nghiệm. | GĐ0–GĐ1 |
+| Q6 | Google Trends thuộc GĐ2. GĐ0/GĐ1 không làm. | GĐ2 |
+| Q7 | Độ sâu thứ hạng thuộc GĐ2. GĐ0/GĐ1 không làm. | GĐ2 |
+| Q8 | Go-live với PTT Store trước, chạy song song với báo cáo làm tay 1 kỳ, rồi mới mở rộng. | Sau GĐ1 |
+| Q9 | Hợp nhất `fix/seo-uat-consolidated` vào `main` trước GĐ1 bằng git merge thật. Giữ nguyên màn hình Meta Agent content của `main`. | GĐ0-A, đã vào `main` tại `47dcdd36` |
+| Q10 | Mục tiêu KPI tối đa +30%/tháng so với baseline. % thay đổi hoặc nhãn tăng trưởng chỉ tính khi cả hai kỳ có ít nhất 100 hiển thị GSC hoặc 30 phiên GA4. Nếu không thì hiện "chưa đủ mẫu". Không có kỳ trước thì không gắn nhãn tăng trưởng. | Chủ yếu GĐ5. GĐ1 áp dụng nếu màn hình hiện % thay đổi |
+| Q11 | Ưu tiên tab trên màn hình đã có khi cùng miền dữ liệu. MH04 là tab trên `/seo/technical`, MH07 tab trên `/seo/content`, MH20 tab trên `/seo/agent/reports/monthly`. Dữ liệu GA4 của MH05 đặt ở `/seo/reports`. Không thêm mục menu SEO, không tạo route mới trong GĐ1. | GĐ1, bản sửa v2.2 |
+| Q12 | Team SEO nhập/sửa dữ liệu tay, mapping, hồ sơ đối thủ. CEO/MKL duyệt mọi dữ liệu đi vào số liệu gửi khách. Mỗi lần nhập tay ghi người và thời điểm. Account Manager không phải người duyệt theo Q12. | GĐ1 |
+
+Nguyên tắc CRM-first đi kèm: mỗi chỉ số có màn hình CRM, báo cáo chỉ đọc DB, thiếu dữ liệu thì hiện "Chưa có dữ liệu" kèm lý do, không thay bằng 0.
+
+## GĐ1-B2, duyệt ngày 31/12/2026
+
+Ô Excel KPI 12 giữ nguyên nghĩa là **số trang đã index**. Field `f_kpi_indexed_pages` không đổi thành tỷ lệ.
+
+Tỷ lệ index là chỉ số riêng cho báo cáo tháng GĐ4, không thay KPI 12:
+
+- Khi đã kiểm đủ URL sitemap: tỷ lệ = số URL đã index / KPI 11.
+- Khi chưa kiểm đủ URL sitemap: tỷ lệ = số URL đã index / số URL đã inspect, kèm nhãn `đã kiểm X/Y URL sitemap`.
+
+## GĐ1-C, duyệt ngày 31/12/2026
+
+GĐ1-C được duyệt. Đầu GĐ1-D, hash trang `/seo/reports` và `/seo/bi` được thay bằng test render khi cờ GA4 tắt. Cấu trúc khối, tiêu đề, bảng và hàm API phải khớp bản trước GĐ1-C (`10000447`). Hash vẫn giữ cho các trang không sửa.
+
+## GĐ1-D
+
+PSI desktop lưu riêng theo `device`. Dữ liệu cũ mặc định `mobile`. CWV field (CrUX) lưu tách khỏi số lab. HTTPS đếm từ crawl WF01. Cờ `SEO_PSI_DESKTOP_ENABLED` mặc định TẮT. MH03 mở rộng trên `/seo/technical`, không thêm route.
+
+Khi PSI không trả `loadingExperience` lẫn `originLoadingExperience`, CWV field để null. MH03 và ghi chú báo cáo tháng hiện `Chưa có dữ liệu field. Lý do: CrUX chưa đủ lượt truy cập`. Không lấy số lab thay cho số field.
+
+## GĐ1-E
+
+Cờ `SEO_CONTENT_AUDIT_DETAIL_ENABLED` mặc định TẮT. Audit on-page chỉ ghi khi cờ bật. Điểm chất lượng tính từ số đếm crawl, không lấy số do LLM đưa ra.
+
+URL bài để nối với kết quả kiểm index của MH04 (`seo_gsc_url_inspections`): dùng `seo_aeo.seo_content.published_url` nếu có; nếu trống và `slug` đã là URL thì dùng `slug`; nếu không thì ghép `base_url` của site với `slug`.
+
+Kế hoạch số bài là dữ liệu nhập tay. Chỉ số kế hoạch đi vào số liệu gửi khách khi `approval_status = approved` bởi CEO/MKL.

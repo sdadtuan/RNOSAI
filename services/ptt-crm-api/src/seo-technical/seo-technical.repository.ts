@@ -5,6 +5,7 @@ import { AppConfigService } from '../config/app-config.service';
 import { OPEN_CRITICAL_SQL } from '../seo-common/seo-open-critical';
 import { translateCwvError } from './seo-cwv-errors';
 import { effectivePageSpeed } from './seo-cwv.util';
+import { seoPsiDesktopEnabled } from '../seo-agent/seo-report-flags';
 import { ISSUE_SEVERITIES, SEO_TECH_SCHEMA } from './seo-technical.constants';
 import {
   SeoCwvCaptureResult,
@@ -242,10 +243,25 @@ export class SeoTechnicalRepository implements OnModuleDestroy {
     });
   }
 
-  async listCwvSnapshots(customerId: number, limit = 20): Promise<SeoCwvSnapshotRow[]> {
+  private async hasCwvDeviceColumn(): Promise<boolean> {
     const result = await this.db.query(
-      `SELECT * FROM ${SCHEMA}.seo_cwv_snapshots WHERE customer_id = $1
-       ORDER BY checked_at DESC NULLS LAST, id DESC LIMIT $2`,
+      `SELECT 1 FROM information_schema.columns
+        WHERE table_schema = $1 AND table_name = 'seo_cwv_snapshots' AND column_name = 'device'`,
+      [SCHEMA],
+    );
+    return result.rows.length > 0;
+  }
+
+  async listCwvSnapshots(customerId: number, limit = 20): Promise<SeoCwvSnapshotRow[]> {
+    const deviceReady = await this.hasCwvDeviceColumn();
+    const mobileOnly = deviceReady && !seoPsiDesktopEnabled();
+    const result = await this.db.query(
+      deviceReady
+        ? `SELECT * FROM ${SCHEMA}.seo_cwv_snapshots
+            WHERE customer_id = $1 ${mobileOnly ? `AND COALESCE(device, 'mobile') = 'mobile'` : ''}
+            ORDER BY checked_at DESC NULLS LAST, id DESC LIMIT $2`
+        : `SELECT * FROM ${SCHEMA}.seo_cwv_snapshots WHERE customer_id = $1
+           ORDER BY checked_at DESC NULLS LAST, id DESC LIMIT $2`,
       [customerId, limit],
     );
     return result.rows.map((row) => ({
@@ -259,10 +275,21 @@ export class SeoTechnicalRepository implements OnModuleDestroy {
       cwv_rating: String(row.cwv_rating ?? 'unknown'),
       source: String(row.source ?? ''),
       checked_at: row.checked_at != null ? String(row.checked_at) : null,
+      device: row.device == null ? 'mobile' : String(row.device),
+      field_lcp_ms: row.field_lcp_ms != null ? Number(row.field_lcp_ms) : null,
+      field_inp_ms: row.field_inp_ms != null ? Number(row.field_inp_ms) : null,
+      field_cls: row.field_cls != null ? Number(row.field_cls) : null,
+      field_available: row.field_available === true,
     }));
   }
 
-  async cwvSummary(customerId: number, days = 30): Promise<SeoCwvSummary> {
+  async cwvSummary(customerId: number, days = 30, device = 'mobile'): Promise<SeoCwvSummary> {
+    const deviceReady = await this.hasCwvDeviceColumn();
+    const deviceFilter = deviceReady ? `AND COALESCE(device, 'mobile') = $3` : '';
+    const values: unknown[] = deviceReady ? [customerId, String(days), device] : [customerId, String(days)];
+    const fieldSelect = deviceReady
+      ? `AVG(field_lcp_ms) AS avg_field_lcp_ms, AVG(field_cls) AS avg_field_cls, AVG(field_inp_ms) AS avg_field_inp_ms,`
+      : '';
     const result = await this.db.query(
       `SELECT
          COUNT(*) AS snapshot_count,
@@ -271,14 +298,15 @@ export class SeoTechnicalRepository implements OnModuleDestroy {
          AVG(cls) AS avg_cls,
          AVG(inp_ms) AS avg_inp_ms,
          AVG(performance_score) AS avg_performance_score,
+         ${fieldSelect}
          SUM(CASE WHEN cwv_rating = 'pass' THEN 1 ELSE 0 END) AS pass_count,
          SUM(CASE WHEN cwv_rating = 'incomplete' OR inp_ms IS NULL THEN 1 ELSE 0 END) AS incomplete_count,
          SUM(CASE WHEN cwv_rating = 'pass' THEN 1 ELSE 0 END) * 100.0 / NULLIF(COUNT(*) FILTER (WHERE cwv_rating <> 'incomplete' AND inp_ms IS NOT NULL), 0) AS pass_rate_pct,
          MAX(checked_at) AS checked_at,
          MAX(source) AS source
        FROM ${SCHEMA}.seo_cwv_snapshots
-       WHERE customer_id = $1 AND checked_at >= NOW() - ($2 || ' days')::interval`,
-      [customerId, String(days)],
+       WHERE customer_id = $1 AND checked_at >= NOW() - ($2 || ' days')::interval ${deviceFilter}`,
+      values,
     );
     const row = result.rows[0] ?? {};
     const snapshotCount = Number(row.snapshot_count ?? 0);
@@ -296,8 +324,11 @@ export class SeoTechnicalRepository implements OnModuleDestroy {
       pass_count: passCount,
       incomplete_count: incomplete,
       url_count: Number(row.url_count ?? 0),
-      device: 'mobile',
+      device,
       source: String(row.source ?? 'pagespeed'),
+      avg_field_lcp_ms: row.avg_field_lcp_ms != null ? Math.round(Number(row.avg_field_lcp_ms)) : null,
+      avg_field_cls: row.avg_field_cls != null ? Math.round(Number(row.avg_field_cls) * 1000) / 1000 : null,
+      avg_field_inp_ms: row.avg_field_inp_ms != null ? Math.round(Number(row.avg_field_inp_ms)) : null,
       checked_at: row.checked_at != null ? String(row.checked_at) : null,
       formula: measured
         ? `Tỷ lệ đạt = ${passCount}/${measured} snapshot đủ LCP+INP+CLS. Snapshot thiếu INP = incomplete, không tính đạt.`
@@ -312,35 +343,82 @@ export class SeoTechnicalRepository implements OnModuleDestroy {
     }
     const snapshots: SeoCwvCaptureResult['snapshots'] = [];
     const errors: string[] = [];
+    const strategies = seoPsiDesktopEnabled() ? ['mobile', 'desktop'] : ['mobile'];
+    const deviceReady = await this.hasCwvDeviceColumn();
     for (const url of urls) {
-      try {
-        const metrics = await effectivePageSpeed(url);
-        const ins = await this.db.query<{ id: string }>(
-          `INSERT INTO ${SCHEMA}.seo_cwv_snapshots (
-             customer_id, url, lcp_ms, cls, inp_ms, performance_score, cwv_rating, source, checked_at
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW()) RETURNING id`,
-          [
-            customerId,
-            String(metrics.url ?? url),
-            metrics.lcp_ms ?? null,
-            metrics.cls ?? null,
-            metrics.inp_ms ?? null,
-            metrics.performance_score ?? null,
-            String(metrics.cwv_rating ?? 'unknown'),
-            String(metrics.source ?? 'pagespeed'),
-          ],
-        );
-        snapshots.push({
-          snapshot_id: Number(ins.rows[0].id),
-          url,
-          cwv_rating: String(metrics.cwv_rating ?? 'unknown'),
-        });
-      } catch (err) {
-        const raw = err instanceof Error ? err.message : String(err);
-        errors.push(`${url}: ${translateCwvError(raw)}`);
+      for (const strategy of strategies) {
+        try {
+          const metrics = await effectivePageSpeed(url, strategy);
+          const ins = deviceReady
+            ? await this.db.query<{ id: string }>(
+              `INSERT INTO ${SCHEMA}.seo_cwv_snapshots (
+                 customer_id, url, lcp_ms, cls, inp_ms, performance_score, cwv_rating, source, checked_at, device
+               ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW(),$9) RETURNING id`,
+              [
+                customerId,
+                String(metrics.url ?? url),
+                metrics.lcp_ms ?? null,
+                metrics.cls ?? null,
+                metrics.inp_ms ?? null,
+                metrics.performance_score ?? null,
+                String(metrics.cwv_rating ?? 'unknown'),
+                String(metrics.source ?? 'pagespeed'),
+                strategy,
+              ],
+            )
+            : await this.db.query<{ id: string }>(
+              `INSERT INTO ${SCHEMA}.seo_cwv_snapshots (
+                 customer_id, url, lcp_ms, cls, inp_ms, performance_score, cwv_rating, source, checked_at
+               ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW()) RETURNING id`,
+              [
+                customerId,
+                String(metrics.url ?? url),
+                metrics.lcp_ms ?? null,
+                metrics.cls ?? null,
+                metrics.inp_ms ?? null,
+                metrics.performance_score ?? null,
+                String(metrics.cwv_rating ?? 'unknown'),
+                String(metrics.source ?? 'pagespeed'),
+              ],
+            );
+          snapshots.push({
+            snapshot_id: Number(ins.rows[0].id),
+            url,
+            cwv_rating: String(metrics.cwv_rating ?? 'unknown'),
+          });
+        } catch (err) {
+          const raw = err instanceof Error ? err.message : String(err);
+          errors.push(`${url} ${strategy}: ${translateCwvError(raw)}`);
+        }
       }
     }
     return { customer_id: customerId, captured: snapshots.length, snapshots, errors };
+  }
+
+  async httpsSummary(customerId: number): Promise<{ pages: number | null; https_pages: number | null; checked_at: string | null; reason: string | null }> {
+    try {
+      const result = await this.db.query(
+        `SELECT COUNT(*)::int AS pages,
+                COUNT(*) FILTER (WHERE s.https IS TRUE)::int AS https_pages,
+                MAX(s.fetched_at) AS checked_at
+           FROM seo_agent_page_content_stats s
+           JOIN seo_agent_sites site ON site.id = s.site_id
+          WHERE site.customer_id = $1`,
+        [String(customerId)],
+      );
+      const pages = Number(result.rows[0]?.pages ?? 0);
+      if (!pages) return { pages: null, https_pages: null, checked_at: null, reason: 'chưa crawl WF01' };
+      return {
+        pages,
+        https_pages: Number(result.rows[0]?.https_pages ?? 0),
+        checked_at: result.rows[0]?.checked_at != null ? String(result.rows[0].checked_at) : null,
+        reason: null,
+      };
+    } catch (err) {
+      const code = typeof (err as { code?: unknown })?.code === 'string' ? (err as { code: string }).code : '';
+      if (code === '42P01' || code === '42703') return { pages: null, https_pages: null, checked_at: null, reason: 'chưa có bảng HTTPS' };
+      throw err;
+    }
   }
 
   async getCrawlSchedule(customerId: number): Promise<import('./seo-technical.types').SeoCrawlScheduleRow | null> {
