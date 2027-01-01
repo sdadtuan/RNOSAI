@@ -40,6 +40,7 @@ import { nextSeoCustomerSearch, pickSeoCustomerId, withSeoCustomerHref } from '@
 import { seoClientOptionLabel, seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
 import type { SeoResearchTab } from '@/lib/seo/types';
 import { seoKeywordMappingEnabled, seoTrendsEnabled } from '@/lib/seo/flags';
+import { previousSeoReportPeriod } from '@/lib/seo/report-period';
 import { TrendsTab } from '@/components/seo-report/TrendsTab';
 import { KeywordMappingTab } from '@/components/seo-report/KeywordMappingTab';
 import { seoFetch } from '@/lib/seo-agent-api';
@@ -82,7 +83,7 @@ function SeoResearchContent() {
   const [tab, setTab] = useState<SeoResearchTab | 'mapping' | 'trends'>('keywords');
   const trendsOn = seoTrendsEnabled();
   const mappingOn = seoKeywordMappingEnabled();
-  const [period, setPeriod] = useState('2026-12');
+  const [period, setPeriod] = useState(previousSeoReportPeriod);
   const [sources, setSources] = useState<Record<string, { source: string; fetched_at: string }>>({});
   const [keywords, setKeywords] = useState<SeoKeywordRow[]>([]);
   const [questions, setQuestions] = useState<SeoQuestionRow[]>([]);

@@ -106,4 +106,8 @@ export class SeoBacklinksRepository implements OnModuleDestroy {
       ],
     );
   }
+
+  async deleteByManualInput(manualInputId: string): Promise<void> {
+    await this.db().query(`DELETE FROM seo_backlink_snapshots WHERE manual_input_id = $1::uuid`, [manualInputId]);
+  }
 }

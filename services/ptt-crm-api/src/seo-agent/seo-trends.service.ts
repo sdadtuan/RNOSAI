@@ -10,7 +10,7 @@ import { isSeoReportPeriod } from './seo-report-inputs.flag';
 import { SeoReportInputsRepository } from './seo-report-inputs.repository';
 import { SeoMonthlyReportRepository } from './seo-monthly-report.repository';
 import { ClientScope, assertClientAllowed } from './seo-scope.util';
-import { assertCompareLabel, defaultCompare, parseTrendsSeries } from './seo-trends';
+import { assertCompareLabel, defaultCompare, parseTrendsCsv, parseTrendsSeries, trendsSeriesFromManual, trendsWindow } from './seo-trends';
 import { BudgetGate } from './seo-backlinks.service';
 
 @Injectable()
@@ -58,11 +58,13 @@ export class SeoTrendsService implements OnModuleDestroy {
     const snap = await this.db().query(
       `SELECT keywords, series_json, compare_period_label, compare_from::text, compare_to::text, region, source, fetched_at::text, manual_input_id::text
          FROM seo_trends_snapshots WHERE customer_id = $1::bigint AND period = $2
-         ORDER BY fetched_at DESC LIMIT 1`,
+         ORDER BY fetched_at DESC`,
       [customerId, period],
     );
     const manuals = (await this.inputs.listManualInputs({ customerId, period, inputType: 'trends_csv' }));
-    if (!snap.rows[0]) {
+    const approvedIds = new Set(manuals.filter((row) => row.approval_status === 'approved').map((row) => row.id));
+    const chosen = snap.rows.find((row) => row.source !== 'csv' || (row.manual_input_id && approvedIds.has(String(row.manual_input_id))));
+    if (!chosen) {
       const status = (await this.inputs.listSourceStatus(customerId, period)).find((row) => row.source === 'dataforseo_trends');
       return {
         customerId, period,
@@ -71,7 +73,7 @@ export class SeoTrendsService implements OnModuleDestroy {
         manualInputs: manuals.map((row) => ({ id: row.id, approval_status: row.approval_status, entered_by: row.entered_by, entered_at: row.entered_at })),
       };
     }
-    const row = snap.rows[0];
+    const row = chosen;
     return {
       customerId,
       period,
@@ -93,6 +95,8 @@ export class SeoTrendsService implements OnModuleDestroy {
 
   async runJob(input: { customerId: string; period: string; keywords: string[]; compareLabel?: string; env: SeoEnv; http: SeoHttp; budget?: BudgetGate }) {
     if (!seoTrendsEnabled()) return { status: 'tắt cờ', reason: 'SEO_TRENDS_ENABLED', costUsd: 0 };
+    const ready = await this.db().query(`SELECT to_regclass('public.seo_trends_snapshots') AS name`);
+    if (!ready.rows[0]?.name) return { status: 'lỗi nguồn', reason: 'bảng trends chưa có', costUsd: 0 };
     const compare = input.compareLabel?.trim() ? { label: input.compareLabel.trim(), from: null as string | null, to: null as string | null } : defaultCompare(input.period);
     if (!compare) return { status: 'lỗi nguồn', reason: 'kỳ không hợp lệ', costUsd: 0 };
     try { assertCompareLabel(compare.label); } catch { return { status: 'lỗi nguồn', reason: 'thiếu kỳ so sánh', costUsd: 0 }; }
@@ -122,11 +126,12 @@ export class SeoTrendsService implements OnModuleDestroy {
     let costUsd = 0;
     if (login && password) {
       try {
+        const window = trendsWindow(input.period);
         const response = await input.http({
           url: 'https://api.dataforseo.com/v3/keywords_data/google_trends/explore/live',
           method: 'POST',
           headers: { authorization: `Basic ${Buffer.from(`${login}:${password}`).toString('base64')}`, 'content-type': 'application/json' },
-          body: JSON.stringify([{ keywords, location_code: 2704, language_code: 'vi' }]),
+          body: JSON.stringify([{ keywords, location_code: 2704, language_code: 'vi', date_from: window?.date_from, date_to: window?.date_to }]),
           timeoutMs: 20000,
         });
         costUsd = DATAFORSEO_USD_PER_TASK;
@@ -143,7 +148,8 @@ export class SeoTrendsService implements OnModuleDestroy {
     const approved = (await this.inputs.listManualInputs({ customerId: input.customerId, period: input.period, inputType: 'trends_csv' }))
       .find((row) => row.approval_status === 'approved');
     if (approved) {
-      await this.saveSnapshot(input.customerId, input.period, keywords, [approved.value_json], compare, 'csv', approved.id);
+      const label = compareLabelFromManual(approved.value_json) || compare.label;
+      await this.saveSnapshot(input.customerId, input.period, keywords, trendsSeriesFromManual(approved.value_json), { label, from: compare.from, to: compare.to }, 'csv', approved.id);
       await this.inputs.upsertSourceStatus({ customerId: input.customerId, period: input.period, source: 'dataforseo_trends', status: 'ok', reason: 'dùng CSV đã duyệt' });
       return { status: 'ok', reason: 'csv', costUsd };
     }
@@ -167,9 +173,11 @@ export class SeoTrendsService implements OnModuleDestroy {
     if (!isSeoReportPeriod(period)) throw new BadRequestException({ error: 'invalid_period' });
     try { assertCompareLabel(String(body.compare_period_label ?? '')); } catch { throw new BadRequestException({ error: 'compare_period_required' }); }
     await this.assertCustomer(customerId, scope);
+    const series = parseTrendsCsv(String(body.csv ?? ''));
+    if (!series.length) throw new BadRequestException({ error: 'csv_empty' });
     return this.inputs.insertManualInput({
       customerId, period, inputType: 'trends_csv',
-      valueJson: { csv: String(body.csv ?? ''), compare_period_label: String(body.compare_period_label) },
+      valueJson: { series, compare_period_label: String(body.compare_period_label) },
       fileName: body.file_name ? String(body.file_name) : null,
       note: 'nhập tay',
       actor,
@@ -182,6 +190,25 @@ export class SeoTrendsService implements OnModuleDestroy {
     const current = await this.inputs.getManualInput(id);
     if (!current || current.input_type !== 'trends_csv') throw new NotFoundException({ error: 'manual_input_not_found' });
     await this.assertCustomer(current.customer_id, scope);
-    return this.inputs.decideManualInput(id, decision, actor);
+    const decided = await this.inputs.decideManualInput(id, decision, actor);
+    if (decision === 'approved' && decided) await this.writeApprovedCsv(decided);
+    return decided;
   }
+
+  private async writeApprovedCsv(row: { id: string; customer_id: string; period: string; value_json: unknown; approval_status: string }) {
+    if (row.approval_status !== 'approved') return;
+    const ready = await this.db().query(`SELECT to_regclass('public.seo_trends_snapshots') AS name`);
+    if (!ready.rows[0]?.name) return;
+    const series = trendsSeriesFromManual(row.value_json);
+    if (!series.length) return;
+    const label = compareLabelFromManual(row.value_json);
+    if (!label) return;
+    const keywords = [...new Set(series.map((item) => item.keyword))].slice(0, 5);
+    await this.saveSnapshot(row.customer_id, row.period, keywords, series, { label, from: null, to: null }, 'csv', row.id);
+  }
+}
+
+function compareLabelFromManual(value: unknown): string {
+  if (!value || typeof value !== 'object') return '';
+  return String((value as { compare_period_label?: unknown }).compare_period_label ?? '').trim();
 }

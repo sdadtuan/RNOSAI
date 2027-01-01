@@ -12,6 +12,8 @@ export const OPENAI_OUTPUT_USD_PER_1K = 0.0006;
 export const GEMINI_USD_PER_1K = 0.0001;
 export const PERPLEXITY_USD_PER_CALL = 0.005;
 export const DATAFORSEO_USD_PER_TASK = 0.002;
+/** Depth 100 SERP reserve. Separate from the depth-30 task price. Ten result pages at the task unit. */
+export const DATAFORSEO_USD_PER_DEPTH_100_TASK = 0.02;
 /** OpenAI web_search tool fee per call, on top of token usage. */
 export const OPENAI_WEB_SEARCH_USD_PER_CALL = 0.01;
 

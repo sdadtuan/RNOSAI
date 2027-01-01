@@ -49,8 +49,9 @@ describe('GĐ2-B backlinks', () => {
     const previous = process.env.SEO_COMPETITOR_ENABLED;
     process.env.SEO_COMPETITOR_ENABLED = '1';
     const upsert = jest.fn();
+    const removed: string[] = [];
     const service = new SeoBacklinksService(
-      { tableReady: async () => true, upsert, list: async () => [] } as never,
+      { tableReady: async () => true, upsert, list: async () => [], deleteByManualInput: async (id: string) => { removed.push(id); } } as never,
       { siteForCustomer: async () => ({ siteId: 's', domain: 'client.test' }), list: async () => [] } as never,
       {
         getManualInput: async () => ({
@@ -67,6 +68,7 @@ describe('GĐ2-B backlinks', () => {
     );
     await service.decideCsv('11111111-1111-4111-8111-111111111111', 'rejected', { restricted: false, allowedClientIds: [] }, 'ceo@ptt.test', 'ceo');
     expect(upsert).not.toHaveBeenCalled();
+    expect(removed).toEqual(['11111111-1111-4111-8111-111111111111']);
     if (previous === undefined) delete process.env.SEO_COMPETITOR_ENABLED;
     else process.env.SEO_COMPETITOR_ENABLED = previous;
   });

@@ -23,6 +23,7 @@ import { SeoCompetitorMetricsService } from './seo-competitor-metrics.service';
 import { SeoTrendsService } from './seo-trends.service';
 import { seoTrendsEnabled } from './seo-report-flags';
 import { saigonDate } from './seo-gsc';
+import { previousSeoReportPeriod } from './seo-report-period';
 
 @Injectable()
 export class SeoAgentNodeRunner implements SeoNodeExecutor {
@@ -87,7 +88,7 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       }
       if (!this.backlinks) return { status: 'error', error: 'seo_competitor_unavailable', output: {} };
       const customerId = String(request.execution.customer_id ?? siteRow?.customer_id ?? '');
-      const period = String(request.config.period ?? saigonDate(new Date()).slice(0, 7));
+      const period = String(request.config.period ?? previousSeoReportPeriod());
       const caps = await this.caps();
       const budget = async (costUsd: number) => {
         if (!this.links || !request.execution.id) return { allow: true };
@@ -119,7 +120,7 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
       if (!seoTrendsEnabled()) return { status: 'error', error: 'seo_trends_disabled', output: { flag: 'SEO_TRENDS_ENABLED' } };
       if (!this.trends) return { status: 'error', error: 'seo_trends_unavailable', output: {} };
       const customerId = String(request.execution.customer_id ?? siteRow?.customer_id ?? '');
-      const period = String(request.config.period ?? saigonDate(new Date()).slice(0, 7));
+      const period = String(request.config.period ?? previousSeoReportPeriod());
       const keywords = Array.isArray(request.config.keywords) ? request.config.keywords.map((item) => String(item)) : [];
       const caps = await this.caps();
       const ran = await this.trends.runJob({

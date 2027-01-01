@@ -67,9 +67,18 @@ export class SeoBacklinksService {
     }
     if (!(await this.repo.tableReady())) return empty(customerId, period, 'bảng backlink chưa có');
     const status = (await this.inputs.listSourceStatus(customerId, period)).find((row) => row.source === 'dataforseo_backlinks');
-    const rows = (await this.repo.list(customerId, period)).map((row) => ({ ...row, rank_label: domainRankLabel(row.source) }));
     const manuals = await this.inputs.listManualInputs({ customerId, period });
     const csv = manuals.filter((row) => row.input_type === 'competitor_backlinks_csv' || row.input_type === 'ahrefs_backlinks_csv');
+    const approvedManualIds = new Set(csv.filter((row) => row.approval_status === 'approved').map((row) => row.id));
+    const approvedDomains = new Set(
+      (await this.profiles.tableReady() ? await this.profiles.list(customerId) : [])
+        .filter((row) => row.active && row.approval_status === 'approved')
+        .map((row) => row.domain),
+    );
+    const rows = (await this.repo.list(customerId, period))
+      .filter((row) => !row.manual_input_id || approvedManualIds.has(row.manual_input_id))
+      .filter((row) => row.role !== 'competitor' || approvedDomains.has(row.domain))
+      .map((row) => ({ ...row, rank_label: domainRankLabel(row.source) }));
     if (rows.length === 0) {
       const reason = status?.status === 'vượt ngân sách'
         ? 'vượt ngân sách'
@@ -198,6 +207,7 @@ export class SeoBacklinksService {
     await this.assertCustomer(current.customer_id, scope);
     const decided = await this.inputs.decideManualInput(id, decision, actor);
     if (decision === 'approved' && decided) await this.applyApprovedCsv(decided);
+    if (decision === 'rejected' && (await this.repo.tableReady())) await this.repo.deleteByManualInput(id);
     return decided;
   }
 

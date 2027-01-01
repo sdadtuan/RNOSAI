@@ -1,3 +1,4 @@
+import { DATAFORSEO_USD_PER_DEPTH_100_TASK, DATAFORSEO_USD_PER_TASK } from './seo-pricing';
 import { executeSeoNode } from './seo-nodes';
 import { top100Label, topBand } from './seo-rank-depth';
 
@@ -36,11 +37,18 @@ describe('GĐ2-F depth 100', () => {
 
     process.env.SEO_RANK_DEPTH_100_ENABLED = '1';
     bodies.length = 0;
+    const reserved: number[] = [];
     const on = await executeSeoNode({
       nodeType: 'seo_rank_tracking', config: {}, site: site as never, store: store as never,
       env: { SEO_DATAFORSEO_LOGIN: 'x', SEO_DATAFORSEO_PASSWORD: 'y', SEO_RANK_DEPTH_100_ENABLED: '1' }, http: http as never,
-      budget: async () => ({ allow: true, warn: false }),
+      budget: async (_provider: string, costUsd: number) => {
+        reserved.push(costUsd);
+        return { allow: true, warn: false };
+      },
     });
+    expect(reserved).toContain(DATAFORSEO_USD_PER_DEPTH_100_TASK);
+    expect(reserved).not.toContain(DATAFORSEO_USD_PER_TASK);
+    expect(DATAFORSEO_USD_PER_DEPTH_100_TASK).not.toBe(DATAFORSEO_USD_PER_TASK);
     expect(bodies[0]).toContain('"depth":100');
     expect((on.output.rows as Array<{ top10: string[] }>)[0].top10).toHaveLength(10);
     expect(on.costs[0].costUsd).toBeCloseTo(0.002);

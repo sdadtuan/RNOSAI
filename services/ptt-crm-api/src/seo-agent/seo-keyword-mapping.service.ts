@@ -84,6 +84,9 @@ export class SeoKeywordMappingService {
     const current = await this.repo.get(id);
     if (!current) throw new NotFoundException({ error: 'mapping_not_found' });
     await this.assertCustomer(current.customer_id, scope);
+    if (status === 'approved' && current.status !== 'confirmed') {
+      throw new BadRequestException({ error: 'mapping_not_confirmed' });
+    }
     await this.repo.decide(id, status, actor);
     return { id, status };
   }

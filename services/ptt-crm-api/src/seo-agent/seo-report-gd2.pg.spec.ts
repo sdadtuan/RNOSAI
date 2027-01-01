@@ -45,7 +45,7 @@ const OPEN = { restricted: false, allowedClientIds: [] as string[] };
     inputs = new SeoReportInputsRepository(config);
     mapping = new SeoKeywordMappingService(mappingRepo, monthly);
     trends = new SeoTrendsService(config, inputs, monthly);
-    depth = new SeoRankDepthService(config);
+    depth = new SeoRankDepthService(config, monthly);
     process.env.SEO_KEYWORD_MAPPING_ENABLED = '1';
     process.env.SEO_TRENDS_ENABLED = '1';
     process.env.SEO_RANK_DEPTH_100_ENABLED = '1';
@@ -96,20 +96,21 @@ const OPEN = { restricted: false, allowedClientIds: [] as string[] };
     const saved = await trends.importCsv({
       customer_id: '5', period: '2026-12', csv: 'keyword,value\nspa,10', compare_period_label: '2026-12 so với 2025-12',
     }, OPEN, 'seo@ptt.test');
-    await trends.decideCsv(saved.id, 'approved', OPEN, 'mkl@ptt.test', 'mkl');
-    const out = await trends.runJob({
+    const failed = await trends.runJob({
       customerId: '5',
       period: '2026-12',
       keywords: ['spa'],
       env: { SEO_DATAFORSEO_LOGIN: 'fixture', SEO_DATAFORSEO_PASSWORD: 'fixture' },
       http: async () => ({ status: 500, headers: {}, body: 'fail' }),
     });
-    expect(out.reason).toBe('csv');
+    expect(failed.status).toBe('lỗi nguồn');
+    await trends.decideCsv(saved.id, 'approved', OPEN, 'mkl@ptt.test', 'mkl');
     const screen = await trends.readForCustomer('5', '2026-12', OPEN);
     const report = await trends.readTrendsForReport('5', '2026-12', OPEN);
     expect(report).toEqual(screen);
     expect(screen.snapshot?.compare_period_label).toBe('2026-12 so với 2025-12');
     expect(screen.snapshot?.manual_label).toBe('nhập tay');
+    expect(screen.snapshot?.series).toEqual([{ keyword: 'spa', date: null, value: 10 }]);
   });
 
   it('does not count Top 100 until depth_used is 100, and matches the report reader', async () => {
@@ -124,15 +125,43 @@ const OPEN = { restricted: false, allowedClientIds: [] as string[] };
        VALUES ($1::uuid, $2::uuid, 'gd2g-spa', 4, 'https://gd2g.example/spa', '2026-12-10', 'dataforseo', 30, '[]'::jsonb)`,
       [tracked.rows[0].site_id, tracked.rows[0].tracked_id],
     );
-    const shallow = await depth.readForCustomer('5', '2026-12');
-    const shallowReport = await depth.readDepthForReport('5', '2026-12');
+    const shallow = await depth.readForCustomer('5', '2026-12', OPEN);
+    const shallowReport = await depth.readDepthForReport('5', '2026-12', OPEN);
     expect(shallowReport).toEqual(shallow);
     expect(shallow.top100).toBeNull();
     expect(shallow.top100Reason).toBe('độ sâu kiểm tra chưa đủ 100');
     await pool.query(`UPDATE seo_agent_rank_history SET depth_used = 100 WHERE keyword = 'gd2g-spa'`);
-    const deep = await depth.readForCustomer('5', '2026-12');
+    const deep = await depth.readForCustomer('5', '2026-12', OPEN);
     expect(deep.top10).toBe(1);
     expect(deep.top100).toBe(1);
     expect(deep.rows[0].source).toBe('seo_agent_rank_history');
   });
+
+  it('still counts Top 100 when keywords past the first 20 stay at depth 30', async () => {
+    const site = await pool.query(`SELECT id::text FROM seo_agent_sites WHERE domain = 'gd2g.example'`);
+    for (let index = 1; index <= 21; index += 1) {
+      const keyword = `gd2g-extra-${String(index).padStart(2, '0')}`;
+      const inserted = await pool.query(
+        `INSERT INTO seo_agent_rank_keywords (site_id, keyword, target_url, priority, active)
+         VALUES ($1::uuid, $2, 'https://gd2g.example/x', $3, true) RETURNING id::text`,
+        [site.rows[0].id, keyword, index + 1],
+      );
+      await pool.query(
+        `INSERT INTO seo_agent_rank_history (site_id, tracked_id, keyword, rank_absolute, found_url, check_date, source, depth_used, top10)
+         VALUES ($1::uuid, $2::uuid, $3, 8, 'https://gd2g.example/x', '2026-12-11', 'dataforseo', $4, '[]'::jsonb)`,
+        [site.rows[0].id, inserted.rows[0].id, keyword, index <= 19 ? 100 : 30],
+      );
+    }
+    await pool.query(`UPDATE seo_agent_rank_history SET depth_used = 100, rank_absolute = 4 WHERE keyword = 'gd2g-spa'`);
+    const screen = await depth.readForCustomer('5', '2026-12', OPEN);
+    expect(screen.top100).toBe(20);
+    expect(screen.top100Reason).toBeNull();
+  });
+
+  it('refuses rank depth for a customer outside the staff scope', async () => {
+    await expect(
+      depth.readForCustomer('5', '2026-12', { restricted: true, allowedClientIds: ['not-this-customer'] }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
 });
+

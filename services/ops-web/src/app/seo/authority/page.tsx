@@ -23,6 +23,7 @@ import {
 } from '@/lib/auth';
 import { canViewSeoAuthority, canWriteSeo } from '@/lib/seo/caps';
 import { seoCompetitorEnabled } from '@/lib/seo/flags';
+import { previousSeoReportPeriod } from '@/lib/seo/report-period';
 import { CompetitorProfilesTab } from '@/components/seo-report/CompetitorProfilesTab';
 import { BacklinkMonthBlock } from '@/components/seo-report/BacklinkMonthBlock';
 import { nextSeoCustomerSearch, pickSeoCustomerId } from '@/lib/seo-uat-batch3';
@@ -56,7 +57,7 @@ function SeoAuthorityContent() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
-  const [period, setPeriod] = useState('2026-12');
+  const [period, setPeriod] = useState(previousSeoReportPeriod);
   const competitorOn = seoCompetitorEnabled();
   const competitorTab = competitorOn && searchParams.get('tab') === 'competitors';
   const periodField = competitorOn ? (

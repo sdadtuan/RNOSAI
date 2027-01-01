@@ -9,7 +9,7 @@ import { SeoMonthlyReportRepository } from './seo-monthly-report.repository';
 import { ClientScope, assertClientAllowed } from './seo-scope.util';
 import { SeoCompetitorProfilesRepository } from './seo-competitor-profiles.repository';
 import { normalizeDomain } from './seo-competitor-profiles.service';
-import { keywordGaps, parseTrafficEtv, TRAFFIC_LABEL } from './seo-competitor-metrics';
+import { domainInTop10, keywordGaps, parseTrafficEtv, TRAFFIC_LABEL } from './seo-competitor-metrics';
 import { SeoCompetitorMetricsRepository } from './seo-competitor-metrics.repository';
 import { BudgetGate } from './seo-backlinks.service';
 
@@ -57,10 +57,11 @@ export class SeoCompetitorMetricsService {
     }
     const site = await this.profiles.siteForCustomer(customerId);
     const ranks = site ? await this.repo.latestRanks(site.siteId, period) : [];
-    const gaps = await this.repo.listGaps(customerId, period);
+    const approved = (await this.profiles.list(customerId)).filter((row) => row.approval_status === 'approved' && row.active);
+    const approvedDomains = new Set(approved.map((row) => row.domain));
+    const gaps = (await this.repo.listGaps(customerId, period)).filter((row) => approvedDomains.has(row.competitor_domain));
     const traffic = await this.repo.listTraffic(customerId, period);
     const status = (await this.inputs.listSourceStatus(customerId, period)).find((row) => row.source === 'dataforseo_labs_traffic');
-    const approved = (await this.profiles.list(customerId)).filter((row) => row.approval_status === 'approved' && row.active);
     const clientDomain = site ? (normalizeDomain(site.domain) || site.domain) : '';
     const rankRows = ranks.map((row) => ({
       keyword: row.keyword,
@@ -68,12 +69,8 @@ export class SeoCompetitorMetricsService {
       check_date: row.checkDate,
       competitors: approved
         .map((profile) => {
-          const position = Array.isArray(row.top10)
-            ? row.top10.findIndex((url) => {
-              try { return new URL(String(url)).hostname.replace(/^www\./, '') === profile.domain; } catch { return false; }
-            })
-            : -1;
-          return position >= 0 ? { domain: profile.domain, position: position + 1 } : null;
+          const position = domainInTop10(row.top10, profile.domain);
+          return position != null ? { domain: profile.domain, position } : null;
         })
         .filter((item): item is { domain: string; position: number } => item != null),
       source: 'seo_agent_rank_history',

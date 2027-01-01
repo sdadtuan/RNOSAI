@@ -135,9 +135,11 @@ export class SeoKeywordMappingRepository implements OnModuleDestroy {
       [id, status, actor],
     );
   }
-  async get(id: string): Promise<{ customer_id: string; period: string } | null> {
-    const result = await this.db().query(`SELECT customer_id::text, period FROM seo_keyword_url_map WHERE id = $1::uuid`, [id]);
-    return result.rows[0] ? { customer_id: String(result.rows[0].customer_id), period: String(result.rows[0].period) } : null;
+  async get(id: string): Promise<{ customer_id: string; period: string; status: string } | null> {
+    const result = await this.db().query(`SELECT customer_id::text, period, status FROM seo_keyword_url_map WHERE id = $1::uuid`, [id]);
+    return result.rows[0]
+      ? { customer_id: String(result.rows[0].customer_id), period: String(result.rows[0].period), status: String(result.rows[0].status) }
+      : null;
   }
   async copyPeriod(customerId: string, fromPeriod: string, toPeriod: string, actor: string): Promise<number> {
     const result = await this.db().query(

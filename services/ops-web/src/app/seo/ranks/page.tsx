@@ -27,6 +27,7 @@ import {
 } from '@/lib/auth';
 import { canViewSeoRanks, canWriteSeo } from '@/lib/seo/caps';
 import { seoCompetitorEnabled, seoRankDepth100Enabled } from '@/lib/seo/flags';
+import { previousSeoReportPeriod } from '@/lib/seo/report-period';
 import { seoFetch } from '@/lib/seo-agent-api';
 import { fetchCompetitorMetrics, type CompetitorMetricsScreen } from '@/lib/seo-agent-api';
 import { downloadSeoRankCsvSample, nextSeoCustomerSearch, pickSeoCustomerId } from '@/lib/seo-uat-batch3';
@@ -62,7 +63,7 @@ function SeoRanksContent() {
   const [phrase, setPhrase] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [period, setPeriod] = useState('2026-12');
+  const [period, setPeriod] = useState(previousSeoReportPeriod);
   const [competitorMetrics, setCompetitorMetrics] = useState<CompetitorMetricsScreen | null>(null);
   const competitorOn = seoCompetitorEnabled();
   const depthOn = seoRankDepth100Enabled();
