@@ -22,7 +22,8 @@ import { fullSnapshotHash } from './seo-report-full.hash';
 import { SeoReportFullRepository } from './seo-report-full.repository';
 import { FullReportSnapshot, SnapshotVersionRow } from './seo-report-full.types';
 import { buildFullReportModel } from './seo-report-full.model';
-import { reconcileReport } from './seo-report-reconcile';
+import { hasBlockingFailure, reconcileReport } from './seo-report-reconcile';
+import { renderFullReportPdf } from './seo-report-full.render';
 
 const OPEN: ClientScope = { restricted: false, allowedClientIds: [] };
 
@@ -157,6 +158,95 @@ export class SeoReportFullService {
     if (!seoReportFullEnabled()) return { enabled: false, schemaReady: false, reason: 'SEO_REPORT_FULL_ENABLED đang tắt.' };
     if (!(await this.repo.tablesReady())) return { enabled: true, schemaReady: false, reason: 'bảng GĐ4 chưa có' };
     return null;
+  }
+
+  async preview(customerId: string, periodRaw: string | undefined, scope: ClientScope, versionRaw?: string) {
+    if (!seoReportFullEnabled()) return { enabled: false, reason: 'SEO_REPORT_FULL_ENABLED đang tắt.' };
+    const period = this.resolvePeriod(periodRaw);
+    const customer = await this.assertCustomer(customerId, scope);
+    if (!(await this.repo.tablesReady())) return { enabled: true, schemaReady: false, reason: 'bảng GĐ4 chưa có', period };
+    const versions = await this.repo.listVersions(customerId, period);
+    const selected = versionRaw
+      ? versions.find((row) => String(row.version) === String(versionRaw)) ?? null
+      : versions[0] ?? null;
+    const live = await this.buildSnapshot(customerId, customer.name, period, scope);
+    const liveHash = fullSnapshotHash(live as unknown as Record<string, unknown>);
+    const data = selected?.data ?? live;
+    const model = buildFullReportModel(data);
+    const reconciliation = selected ? await this.repo.listReconciliation(selected.id) : reconcileReport(live, model);
+    return {
+      enabled: true,
+      schemaReady: true,
+      period,
+      versions: versions.map((row) => ({ id: row.id, version: row.version, status: row.status, createdAt: row.createdAt, createdBy: row.createdBy, dataHash: row.dataHash })),
+      selected: selected ? { id: selected.id, version: selected.version, status: selected.status, dataHash: selected.dataHash } : null,
+      dataChanged: selected ? selected.dataHash !== liveHash : false,
+      model,
+      reconciliation,
+      chapters: model.chapters.map((chapter) => ({ id: chapter.id, title: chapter.title, status: chapter.status })),
+    };
+  }
+
+  async submit(customerId: string, periodRaw: string | undefined, version: number, scope: ClientScope, actor: string) {
+    const row = await this.requireVersion(customerId, periodRaw, version, scope);
+    if (row.status !== 'draft') throw new ConflictException({ error: 'invalid_report_status', expected: 'draft' });
+    const checks = await this.repo.listReconciliation(row.id);
+    if (hasBlockingFailure(checks.map((item) => ({ ruleCode: item.ruleCode, level: item.level, passed: item.passed, message: item.message, details: {} })))) {
+      throw new ConflictException({ error: 'reconciliation_blocked', failures: checks.filter((item) => item.level === 'block' && !item.passed) });
+    }
+    return this.repo.updateStatus(row.id, { status: 'pending_approval', submitted_by: actor, submitted_at: new Date().toISOString() });
+  }
+
+  async approve(customerId: string, periodRaw: string | undefined, version: number, scope: ClientScope, actor: string, position: string | null) {
+    assertReportApprover(position);
+    const row = await this.requireVersion(customerId, periodRaw, version, scope);
+    if (row.status !== 'pending_approval') throw new ConflictException({ error: 'invalid_report_status', expected: 'pending_approval' });
+    const current = await this.repo.currentApproved(customerId, row.period);
+    if (current) {
+      await this.repo.updateStatus(current.id, { status: 'superseded', withdrawn_by: actor, withdrawn_at: new Date().toISOString(), withdraw_reason: 'có bản duyệt mới' });
+    }
+    return this.repo.updateStatus(row.id, { status: 'approved', approved_by: actor, approved_at: new Date().toISOString() });
+  }
+
+  async reject(customerId: string, periodRaw: string | undefined, version: number, scope: ClientScope, actor: string, position: string | null, reason: string) {
+    assertReportApprover(position);
+    const row = await this.requireVersion(customerId, periodRaw, version, scope);
+    if (row.status !== 'pending_approval') throw new ConflictException({ error: 'invalid_report_status', expected: 'pending_approval' });
+    if (!reason.trim()) throw new BadRequestException({ error: 'reject_reason_required' });
+    return this.repo.updateStatus(row.id, { status: 'rejected', rejected_by: actor, rejected_at: new Date().toISOString(), reject_reason: reason.trim() });
+  }
+
+  async withdraw(customerId: string, periodRaw: string | undefined, version: number, scope: ClientScope, actor: string, position: string | null, reason: string) {
+    assertReportApprover(position);
+    const row = await this.requireVersion(customerId, periodRaw, version, scope);
+    if (row.status !== 'approved') throw new ConflictException({ error: 'invalid_report_status', expected: 'approved' });
+    if (!reason.trim()) throw new BadRequestException({ error: 'withdraw_reason_required' });
+    return this.repo.updateStatus(row.id, { status: 'superseded', withdrawn_by: actor, withdrawn_at: new Date().toISOString(), withdraw_reason: reason.trim() });
+  }
+
+  async exportPdf(customerId: string, periodRaw: string | undefined, version: number, scope: ClientScope, official: boolean) {
+    const row = await this.requireVersion(customerId, periodRaw, version, scope);
+    if (official) {
+      if (row.status !== 'approved') throw new ConflictException({ error: 'official_pdf_requires_approval' });
+      const customer = await this.assertCustomer(customerId, scope);
+      const live = await this.buildSnapshot(customerId, customer.name, row.period, scope);
+      const liveHash = fullSnapshotHash(live as unknown as Record<string, unknown>);
+      if (liveHash !== row.dataHash) throw new ConflictException({ error: 'report_data_changed' });
+      const checks = await this.repo.listReconciliation(row.id);
+      if (checks.some((item) => item.level === 'block' && !item.passed)) throw new ConflictException({ error: 'reconciliation_blocked' });
+    }
+    const rendered = await renderFullReportPdf(row.data, { official: official && row.status === 'approved' });
+    return { buffer: rendered.buffer, filename: `bao-cao-seo-geo_${row.period}_v${row.version}${official ? '' : '_nhap'}.pdf` };
+  }
+
+  private async requireVersion(customerId: string, periodRaw: string | undefined, version: number, scope: ClientScope) {
+    if (!seoReportFullEnabled()) throw new NotFoundException({ error: 'seo_report_full_disabled' });
+    const period = this.resolvePeriod(periodRaw);
+    await this.assertCustomer(customerId, scope);
+    if (!(await this.repo.tablesReady())) throw new ConflictException({ error: 'seo_report_schema_missing' });
+    const row = await this.repo.getVersion(customerId, period, version);
+    if (!row) throw new NotFoundException({ error: 'report_version_not_found' });
+    return row;
   }
 
   async listAcceptance(customerId: string, periodRaw: string | undefined, scope: ClientScope) {

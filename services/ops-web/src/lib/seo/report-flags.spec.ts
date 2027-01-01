@@ -30,6 +30,8 @@ describe('SEO report manual input flag', () => {
     expect(page).toContain('inputsOn ?');
     expect(page).toContain('Báo cáo SEO tháng');
     expect(page).toContain('fetchMonthlyReportStatus');
+    expect(page).toContain('seoReportFullEnabled');
+    expect(page).toContain('Xem trước');
     const menu = readFileSync(resolve(__dirname, '../seo-uat-batch5-5.ts'), 'utf8');
     expect(menu).not.toContain('tab=inputs');
   });

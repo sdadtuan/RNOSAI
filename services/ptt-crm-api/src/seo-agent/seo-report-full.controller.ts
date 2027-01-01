@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Response } from 'express';
 import { StaffAuthService } from '../staff-auth/staff-auth.service';
 import { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import { StaffOrInternalKeyGuard } from '../staff-auth/staff-or-internal-key.guard';
@@ -24,6 +25,70 @@ export class SeoReportFullController {
     if (!req.staffUser) return { email: 'internal', position: null as string | null };
     const me = await this.staffAuth.me(req.staffUser as StaffJwtPayload);
     return { email: me.email, position: me.position_code ?? null };
+  }
+
+  @Get('reports/full/preview')
+  async preview(
+    @Req() req: StaffScopedRequest,
+    @Query('customer_id') customerId?: string,
+    @Query('period') period?: string,
+    @Query('version') version?: string,
+  ) {
+    const scope = await this.scope(req);
+    return { data: await this.reports.preview(String(customerId ?? ''), period, scope, version), errors: [] };
+  }
+
+  @Post('reports/full/snapshots')
+  @UseGuards(StaffSeoWriteGuard)
+  async close(@Req() req: StaffScopedRequest, @Body() body: Record<string, unknown>) {
+    const who = await this.actor(req);
+    const scope = await this.scope(req);
+    return { data: await this.reports.closeSnapshot(String(body.customer_id ?? ''), String(body.period ?? ''), scope, who.email), errors: [] };
+  }
+
+  @Post('reports/full/snapshots/:version/submit')
+  @UseGuards(StaffSeoWriteGuard)
+  async submit(@Req() req: StaffScopedRequest, @Param('version') version: string, @Body() body: Record<string, unknown>) {
+    const who = await this.actor(req);
+    const scope = await this.scope(req);
+    return { data: await this.reports.submit(String(body.customer_id ?? ''), String(body.period ?? ''), Number(version), scope, who.email), errors: [] };
+  }
+
+  @Post('reports/full/snapshots/:version/approve')
+  async approve(@Req() req: StaffScopedRequest, @Param('version') version: string, @Body() body: Record<string, unknown>) {
+    const who = await this.actor(req);
+    const scope = await this.scope(req);
+    return { data: await this.reports.approve(String(body.customer_id ?? ''), String(body.period ?? ''), Number(version), scope, who.email, who.position), errors: [] };
+  }
+
+  @Post('reports/full/snapshots/:version/reject')
+  async reject(@Req() req: StaffScopedRequest, @Param('version') version: string, @Body() body: Record<string, unknown>) {
+    const who = await this.actor(req);
+    const scope = await this.scope(req);
+    return { data: await this.reports.reject(String(body.customer_id ?? ''), String(body.period ?? ''), Number(version), scope, who.email, who.position, String(body.reason ?? '')), errors: [] };
+  }
+
+  @Post('reports/full/snapshots/:version/withdraw')
+  async withdraw(@Req() req: StaffScopedRequest, @Param('version') version: string, @Body() body: Record<string, unknown>) {
+    const who = await this.actor(req);
+    const scope = await this.scope(req);
+    return { data: await this.reports.withdraw(String(body.customer_id ?? ''), String(body.period ?? ''), Number(version), scope, who.email, who.position, String(body.reason ?? '')), errors: [] };
+  }
+
+  @Get('reports/full/snapshots/:version/export.pdf')
+  async exportPdf(
+    @Req() req: StaffScopedRequest,
+    @Res() res: Response,
+    @Param('version') version: string,
+    @Query('customer_id') customerId?: string,
+    @Query('period') period?: string,
+    @Query('official') official?: string,
+  ) {
+    const scope = await this.scope(req);
+    const file = await this.reports.exportPdf(String(customerId ?? ''), period, Number(version), scope, official === '1' || official === 'true');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`);
+    res.send(file.buffer);
   }
 
   @Get('reports/full/acceptance')
