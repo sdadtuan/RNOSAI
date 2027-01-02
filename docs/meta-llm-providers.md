@@ -21,6 +21,14 @@ Trang: `/crm/ceo/feature-flags/llm`. Ghi cần `admin_tenant` và `ceo_command:c
 
 Mỗi cờ chỉ có hiệu lực khi `PTT_META_AGENT_LLM_ENABLED` bật. Content E3 vẫn cần `PTT_META_AGENT_CONTENT_LLM_LIVE_ENABLED`.
 
+Ba cờ chung `PTT_META_AGENT_LLM_ENABLED`, `PTT_META_AGENT_CONTENT_GENERATION_ENABLED` và `PTT_META_AGENT_CONTENT_LLM_LIVE_ENABLED` qua được bước kiểm tra key `secret:llm` trên trang quản lý cờ khi ít nhất một trong bốn biến `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY` có giá trị khác rỗng sau khi bỏ khoảng trắng đầu cuối. Cả bốn thiếu hoặc rỗng thì vẫn bị chặn với `LLM key chưa có`. Không cần bật cờ hãng trước `PTT_META_AGENT_LLM_ENABLED`. Các điều kiện khác (cờ cha, migration) giữ nguyên.
+
+Mỗi cờ `PTT_META_AGENT_LLM_PROVIDER_*_ENABLED` vẫn cần đúng key của hãng đó và vẫn phụ thuộc `PTT_META_AGENT_LLM_ENABLED`. `PTT_META_AGENT_ASSET_GENERATION_ENABLED` là cờ còn lại có tên chứa `GENERATION` hoặc `LLM_` và vẫn chỉ chấp nhận `ANTHROPIC_API_KEY`. Mọi cờ vẫn mặc định OFF.
+
+Có key của một hãng chỉ đủ để bật ba cờ chung. Để sinh nội dung bằng OpenAI, Gemini hoặc xAI, cần bật cờ của hãng đó và lưu lựa chọn cho từng tác vụ `content_caption`, `content_reels`, `content_variants` ở `/crm/ceo/feature-flags/llm`. Tác vụ chưa có lựa chọn, hoặc khi đọc lựa chọn bị lỗi, sẽ dùng policy `claude-sonnet-5-5` và cần cờ cùng key Anthropic.
+
+Giới hạn hiện tại: khi chi phí chạm `llm.cap_light_only_ratio` (90% trần), gateway hạ xuống model nhẹ của policy là `claude-haiku-5-5`, kể cả khi đang chọn hãng khác. Lúc đó lời gọi cần cờ và key Anthropic. Thiếu một trong hai thì sinh nội dung dừng với `provider_disabled` hoặc `anthropic_api_key_missing`.
+
 Nếu dùng selection `scope = system`, process `ptt_meta.cr_api` cần `PTT_META_AGENT_DEFAULT_TENANT_ID`. Thiếu biến này thì bước mặc định hệ thống bị bỏ qua và chọn theo policy.
 
 ## Dự phòng
@@ -58,7 +66,7 @@ Phản hồi bị cắt: Anthropic `stop_reason=max_tokens`, OpenAI `finish_reas
 1. Thêm transport trả đúng `ok`, `text`, `input_tokens`, `output_tokens`, `reason`.
 2. Thêm tên vào `ptt_meta/llm_provider_catalog.py` và constraint SQL.
 3. Thêm cờ mặc định OFF, phụ thuộc `PTT_META_AGENT_LLM_ENABLED`, vào Python, catalog TS, và `docs/meta-agent-flags.md`.
-4. Nest kiểm tra đúng key của hãng đó khi bật cờ.
+4. Thêm key vào `LLM_PROVIDER_KEYS` để Nest kiểm tra đúng key của hãng đó khi bật cờ. Key trong bảng này cũng tự được tính cho ba cờ chung.
 5. Thêm giá model kèm `effective_on` và link trang giá chính thức. Không đoán tên model.
 6. Thêm host vào `tests/meta_agent_net_guard.py`.
 7. Test mock: request, parse, cắt, 401, 429, 5xx, thiếu key.

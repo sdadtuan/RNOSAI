@@ -4,6 +4,8 @@ import { AppConfigService } from '../config/app-config.service';
 import { MetaPrincipalService } from '../meta-agent/meta-principal.service';
 import { StaffAuthService } from '../staff-auth/staff-auth.service';
 import { staffJwt, principal, TENANT_A, USER_A } from '../meta-agent/meta-agent-testkit-spec';
+import { installNodeHttpGuard } from '../meta-agent/meta-agent-net-guard';
+import { ALL_META_FLAGS, LLM_PROVIDER_KEYS } from './feature-flag-catalog';
 import { FeatureFlagsRuntimeService } from './feature-flags.runtime';
 import { FeatureFlagsService } from './feature-flags.service';
 
@@ -328,5 +330,171 @@ describeDb('feature flags service on throwaway Postgres', () => {
     );
     const listed = await service.list(staff);
     expect(listed.pilot_target_ids).toEqual(['222']);
+  });
+});
+
+describe('LLM key prerequisite with a fake database', () => {
+  const staff = staffJwt(USER_A);
+  const LLM = 'PTT_META_AGENT_LLM_ENABLED';
+  const PLANNING = 'PTT_META_AGENT_CONTENT_PLANNING_ENABLED';
+  const GENERATION = 'PTT_META_AGENT_CONTENT_GENERATION_ENABLED';
+  const LIVE = 'PTT_META_AGENT_CONTENT_LLM_LIVE_ENABLED';
+  const ASSETS = 'PTT_META_AGENT_ASSET_GENERATION_ENABLED';
+  const SHARED = [LLM, GENERATION, LIVE];
+  const KEYS = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'XAI_API_KEY'];
+  const PARENTS: Record<string, string[]> = {
+    [LLM]: [],
+    [GENERATION]: [LLM, PLANNING],
+    [LIVE]: [LLM, PLANNING, GENERATION],
+  };
+  const MIGRATIONS = [
+    'content-gd1-schema',
+    'content-e2-planning',
+    'content-e3-generation',
+    'content-e4-compliance',
+    'content-e5-assets',
+    'content-e6-approval',
+    'content-e7-channels',
+    'content-e8-publish-queue',
+    'content-e9-safety-takedown',
+    'content-e10-insights-boost',
+    'content-e11-ca1-auto',
+  ];
+  const MANAGED_ENV = [...KEYS, ...ALL_META_FLAGS];
+  const saved = new Map<string, string | undefined>();
+  let restoreNetwork: () => void;
+  let states: Map<string, boolean>;
+  let migrations: string[];
+  let runtime: FeatureFlagsRuntimeService;
+  let service: FeatureFlagsService;
+
+  const result = (rows: unknown[]) => ({ rows, rowCount: rows.length });
+  const query = async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('FROM schema_migrations')) return result(migrations.map((version) => ({ version })));
+    if (sql.includes('to_regclass') || sql.includes('to_regprocedure')) {
+      return result([{ ok: sql.includes('feature_flag_states') }]);
+    }
+    if (sql.includes('INSERT INTO feature_flag_states')) {
+      states.set(String(params[1]), Boolean(params[2]));
+      return result([]);
+    }
+    if (sql.includes('FROM feature_flag_states')) {
+      return result(
+        [...states].map(([flag_name, enabled]) => ({ flag_name, enabled, config_json: {}, attestations_json: {} })),
+      );
+    }
+    return result([]);
+  };
+  const fakePool = { query, connect: async () => ({ query, release: () => undefined }), end: async () => undefined };
+
+  const seed = (names: string[]) => {
+    names.forEach((name) => states.set(name, true));
+    runtime.invalidate(TENANT_A);
+  };
+  const enable = (name: string) => service.write(staff, name, { enabled: true, reason: 'bat thu nghiem' });
+  const expectBlocked = async (name: string, id: string) => {
+    await expect(enable(name)).rejects.toMatchObject({
+      response: { error: 'prerequisites_failed', checks: [expect.objectContaining({ id, ok: false })] },
+    });
+    expect(states.get(name)).toBeUndefined();
+  };
+
+  beforeAll(() => {
+    restoreNetwork = installNodeHttpGuard();
+    for (const name of MANAGED_ENV) saved.set(name, process.env[name]);
+  });
+
+  afterAll(() => {
+    restoreNetwork();
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  beforeEach(() => {
+    for (const name of MANAGED_ENV) delete process.env[name];
+    states = new Map();
+    migrations = [...MIGRATIONS];
+    const config = { databaseUrl: '' } as AppConfigService;
+    runtime = new FeatureFlagsRuntimeService(config);
+    const principals = {
+      resolve: async () => principal({ roles: ['admin_tenant'], tenantWide: true }),
+    } as unknown as MetaPrincipalService;
+    const staffAuth = {
+      me: async () => ({ caps: [{ section: 'ceo_command', action: 'configure' }] }),
+      hasCap: () => true,
+    } as unknown as StaffAuthService;
+    service = new FeatureFlagsService(config, principals, staffAuth, runtime);
+    Object.assign(runtime, { pool: fakePool });
+    Object.assign(service, { pool: fakePool, langsCache: { at: Date.now(), langs: new Set<string>() } });
+  });
+
+  afterEach(() => {
+    runtime.onModuleDestroy();
+    service.onModuleDestroy();
+  });
+
+  it.each(KEYS)('enables the three shared flags with only %s and every provider flag off', async (key) => {
+    process.env[key] = '  fake-test-key  ';
+    seed([PLANNING]);
+    for (const name of SHARED) {
+      await enable(name);
+      expect(states.get(name)).toBe(true);
+    }
+    for (const name of Object.keys(LLM_PROVIDER_KEYS)) expect(states.get(name)).toBeUndefined();
+  });
+
+  it.each(SHARED)('blocks %s when no key is set', async (name) => {
+    seed(PARENTS[name]);
+    await expectBlocked(name, 'secret:llm');
+  });
+
+  it.each(SHARED)('blocks %s when every key is empty or whitespace', async (name) => {
+    seed(PARENTS[name]);
+    for (const key of KEYS) process.env[key] = '';
+    await expectBlocked(name, 'secret:llm');
+    for (const key of KEYS) process.env[key] = ' \t\n';
+    await expectBlocked(name, 'secret:llm');
+  });
+
+  it('still requires the parent flags and migrations when a key is set', async () => {
+    process.env.OPENAI_API_KEY = 'fake-test-key';
+    seed([PLANNING]);
+    await expectBlocked(GENERATION, `flag:${LLM}`);
+    seed([LLM]);
+    migrations = MIGRATIONS.filter((version) => version !== 'content-e3-generation');
+    await expectBlocked(GENERATION, 'migration:content-e3-generation');
+  });
+
+  it.each(Object.entries(LLM_PROVIDER_KEYS))('%s still needs %s and the LLM flag', async (name, key) => {
+    for (const other of KEYS) if (other !== key) process.env[other] = 'fake-test-key';
+    seed([LLM]);
+    await expectBlocked(name, `secret:${key}`);
+    process.env[key] = 'fake-test-key';
+    states.clear();
+    runtime.invalidate(TENANT_A);
+    await expectBlocked(name, `flag:${LLM}`);
+    seed([LLM]);
+    await enable(name);
+    expect(states.get(name)).toBe(true);
+  });
+
+  it('keeps the Anthropic-only check on every other matching flag', async () => {
+    const others = ALL_META_FLAGS.filter(
+      (name) =>
+        (name.includes('GENERATION') || name.includes('LLM_')) && !LLM_PROVIDER_KEYS[name] && !SHARED.includes(name),
+    );
+    expect(others).toEqual([ASSETS]);
+    const llmCheck = async () => {
+      const listed = (await service.list(staff)) as {
+        flags: Array<{ name: string; prerequisites: Array<{ id: string; ok: boolean }> }>;
+      };
+      return listed.flags.find((flag) => flag.name === ASSETS)?.prerequisites.find((item) => item.id === 'secret:llm');
+    };
+    for (const key of KEYS.slice(1)) process.env[key] = 'fake-test-key';
+    expect((await llmCheck())?.ok).toBe(false);
+    process.env.ANTHROPIC_API_KEY = 'fake-test-key';
+    expect((await llmCheck())?.ok).toBe(true);
   });
 });

@@ -25,7 +25,7 @@ export const C21_UI_FLAGS = [
   'PTT_META_AGENT_PORTAL_SUMMARY_ENABLED',
 ] as const;
 
-/** Content E3 live Anthropic transport. Default OFF. Not one of the 15 content server flags. */
+/** Content E3 live LLM transport. Default OFF. Not one of the 15 content server flags. */
 export const CONTENT_LLM_LIVE_FLAG = 'PTT_META_AGENT_CONTENT_LLM_LIVE_ENABLED';
 
 /** Per-vendor Content LLM flags. Default OFF. Each depends on PTT_META_AGENT_LLM_ENABLED. */
@@ -42,6 +42,17 @@ export const LLM_PROVIDER_KEYS: Record<string, string> = {
   PTT_META_AGENT_LLM_PROVIDER_GEMINI_ENABLED: 'GEMINI_API_KEY',
   PTT_META_AGENT_LLM_PROVIDER_XAI_ENABLED: 'XAI_API_KEY',
 };
+
+/**
+ * Shared LLM flags. Any one provider key satisfies their key prerequisite.
+ * Provider flags may stay off, because they depend on PTT_META_AGENT_LLM_ENABLED.
+ * Other flags matching GENERATION or LLM_ keep the Anthropic-only check.
+ */
+export const ANY_LLM_KEY_FLAGS: ReadonlySet<string> = new Set([
+  'PTT_META_AGENT_LLM_ENABLED',
+  'PTT_META_AGENT_CONTENT_GENERATION_ENABLED',
+  CONTENT_LLM_LIVE_FLAG,
+]);
 
 export const ALL_META_FLAGS: readonly string[] = [
   ...META_AGENT_FLAG_CATALOG.map((flag) => flag.name),

@@ -14,6 +14,7 @@ import { StaffAuthService } from '../staff-auth/staff-auth.service';
 import type { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import {
   ALL_META_FLAGS,
+  ANY_LLM_KEY_FLAGS,
   DANGEROUS_FLAGS,
   LLM_PROVIDER_KEYS,
   DEFAULT_TENANT_WRITE_FLAGS,
@@ -456,9 +457,10 @@ export class FeatureFlagsService implements OnModuleDestroy {
         hint: `${providerKey} chưa có`,
       });
     } else if (flagName.includes('GENERATION') || flagName.includes('LLM_')) {
+      const acceptedKeys = ANY_LLM_KEY_FLAGS.has(flagName) ? Object.values(LLM_PROVIDER_KEYS) : ['ANTHROPIC_API_KEY'];
       checks.push({
         id: 'secret:llm',
-        ok: Boolean((process.env.ANTHROPIC_API_KEY ?? '').trim()),
+        ok: acceptedKeys.some((key) => Boolean((process.env[key] ?? '').trim())),
         blocking: true,
         hint: 'LLM key chưa có',
       });
