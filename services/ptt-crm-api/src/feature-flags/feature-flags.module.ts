@@ -9,13 +9,17 @@ import { LlmProvidersService } from './llm-providers.service';
 import { FeatureFlagsInterceptor } from './feature-flags.interceptor';
 import { FeatureFlagsRuntimeService } from './feature-flags.runtime';
 import { FeatureFlagsService } from './feature-flags.service';
+import { SeoFlagsRuntimeModule } from '../seo-agent/seo-flags.runtime';
+import { SeoFlagsController } from './seo-flags.controller';
+import { SeoFlagsService } from './seo-flags.service';
 
 @Module({
-  imports: [StaffAuthModule],
-  controllers: [FeatureFlagsController, LlmProvidersController],
+  imports: [StaffAuthModule, SeoFlagsRuntimeModule],
+  controllers: [SeoFlagsController, FeatureFlagsController, LlmProvidersController],
   providers: [
     FeatureFlagsRuntimeService,
     FeatureFlagsService,
+    SeoFlagsService,
     LlmProvidersService,
     FeatureFlagsInterceptor,
     MetaPrincipalService,

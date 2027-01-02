@@ -2,6 +2,7 @@ import { BudgetProvider } from '../automation-engine/budget-guard.util';
 import { readGscServiceAccount } from './seo-gsc';
 import { OPENAI_WEB_SEARCH_USD_PER_CALL, openaiEstimateUsd } from './seo-pricing';
 import { seoOpenAiConfigured } from './seo-openai-key';
+import { seoPsiDesktopEnabled } from './seo-report-flags';
 
 /** Names only. No default values. A missing key is provider_not_configured. */
 export const SEO_ENV_KEYS = {
@@ -75,8 +76,7 @@ export const SEO_ESTIMATE_USD: Record<string, number> = {
 
 /** WF02 reserves PageSpeed once. Desktop adds a second reservation when the flag is on. */
 export function pagespeedReserveCount(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = (env.SEO_PSI_DESKTOP_ENABLED ?? '0').trim().toLowerCase();
-  return raw === '1' || raw === 'true' ? 2 : 1;
+  return seoPsiDesktopEnabled(env) ? 2 : 1;
 }
 
 export function requiredProviders(nodeType: string, config: Record<string, unknown>): BudgetProvider[] {

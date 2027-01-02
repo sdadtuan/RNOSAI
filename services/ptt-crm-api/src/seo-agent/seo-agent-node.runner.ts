@@ -1,3 +1,4 @@
+import { refreshSeoFlags } from './seo-flag-overlay';
 import { Injectable, Optional } from '@nestjs/common';
 import { BudgetCap, BudgetProvider } from '../automation-engine/budget-guard.util';
 import { pagespeedReserveCount, requiredProviders, SEO_ESTIMATE_USD } from './seo-providers';
@@ -52,6 +53,7 @@ export class SeoAgentNodeRunner implements SeoNodeExecutor {
   env: SeoEnv = process.env;
 
   async run(request: SeoNodeRunRequest): Promise<SeoNodeRunResult> {
+    await refreshSeoFlags();
     const siteId = String(request.config.site_id || request.execution.context_json.site_id || '');
     const loaded = siteId ? await this.seo.loadStore(siteId) : null;
     const siteRow = loaded?.site as Record<string, unknown> | null | undefined;

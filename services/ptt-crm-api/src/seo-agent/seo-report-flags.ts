@@ -1,8 +1,8 @@
-/** SEO monthly-report flags. Each one defaults off. Only 1 or true turns it on. */
+/** SEO monthly-report flags. Each one defaults off. See seo-flag-overlay.ts for the precedence. */
+import { seoFlagOn } from './seo-flag-overlay';
 
 export function seoReportFlagOn(name: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = (env[name] ?? '0').trim().toLowerCase();
-  return raw === '1' || raw === 'true';
+  return seoFlagOn(name, env);
 }
 
 export function seoGscIndexEnabled(env: NodeJS.ProcessEnv = process.env): boolean {

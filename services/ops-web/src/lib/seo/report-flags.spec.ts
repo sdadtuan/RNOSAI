@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { setSeoRuntimeFlags } from './runtime-flags';
 import { seoReportFullEnabled, seoReportManualInputsEnabled } from './flags';
 
 describe('SEO report manual input flag', () => {
@@ -19,7 +20,10 @@ describe('SEO report manual input flag', () => {
     process.env.NEXT_PUBLIC_SEO_REPORT_FULL_ENABLED = 'yes';
     expect(seoReportFullEnabled()).toBe(false);
     process.env.NEXT_PUBLIC_SEO_REPORT_FULL_ENABLED = '1';
+    expect(seoReportFullEnabled()).toBe(false);
+    setSeoRuntimeFlags({ SEO_REPORT_FULL_ENABLED: { enabled: true } });
     expect(seoReportFullEnabled()).toBe(true);
+    setSeoRuntimeFlags(null);
     if (previous === undefined) delete process.env.NEXT_PUBLIC_SEO_REPORT_FULL_ENABLED;
     else process.env.NEXT_PUBLIC_SEO_REPORT_FULL_ENABLED = previous;
   });

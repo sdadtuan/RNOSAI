@@ -279,8 +279,9 @@ function parseTokenCandidates(token: string): number[] {
 }
 
 /** Numbers that appear in free text but are not in the allowed set. Dates, ids like WF04, urls and list markers are ignored. */
-export function findUnverifiedNumbers(texts: string[], allowed: string[]): string[] {
+export function findUnverifiedNumbers(texts: string[], allowed: string[], allowedPercent?: string[]): string[] {
   const allow = new Set(allowed);
+  const allowPercent = allowedPercent ? new Set(allowedPercent) : allow;
   const bad = new Set<string>();
   for (const original of texts) {
     const text = String(original ?? '')
@@ -292,7 +293,9 @@ export function findUnverifiedNumbers(texts: string[], allowed: string[]): strin
       .replace(/^\s*\d+[.)]\s+/gm, ' ');
     for (const match of text.matchAll(/\d[\d.,]*/g)) {
       const token = match[0].replace(/[.,]+$/, '');
-      const ok = parseTokenCandidates(token).some((n) => allow.has(numberKey(n)));
+      const rest = text.slice((match.index ?? 0) + token.length, (match.index ?? 0) + token.length + 2);
+      const keys = /^[ \u00a0]?%/.test(rest) ? allowPercent : allow;
+      const ok = parseTokenCandidates(token).some((n) => keys.has(numberKey(n)));
       if (!ok) bad.add(token);
     }
   }

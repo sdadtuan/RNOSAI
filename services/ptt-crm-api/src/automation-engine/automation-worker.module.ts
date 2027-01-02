@@ -1,3 +1,4 @@
+import { SeoFlagsRuntimeModule } from '../seo-agent/seo-flags.runtime';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '../config/config.module';
 import { StaffNotificationsModule } from '../staff-notifications/staff-notifications.module';
@@ -23,7 +24,7 @@ import { SEO_NODE_EXECUTOR } from './seo-node.port';
 
 /** Worker process only. The API module must not import this. */
 @Module({
-  imports: [ConfigModule, StaffNotificationsModule],
+  imports: [ConfigModule, SeoFlagsRuntimeModule, StaffNotificationsModule],
   providers: [
     AutomationEngineRepository,
     SeoAgentRepository,

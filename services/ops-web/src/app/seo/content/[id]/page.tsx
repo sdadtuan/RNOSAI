@@ -32,6 +32,7 @@ import {
 } from '@/lib/auth';
 import { canApproveSeo, canViewSeoContent, canWriteSeo, isSeoAccountManager } from '@/lib/seo/caps';
 import { seoContentAuditDetailEnabled } from '@/lib/seo/flags';
+import { useSeoRuntimeFlags } from '@/lib/seo/use-seo-runtime-flags';
 import { ContentIndexStatus } from '@/components/seo-report/ContentIndexStatus';
 import { withSeoCustomerHref } from '@/lib/seo-uat-batch3';
 import { seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
@@ -76,6 +77,7 @@ type VersionRow = {
 };
 
 export default function SeoContentDetailPage() {
+  useSeoRuntimeFlags();
   const router = useRouter();
   const params = useParams<{ id: string }>();
   const contentId = Number.parseInt(params.id, 10);

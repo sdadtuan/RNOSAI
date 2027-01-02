@@ -24,6 +24,7 @@ import {
 } from '@/lib/auth';
 import { canViewSeoContent, canWriteSeo } from '@/lib/seo/caps';
 import { seoContentAuditDetailEnabled } from '@/lib/seo/flags';
+import { useSeoRuntimeFlags } from '@/lib/seo/use-seo-runtime-flags';
 import { ContentAuditTab } from '@/components/seo-report/ContentAuditTab';
 import { ContentPeriodBar } from '@/components/seo-report/ContentPeriodBar';
 import { withSeoCustomerHref } from '@/lib/seo-uat-batch3';
@@ -64,6 +65,7 @@ const REVIEW_STATUSES = new Set([
 type PipelineView = 'all' | 'review' | 'refresh';
 
 function SeoContentPipelineContent() {
+  useSeoRuntimeFlags();
   const router = useRouter();
   const searchParams = useSearchParams();
   const [user, setUser] = useState<StoredStaffUser | null>(null);

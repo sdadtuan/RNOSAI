@@ -108,6 +108,8 @@ Role xác nhận `super=false`, `bypassrls=false`.
 
 ## Thứ tự bật cờ đề xuất
 
+CEO bật/tắt các cờ này trên `/crm/ceo/feature-flags?tab=seo`. ops-web đọc cờ lúc chạy từ API, nên các biến `NEXT_PUBLIC_SEO_*_ENABLED` trong tài liệu này không còn được dùng. Xem `docs/seo-flags-admin-ui.md`.
+
 Chưa bật. Mọi cờ vẫn TẮT. Chỉ `1` hoặc `true` mới bật. Bật cả cờ backend và cờ `NEXT_PUBLIC_` cùng tên ý nghĩa. Chỉ làm sau khi owner duyệt deploy và SQL đã áp.
 
 1. `SEO_REPORT_MANUAL_INPUTS_ENABLED` và `NEXT_PUBLIC_SEO_REPORT_MANUAL_INPUTS_ENABLED` — MH20, dữ liệu nhập tay.

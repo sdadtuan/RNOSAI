@@ -40,6 +40,7 @@ import { nextSeoCustomerSearch, pickSeoCustomerId, withSeoCustomerHref } from '@
 import { seoClientOptionLabel, seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
 import type { SeoResearchTab } from '@/lib/seo/types';
 import { seoKeywordMappingEnabled, seoTrendsEnabled } from '@/lib/seo/flags';
+import { useSeoRuntimeFlags } from '@/lib/seo/use-seo-runtime-flags';
 import { previousSeoReportPeriod } from '@/lib/seo/report-period';
 import { TrendsTab } from '@/components/seo-report/TrendsTab';
 import { KeywordMappingTab } from '@/components/seo-report/KeywordMappingTab';
@@ -75,6 +76,7 @@ export default function SeoResearchPage() {
 }
 
 function SeoResearchContent() {
+  useSeoRuntimeFlags();
   const router = useRouter();
   const searchParams = useSearchParams();
   const [user, setUser] = useState<StoredStaffUser | null>(null);
@@ -193,11 +195,15 @@ function SeoResearchContent() {
   useEffect(() => {
     const initTab = searchParams.get('tab') ?? 'keywords';
     if (TABS.some((t) => t.key === initTab)) setTab(initTab as SeoResearchTab);
-    else if (mappingOn && initTab === 'mapping') setTab('mapping');
-    else if (trendsOn && initTab === 'trends') setTab('trends');
     const cid = searchParams.get('customer_id');
     if (cid) setCustomerId(cid);
   }, [searchParams]);
+
+  useEffect(() => {
+    const initTab = searchParams.get('tab');
+    if (mappingOn && initTab === 'mapping') setTab('mapping');
+    else if (trendsOn && initTab === 'trends') setTab('trends');
+  }, [searchParams, mappingOn, trendsOn]);
 
   useEffect(() => {
     void (async () => {

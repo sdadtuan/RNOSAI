@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { StaffPageShell } from '@/components/layout';
 import { FeatureFlagAdminView } from '@/components/feature-flags/FeatureFlagAdminView';
+import { SeoFlagAdmin } from '@/components/feature-flags/SeoFlagAdmin';
 import { useStaffAuth } from '@/components/crm/ai-orchestrator/useCeoAuth';
 import { getAccessToken } from '@/lib/auth';
 import type { FlagCard } from '@/lib/feature-flags/admin-view';
@@ -23,6 +24,7 @@ export default function FeatureFlagsPage() {
   const [audit, setAudit] = useState<Array<{ flag_name: string; reason: string; actor_user_id: string; actor_email?: string | null; created_at: string }>>([]);
   const [pilotTargetIds, setPilotTargetIds] = useState<string[]>([]);
   const [error, setError] = useState('');
+  const [tab, setTab] = useState<'meta' | 'seo'>('meta');
 
   async function load() {
     const token = getAccessToken();
@@ -44,11 +46,35 @@ export default function FeatureFlagsPage() {
   }
 
   useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('tab') === 'seo') setTab('seo');
+  }, []);
+
+  useEffect(() => {
     void load();
   }, [user]);
 
   return (
     <StaffPageShell user={user} onLogout={logout} breadcrumb={[{ label: 'CEO', href: '/crm/ceo' }, { label: 'Quản lý cờ tính năng' }]}>
+      <div role="tablist" aria-label="Nhóm cờ" style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+        {([['meta', 'Meta'], ['seo', 'SEO']] as const).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            className="btn"
+            style={tab === id ? { background: '#2f6b3a', color: '#fff' } : { background: 'transparent', color: 'inherit', border: '1px solid #b9c2b5' }}
+            onClick={() => {
+              setTab(id);
+              window.history.replaceState(null, '', id === 'seo' ? '?tab=seo' : window.location.pathname);
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {tab === 'seo' ? <SeoFlagAdmin /> : (
+      <>
       {error ? <p>{error}</p> : null}
       <p>
         <a href="/crm/ceo/feature-flags/llm">Nhà cung cấp LLM</a>
@@ -108,6 +134,8 @@ export default function FeatureFlagsPage() {
           await load();
         }}
       />
+      </>
+      )}
     </StaffPageShell>
   );
 }

@@ -228,6 +228,48 @@ describe('full report missing data', () => {
     expect(item(zero, 'health').display.startsWith('0.')).toBe(true);
   });
 
+  describe('CL13 with small ratios', () => {
+    const indexing = (indexed: number) => ({
+      customerId: '5', period: '2026-12', flagOn: true, sitemapUrlCount: 1000, sitemapUrlReason: null, submittedUrlCount: 1000,
+      sitemapXmlUrlCount: 1000, inspectedUrlCount: 1000, indexedUrlCount: indexed, indexRate: indexed / 1000, reportIndexRate: indexed / 1000,
+      reportIndexRateDisplay: '', reportIndexRateLabel: null, inspectionRatio: 1, inspectionProgress: '',
+      notIndexedByReason: {}, knownUrlCount: null, knownUrlReason: null, sourceStatus: 'ok', sourceReason: '', daily: [], rows: [],
+      sitemapCompare: [{ source: 'Sitemaps API', urlCount: 1000, asOf: null }],
+    }) as never;
+    const cl13 = (indexed: number, text: string, extra: Partial<SnapshotReaderBag> = {}) =>
+      check(snap({ indexing: indexing(indexed), narrativeApproved: true, narrativeText: text, ...extra }), 'CL13');
+
+    it('does not turn a 0.3 ratio into 0', () => {
+      expect(snapshotNumberKeys(snap({ indexing: indexing(300) }))).not.toContain('0.00');
+      expect(cl13(300, 'Có 0 lỗi.')).toMatchObject({ passed: false, details: { unknown: ['0'] } });
+      expect(snapshotNumberKeys(snap({ monthly: monthly({ kpis: { '3': 0.001, '9': -0.2 } }) }))).not.toContain('0.00');
+      expect(snapshotNumberKeys(snap({ monthly: monthly({ kpis: { '9': -0.2 } }) }))).not.toContain('-0.00');
+    });
+
+    it('compares percentages with the ratio times 100', () => {
+      expect(cl13(300, 'Tỷ lệ index 30%.').passed).toBe(true);
+      expect(cl13(333, 'Tỷ lệ index 33,3%.').passed).toBe(true);
+      expect(cl13(800, 'Tỷ lệ index 80% và độ phủ 100%.').passed).toBe(true);
+      expect(cl13(300, 'Tỷ lệ index 0,3%.').passed).toBe(false);
+      expect(cl13(300, 'Có 30 trang.').passed).toBe(false);
+      expect(cl13(300, 'CTR 4%.', { monthly: monthly({ kpis: { '9': 0.04 } }) }).passed).toBe(true);
+      expect(cl13(300, 'CLS 10%.', { monthly: monthly({ kpis: { '3': 0.1 } }) }).passed).toBe(false);
+    });
+
+    it('accepts 0% only for a real zero ratio', () => {
+      expect(cl13(300, 'Tỷ lệ 0%.').passed).toBe(false);
+      expect(cl13(300, 'Tỷ lệ 0%.', { monthly: monthly({ kpis: { '7': 0 } }) }).passed).toBe(false);
+      expect(cl13(300, 'Tỷ lệ 0%.', { monthly: monthly({ kpis: { '9': 0.00001 } }) }).passed).toBe(false);
+      expect(cl13(0, 'Tỷ lệ index 0%.').passed).toBe(true);
+      expect(cl13(0, 'Có 0 trang.').passed).toBe(true);
+    });
+
+    it('keeps the keys of integers and decimals from 0.5', () => {
+      const keys = snapshotNumberKeys(snap({ monthly: monthly({ kpis: { '7': 12, '10': 7.26, '3': 0.5 } }) }));
+      expect(keys.sort()).toEqual(['0.50', '1.00', '12.00', '7.00', '7.26', '7.30']);
+    });
+  });
+
   it('corrects scores in older snapshots without changing them', async () => {
     const old = snap({ content: buildContentPeriodReport({ flagOn: true, period: '2026-12', plan: null, articles: null, audit: [{ url: 'https://example.test/a', qualityScore: null }] }) });
     old.contentQuality = { score: 0, pages: 1, reason: null };

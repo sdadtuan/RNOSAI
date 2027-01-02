@@ -7,6 +7,7 @@ import { SeoPageShell } from '@/components/seo';
 import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
 import { canViewSeoHub, canWriteSeo } from '@/lib/seo/caps';
 import { seoReportFullEnabled } from '@/lib/seo/flags';
+import { useSeoRuntimeFlags } from '@/lib/seo/use-seo-runtime-flags';
 import { downloadSeoFile, seoFetch } from '@/lib/seo-agent-api';
 import { SeoScopeBar } from '@/components/seo-agent/SeoScopeBar';
 import { useSeoScope } from '@/components/seo-agent/useSeoScope';
@@ -47,6 +48,7 @@ function canApprove(position: string | null | undefined): boolean {
 }
 
 function PreviewInner() {
+  useSeoRuntimeFlags();
   const params = useSearchParams();
   const { user, token, loading, error, logout } = useAdminCrmAuth((staff) => canViewSeoHub(staff));
   const { scope, setScope } = useSeoScope();

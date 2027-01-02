@@ -49,15 +49,17 @@ import SeoTechnicalPage from '@/app/seo/technical/page';
 
 const REASON = 'Chưa có dữ liệu field. Lý do: CrUX chưa đủ lượt truy cập';
 
+import { setSeoRuntimeFlags } from './runtime-flags';
+
 beforeEach(() => {
   localStorage.setItem('ptt_ops_access_token', 'tok');
-  process.env.NEXT_PUBLIC_SEO_PSI_DESKTOP_ENABLED = '1';
+  setSeoRuntimeFlags({ SEO_PSI_DESKTOP_ENABLED: { enabled: true } });
   delete process.env.NEXT_PUBLIC_SEO_GSC_INDEX_ENABLED;
 });
 
 afterEach(() => {
   cleanup();
-  delete process.env.NEXT_PUBLIC_SEO_PSI_DESKTOP_ENABLED;
+  setSeoRuntimeFlags(null);
 });
 
 describe('MH03 missing CrUX', () => {

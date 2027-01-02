@@ -27,6 +27,7 @@ import {
 import { canViewSeoAeo, canWriteSeo } from '@/lib/seo/caps';
 import { isAutomationApprover } from '@/lib/automation-approver';
 import { seoAiVisibilityTabEnabled } from '@/lib/seo/flags';
+import { useSeoRuntimeFlags } from '@/lib/seo/use-seo-runtime-flags';
 import { AiVisibilityTab } from '@/components/seo-report/AiVisibilityTab';
 import { nextSeoCustomerSearch, pickSeoCustomerId } from '@/lib/seo-uat-batch3';
 import { seoClientOptionLabel } from '@/lib/seo-uat-batch5-5';
@@ -46,6 +47,7 @@ export default function SeoAeoPage() {
 }
 
 function SeoAeoContent() {
+  useSeoRuntimeFlags();
   const router = useRouter();
   const searchParams = useSearchParams();
   const [user, setUser] = useState<StoredStaffUser | null>(null);

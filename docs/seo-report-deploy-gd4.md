@@ -59,6 +59,6 @@ Endpoint chỉ tạo nháp khi `SEO_REPORT_FULL_ENABLED` bật và hôm nay là 
 Chỉ sau khi owner duyệt:
 
 1. Giữ các cờ GĐ1–GĐ3 theo thứ tự deploy đã duyệt, vì báo cáo GĐ4 đọc các reader đó.
-2. Bật `SEO_REPORT_FULL_ENABLED` và `NEXT_PUBLIC_SEO_REPORT_FULL_ENABLED` cùng lúc.
+2. Bật `SEO_REPORT_FULL_ENABLED` trên `/crm/ceo/feature-flags?tab=seo`.
 
-Không thêm cờ báo cáo SEO vào trang quản lý cờ.
+Chi tiết trong `docs/seo-flags-admin-ui.md`.

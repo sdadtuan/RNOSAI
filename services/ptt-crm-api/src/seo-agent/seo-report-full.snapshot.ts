@@ -5,8 +5,7 @@ import { MonthlySnapshot } from './seo-monthly-report.types';
 import { pdfHealth } from './seo-report-pdf';
 import { reportIndexRate } from './seo-report-index-rate';
 import { seoReportMonthPeriod } from './seo-report-period';
-import { findUnverifiedNumbers } from './seo-monthly-report.util';
-import { combineHealth, contentQualityOf, snapshotNumberKeys } from './seo-report-full.figures';
+import { combineHealth, contentQualityOf, unverifiedSnapshotNumbers } from './seo-report-full.figures';
 import {
   FULL_REPORT_SCHEMA_VERSION,
   FullReportSnapshot,
@@ -95,7 +94,7 @@ export function assembleFullSnapshot(bag: SnapshotReaderBag): FullReportSnapshot
     acceptance: bag.acceptance,
   };
   if (snapshot.narrative.text) {
-    const unverified = findUnverifiedNumbers([snapshot.narrative.text], snapshotNumberKeys(snapshot));
+    const unverified = unverifiedSnapshotNumbers([snapshot.narrative.text], snapshot);
     snapshot.narrative = { ...snapshot.narrative, unverified };
     if (unverified.length > 0 && snapshot.narrative.status === 'approved') {
       snapshot.narrative = { ...snapshot.narrative, status: 'missing', reason: 'nhận xét có số không kiểm chứng được' };

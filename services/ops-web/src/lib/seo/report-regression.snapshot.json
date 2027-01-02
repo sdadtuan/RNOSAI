@@ -64,7 +64,7 @@
     "agent/onboarding/page.tsx": "5bb61d4952f3e439454e50932b6413a9d9ac102f7a8dd540df0ae8ce41b58d73",
     "agent/reports/page.tsx": "56bc44dc7290fac5c163c90425b0df01292d6f1d14e2bf0fae1dbd3d4f2638c9",
     "agent/reports/monthly/page.tsx": "396681fbf4f57241830dbd77a3d1001ff26bff83f41553a8c9d0a096b7392262",
-    "agent/reports/monthly/preview/page.tsx": "a2e8ebf6481885b09bad1625310910b6e15e8fa9fcb6f017f7b6f3de10c66a0d",
+    "agent/reports/monthly/preview/page.tsx": "3da751c9a7940765d0711227092e87f23db51ac61f9e541566b5f04e74f29ce6",
     "agent/reports/[id]/page.tsx": "ceb9c2b5f4a4333505464bc8967a2ab2acd2d55879a1e4e7ce0e91f0e21ee895",
     "cms/page.tsx": "2cb1cee97c1653d8c00bca4a9cb144b55314737c3463b45cc7cbecb7f790c400",
     "governance/page.tsx": "e140fc6f6856b8ae3d9d5d4ff3a2e40d40469c570b87d9a99e833e197d633096",

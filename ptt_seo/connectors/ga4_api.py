@@ -21,7 +21,9 @@ def ga4_stub_mode() -> bool:
 
 
 def ga4_report_enabled() -> bool:
-    return os.environ.get("SEO_GA4_REPORT_ENABLED", "0").strip().lower() in {"1", "true"}
+    from ptt_seo.report_flags import effective_seo_flag
+
+    return effective_seo_flag("SEO_GA4_REPORT_ENABLED").enabled
 
 
 def refresh_access_token(refresh_token: str) -> str:

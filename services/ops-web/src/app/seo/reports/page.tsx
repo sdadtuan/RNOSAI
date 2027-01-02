@@ -28,6 +28,7 @@ import {
 } from '@/lib/auth';
 import { canViewSeoReports } from '@/lib/seo/caps';
 import { seoGa4ReportEnabled } from '@/lib/seo/flags';
+import { useSeoRuntimeFlags } from '@/lib/seo/use-seo-runtime-flags';
 import { Ga4ChannelReport } from '@/components/seo-report/Ga4ChannelReport';
 import { SeoGscTrendChart } from '@/lib/seo/charts';
 import { formatAvgCtr, formatIctDateTime, nextSeoCustomerSearch, pickSeoCustomerId, withSeoCustomerHref } from '@/lib/seo-uat-batch3';
@@ -94,6 +95,7 @@ export default function SeoReportsPage() {
 }
 
 function SeoReportsContent() {
+  useSeoRuntimeFlags();
   const router = useRouter();
   const searchParams = useSearchParams();
   const [user, setUser] = useState<StoredStaffUser | null>(null);
