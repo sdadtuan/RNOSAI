@@ -15,7 +15,7 @@ describe('draft schedule idempotency', () => {
         tablesReady: async () => true,
         listSeoCustomers: async () => ['5'],
         hasAnyVersion: async () => true,
-        withPeriodLock: async (_customerId: string, _period: string, fn: () => Promise<unknown>) => fn(),
+        withPeriodLock: async function (this: unknown, _c: string, _p: string, fn: (tx: unknown) => Promise<unknown>) { return fn(this); },
       } as never,
       {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never,
     );
@@ -34,12 +34,12 @@ describe('draft schedule idempotency', () => {
         tablesReady: async () => true,
         listSeoCustomers: async () => ['5'],
         hasAnyVersion: async () => versions > 0,
-        withPeriodLock: async (_customerId: string, _period: string, fn: () => Promise<unknown>) => {
+        withPeriodLock: async function (this: unknown, _c: string, _p: string, fn: (tx: unknown) => Promise<unknown>) {
           const previous = chain;
           let release: () => void = () => undefined;
           chain = new Promise<void>((resolve) => { release = resolve; });
           await previous;
-          try { return await fn(); } finally { release(); }
+          try { return await fn(this); } finally { release(); }
         },
       } as never,
       {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never,
@@ -66,6 +66,26 @@ describe('draft schedule idempotency', () => {
     const [first, second] = await Promise.all([service.scheduleDrafts(now), service.scheduleDrafts(now)]);
     expect(versions).toBe(1);
     expect(first.created + second.created).toBe(1);
+  });
+
+  it('skips the draft when the version is already taken', async () => {
+    process.env.SEO_REPORT_FULL_ENABLED = '1';
+    const repo = {
+      tablesReady: async () => true,
+      listSeoCustomers: async () => ['5'],
+      hasAnyVersion: async () => false,
+      ensurePeriod: async () => undefined,
+      listAcceptance: async () => [],
+      closeWithReconciliation: jest.fn(async () => { throw Object.assign(new Error('duplicate'), { code: '23505' }); }),
+      withPeriodLock: async (_c: string, _p: string, fn: (tx: unknown) => Promise<unknown>) => fn(repo),
+    };
+    const service = new SeoReportFullService(
+      repo as never,
+      { customerSites: async () => ({ name: 'Khách', sites: [] }) } as never,
+      {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never,
+    );
+    await expect(service.scheduleDrafts(new Date('2027-01-01T08:00:00+07:00'))).resolves.toMatchObject({ created: 0, skipped: 1 });
+    expect(repo.closeWithReconciliation).toHaveBeenCalledTimes(1);
   });
 
   it('does nothing when the flag is off', async () => {

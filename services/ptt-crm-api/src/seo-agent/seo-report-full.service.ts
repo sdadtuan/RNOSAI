@@ -22,7 +22,7 @@ import { fullSnapshotHash } from './seo-report-full.hash';
 import { SeoReportFullRepository } from './seo-report-full.repository';
 import { FullReportSnapshot, SnapshotVersionRow } from './seo-report-full.types';
 import { buildFullReportModel } from './seo-report-full.model';
-import { hasBlockingFailure, reconcileReport } from './seo-report-reconcile';
+import { hasBlockingFailure, reconcileReport, ReconcileResult } from './seo-report-reconcile';
 import { renderFullReportPdf } from './seo-report-full.render';
 import { isFirstThreeWeekdaysOfMonth } from './seo-report-full.schedule';
 
@@ -81,25 +81,31 @@ export class SeoReportFullService {
     const customer = await this.assertCustomer(customerId, scope);
     const data = await this.buildSnapshot(customerId, customer.name, period, scope, now);
     const hash = fullSnapshotHash(data as unknown as Record<string, unknown>);
-    return this.repo.withPeriodLock(customerId, period, () => this.closeSnapshotUnlocked(customerId, period, data, hash, actor));
-  }
-
-  private async closeSnapshotUnlocked(customerId: string, period: string, data: FullReportSnapshot, hash: string, actor: string) {
-    const bounds = seoReportMonthPeriod(period)!;
-    await this.repo.ensurePeriod({ customerId, period, periodStart: bounds.periodStart, periodEnd: bounds.periodEnd });
     const checks = reconcileReport(data, buildFullReportModel(data));
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const saved = await this.repo.closeWithReconciliation({ customerId, period, data, dataHash: hash, createdBy: actor, checks });
+        const saved = await this.repo.withPeriodLock(customerId, period, (tx) => this.closeInLock(tx, customerId, period, data, hash, actor, checks));
         return { enabled: true, schemaReady: true, snapshot: saved, reconciliation: checks };
       } catch (err) {
-        if (!isUniqueViolation(err) || attempt === 1) {
-          if (isUniqueViolation(err)) throw new ConflictException({ error: 'report_version_conflict' });
-          throw err;
-        }
+        if (!isUniqueViolation(err)) throw err;
       }
     }
     throw new ConflictException({ error: 'report_version_conflict' });
+  }
+
+  /** Only `tx` may touch the database here. */
+  private async closeInLock(
+    tx: SeoReportFullRepository,
+    customerId: string,
+    period: string,
+    data: FullReportSnapshot,
+    hash: string,
+    actor: string,
+    checks: ReconcileResult[],
+  ): Promise<SnapshotVersionRow> {
+    const bounds = seoReportMonthPeriod(period)!;
+    await tx.ensurePeriod({ customerId, period, periodStart: bounds.periodStart, periodEnd: bounds.periodEnd });
+    return tx.closeWithReconciliation({ customerId, period, data, dataHash: hash, createdBy: actor, checks });
   }
 
   async buildSnapshot(customerId: string, customerName: string | null, period: string, scope: ClientScope, now = new Date()): Promise<FullReportSnapshot> {
@@ -182,23 +188,29 @@ export class SeoReportFullService {
     let created = 0;
     let skipped = 0;
     for (const customerId of customers) {
-      const outcome = await this.repo.withPeriodLock(customerId, period, async () => {
-        if (await this.repo.hasAnyVersion(customerId, period)) return 'skipped';
-        try {
-          const customer = await this.assertCustomer(customerId, OPEN);
-          const data = await this.buildSnapshot(customerId, customer.name, period, OPEN, now);
-          const hash = fullSnapshotHash(data as unknown as Record<string, unknown>);
-          const result = await this.closeSnapshotUnlocked(customerId, period, data, hash, 'seo-report-cron');
-          return 'snapshot' in result ? 'created' : 'skipped';
-        } catch (err) {
-          if (err instanceof ConflictException) return 'skipped';
-          throw err;
-        }
-      });
+      const outcome = await this.scheduleDraft(customerId, period, now);
       if (outcome === 'created') created += 1;
       else skipped += 1;
     }
     return { enabled: true, created, skipped, period, reason: null };
+  }
+
+  private async scheduleDraft(customerId: string, period: string, now: Date): Promise<'created' | 'skipped'> {
+    if (await this.repo.hasAnyVersion(customerId, period)) return 'skipped';
+    try {
+      const customer = await this.assertCustomer(customerId, OPEN);
+      const data = await this.buildSnapshot(customerId, customer.name, period, OPEN, now);
+      const hash = fullSnapshotHash(data as unknown as Record<string, unknown>);
+      const checks = reconcileReport(data, buildFullReportModel(data));
+      return await this.repo.withPeriodLock(customerId, period, async (tx) => {
+        if (await tx.hasAnyVersion(customerId, period)) return 'skipped' as const;
+        await this.closeInLock(tx, customerId, period, data, hash, 'seo-report-cron', checks);
+        return 'created' as const;
+      });
+    } catch (err) {
+      if (err instanceof ConflictException || isUniqueViolation(err)) return 'skipped';
+      throw err;
+    }
   }
 
   async preview(customerId: string, periodRaw: string | undefined, scope: ClientScope, versionRaw?: string) {

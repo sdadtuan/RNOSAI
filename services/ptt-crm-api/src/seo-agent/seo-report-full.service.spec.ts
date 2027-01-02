@@ -1,3 +1,4 @@
+import { SeoReportFullRepository } from './seo-report-full.repository';
 import { SeoReportFullService } from './seo-report-full.service';
 
 describe('full report snapshot close', () => {
@@ -44,7 +45,7 @@ describe('full report snapshot close', () => {
         tablesReady: async () => true,
         ensurePeriod: async () => undefined,
         closeWithReconciliation: insertSnapshot,
-        withPeriodLock: async (_customerId: string, _period: string, fn: () => Promise<unknown>) => fn(),
+        withPeriodLock: async function (this: unknown, _c: string, _p: string, fn: (tx: unknown) => Promise<unknown>) { return fn(this); },
         listAcceptance: async () => [],
       } as never,
       { customerSites: async () => ({ name: 'Khách', sites: [{ id: 's', domain: 'example.test', clientId: 'c1', projectId: null }] }) } as never,
@@ -78,7 +79,7 @@ describe('full report snapshot close', () => {
         tablesReady: async () => true,
         ensurePeriod: async () => undefined,
         closeWithReconciliation,
-        withPeriodLock: async (_customerId: string, _period: string, fn: () => Promise<unknown>) => fn(),
+        withPeriodLock: async function (this: unknown, _c: string, _p: string, fn: (tx: unknown) => Promise<unknown>) { return fn(this); },
         listAcceptance: async () => [],
       } as never,
       { customerSites: async () => ({ name: 'Khách', sites: [{ id: 's', domain: 'example.test', clientId: 'c1', projectId: null }] }) } as never,
@@ -97,6 +98,23 @@ describe('full report snapshot close', () => {
     );
     await expect(svc.closeSnapshot('5', '2026-11', { restricted: false, allowedClientIds: [] }, 'seo@example.test')).rejects.toThrow('reconciliation write failed');
     expect(closeWithReconciliation).toHaveBeenCalled();
+  });
+
+  it('releases the connection when ending the locked transaction fails', async () => {
+    const release = jest.fn();
+    const client = {
+      release,
+      query: jest.fn(async (sql: string) => {
+        if (sql === 'ROLLBACK') throw new Error('connection lost');
+        return { rows: [] };
+      }),
+    };
+    const repo = new SeoReportFullRepository({ databaseUrl: 'postgresql://unused' } as never);
+    (repo as unknown as { pool: unknown }).pool = { connect: async () => client };
+    await expect(repo.withPeriodLock('5', '2026-11', async () => { throw new Error('work failed'); })).rejects.toThrow('work failed');
+    expect(client.query).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'), ['5', '2026-11']);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledWith(expect.any(Error));
   });
 
   it('rejects a customer outside the staff scope', async () => {

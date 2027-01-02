@@ -30,6 +30,10 @@ Chạy ngày 01/01/2027 trên Postgres 17, cổng 55439, database `seo_gd4_test`
 - rollback ngược: đạt. Sau rollback, bốn bảng GĐ4 không còn
 - up lại: đạt
 
+## Test tích hợp khoá và duyệt
+
+`services/ptt-crm-api/src/seo-agent/seo-report-full.pg.spec.ts` chỉ chạy khi có `SEO_REPORT_GD4_TEST_DATABASE_URL`. Dùng một database tạm riêng trên `127.0.0.1`, tên chứa `test`, cổng khác 5432 và 5433. Test tự áp `gd4a`–`gd4e`. Xoá database tạm sau khi chạy.
+
 ## Kiểm tra chỉ đọc sau khi áp
 
 ```sql

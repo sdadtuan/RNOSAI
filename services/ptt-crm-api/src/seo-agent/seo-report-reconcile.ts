@@ -41,7 +41,7 @@ export function reconcileReport(snapshot: FullReportSnapshot, model: FullReportM
     cl5(model),
     cl6(snapshot),
     cl7(snapshot, model),
-    cl8(model),
+    cl8(snapshot, model),
     cl9(snapshot),
     cl10(snapshot),
     cl11(snapshot),
@@ -122,13 +122,25 @@ function cl7(snapshot: FullReportSnapshot, model: FullReportModel): ReconcileRes
   return result('CL7', passed, passed ? 'Không gắn nhãn tăng trưởng khi thiếu kỳ trước.' : 'Có nhãn tăng trưởng khi không có kỳ trước.', { labeled });
 }
 
-function cl8(model: FullReportModel): ReconcileResult {
-  const keys = ['planned', 'published', 'indexed_articles'];
-  const mismatches = keys.filter((key) => {
-    const values = model.chapters.flatMap((chapter) => chapter.items.filter((item) => item.key === key && item.status === 'ok').map((item) => String(item.value)));
-    return values.length > 1 && new Set(values).size > 1;
-  });
-  return result('CL8', mismatches.length === 0, mismatches.length ? 'Cùng một chỉ tiêu sản lượng lệch giữa các chương.' : 'Sản lượng khớp giữa các chương.', { mismatches });
+/** Same metric shown under another key in a second chapter. Missing reasons may differ, so only values are compared. */
+const CL8_ALIASES: Record<string, string> = { ai_overview_sep: 'ai_overview' };
+const CL8_VALUE_ONLY = new Set(Object.values(CL8_ALIASES));
+
+function cl8(snapshot: FullReportSnapshot, model: FullReportModel): ReconcileResult {
+  const seen = new Map<string, { values: Set<string>; displays: Set<string> }>();
+  const record = (rawKey: string, value: number | string | null, display: string) => {
+    const key = CL8_ALIASES[rawKey] ?? rawKey;
+    const entry = seen.get(key) ?? { values: new Set<string>(), displays: new Set<string>() };
+    entry.values.add(value == null ? '\u0000missing' : String(value));
+    if (!CL8_VALUE_ONLY.has(key)) entry.displays.add(display);
+    seen.set(key, entry);
+  };
+  for (const row of snapshot.values) record(row.key, row.value, row.display);
+  for (const item of model.chapters.flatMap((chapter) => chapter.items)) {
+    if (item.status !== 'placeholder') record(item.key, item.value, item.display);
+  }
+  const mismatches = [...seen].filter(([, entry]) => entry.values.size > 1 || entry.displays.size > 1).map(([key]) => key);
+  return result('CL8', mismatches.length === 0, mismatches.length ? `Cùng một chỉ tiêu lệch giữa các chương hoặc với snapshot: ${mismatches.join(', ')}.` : 'Mỗi chỉ tiêu khớp giữa các chương và với snapshot.', { mismatches });
 }
 
 function cl9(snapshot: FullReportSnapshot): ReconcileResult {

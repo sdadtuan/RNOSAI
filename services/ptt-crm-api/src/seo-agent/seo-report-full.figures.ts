@@ -12,7 +12,9 @@ function payload<T>(snapshot: FullReportSnapshot, key: string): T | null {
 }
 
 export function clientDomain(snapshot: FullReportSnapshot): string | null {
-  const metrics = payload<{ ranks?: Array<{ client_domain?: string | null }> }>(snapshot, 'metrics');
+  const metrics = payload<{ clientDomain?: string | null; ranks?: Array<{ client_domain?: string | null }> }>(snapshot, 'metrics');
+  if (metrics?.clientDomain) return metrics.clientDomain;
+  // Snapshots closed before the metrics reader returned clientDomain.
   const fromRank = metrics?.ranks?.find((row) => row.client_domain)?.client_domain;
   if (fromRank) return fromRank;
   const backlinks = payload<{ rows?: Array<{ role?: string; domain?: string }> }>(snapshot, 'backlinks');

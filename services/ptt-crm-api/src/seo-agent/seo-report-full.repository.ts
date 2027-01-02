@@ -1,4 +1,4 @@
-import { Injectable, OnModuleDestroy } from '@nestjs/common';
+import { ConflictException, Injectable, OnModuleDestroy } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
 import { AppConfigService } from '../config/app-config.service';
 import { FullReportSnapshot, SnapshotVersionRow } from './seo-report-full.types';
@@ -13,12 +13,18 @@ const TABLES = [
 @Injectable()
 export class SeoReportFullRepository implements OnModuleDestroy {
   private pool: Pool | null = null;
+  /** Set only on the scoped instance handed to a `withPeriodLock` callback. */
+  private txClient: PoolClient | null = null;
 
   constructor(private readonly config: AppConfigService) {}
 
-  private db(): Pool {
+  private connectionPool(): Pool {
     if (!this.pool) this.pool = new Pool({ connectionString: this.config.databaseUrl, max: 2 });
     return this.pool;
+  }
+
+  private db(): Pool | PoolClient {
+    return this.txClient ?? this.connectionPool();
   }
 
   async onModuleDestroy(): Promise<void> {
@@ -146,15 +152,22 @@ export class SeoReportFullRepository implements OnModuleDestroy {
     return result.rows[0] ? mapSnapshot(result.rows[0]) : null;
   }
 
-  async withPeriodLock<T>(customerId: string, period: string, fn: () => Promise<T>): Promise<T> {
-    const client = await this.db().connect();
-    try {
-      await client.query('SELECT pg_advisory_lock(hashtext($1), hashtext($2))', [customerId, period]);
-      return await fn();
-    } finally {
-      await client.query('SELECT pg_advisory_unlock(hashtext($1), hashtext($2))', [customerId, period]);
-      client.release();
-    }
+  /**
+   * Runs `fn` in one transaction that holds the (customer, period) lock.
+   * The callback must use only the scoped repository it receives: the pool has two
+   * connections, so asking it for another one while holding this one can deadlock.
+   */
+  async withPeriodLock<T>(customerId: string, period: string, fn: (tx: SeoReportFullRepository) => Promise<T>): Promise<T> {
+    return this.withTransaction(async (client) => {
+      await lockPeriod(client, customerId, period);
+      const scoped = new SeoReportFullRepository(this.config);
+      scoped.txClient = client;
+      try {
+        return await fn(scoped);
+      } finally {
+        scoped.txClient = null;
+      }
+    });
   }
 
   async closeWithReconciliation(input: {
@@ -201,34 +214,46 @@ export class SeoReportFullRepository implements OnModuleDestroy {
     approvedAt: string;
   }): Promise<SnapshotVersionRow | null> {
     return this.withTransaction(async (client) => {
-      await client.query(
-        `SELECT id FROM seo_report_period_snapshots
+      const conflict = () => new ConflictException({ error: 'invalid_report_status', expected: 'pending_approval' });
+      await lockPeriod(client, input.customerId, input.period);
+      const locked = await client.query(
+        `SELECT id::text, status FROM seo_report_period_snapshots
           WHERE customer_id = $1::bigint AND period = $2
+          ORDER BY version
           FOR UPDATE`,
         [input.customerId, input.period],
       );
-      const current = await client.query(
-        `SELECT id FROM seo_report_period_snapshots
-          WHERE customer_id = $1::bigint AND period = $2 AND status = 'approved'
-          FOR UPDATE`,
-        [input.customerId, input.period],
+      const target = locked.rows.find((row) => row.id === input.id);
+      if (!target || target.status !== 'pending_approval') throw conflict();
+      const checks = await client.query(
+        `SELECT level, passed FROM seo_report_reconciliation_results
+          WHERE snapshot_id = $1::uuid
+          FOR SHARE`,
+        [input.id],
       );
-      if (current.rows[0]) {
+      if (checks.rows.length !== 16) throw new ConflictException({ error: 'reconciliation_incomplete' });
+      if (checks.rows.some((row) => row.level === 'block' && row.passed !== true)) {
+        throw new ConflictException({ error: 'reconciliation_blocked' });
+      }
+      const current = locked.rows.find((row) => row.status === 'approved');
+      if (current) {
         await client.query(
           `UPDATE seo_report_period_snapshots
               SET status = 'superseded', withdrawn_by = $2, withdrawn_at = $3, withdraw_reason = 'có bản duyệt mới'
             WHERE id = $1::uuid AND status = 'approved'`,
-          [current.rows[0].id, input.actor, input.approvedAt],
+          [current.id, input.actor, input.approvedAt],
         );
       }
       const approved = await client.query(
         `UPDATE seo_report_period_snapshots
             SET status = 'approved', approved_by = $2, approved_at = $3
-          WHERE id = $1::uuid AND status = 'pending_approval'
+          WHERE id = $1::uuid AND customer_id = $4::bigint AND period = $5 AND status = 'pending_approval'
           RETURNING *`,
-        [input.id, input.actor, input.approvedAt],
+        [input.id, input.actor, input.approvedAt, input.customerId, input.period],
       );
-      return approved.rows[0] ? mapSnapshot(approved.rows[0]) : null;
+      // Throwing rolls back the supersede above.
+      if (!approved.rows[0]) throw conflict();
+      return mapSnapshot(approved.rows[0]);
     });
   }
 
@@ -239,9 +264,7 @@ export class SeoReportFullRepository implements OnModuleDestroy {
     message: string;
     details: unknown;
   }>): Promise<void> {
-    const client = await this.db().connect();
-    try {
-      await client.query('BEGIN');
+    await this.withTransaction(async (client) => {
       await client.query(`DELETE FROM seo_report_reconciliation_results WHERE snapshot_id = $1::uuid`, [snapshotId]);
       for (const row of rows) {
         await client.query(
@@ -251,13 +274,7 @@ export class SeoReportFullRepository implements OnModuleDestroy {
           [snapshotId, row.ruleCode, row.level, row.passed, row.message, JSON.stringify(row.details ?? {})],
         );
       }
-      await client.query('COMMIT');
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   async listReconciliation(snapshotId: string) {
@@ -359,19 +376,30 @@ export class SeoReportFullRepository implements OnModuleDestroy {
   }
 
   async withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
-    const client = await this.db().connect();
+    if (this.txClient) return fn(this.txClient);
+    const client = await this.connectionPool().connect();
+    let broken: Error | undefined;
     try {
       await client.query('BEGIN');
       const out = await fn(client);
       await client.query('COMMIT');
       return out;
     } catch (err) {
-      await client.query('ROLLBACK');
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackErr) {
+        broken = rollbackErr instanceof Error ? rollbackErr : new Error(String(rollbackErr));
+      }
       throw err;
     } finally {
-      client.release();
+      client.release(broken);
     }
   }
+}
+
+/** Released by Postgres when the transaction ends. */
+async function lockPeriod(client: PoolClient, customerId: string, period: string): Promise<void> {
+  await client.query('SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))', [customerId, period]);
 }
 
 function mapSnapshot(row: Record<string, unknown>): SnapshotVersionRow {

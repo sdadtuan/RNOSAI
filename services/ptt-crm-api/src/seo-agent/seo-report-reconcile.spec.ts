@@ -99,6 +99,31 @@ describe('monthly report reconciliation', () => {
     expect(reconcileReport(snapshot, model).find((row) => row.ruleCode === 'CL8')?.passed).toBe(false);
   });
 
+  it('CL8 blocks any shared metric that disagrees across chapters', () => {
+    const { snapshot, model } = run();
+    const item = model.chapters[2].items.find((row) => row.key === 'index_rate')!;
+    item.value = 0.1;
+    item.display = '10%';
+    const overview = model.chapters[8].items.find((row) => row.key === 'ai_overview_sep')!;
+    overview.value = '9';
+    overview.display = '9';
+    const row = reconcileReport(snapshot, model).find((check) => check.ruleCode === 'CL8');
+    expect(row?.passed).toBe(false);
+    expect(row?.details.mismatches).toEqual(expect.arrayContaining(['index_rate', 'ai_overview']));
+  });
+
+  it('CL8 blocks a single-chapter metric that differs from the snapshot value', () => {
+    const { snapshot, model } = run();
+    const item = model.chapters[1].items.find((row) => row.key === 'published')!;
+    item.value = 99;
+    item.display = '99';
+    expect(reconcileReport(snapshot, model).find((row) => row.ruleCode === 'CL8')?.details.mismatches).toEqual(['published']);
+  });
+
+  it('CL8 accepts missing AI Overview in both chapters', () => {
+    expect(failed('CL8', (bag) => { bag.ai = null; bag.aiReason = 'tắt cờ'; })?.passed).toBe(true);
+  });
+
   it('CL8 does not block only because published exceeds planned', () => {
     const { snapshot, model } = run((bag) => {
       if (bag.content) {

@@ -30,7 +30,7 @@ function fixtureBag(days: number): SnapshotReaderBag {
     manuals: [], manualsReason: null,
     profiles: { comparison: [{ domain: 'doi-thu.test' }], reason: null }, profilesReason: null,
     backlinks: { rows: [{ role: 'client', backlinks: 12, referring_domains: 4, domain_rank: 18 }], reason: null }, backlinksReason: null,
-    metrics: { gaps: [], traffic: [{ domain: 'khach.test', estimated_traffic: 15 }], ranks: [{ client_domain: 'khach.test' }], gapReason: null, trafficReason: null }, metricsReason: null,
+    metrics: { clientDomain: 'khach.test', gaps: [], traffic: [{ domain: 'khach.test', estimated_traffic: 15 }], ranks: [{ client_domain: 'khach.test' }], gapReason: null, trafficReason: null }, metricsReason: null,
     mapping: { approved: [{ keyword: 'seo' }], reason: null }, mappingReason: null,
     trends: { snapshot: { compare_period_label: 'tháng 11/2025' }, reason: null }, trendsReason: null,
     depth: { top10: 2, top100: 5, reason: null }, depthReason: null,
@@ -102,6 +102,35 @@ describe('full report PDF', () => {
     } finally {
       global.fetch = original;
     }
+  });
+
+  function pages(text: string): string[] {
+    return text.split(/-- \d+ of \d+ --/);
+  }
+
+  it('fits chapter 07 on one page and lists the tables it reads', async () => {
+    const pdf = await renderFullReportPdf(assembleFullSnapshot(fixtureBag(3)), { official: false });
+    expect(pdf.pageMap['ref:ch08']).toBe(pdf.pageMap['ref:ch07'] + 1);
+    const page = pages(pdfText(pdf.buffer))[pdf.pageMap['ref:ch07'] - 1].replace(/\s+/g, ' ');
+    expect(page).toContain('Kế hoạch thu hẹp khoảng cách');
+    expect(page).toContain('Nguồn: MH12 · seo_backlink_snapshots; MH13 · seo_competitor_traffic_snapshots, seo_keyword_gap; MH14 · seo_ai_overview_checks');
+    expect(page).not.toContain('seo_competitor_profiles');
+  });
+
+  it('keeps each item whole and the chapter source with the last item across page breaks', async () => {
+    const bag = fixtureBag(3);
+    const engines = Array.from({ length: 24 }, (_, index) => ({ engine: `engine${index}x`, results: 4, brandMentioned: 2, ownDomainCited: 1 }));
+    bag.ai = { ...(bag.ai as object), wf05: { reason: null, engines } };
+    const pdf = await renderFullReportPdf(assembleFullSnapshot(bag), { official: false });
+    expect(pdf.pageMap['ref:ch10']).toBeGreaterThan(pdf.pageMap['ref:ch09'] + 1);
+    const all = pages(pdfText(pdf.buffer));
+    for (const { engine } of engines) {
+      const page = all.find((text) => text.includes(`WF05 ${engine}`)) ?? '';
+      expect(page).toContain(`${engine}: 4 kết quả`);
+    }
+    const lastPage = all[pdf.pageMap['ref:ch10'] - 2];
+    expect(lastPage).toContain('WF05 engine23x');
+    expect(lastPage).toContain('seo_agent_geo_results');
   });
 
   it('updates table of contents page numbers when chapter length changes', async () => {
