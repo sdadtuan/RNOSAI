@@ -16,7 +16,7 @@
 #
 # One worker process: the nonce replay guard and other in-memory state are per process.
 # Four threads: at most two run a generation (cr_api.MAX_PARALLEL_GENERATIONS), the rest serve other routes
-# one at a time. Each generation holds two DB connections; rnosai_meta_app allows 10.
+# one at a time. Each generation holds at most three DB connections; rnosai_meta_app allows 10.
 # Timeouts: model calls <= 90s, Nest waits 110s, gunicorn 150s.
 
 [Unit]

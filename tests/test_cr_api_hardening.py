@@ -25,6 +25,7 @@ UNIT = (ROOT / "deploy/ptt-meta-cr-api.service").read_text(encoding="utf-8")
 GRANTS = (ROOT / "deploy/sql/grant-rnosai-meta-app-cr-api.sql").read_text(encoding="utf-8")
 FORWARD = (ROOT / "services/ptt-crm-api/src/meta-agent/meta-gd3-forward.ts").read_text(encoding="utf-8")
 RLS = "PTT_META_AGENT_TENANT_RLS_ENABLED"
+LLM = "PTT_META_AGENT_LLM_ENABLED"
 SIGNING = "fake-gd3-signing-key-for-tests"
 ITEM = "c1a00000-0000-4000-8000-0000000000e1"
 
@@ -241,18 +242,54 @@ class TestRlsFlag(_Guarded):
             self.assertEqual(bind_tenant("SELECT 1 FROM t WHERE a = %s", [1], ["tenant_id"])[1], [1, live.TENANT_A])
 
 
+class TestGenerationGate(_Guarded):
+    def setUp(self) -> None:
+        super().setUp()
+        from ptt_meta import feature_flag_runtime as rt
+
+        self.rt = rt
+        self.db: dict[str, bool] = {}
+        os.environ["PTT_META_AGENT_CONTENT_GENERATION_ENABLED"] = "1"
+        rt.install_flag_reader(lambda tenant, name: self.db.get(name))
+        rt.set_runtime_tenant(live.TENANT_A)
+        self.addCleanup(rt.install_flag_reader, None)
+        self.addCleanup(rt.set_runtime_tenant, None)
+
+    def _on(self) -> bool:
+        from ptt_meta.content_generation import generation_enabled
+
+        return generation_enabled(dict(os.environ))
+
+    def test_on_in_db_only(self) -> None:
+        self.assertFalse(self._on())
+        self.rt.invalidate_flag_cache()
+        self.db[LLM] = True
+        self.assertTrue(self._on())
+
+    def test_env_zero_locks_even_when_db_is_on(self) -> None:
+        self.db[LLM] = True
+        os.environ[LLM] = "0"
+        self.assertFalse(self._on())
+
+    def test_env_one_wins_over_db(self) -> None:
+        self.db[LLM] = False
+        os.environ[LLM] = "1"
+        self.assertTrue(self._on())
+
+
 class TestGenerationDb(live._ApiBase):
     def setUp(self) -> None:
         super().setUp()
         os.environ.pop(RLS, None)
         self.entered, self.release = threading.Event(), threading.Event()
         self.calls = 0
+        self.answer: dict[str, Any] = live.CAPTION_JSON
 
         def slow(req: Any, timeout: float = 0) -> Any:
             self.calls += 1
             self.entered.set()
             self.release.wait(15)
-            return live._FakeResponse(live._anthropic_ok(json.dumps(live.CAPTION_JSON)))
+            return live._FakeResponse(live._anthropic_ok(json.dumps(self.answer)))
 
         patcher = mock.patch("urllib.request.urlopen", side_effect=slow)
         patcher.start()
@@ -297,8 +334,63 @@ class TestGenerationDb(live._ApiBase):
         self.assertEqual(out[0][0], 200, out)
         self.assertEqual(self._counts(item), (1, 1))
         self._wait_unlocked()
-        self.assertEqual(self._gen(item)[0], 200)
+        self.assertEqual(self._gen(item)[0], 409)
+        self.assertEqual(self._counts(item), (1, 1))
+        self.assertEqual(self._gen(item, regenerate=True)[0], 200)
         self.assertEqual(self._counts(item), (2, 2))
+
+    def _latest_cost(self, item: str) -> str:
+        return self.one("SELECT max(created_at) FROM content_generation_costs WHERE content_item_id = %s",
+                        (item,))[0].isoformat()
+
+    def _assert_guarded(self, item: str, action: str, **extra: Any) -> str:
+        self.assertEqual(self._gen(item, action, **extra)[0], 200)
+        at, calls, counts = self._latest_cost(item), self.calls, self._counts(item)
+        for value in ({}, {"regenerate": False}, {"regenerate": "true"}, {"regenerate": 1}):
+            self.assertEqual(self._gen(item, action, **extra, **value),
+                             (409, {"error": "already_generated", "generated_at": at}))
+        self.assertEqual((self.calls, self._counts(item)), (calls, counts))
+        self.assertEqual(self._gen(item, action, **extra, regenerate=True)[0], 200)
+        self.assertEqual(self._counts(item), (counts[0] + 1, counts[1] + 1))
+        return self._latest_cost(item)
+
+    def test_regenerating_caption_and_variant_needs_confirmation(self) -> None:
+        self.release.set()
+        item = self.brief()
+        caption_at = self._assert_guarded(item, "caption")
+        self.answer = live.VARIANT_JSON
+        self._assert_guarded(item, "variants", variant_variable="hook")
+        self.assertEqual(self._gen(item)[1]["generated_at"], caption_at)
+        self.answer = dict(live.VARIANT_JSON, variant_variable="cta")
+        self.assertEqual(self._gen(item, "variants", variant_variable="cta")[0], 200)
+
+    def test_regenerating_reels_needs_confirmation(self) -> None:
+        self.release.set()
+        self.answer = live.REELS_JSON
+        self._assert_guarded(self.brief(fmt="reel"), "reels")
+
+    def test_llm_flag_from_db_opens_the_route(self) -> None:
+        from ptt_meta import cr_api
+
+        item = self.brief()
+        self.release.set()
+        with self.admin.cursor() as cur:
+            cur.execute("DELETE FROM feature_flag_states WHERE tenant_id = %s AND flag_name = %s", (live.TENANT_A, LLM))
+            cur.execute("INSERT INTO feature_flag_states (tenant_id, flag_name, scope, enabled, updated_by, last_reason) "
+                        "VALUES (%s, %s, 'tenant', true, 'editor', 'bat thu nghiem')", (live.TENANT_A, LLM))
+        self.addCleanup(self.one, "DELETE FROM feature_flag_states WHERE flag_name = %s RETURNING 1", (LLM,))
+        who = cr_api.Identity(tenant=live.TENANT_A, actor="editor", kind="staff", request_id="req-00003", client_scope="*")
+        body = json.dumps({"client_id": live.CLIENT_A}).encode()
+
+        def run() -> tuple[int, dict[str, Any]]:
+            deps = cr_api.Deps(repo=None, environ=dict(os.environ), connect=self.app_connect)
+            return cr_api.dispatch(deps, who, "POST", f"/content-generation/items/{item}/caption", {}, body)
+
+        os.environ[LLM] = "0"
+        self.assertEqual(run(), (404, {"error": "content_generation_disabled"}))
+        del os.environ[LLM]
+        status, payload = run()
+        self.assertEqual(status, 200, payload)
 
     def test_full_slots_still_report_a_duplicate(self) -> None:
         from ptt_meta import cr_api
@@ -365,6 +457,7 @@ class TestGenerationDb(live._ApiBase):
                          live.CAPTION_JSON["caption"])
         self.assertEqual(self._counts(item), (1, 1))
         self.assertEqual(self.one("SELECT status FROM meta_llm_spend WHERE tenant_id = %s", (live.TENANT_A,))[0], "posted")
+        self.assertEqual(self._gen(item)[1]["error"], "already_generated")
         self.assertEqual(self.calls, 1)
 
     def test_generation_works_with_the_rls_flag_on(self) -> None:

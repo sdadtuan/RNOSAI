@@ -1377,7 +1377,7 @@ def _audit_write(route: Route, who: Identity, params: Mapping[str, str], out: Ma
 HOST_MESSAGE = "PTT_META_GD3_API_HOST must be a loopback or private address."
 DEFAULT_WINDOW_SECONDS = 60
 PREFIX = "/api/v1/meta-gd3"
-# Each running generation holds two connections and the app role is limited to 10 on production.
+# Each running generation holds at most three connections (flags, lock and ledger, one transaction) and the app role is limited to 10 on production.
 MAX_PARALLEL_GENERATIONS = 2
 
 

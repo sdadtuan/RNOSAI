@@ -10,7 +10,7 @@ import re
 from typing import Any, Mapping
 
 from ptt_meta.content_claim_verifier import VerifierError, load_claim_sets, require_verifier, verifier_enabled, verify_text
-from ptt_meta.content_generation import ContentGeneration, GenerationError, generation_enabled
+from ptt_meta.content_generation import AlreadyGenerated, ContentGeneration, GenerationError, generation_enabled
 from ptt_meta.content_llm_transport import content_llm_transport
 
 _ITEM = r"[0-9a-fA-F-]{36}"
@@ -100,19 +100,22 @@ def dispatch_content(deps: Any, who: Any, method: str, path: str, query: Mapping
         if path == "/content-generation/items" and method.upper() == "GET":
             return 200, {"ok": True, "rows": service.list_items(who.tenant, client_id)}
         item_id = params.get("item_id") or ""
+        regenerate = payload.get("regenerate") is True
         if path.endswith("/caption"):
-            return 200, {"ok": True, "item": service.generate_caption(who.tenant, client_id, item_id, actor=who.actor)}
+            return 200, {"ok": True, "item": service.generate_caption(who.tenant, client_id, item_id, actor=who.actor, regenerate=regenerate)}
         if path.endswith("/reels"):
-            return 200, {"ok": True, "item": service.generate_reels(who.tenant, client_id, item_id, actor=who.actor)}
+            return 200, {"ok": True, "item": service.generate_reels(who.tenant, client_id, item_id, actor=who.actor, regenerate=regenerate)}
         if path.endswith("/variants"):
             return 200, {"ok": True, "item": service.generate_variant(
-                who.tenant, client_id, item_id, actor=who.actor, variable=str(payload.get("variant_variable") or ""))}
+                who.tenant, client_id, item_id, actor=who.actor, variable=str(payload.get("variant_variable") or ""), regenerate=regenerate)}
         if path.endswith("/draft"):
             return 200, {"ok": True, "item": service.update_draft(who.tenant, client_id, item_id, payload)}
         if path.endswith("/verify"):
             require_verifier()
             return 200, {"ok": True, "item": _verify_item(deps, who.tenant, client_id, item_id)}
         return 200, {"ok": True, "item": service.get_item(who.tenant, client_id, item_id)}
+    except AlreadyGenerated as exc:
+        return 409, {"error": exc.code, "generated_at": exc.generated_at}
     except (GenerationError, VerifierError) as exc:
         return _status(exc.code), {"error": exc.code, **({"detail": exc.detail} if exc.detail else {})}
 

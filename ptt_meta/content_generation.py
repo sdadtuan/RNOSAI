@@ -50,6 +50,12 @@ class GenerationError(Exception):
         self.detail = detail
 
 
+class AlreadyGenerated(GenerationError):
+    def __init__(self, generated_at: datetime) -> None:
+        super().__init__("already_generated")
+        self.generated_at = generated_at.isoformat()
+
+
 class GenerationDisabled(GenerationError):
     def __init__(self) -> None:
         super().__init__("content_generation_disabled")
@@ -59,10 +65,7 @@ def generation_enabled(environ: Mapping[str, str] | None = None) -> bool:
     """The generation flag counts only when the LLM flag is also on."""
     if not content_flag_enabled(GENERATION_FLAG, environ):
         return False
-    if environ is None:
-        return flag_enabled(LLM_FLAG)
-    raw = str(environ.get(LLM_FLAG, "")).strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    return flag_enabled(LLM_FLAG, environ)
 
 
 def _require_enabled() -> None:
@@ -545,6 +548,25 @@ class ContentGeneration:
             raise GenerationError("llm_failed", reason)
         return answer
 
+    def _refuse_regeneration(self, cur: Any, tenant: str, item_id: str) -> None:
+        """Content and its cost row are written in one transaction, and each variant adds one of each at the same
+        NOW(). So the newest LLM cost without a variant at that instant is when the item itself was generated."""
+        cur.execute(
+            """
+            SELECT COALESCE(
+                (SELECT max(g.created_at) FROM content_generation_costs g
+                 WHERE g.tenant_id = i.tenant_id AND g.content_item_id = i.id AND g.kind = 'llm'
+                   AND NOT EXISTS (SELECT 1 FROM content_variants v
+                                   WHERE v.tenant_id = g.tenant_id AND v.content_item_id = g.content_item_id
+                                     AND v.created_at = g.created_at)),
+                i.updated_at)
+            FROM content_items i
+            WHERE i.tenant_id = %s::uuid AND i.id = %s::uuid
+            """,
+            (tenant, item_id),
+        )
+        raise AlreadyGenerated(cur.fetchone()[0])
+
     def _prepare(self, cur: Any, conn: Any, tenant: str, client: str, item: Mapping[str, Any]) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, Any], date]:
         planned = self._planned_date(item["planned_at"])
         claims = get_kb_claims(conn, client_id=client, as_of=planned, tenant_id=tenant)
@@ -592,7 +614,8 @@ class ContentGeneration:
         )
 
     @_one_generation_per_item
-    def generate_caption(self, tenant_id: str, client_id: str, item_id: str, *, actor: str) -> dict[str, Any]:
+    def generate_caption(self, tenant_id: str, client_id: str, item_id: str, *, actor: str,
+                         regenerate: bool = False) -> dict[str, Any]:
         _require_enabled()
         with self._tx(tenant_id) as (cur, tenant, conn):
             client = self._client(cur, tenant, client_id)
@@ -601,6 +624,8 @@ class ContentGeneration:
                 raise GenerationError("not_draft")
             if item["format"] == "reel":
                 raise GenerationError("format_is_reel")
+            if item["caption"] and not regenerate:
+                self._refuse_regeneration(cur, tenant, item["id"])
             claims, labels, brand, planned = self._prepare(cur, conn, tenant, client, item)
             brief = item["brief"] or {}
             channel = CHANNEL_FROM_DB.get(item["channel"], item["channel"] or "")
@@ -636,13 +661,16 @@ class ContentGeneration:
         return self.get_item(tenant_id, client_id, item_id)
 
     @_one_generation_per_item
-    def generate_reels(self, tenant_id: str, client_id: str, item_id: str, *, actor: str) -> dict[str, Any]:
+    def generate_reels(self, tenant_id: str, client_id: str, item_id: str, *, actor: str,
+                       regenerate: bool = False) -> dict[str, Any]:
         _require_enabled()
         with self._tx(tenant_id) as (cur, tenant, conn):
             client = self._client(cur, tenant, client_id)
             item = self._load_item(cur, tenant, client, item_id)
             if item["status"] != "draft" or item["format"] != "reel":
                 raise GenerationError("format_not_reel")
+            if item["script"] and not regenerate:
+                self._refuse_regeneration(cur, tenant, item["id"])
             claims, labels, brand, planned = self._prepare(cur, conn, tenant, client, item)
             brief = item["brief"] or {}
             channel_db = item["channel"] or "fb_page"
@@ -692,7 +720,7 @@ class ContentGeneration:
 
     @_one_generation_per_item
     def generate_variant(self, tenant_id: str, client_id: str, item_id: str, *, actor: str,
-                         variable: str) -> dict[str, Any]:
+                         variable: str, regenerate: bool = False) -> dict[str, Any]:
         _require_enabled()
         if variable not in VARIANT_VARIABLES:
             raise GenerationError("variant_variable_invalid")
@@ -701,6 +729,15 @@ class ContentGeneration:
             item = self._load_item(cur, tenant, client, item_id)
             if item["status"] != "draft" or not item["caption"]:
                 raise GenerationError("draft_missing")
+            if not regenerate:
+                cur.execute(
+                    "SELECT max(created_at) FROM content_variants "
+                    "WHERE tenant_id = %s::uuid AND content_item_id = %s::uuid AND variant_variable = %s",
+                    (tenant, item["id"], variable),
+                )
+                latest = cur.fetchone()[0]
+                if latest is not None:
+                    raise AlreadyGenerated(latest)
             claims, labels, brand, planned = self._prepare(cur, conn, tenant, client, item)
             brief = dict(item["brief"] or {})
             brief["variant_variable"] = variable

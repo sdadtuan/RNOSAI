@@ -116,6 +116,7 @@ WITH need(tbl, priv, col) AS (VALUES
   ('content_compliance_checks', 'INSERT', NULL),
   ('content_crisis_events', 'SELECT', NULL),
   ('content_crisis_events', 'INSERT', NULL),
+  ('content_generation_costs', 'SELECT', NULL),
   ('content_generation_costs', 'INSERT', NULL),
   ('content_insights', 'SELECT', NULL),
   ('content_items', 'SELECT', NULL),

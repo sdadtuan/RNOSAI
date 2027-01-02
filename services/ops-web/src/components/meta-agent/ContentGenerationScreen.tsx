@@ -7,8 +7,10 @@ import { metaAgentContentEnabled } from '@/lib/meta-agent/flags';
 import { listCalendar, listClients, type ClientRow, type Slot } from '@/lib/meta-agent/content-planning';
 import {
   createBrief,
-  generateCaption,
-  generateReels,
+  draftTarget,
+  hasGenerated,
+  runGeneration,
+  VARIANT_VARIABLES,
   listDrafts,
   verdictLabel,
   complianceScheduleText,
@@ -17,6 +19,7 @@ import {
   verifyDraft,
   type ComplianceView,
   type DraftItem,
+  type GenerationTarget,
 } from '@/lib/meta-agent/content-generation';
 import { ConsoleApiError } from '@/lib/meta-agent/console';
 import { panelVariantOptions } from '@/lib/meta-agent/content-assets';
@@ -38,6 +41,8 @@ function GenerationBody() {
   const [checks, setChecks] = useState<Record<string, ComplianceView>>({});
   const [error, setError] = useState('');
   const [done, setDone] = useState('');
+  const [busy, setBusy] = useState<Record<string, boolean>>({});
+  const [variables, setVariables] = useState<Record<string, string>>({});
   const rows: ClientRow[] = clients.data?.rows ?? [];
 
   async function reload(id: string) {
@@ -69,6 +74,29 @@ function GenerationBody() {
       await reload(clientId);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Không thực hiện được.');
+    }
+  }
+
+  async function generate(item: DraftItem, target: GenerationTarget) {
+    setError('');
+    setDone('');
+    setBusy((current) => ({ ...current, [item.id]: true }));
+    try {
+      const token = getAccessToken();
+      if (!token) throw new Error('Chưa đăng nhập. Đăng nhập lại.');
+      const outcome = await runGeneration(token, item, clientId, target, (question) => window.confirm(question));
+      if (outcome.status === 'cancelled') return;
+      setDrafts((current) => current.map((row) => (row.id === item.id ? outcome.item : row)));
+      if (outcome.status === 'pending') {
+        setError(outcome.message);
+        return;
+      }
+      setDone(outcome.message);
+      await reload(clientId);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Không thực hiện được.');
+    } finally {
+      setBusy((current) => ({ ...current, [item.id]: false }));
     }
   }
 
@@ -134,7 +162,12 @@ function GenerationBody() {
       </Card>
       {error ? <p className="error" role="alert">{error}</p> : null}
       {done ? <div className="maa-callout maa-callout--ok" role="status">{done}</div> : null}
-      {drafts.map((item) => (
+      {drafts.map((item) => {
+        const target = draftTarget(item);
+        const variable = variables[item.id] ?? 'hook';
+        const variantTarget: GenerationTarget = { kind: 'variants', variable };
+        const working = Boolean(busy[item.id]);
+        return (
         <Card key={item.id}>
           <p>Trạng thái: {item.status === 'draft' ? 'Nháp' : item.status}</p>
           <p>{item.caption || item.script || 'Chưa có nội dung.'}</p>
@@ -146,18 +179,35 @@ function GenerationBody() {
               <li key={reason.code + (reason.raw ?? '')}>{reason.message}</li>
             ))}
           </ul>
-          <Button
-            onClick={() =>
-              run(async () => {
-                const token = getAccessToken();
-                if (!token) throw new Error('Chưa đăng nhập. Đăng nhập lại.');
-                if (item.brief && format === 'reel') await generateReels(token, item.id, clientId);
-                else await generateCaption(token, item.id, clientId);
-              }, 'Đã sinh nháp.')
-            }
-          >
-            Sinh nháp
+          <Button disabled={working} onClick={() => void generate(item, target)}>
+            {working ? 'Đang sinh…' : hasGenerated(item, target) ? 'Sinh lại' : 'Sinh nháp'}
           </Button>
+          {(item.variants ?? []).map((variant) => (
+            <p key={variant.id}>
+              Biến thể {variant.variant_key}: {variant.caption || '—'}
+            </p>
+          ))}
+          {item.caption ? (
+            <>
+              <FormField id={`gen-variant-${item.id}`} label="Yếu tố thay đổi của biến thể">
+                <Select
+                  id={`gen-variant-${item.id}`}
+                  value={variable}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setVariables((current) => ({ ...current, [item.id]: value }));
+                  }}
+                >
+                  {VARIANT_VARIABLES.map((option) => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </Select>
+              </FormField>
+              <Button disabled={working} onClick={() => void generate(item, variantTarget)}>
+                {hasGenerated(item, variantTarget) ? 'Sinh lại biến thể' : 'Sinh biến thể'}
+              </Button>
+            </>
+          ) : null}
           <ContentAssetPanel
             clientId={clientId}
             itemId={item.id}
@@ -209,7 +259,8 @@ function GenerationBody() {
             </>
           ) : null}
         </Card>
-      ))}
+        );
+      })}
     </>
   );
 }
