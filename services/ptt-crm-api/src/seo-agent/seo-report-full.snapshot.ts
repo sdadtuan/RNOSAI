@@ -6,7 +6,7 @@ import { pdfHealth } from './seo-report-pdf';
 import { reportIndexRate } from './seo-report-index-rate';
 import { seoReportMonthPeriod } from './seo-report-period';
 import { findUnverifiedNumbers } from './seo-monthly-report.util';
-import { snapshotNumberKeys } from './seo-report-full.figures';
+import { combineHealth, contentQualityOf, snapshotNumberKeys } from './seo-report-full.figures';
 import {
   FULL_REPORT_SCHEMA_VERSION,
   FullReportSnapshot,
@@ -48,8 +48,6 @@ export interface SnapshotReaderBag {
   acceptance: FullReportSnapshot['acceptance'];
 }
 
-const HEALTH_WEIGHTS = { existing: 0.7, content: 0.3 };
-
 export function assembleFullSnapshot(bag: SnapshotReaderBag): FullReportSnapshot {
   const bounds = seoReportMonthPeriod(bag.period);
   if (!bounds) throw new Error('invalid_period');
@@ -75,7 +73,7 @@ export function assembleFullSnapshot(bag: SnapshotReaderBag): FullReportSnapshot
     sitemapXmlCount: bag.indexing?.sitemapXmlUrlCount ?? null,
     kpi11: bag.indexing?.sitemapUrlCount ?? null,
   });
-  const quality = contentQuality(bag.content);
+  const quality = contentQualityOf(bag.content);
   const existing = bag.monthly ? pdfHealth(bag.monthly)?.score ?? null : null;
   const values = collectValues(bag, range, index);
   const narrative = narrativeOf(bag);
@@ -204,36 +202,6 @@ function numberValue(
 
 function num(value: number | null | undefined): number | null {
   return value == null || !Number.isFinite(value) ? null : value;
-}
-
-function contentQuality(content: ContentPeriodReport | null): FullReportSnapshot['contentQuality'] {
-  const scores = (content?.audit ?? [])
-    .map((row) => Number(row.qualityScore))
-    .filter((score) => Number.isFinite(score));
-  if (!content || scores.length === 0) {
-    return { score: null, pages: null, reason: content?.auditReason || 'chưa crawl audit nội dung trong kỳ' };
-  }
-  const score = Math.round((scores.reduce((sum, item) => sum + item, 0) / scores.length) * 10) / 10;
-  return { score, pages: scores.length, reason: null };
-}
-
-function combineHealth(existing: number | null, content: number | null): FullReportSnapshot['health'] {
-  if (existing != null && content != null) {
-    return {
-      score: Math.round(existing * HEALTH_WEIGHTS.existing + content * HEALTH_WEIGHTS.content),
-      existing,
-      content,
-      note: 'Điểm sức khoẻ tổng = 70% điểm PDF tóm tắt + 30% điểm chất lượng nội dung.',
-      weights: HEALTH_WEIGHTS,
-    };
-  }
-  if (existing != null) {
-    return { score: existing, existing, content: null, note: 'Chỉ có điểm PDF tóm tắt. Điểm chất lượng nội dung chưa có dữ liệu.', weights: HEALTH_WEIGHTS };
-  }
-  if (content != null) {
-    return { score: content, existing: null, content, note: 'Chỉ có điểm chất lượng nội dung. Điểm PDF tóm tắt chưa có dữ liệu.', weights: HEALTH_WEIGHTS };
-  }
-  return { score: null, existing: null, content: null, note: 'Chưa có dữ liệu. Lý do: thiếu cả điểm PDF tóm tắt và điểm chất lượng nội dung.', weights: HEALTH_WEIGHTS };
 }
 
 function narrativeOf(bag: SnapshotReaderBag): FullReportSnapshot['narrative'] {
