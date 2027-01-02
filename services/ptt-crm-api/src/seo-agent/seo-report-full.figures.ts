@@ -1,3 +1,4 @@
+import { findUnverifiedNumbers } from './seo-monthly-report.util';
 import { FullReportSnapshot } from './seo-report-full.types';
 
 export interface Wf05Engine {
@@ -204,43 +205,97 @@ export function derivedFigures(snapshot: FullReportSnapshot): Array<[string, str
   ];
 }
 
-function walk(value: unknown, out: Set<number>): void {
+function walk(value: unknown, out: Set<number>, visit?: (n: number, key: string, parent: string) => void, key = '', parent = ''): void {
   if (typeof value === 'number' && Number.isFinite(value)) {
     out.add(value);
+    visit?.(value, key, parent);
     return;
   }
   if (typeof value === 'string' && /^-?\d+(?:[.,]\d+)?$/.test(value.trim())) {
     const parsed = Number(value.trim().replace(',', '.'));
-    if (Number.isFinite(parsed)) out.add(parsed);
+    if (Number.isFinite(parsed)) {
+      out.add(parsed);
+      visit?.(parsed, key, parent);
+    }
     return;
   }
   if (Array.isArray(value)) {
-    for (const item of value) walk(item, out);
+    for (const item of value) walk(item, out, visit, key, parent);
     return;
   }
   if (value && typeof value === 'object') {
-    for (const item of Object.values(value)) walk(item, out);
+    for (const [name, item] of Object.entries(value)) walk(item, out, visit, name, key);
+  }
+}
+
+function walkSnapshot(snapshot: FullReportSnapshot, out: Set<number>, visit?: (n: number, key: string, parent: string) => void): void {
+  for (const row of snapshot.values) if (row.status !== 'missing') walk(row.value, out, visit, row.key);
+  walk(snapshot.sources.map((row) => (row.key === 'ai' ? verifiedAiPayload(snapshot) : row.key === 'monthly' ? verifiedMonthlyPayload(row.payload) : row.payload)), out, visit);
+  walk(snapshot.acceptance, out, visit);
+  walk(reportQuality(snapshot), out, visit);
+  // The fixed weights are not data, and rounding 0.3 would make every 0 look verified.
+  const { weights: _weights, ...health } = reportHealth(snapshot);
+  walk(health, out, visit);
+  walk(snapshot.indexRate, out, visit, 'indexRate');
+}
+
+const isZeroKey = (key: string) => Number(key) === 0;
+const isSmallFraction = (n: number) => n !== 0 && Math.abs(n) < 0.5;
+
+function addRounded(keys: Set<string>, n: number): void {
+  for (const key of [n.toFixed(2), Math.round(n).toFixed(2), (Math.round(n * 10) / 10).toFixed(2)]) {
+    // A nonzero fraction below 0.5 never verifies the number 0.
+    if (isSmallFraction(n) && isZeroKey(key)) continue;
+    keys.add(key);
   }
 }
 
 /** Number keys in the same form `findUnverifiedNumbers` compares. */
 export function snapshotNumberKeys(snapshot: FullReportSnapshot): string[] {
   const raw = new Set<number>();
-  walk(snapshot.values.filter((row) => row.status !== 'missing').map((row) => row.value), raw);
-  walk(snapshot.sources.map((row) => (row.key === 'ai' ? verifiedAiPayload(snapshot) : row.key === 'monthly' ? verifiedMonthlyPayload(row.payload) : row.payload)), raw);
-  walk(snapshot.acceptance, raw);
-  walk(reportQuality(snapshot), raw);
-  // The fixed weights are not data, and rounding 0.3 would make every 0 look verified.
-  const { weights: _weights, ...health } = reportHealth(snapshot);
-  walk(health, raw);
-  walk(snapshot.indexRate, raw);
+  walkSnapshot(snapshot, raw);
   const keys = new Set<string>();
-  for (const n of raw) {
-    keys.add(n.toFixed(2));
-    keys.add(Math.round(n).toFixed(2));
-    keys.add((Math.round(n * 10) / 10).toFixed(2));
-  }
+  for (const n of raw) addRounded(keys, n);
   return [...keys];
+}
+
+/** KPI 6 (CWV pass rate), 9 (CTR) and 17 (AI mention rate) are stored as ratios. */
+const RATIO_KPIS = new Set(['6', '9', '17']);
+
+function isRatioField(key: string, parent: string): boolean {
+  if (parent === 'kpis' || parent === 'previousKpis') return RATIO_KPIS.has(key);
+  if (/(mention|cite|citation)_?rate$/i.test(key)) return false;
+  return /(?:^|_|[a-z])(?:ctr|Ctr|CTR)$/.test(key) || /(?:^|_|[a-z])(?:[Rr]ate|[Rr]atio)$/.test(key);
+}
+
+/** Keys for numbers written with `%`. Ratios count as ratio × 100; only a real zero ratio verifies 0%. */
+export function snapshotPercentKeys(snapshot: FullReportSnapshot): string[] {
+  const keys = new Set<string>();
+  const addPercent = (percent: number, real: boolean) => {
+    const found = new Set<string>();
+    addRounded(found, Math.abs(percent));
+    for (const key of found) if (real || !isZeroKey(key)) keys.add(key);
+  };
+  walkSnapshot(snapshot, new Set<number>(), (n, key, parent) => {
+    if (isRatioField(key, parent)) {
+      addPercent(n * 100, n === 0);
+      return;
+    }
+    if (isSmallFraction(n)) return;
+    const found = new Set<string>();
+    addRounded(found, n);
+    for (const item of found) if (!isZeroKey(item) || /pct$|percent/i.test(key)) keys.add(item);
+  });
+  // GA4 stores its session change only as a label such as "-12.5%".
+  const ga4 = payload<{ sessionsChangeLabel?: string | null }>(snapshot, 'ga4')
+    ?? payload<{ ga4?: { sessionsChangeLabel?: string | null } | null }>(snapshot, 'monthly')?.ga4;
+  const change = /^[+-]?(\d+(?:\.\d+)?)%$/.exec(String(ga4?.sessionsChangeLabel ?? '').trim());
+  if (change) addPercent(Number(change[1]), Number(change[1]) === 0);
+  return [...keys];
+}
+
+export function unverifiedSnapshotNumbers(texts: string[], snapshot: FullReportSnapshot): string[] {
+  return findUnverifiedNumbers(texts, snapshotNumberKeys(snapshot), snapshotPercentKeys(snapshot));
 }
 
 /** Drops the placeholder zeros that AI readers send for missing data. */

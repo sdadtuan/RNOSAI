@@ -1,3 +1,4 @@
+import { refreshSeoFlags } from './seo-flag-overlay';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { assertAutomationApprover } from '../automation-engine/automation-approver.util';
 import { ClientScope, assertClientAllowed } from './seo-scope.util';
@@ -129,7 +130,8 @@ export class SeoReportFullService {
     const acceptanceRows = await this.repo.listAcceptance(customerId, period, true);
     const narrativeText = narrativeTextOf(monthly.value);
     const unverified = monthly.value?.snapshot
-      ? findUnverifiedNumbers(narrativeText ? [narrativeText] : [], allowedNumberKeys(monthly.value.snapshot))
+      // Percentages are checked against every source ratio once the snapshot is assembled.
+      ? findUnverifiedNumbers(narrativeText ? [narrativeText.replace(/\d[\d.,]*[ \u00a0]?%/g, ' ')] : [], allowedNumberKeys(monthly.value.snapshot))
       : [];
     return {
       customerId,
@@ -180,6 +182,7 @@ export class SeoReportFullService {
   }
 
   async scheduleDrafts(now = new Date()) {
+    await refreshSeoFlags();
     if (!seoReportFullEnabled()) return { enabled: false, created: 0, skipped: 0, reason: 'SEO_REPORT_FULL_ENABLED đang tắt.' };
     if (!isFirstThreeWeekdaysOfMonth(now)) return { enabled: true, created: 0, skipped: 0, reason: 'ngoài 3 ngày làm việc đầu tháng' };
     if (!(await this.repo.tablesReady())) return { enabled: true, created: 0, skipped: 0, reason: 'bảng GĐ4 chưa có' };

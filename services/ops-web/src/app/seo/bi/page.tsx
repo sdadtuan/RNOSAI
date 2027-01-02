@@ -27,6 +27,7 @@ import { canViewSeoBi } from '@/lib/seo/caps';
 import { seoClientOptionLabel } from '@/lib/seo-uat-batch5-5';
 import { fillGscCalendarDays, ga4MetricLabel } from '@/lib/seo-uat-consolidated';
 import { seoGa4ReportEnabled } from '@/lib/seo/flags';
+import { useSeoRuntimeFlags } from '@/lib/seo/use-seo-runtime-flags';
 
 export default function SeoBiPage() {
   return (
@@ -43,6 +44,7 @@ export default function SeoBiPage() {
 }
 
 function SeoBiContent() {
+  useSeoRuntimeFlags();
   const router = useRouter();
   const searchParams = useSearchParams();
   const [user, setUser] = useState<StoredStaffUser | null>(null);

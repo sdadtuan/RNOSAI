@@ -2,7 +2,9 @@
 
 Mỗi cờ mặc định **TẮT**. Chỉ giá trị `1` hoặc `true` mới bật. Khi tắt, màn hình và báo cáo hiện tại giữ nguyên.
 
-| Cờ backend | Cờ frontend | Mặc định | Đã nối vào luồng? |
+CEO bật/tắt các cờ này trên `/crm/ceo/feature-flags?tab=seo`. ops-web đọc cờ lúc chạy từ API, nên các biến `NEXT_PUBLIC_SEO_*_ENABLED` trong tài liệu này không còn được dùng. Xem `docs/seo-flags-admin-ui.md`.
+
+| Cờ backend | Cờ frontend (không còn dùng) | Mặc định | Đã nối vào luồng? |
 |---|---|---|---|
 | `SEO_REPORT_MANUAL_INPUTS_ENABLED` | `NEXT_PUBLIC_SEO_REPORT_MANUAL_INPUTS_ENABLED` | TẮT | Có, từ GĐ1-A. Tab MH20 và API nhập tay |
 | `SEO_GSC_INDEX_ENABLED` | `NEXT_PUBLIC_SEO_GSC_INDEX_ENABLED` | TẮT | Có, từ GĐ1-B. WF16, tab MH04 và KPI 11–12. KPI 11 chỉ lấy số URL đã gửi từ snapshot Sitemaps API. Khi tắt, `/seo/technical` giữ nguyên và KPI 11–12 vẫn "Chưa có dữ liệu" |
@@ -23,4 +25,4 @@ Không bật cờ trên staging hoặc production trong các đợt GĐ0/GĐ1/G�
 
 GĐ1-F và GĐ2-G chưa bật cờ. Thứ tự bật đề xuất của GĐ2, chỉ sau khi owner duyệt: mapping, đối thủ/backlink, Trends, depth 100. Chi tiết nằm trong `docs/seo-report-deploy-gd2.md`.
 
-GĐ3-B đã nối `SEO_GSC_AI_ENABLED` vào WF21 và hàm đọc GSC AI. Tab MH14 sẽ hiện khi ít nhất một trong hai cờ bật. Thứ tự bật đề xuất của GĐ3, chỉ sau khi owner duyệt: `SEO_GSC_AI_ENABLED`, rồi `SEO_AI_OVERVIEW_ENABLED`. Cờ báo cáo SEO không thêm vào trang quản lý cờ.
+GĐ3-B đã nối `SEO_GSC_AI_ENABLED` vào WF21 và hàm đọc GSC AI. Tab MH14 sẽ hiện khi ít nhất một trong hai cờ bật. Thứ tự bật đề xuất của GĐ3, chỉ sau khi owner duyệt: `SEO_GSC_AI_ENABLED`, rồi `SEO_AI_OVERVIEW_ENABLED`.

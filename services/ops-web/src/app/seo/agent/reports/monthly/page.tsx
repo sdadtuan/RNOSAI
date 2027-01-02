@@ -8,6 +8,7 @@ import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
 import { ApiError } from '@/lib/api';
 import { canConfigureSeoSettings, canViewSeoHub } from '@/lib/seo/caps';
 import { seoReportFullEnabled, seoReportManualInputsEnabled } from '@/lib/seo/flags';
+import { useSeoRuntimeFlags } from '@/lib/seo/use-seo-runtime-flags';
 import { ManualInputsTab } from '@/components/seo-report/ManualInputsTab';
 import {
   downloadMonthlyReport,
@@ -52,6 +53,7 @@ function narrativeMessage(result: MonthlyNarrativeResult): string {
 }
 
 function MonthlyInner() {
+  useSeoRuntimeFlags();
   const router = useRouter();
   const params = useSearchParams();
   const { user, token, loading, error, logout } = useAdminCrmAuth((staff) => canViewSeoHub(staff));

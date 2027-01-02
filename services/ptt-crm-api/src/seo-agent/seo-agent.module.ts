@@ -1,3 +1,4 @@
+import { SeoFlagsRuntimeModule } from './seo-flags.runtime';
 import { Module } from '@nestjs/common';
 import { StaffAuthModule } from '../staff-auth/staff-auth.module';
 import { StaffNotificationsModule } from '../staff-notifications/staff-notifications.module';
@@ -54,7 +55,7 @@ import { SeoReportFullScheduleController } from './seo-report-full.schedule.cont
 import { SeoCronSecretGuard } from '../seo-cron/seo-cron-secret.guard';
 
 @Module({
-  imports: [StaffAuthModule, StaffClientScopeModule, StaffNotificationsModule],
+  imports: [SeoFlagsRuntimeModule, StaffAuthModule, StaffClientScopeModule, StaffNotificationsModule],
   // Static report routes must register before SeoAgentController `reports/:id`,
   // otherwise Nest treats "indexing", "ga4", and the other source screens as a report id.
   controllers: [SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController, SeoCompetitorProfilesController, SeoBacklinksController, SeoCompetitorMetricsController, SeoKeywordMappingController, SeoTrendsController, SeoRankDepthController, SeoGscAiController, SeoAiOverviewController, SeoAiVisibilityController, SeoReportFullController, SeoReportFullScheduleController, SeoAgentController],

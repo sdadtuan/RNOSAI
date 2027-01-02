@@ -1,7 +1,8 @@
-/** GĐ1-A manual inputs. Default off. Only 1 or true enables the API and the MH20 tab. */
+import { seoFlagOn } from './seo-flag-overlay';
+
+/** GĐ1-A manual inputs. Default off. Enables the API and the MH20 tab. */
 export function seoReportManualInputsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = (env.SEO_REPORT_MANUAL_INPUTS_ENABLED ?? '0').trim().toLowerCase();
-  return raw === '1' || raw === 'true';
+  return seoFlagOn('SEO_REPORT_MANUAL_INPUTS_ENABLED', env);
 }
 
 export const SEO_REPORT_SOURCE_STATUSES = [

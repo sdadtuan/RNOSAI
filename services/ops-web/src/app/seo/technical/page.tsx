@@ -29,6 +29,7 @@ import {
 } from '@/lib/auth';
 import { canViewSeoTechnical, canWriteSeoTechnical } from '@/lib/seo/caps';
 import { seoGscIndexEnabled, seoPsiDesktopEnabled } from '@/lib/seo/flags';
+import { useSeoRuntimeFlags } from '@/lib/seo/use-seo-runtime-flags';
 import { IndexingTab } from '@/components/seo-report/IndexingTab';
 import { cwvCaptureMessage, nextSeoCustomerSearch, pickSeoCustomerId } from '@/lib/seo-uat-batch3';
 import { seoClientOptionLabel, seoStatusLabelVi } from '@/lib/seo-uat-batch5-5';
@@ -57,6 +58,7 @@ export default function SeoTechnicalPage() {
 }
 
 function SeoTechnicalContent() {
+  useSeoRuntimeFlags();
   const router = useRouter();
   const searchParams = useSearchParams();
   const indexingOn = seoGscIndexEnabled();

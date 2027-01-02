@@ -23,6 +23,7 @@ import {
 } from '@/lib/auth';
 import { canViewSeoAuthority, canWriteSeo } from '@/lib/seo/caps';
 import { seoCompetitorEnabled } from '@/lib/seo/flags';
+import { useSeoRuntimeFlags } from '@/lib/seo/use-seo-runtime-flags';
 import { previousSeoReportPeriod } from '@/lib/seo/report-period';
 import { CompetitorProfilesTab } from '@/components/seo-report/CompetitorProfilesTab';
 import { BacklinkMonthBlock } from '@/components/seo-report/BacklinkMonthBlock';
@@ -46,6 +47,7 @@ export default function SeoAuthorityPage() {
 }
 
 function SeoAuthorityContent() {
+  useSeoRuntimeFlags();
   const router = useRouter();
   const searchParams = useSearchParams();
   const fileRef = useRef<HTMLInputElement>(null);

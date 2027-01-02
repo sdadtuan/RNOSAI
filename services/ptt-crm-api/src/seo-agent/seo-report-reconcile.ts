@@ -1,5 +1,4 @@
-import { findUnverifiedNumbers } from './seo-monthly-report.util';
-import { derivedFigures, snapshotNumberKeys } from './seo-report-full.figures';
+import { derivedFigures, unverifiedSnapshotNumbers } from './seo-report-full.figures';
 import { FullReportModel } from './seo-report-full.model';
 import { FullReportSnapshot } from './seo-report-full.types';
 
@@ -186,7 +185,7 @@ function cl12(snapshot: FullReportSnapshot, model: FullReportModel): ReconcileRe
 
 function cl13(snapshot: FullReportSnapshot, model: FullReportModel): ReconcileResult {
   const texts = [snapshot.narrative.text, ...model.chapters.filter((chapter) => chapter.id === '01').flatMap((chapter) => chapter.notes)].filter((text): text is string => typeof text === 'string' && text.length > 0 && !text.startsWith('Chưa có dữ liệu'));
-  const unknown = findUnverifiedNumbers(texts, snapshotNumberKeys(snapshot));
+  const unknown = unverifiedSnapshotNumbers(texts, snapshot);
   const passed = snapshot.narrative.unverified.length === 0 && unknown.length === 0;
   return result('CL13', passed, passed ? 'Số trong phần chữ thuộc snapshot.' : 'Số trong phần chữ không thuộc snapshot.', { unknown, unverified: snapshot.narrative.unverified });
 }

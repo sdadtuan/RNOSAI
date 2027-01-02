@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { fetchContentAuditReport, type ContentPeriodReport } from '@/lib/seo-agent-api';
 import { ErrorCard, SkeletonRows } from '@/components/seo-agent/bits';
 import { seoReportFullEnabled } from '@/lib/seo/flags';
+import { useSeoRuntimeFlags } from '@/lib/seo/use-seo-runtime-flags';
 import { AcceptanceChecklist } from '@/components/seo-report/AcceptanceChecklist';
 
 function showCount(value: number | null | undefined): string {
@@ -26,6 +27,7 @@ export function ContentAuditTab({
   canWrite?: boolean;
   canApprove?: boolean;
 }) {
+  useSeoRuntimeFlags();
   const [pageType, setPageType] = useState('');
   const [data, setData] = useState<ContentPeriodReport | null>(null);
   const [error, setError] = useState('');

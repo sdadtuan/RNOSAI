@@ -27,6 +27,7 @@ import {
 } from '@/lib/auth';
 import { canViewSeoRanks, canWriteSeo } from '@/lib/seo/caps';
 import { seoCompetitorEnabled, seoRankDepth100Enabled } from '@/lib/seo/flags';
+import { useSeoRuntimeFlags } from '@/lib/seo/use-seo-runtime-flags';
 import { previousSeoReportPeriod } from '@/lib/seo/report-period';
 import { seoFetch } from '@/lib/seo-agent-api';
 import { fetchCompetitorMetrics, type CompetitorMetricsScreen } from '@/lib/seo-agent-api';
@@ -51,6 +52,7 @@ export default function SeoRanksPage() {
 }
 
 function SeoRanksContent() {
+  useSeoRuntimeFlags();
   const router = useRouter();
   const searchParams = useSearchParams();
   const fileRef = useRef<HTMLInputElement>(null);

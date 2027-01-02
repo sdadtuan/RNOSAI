@@ -69,14 +69,16 @@ vi.mock('@/lib/seo-agent-api', () => ({
 import SeoContentPipelinePage from '@/app/seo/content/page';
 import SeoContentDetailPage from '@/app/seo/content/[id]/page';
 
+import { setSeoRuntimeFlags } from './runtime-flags';
+
 beforeEach(() => {
   localStorage.setItem('ptt_ops_access_token', 'tok');
-  process.env.NEXT_PUBLIC_SEO_CONTENT_AUDIT_DETAIL_ENABLED = '1';
+  setSeoRuntimeFlags({ SEO_CONTENT_AUDIT_DETAIL_ENABLED: { enabled: true } });
 });
 
 afterEach(() => {
   cleanup();
-  delete process.env.NEXT_PUBLIC_SEO_CONTENT_AUDIT_DETAIL_ENABLED;
+  setSeoRuntimeFlags(null);
 });
 
 describe('MH07 and MH06 when content audit is on', () => {
