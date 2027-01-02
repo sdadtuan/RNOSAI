@@ -39,40 +39,169 @@ export function clientBacklink(snapshot: FullReportSnapshot): { backlinks: numbe
   };
 }
 
-export function wf05Engines(snapshot: FullReportSnapshot): Wf05Engine[] {
-  const ai = payload<{ wf05?: { engines?: Array<{ engine?: string; results?: number | null; brandMentioned?: number | null; ownDomainCited?: number | null }> } }>(snapshot, 'ai');
+export const WF05_ENGINE_MISSING = 'chưa có kết quả WF05 của engine này trong kỳ';
+const HEALTH_WEIGHTS = { existing: 0.7, content: 0.3 };
+
+/** A stored number, or null. Unlike Number(), null and blank text never become 0. */
+export function storedNumber(value: unknown): number | null {
+  if (typeof value === 'string' && value.trim() !== '') value = Number(value);
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function sourceReason(snapshot: FullReportSnapshot, key: string): string | null {
+  return snapshot.sources.find((row) => row.key === key)?.reason || null;
+}
+
+type AiPayload = {
+  aiOverview?: { checkedQueries?: number | null; reason?: string | null } | null;
+  wf05?: { reason?: string | null; engines?: Array<{ engine?: string; results?: number | null; brandMentioned?: number | null; ownDomainCited?: number | null }> } | null;
+};
+type ContentPayload = { audit?: Array<{ qualityScore?: unknown }>; auditReason?: string | null };
+
+/** Readers send checkedQueries = 0 when nothing was checked. */
+export function aiOverviewCount(snapshot: FullReportSnapshot): number | null {
+  const checked = storedNumber(payload<AiPayload>(snapshot, 'ai')?.aiOverview?.checkedQueries);
+  return checked != null && checked > 0 ? checked : null;
+}
+
+export function aiOverviewReason(snapshot: FullReportSnapshot): string {
+  return payload<AiPayload>(snapshot, 'ai')?.aiOverview?.reason || sourceReason(snapshot, 'ai') || 'chưa kiểm AI Overview';
+}
+
+export interface Wf05EngineState {
+  engine: string;
+  data: Wf05Engine | null;
+  reason: string | null;
+}
+
+export function wf05Engines(snapshot: FullReportSnapshot): Wf05EngineState[] {
+  const ai = payload<AiPayload>(snapshot, 'ai');
   return (ai?.wf05?.engines ?? [])
     .filter((row) => row.engine)
-    .map((row) => ({
-      engine: String(row.engine),
-      results: Number(row.results ?? 0),
-      brandMentioned: Number(row.brandMentioned ?? 0),
-      ownDomainCited: Number(row.ownDomainCited ?? 0),
-    }));
+    .map((row) => {
+      const engine = String(row.engine);
+      const results = storedNumber(row.results);
+      const brandMentioned = storedNumber(row.brandMentioned);
+      const ownDomainCited = storedNumber(row.ownDomainCited);
+      if (results == null || results <= 0) return { engine, data: null, reason: WF05_ENGINE_MISSING };
+      if (brandMentioned == null || ownDomainCited == null) {
+        return { engine, data: null, reason: 'thiếu số lần nhắc thương hiệu hoặc trích domain của engine này' };
+      }
+      return { engine, data: { engine, results, brandMentioned, ownDomainCited }, reason: null };
+    });
 }
 
 export function wf05Display(engine: Wf05Engine): string {
   return `${engine.engine}: ${engine.results} kết quả, nhắc thương hiệu ${engine.brandMentioned}, trích domain ${engine.ownDomainCited}`;
 }
 
+/** An empty list only counts as 0 after a technical audit ran in the period. */
+export function issueCount(snapshot: FullReportSnapshot): number | null {
+  const monthly = payload<{ issues?: unknown[]; technicalAudit?: unknown }>(snapshot, 'monthly');
+  if (!Array.isArray(monthly?.issues)) return null;
+  return monthly.issues.length > 0 || monthly.technicalAudit ? monthly.issues.length : null;
+}
+
+function listedCount(snapshot: FullReportSnapshot, key: string, rows: unknown[] | undefined, reason: string | null | undefined): number | null {
+  if (!Array.isArray(rows)) return null;
+  if (rows.length === 0 && (reason || sourceReason(snapshot, key))) return null;
+  return rows.length;
+}
+
 export function mappingCount(snapshot: FullReportSnapshot): number | null {
-  const mapping = payload<{ approved?: unknown[] }>(snapshot, 'mapping');
-  return mapping?.approved ? mapping.approved.length : null;
+  const mapping = payload<{ approved?: unknown[]; reason?: string | null }>(snapshot, 'mapping');
+  return listedCount(snapshot, 'mapping', mapping?.approved, mapping?.reason);
 }
 
 export function profileCount(snapshot: FullReportSnapshot): number | null {
-  const profiles = payload<{ comparison?: unknown[] }>(snapshot, 'profiles');
-  return profiles?.comparison ? profiles.comparison.length : null;
+  const profiles = payload<{ comparison?: unknown[]; reason?: string | null }>(snapshot, 'profiles');
+  return listedCount(snapshot, 'profiles', profiles?.comparison, profiles?.reason);
 }
 
 export function auditCount(snapshot: FullReportSnapshot): number | null {
-  const content = payload<{ audit?: unknown[] }>(snapshot, 'content');
-  return content?.audit ? content.audit.length : null;
+  const audit = payload<ContentPayload>(snapshot, 'content')?.audit;
+  return Array.isArray(audit) && audit.length > 0 ? audit.length : null;
 }
 
+/** Zero gaps is a real result only when ranks were checked in the period. */
 export function gapCount(snapshot: FullReportSnapshot): number | null {
-  const metrics = payload<{ gaps?: unknown[] }>(snapshot, 'metrics');
-  return metrics?.gaps ? metrics.gaps.length : null;
+  const metrics = payload<{ gaps?: unknown[]; ranks?: unknown[] }>(snapshot, 'metrics');
+  if (!Array.isArray(metrics?.gaps)) return null;
+  if (metrics.gaps.length > 0) return metrics.gaps.length;
+  return Array.isArray(metrics.ranks) && metrics.ranks.length > 0 ? 0 : null;
+}
+
+export function contentQualityOf(content: ContentPayload | null): FullReportSnapshot['contentQuality'] {
+  const audit = content?.audit ?? [];
+  const scores = audit.map((row) => storedNumber(row?.qualityScore)).filter((score): score is number => score != null);
+  if (scores.length === 0) {
+    const fallback = audit.length > 0 ? 'các trang audit chưa có điểm chất lượng' : 'chưa crawl audit nội dung trong kỳ';
+    return { score: null, pages: null, reason: content?.auditReason || fallback };
+  }
+  const score = Math.round((scores.reduce((sum, item) => sum + item, 0) / scores.length) * 10) / 10;
+  return { score, pages: scores.length, reason: null };
+}
+
+export function combineHealth(existing: number | null, content: number | null): FullReportSnapshot['health'] {
+  if (existing != null && content != null) {
+    return {
+      score: Math.round(existing * HEALTH_WEIGHTS.existing + content * HEALTH_WEIGHTS.content),
+      existing,
+      content,
+      note: 'Điểm sức khoẻ tổng = 70% điểm PDF tóm tắt + 30% điểm chất lượng nội dung.',
+      weights: HEALTH_WEIGHTS,
+    };
+  }
+  if (existing != null) {
+    return { score: existing, existing, content: null, note: 'Chỉ có điểm PDF tóm tắt. Điểm chất lượng nội dung chưa có dữ liệu.', weights: HEALTH_WEIGHTS };
+  }
+  if (content != null) {
+    return { score: content, existing: null, content, note: 'Chỉ có điểm chất lượng nội dung. Điểm PDF tóm tắt chưa có dữ liệu.', weights: HEALTH_WEIGHTS };
+  }
+  return { score: null, existing: null, content: null, note: 'Chưa có dữ liệu. Lý do: thiếu cả điểm PDF tóm tắt và điểm chất lượng nội dung.', weights: HEALTH_WEIGHTS };
+}
+
+/** Recomputed from the stored audit rows: older snapshots counted unscored pages as 0. */
+export function reportQuality(snapshot: FullReportSnapshot): FullReportSnapshot['contentQuality'] {
+  const content = payload<ContentPayload>(snapshot, 'content');
+  return Array.isArray(content?.audit) ? contentQualityOf(content) : snapshot.contentQuality;
+}
+
+export function reportHealth(snapshot: FullReportSnapshot): FullReportSnapshot['health'] {
+  const content = payload<ContentPayload>(snapshot, 'content');
+  if (!Array.isArray(content?.audit)) return snapshot.health;
+  return combineHealth(snapshot.health.existing ?? null, contentQualityOf(content).score);
+}
+
+export function healthDisplay(health: FullReportSnapshot['health']): string | null {
+  return health.score == null ? null : `${health.score}. ${health.note || ''}`.trim();
+}
+
+/** Expected display of every figure derived from source payloads. null means missing data. */
+export function derivedFigures(snapshot: FullReportSnapshot): Array<[string, string | null]> {
+  const text = (value: number | null) => (value == null ? null : String(value));
+  const own = clientBacklink(snapshot);
+  const audit = auditCount(snapshot);
+  const overview = text(aiOverviewCount(snapshot));
+  const engines = wf05Engines(snapshot);
+  return [
+    ['issues', text(issueCount(snapshot))],
+    ['mapping', text(mappingCount(snapshot))],
+    ['profiles', text(profileCount(snapshot))],
+    ['backlinks', text(own.backlinks)],
+    ['domain_rank', text(own.domainRank)],
+    ['referring', text(own.referring)],
+    ['traffic', text(clientTraffic(snapshot))],
+    ['gap', text(gapCount(snapshot))],
+    ['ai_overview', overview],
+    ['ai_overview_sep', overview],
+    ['audit', audit == null ? null : `${audit} trang`],
+    ['quality', text(reportQuality(snapshot).score)],
+    ['health', healthDisplay(reportHealth(snapshot))],
+    ...(engines.length
+      ? engines.map((row): [string, string | null] => [`wf05_${row.engine}`, row.data ? wf05Display(row.data) : null])
+      : [['wf05', null] as [string, string | null]]),
+  ];
 }
 
 function walk(value: unknown, out: Set<number>): void {
@@ -97,11 +226,13 @@ function walk(value: unknown, out: Set<number>): void {
 /** Number keys in the same form `findUnverifiedNumbers` compares. */
 export function snapshotNumberKeys(snapshot: FullReportSnapshot): string[] {
   const raw = new Set<number>();
-  walk(snapshot.values.map((row) => row.value), raw);
-  walk(snapshot.sources.map((row) => row.payload), raw);
+  walk(snapshot.values.filter((row) => row.status !== 'missing').map((row) => row.value), raw);
+  walk(snapshot.sources.map((row) => (row.key === 'ai' ? verifiedAiPayload(snapshot) : row.key === 'monthly' ? verifiedMonthlyPayload(row.payload) : row.payload)), raw);
   walk(snapshot.acceptance, raw);
-  walk(snapshot.contentQuality, raw);
-  walk(snapshot.health, raw);
+  walk(reportQuality(snapshot), raw);
+  // The fixed weights are not data, and rounding 0.3 would make every 0 look verified.
+  const { weights: _weights, ...health } = reportHealth(snapshot);
+  walk(health, raw);
   walk(snapshot.indexRate, raw);
   const keys = new Set<string>();
   for (const n of raw) {
@@ -110,4 +241,24 @@ export function snapshotNumberKeys(snapshot: FullReportSnapshot): string[] {
     keys.add((Math.round(n * 10) / 10).toFixed(2));
   }
   return [...keys];
+}
+
+/** Drops the placeholder zeros that AI readers send for missing data. */
+function verifiedAiPayload(snapshot: FullReportSnapshot): unknown {
+  const ai = payload<AiPayload & { gscAi?: Record<string, unknown> | null }>(snapshot, 'ai');
+  if (!ai) return null;
+  const { checkedQueries: _placeholder, ...gscAi } = ai.gscAi ?? {};
+  return {
+    ...ai,
+    gscAi,
+    aiOverview: aiOverviewCount(snapshot) == null ? null : ai.aiOverview,
+    wf05: wf05Engines(snapshot).map((row) => row.data),
+  };
+}
+
+/** Monthly totals of 0 only mean that no CWV or GEO rows exist. */
+function verifiedMonthlyPayload(value: unknown): unknown {
+  if (!value || typeof value !== 'object') return value;
+  const monthly = value as { cwvTotal?: number; geoTotal?: number };
+  return { ...monthly, cwvTotal: monthly.cwvTotal || null, geoTotal: monthly.geoTotal || null };
 }

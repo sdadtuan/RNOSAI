@@ -1,7 +1,8 @@
 import PDFDocument from 'pdfkit';
 import { resolveReportFont } from './seo-report-file';
+import { storedNumber } from './seo-report-full.figures';
 import { buildFullReportModel, FullReportModel, ReportChapter, ReportItem } from './seo-report-full.model';
-import { FullReportSnapshot } from './seo-report-full.types';
+import { FullReportSnapshot, missingDisplay } from './seo-report-full.types';
 
 const PAGE: [number, number] = [1280, 720];
 const LEFT = 48;
@@ -128,10 +129,10 @@ function renderPass(
         doc.font('Regular').fontSize(11).fillColor('#5c6b66').text(`Trạng thái: ${chapter.status}`, LEFT, doc.y + 4, { width: WIDTH });
         const notes: Line[] = chapter.notes.map((note) => ({ text: note, font: 'Regular', size: 11, color: INK, gap: 6 }));
         const content = chapter.id === '08'
-          ? snapshot.sources.find((row) => row.key === 'content')?.payload as { audit?: Array<{ url?: string; qualityScore?: number }> } | null
+          ? snapshot.sources.find((row) => row.key === 'content')?.payload as { audit?: Array<{ url?: string; qualityScore?: unknown }> } | null
           : null;
         const audit: Line[] = (content?.audit ?? []).map((row) => ({
-          text: `${row.url || 'URL'} · điểm ${row.qualityScore ?? 'Chưa có dữ liệu'}`, font: 'Regular', size: 10, color: INK, gap: 2,
+          text: `${row.url || 'URL'} · ${storedNumber(row.qualityScore) == null ? missingDisplay('trang chưa có điểm chất lượng') : `điểm ${storedNumber(row.qualityScore)}`}`, font: 'Regular', size: 10, color: INK, gap: 2,
         }));
         const sourceLine: Line = { text: chapterSourceLine(snapshot, chapter), font: 'Regular', size: 9, color: MUTED, gap: 10 };
         const tail = [...notes, ...audit, sourceLine];

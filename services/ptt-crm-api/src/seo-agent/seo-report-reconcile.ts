@@ -1,5 +1,5 @@
 import { findUnverifiedNumbers } from './seo-monthly-report.util';
-import { auditCount, clientBacklink, clientTraffic, gapCount, mappingCount, profileCount, snapshotNumberKeys, wf05Display, wf05Engines } from './seo-report-full.figures';
+import { derivedFigures, snapshotNumberKeys } from './seo-report-full.figures';
 import { FullReportModel } from './seo-report-full.model';
 import { FullReportSnapshot } from './seo-report-full.types';
 
@@ -174,9 +174,14 @@ function cl11(snapshot: FullReportSnapshot): ReconcileResult {
 
 function cl12(snapshot: FullReportSnapshot, model: FullReportModel): ReconcileResult {
   const badValues = snapshot.values.filter((row) => row.status === 'missing' && (row.value === 0 || row.display === '0'));
-  const badItems = model.chapters.flatMap((chapter) => chapter.items.filter((item) => item.status === 'missing' && (item.value === 0 || item.display === '0')));
+  const items = model.chapters.flatMap((chapter) => chapter.items);
+  const absent = new Set(derivedFigures(snapshot).filter(([, value]) => value == null).map(([key]) => key));
+  const badItems = items.filter((item) => {
+    if (item.status === 'missing' && (item.value === 0 || item.display === '0')) return true;
+    return absent.has(item.key) && (item.status !== 'missing' || item.value != null || !item.display.startsWith('Chưa có dữ liệu'));
+  });
   const passed = badValues.length === 0 && badItems.length === 0;
-  return result('CL12', passed, passed ? 'Thiếu dữ liệu không bị thay bằng 0.' : 'Thiếu dữ liệu bị thay bằng 0.', { badValues: badValues.map((row) => row.key), badItems: badItems.map((row) => row.key) });
+  return result('CL12', passed, passed ? 'Thiếu dữ liệu không bị thay bằng 0.' : 'Thiếu dữ liệu bị thay bằng 0 hoặc hiện như có số.', { badValues: badValues.map((row) => row.key), badItems: badItems.map((row) => row.key) });
 }
 
 function cl13(snapshot: FullReportSnapshot, model: FullReportModel): ReconcileResult {
@@ -198,19 +203,7 @@ function cl15(snapshot: FullReportSnapshot, model: FullReportModel): ReconcileRe
     const item = items.find((row) => row.key === value.key);
     if (item && item.value !== value.value && String(item.value) !== String(value.value)) mismatches.push(value.key);
   }
-  const expected: Array<[string, string | null]> = [
-    ['mapping', mappingCount(snapshot) == null ? null : String(mappingCount(snapshot))],
-    ['profiles', profileCount(snapshot) == null ? null : String(profileCount(snapshot))],
-    ['backlinks', clientBacklink(snapshot).backlinks == null ? null : String(clientBacklink(snapshot).backlinks)],
-    ['domain_rank', clientBacklink(snapshot).domainRank == null ? null : String(clientBacklink(snapshot).domainRank)],
-    ['referring', clientBacklink(snapshot).referring == null ? null : String(clientBacklink(snapshot).referring)],
-    ['traffic', clientTraffic(snapshot) == null ? null : String(clientTraffic(snapshot))],
-    ['gap', gapCount(snapshot) == null ? null : String(gapCount(snapshot))],
-    ['audit', auditCount(snapshot) == null ? null : `${auditCount(snapshot)} trang`],
-    ['quality', snapshot.contentQuality.score == null ? null : String(snapshot.contentQuality.score)],
-  ];
-  for (const engine of wf05Engines(snapshot)) expected.push([`wf05_${engine.engine}`, wf05Display(engine)]);
-  for (const [key, value] of expected) {
+  for (const [key, value] of derivedFigures(snapshot)) {
     const item = items.find((row) => row.key === key);
     if (!item) continue;
     if (value == null) {
@@ -218,6 +211,9 @@ function cl15(snapshot: FullReportSnapshot, model: FullReportModel): ReconcileRe
     } else if (String(item.value) !== value && item.display !== value) {
       mismatches.push(key);
     }
+  }
+  for (const item of items) {
+    if (item.key.startsWith('wf05_') && item.status === 'ok' && !derivedFigures(snapshot).some(([key]) => key === item.key)) mismatches.push(item.key);
   }
   return result('CL15', mismatches.length === 0, mismatches.length ? 'Số trên report model khác snapshot nguồn.' : 'Số nguồn khớp report model.', { mismatches });
 }

@@ -1,5 +1,8 @@
 import { FullReportSnapshot, ReportValue, missingDisplay } from './seo-report-full.types';
-import { auditCount, clientBacklink, clientTraffic, gapCount, wf05Display, wf05Engines } from './seo-report-full.figures';
+import {
+  aiOverviewCount, aiOverviewReason, auditCount, clientBacklink, clientTraffic, gapCount, healthDisplay,
+  issueCount, mappingCount, profileCount, reportHealth, reportQuality, wf05Display, wf05Engines,
+} from './seo-report-full.figures';
 
 export interface ReportItem {
   key: string;
@@ -104,7 +107,7 @@ function chapter03(snapshot: FullReportSnapshot): ReportChapter {
     sitemapCompare?: Array<{ source: string; urlCount: number | null }>;
     inspectionProgress?: string | null;
   } | null;
-  const monthly = sourcePayload(snapshot, 'monthly') as { cwv?: unknown[]; issues?: unknown[]; kpis?: Record<string, number | null> } | null;
+  const monthly = sourcePayload(snapshot, 'monthly') as { cwv?: unknown[]; kpis?: Record<string, number | null> } | null;
   const items = [
     itemFrom(snapshot, 'kpi12'),
     itemFrom(snapshot, 'index_rate'),
@@ -116,7 +119,7 @@ function chapter03(snapshot: FullReportSnapshot): ReportChapter {
       ? indexing.sitemapCompare.map((row) => `${row.source}: ${row.urlCount == null ? missingDisplay('chưa có số') : row.urlCount}`).join('; ')
       : null, 'chưa đối chiếu sitemap', 'MH04', '/seo/technical?tab=indexing'),
     textItem('cwv', 'CWV', monthly?.cwv?.length ? `${monthly.cwv.length} mẫu CWV` : null, 'chưa có CWV', 'MH03', '/seo/technical'),
-    textItem('issues', 'Lỗi kỹ thuật', monthly?.issues ? `${monthly.issues.length}` : null, 'chưa có lỗi kỹ thuật đã lưu', 'MH03', '/seo/technical'),
+    textItem('issues', 'Lỗi kỹ thuật', figureText(issueCount(snapshot)), monthly ? 'chưa có technical audit và chưa có lỗi kỹ thuật đã lưu trong kỳ' : (sourceReason(snapshot, 'monthly') || 'chưa có lỗi kỹ thuật đã lưu'), 'MH03', '/seo/technical'),
   ];
   return finish('03', 'Kỹ thuật và index', items, [snapshot.indexRate.label || 'Tỷ lệ index theo quyết định GĐ1-B2. KPI 12 vẫn là số trang đã index.']);
 }
@@ -140,7 +143,7 @@ function chapter05(snapshot: FullReportSnapshot): ReportChapter {
   const trends = sourcePayload(snapshot, 'trends') as { snapshot?: { compare_period_label?: string } | null; reason?: string | null } | null;
   const depth = sourcePayload(snapshot, 'depth') as { top10?: number | null; top100?: number | null; top100Reason?: string | null; reason?: string | null } | null;
   const items = [
-    textItem('mapping', 'Mapping đã duyệt', mapping?.approved ? `${mapping.approved.length}` : null, mapping?.reason || sourceReason(snapshot, 'mapping') || 'chưa có mapping đã duyệt', 'MH09', '/seo/research'),
+    textItem('mapping', 'Mapping đã duyệt', figureText(mappingCount(snapshot)), mapping?.reason || sourceReason(snapshot, 'mapping') || 'chưa có mapping đã duyệt', 'MH09', '/seo/research'),
     textItem('trends', 'Trends', trends?.snapshot ? `kỳ so sánh ${trends.snapshot.compare_period_label || ''}`.trim() : null, trends?.reason || sourceReason(snapshot, 'trends') || 'chưa có dữ liệu Trends', 'MH10', '/seo/research?tab=trends'),
     textItem('top10', 'Top 10', depth?.top10 == null ? null : String(depth.top10), depth?.reason || sourceReason(snapshot, 'depth') || 'chưa có thứ hạng', 'MH11', '/seo/ranks'),
     textItem('top100', 'Top 100', depth?.top100 == null ? null : String(depth.top100), depth?.top100Reason || depth?.reason || 'chưa có Top 100', 'MH11', '/seo/ranks'),
@@ -151,14 +154,13 @@ function chapter05(snapshot: FullReportSnapshot): ReportChapter {
 function chapter06(snapshot: FullReportSnapshot): ReportChapter {
   const profiles = sourcePayload(snapshot, 'profiles') as { comparison?: unknown[]; reason?: string | null } | null;
   return finish('06', 'Đối thủ', [
-    textItem('profiles', 'Hồ sơ đối thủ đã duyệt', profiles?.comparison ? `${profiles.comparison.length}` : null, profiles?.reason || sourceReason(snapshot, 'profiles') || 'chưa có hồ sơ đối thủ đã duyệt', 'MH12', '/seo/authority'),
+    textItem('profiles', 'Hồ sơ đối thủ đã duyệt', figureText(profileCount(snapshot)), profiles?.reason || sourceReason(snapshot, 'profiles') || 'chưa có hồ sơ đối thủ đã duyệt', 'MH12', '/seo/authority'),
   ], []);
 }
 
 function chapter07(snapshot: FullReportSnapshot): ReportChapter {
   const backlinks = sourcePayload(snapshot, 'backlinks') as { reason?: string | null } | null;
   const metrics = sourcePayload(snapshot, 'metrics') as { reason?: string | null; trafficReason?: string | null; gapReason?: string | null } | null;
-  const ai = sourcePayload(snapshot, 'ai') as { aiOverview?: { checkedQueries?: number | null; reason?: string | null } } | null;
   const own = clientBacklink(snapshot);
   const traffic = clientTraffic(snapshot);
   const gaps = gapCount(snapshot);
@@ -168,7 +170,7 @@ function chapter07(snapshot: FullReportSnapshot): ReportChapter {
     textItem('referring', 'Referring domains', own.referring == null ? null : String(own.referring), backlinks?.reason || 'chưa có referring domains', 'MH12', '/seo/authority'),
     textItem('traffic', 'Lưu lượng ước tính', traffic == null ? null : String(traffic), metrics?.trafficReason || metrics?.reason || sourceReason(snapshot, 'metrics') || 'chưa có lưu lượng ước tính của domain khách', 'MH13', '/seo/authority'),
     textItem('gap', 'Keyword gap', gaps == null ? null : `${gaps}`, metrics?.gapReason || metrics?.reason || 'chưa có keyword gap', 'MH13', '/seo/authority'),
-    textItem('ai_overview', 'AI Overview', ai?.aiOverview?.checkedQueries == null ? null : String(ai.aiOverview.checkedQueries), ai?.aiOverview?.reason || sourceReason(snapshot, 'ai') || 'chưa kiểm AI Overview', 'MH14', '/seo/aeo?tab=ai-visibility'),
+    textItem('ai_overview', 'AI Overview', figureText(aiOverviewCount(snapshot)), aiOverviewReason(snapshot), 'MH14', '/seo/aeo?tab=ai-visibility'),
     placeholderItem('structure', 'Cấu trúc trang'),
     placeholderItem('content_strategy', 'Chiến lược nội dung'),
     placeholderItem('advantage', 'Lợi thế'),
@@ -179,35 +181,28 @@ function chapter07(snapshot: FullReportSnapshot): ReportChapter {
 
 function chapter08(snapshot: FullReportSnapshot): ReportChapter {
   const content = sourcePayload(snapshot, 'content') as { audit?: unknown[]; auditReason?: string | null } | null;
-  const quality = snapshot.contentQuality.score == null
-    ? missingDisplay(snapshot.contentQuality.reason || 'chưa có điểm chất lượng')
-    : String(snapshot.contentQuality.score);
-  const health = snapshot.health.score == null
-    ? (snapshot.health.note || missingDisplay('thiếu điểm sức khoẻ'))
-    : `${snapshot.health.score}. ${snapshot.health.note || ''}`.trim();
+  const quality = reportQuality(snapshot);
+  const health = reportHealth(snapshot);
   const checks = snapshot.acceptance.length
     ? snapshot.acceptance.map((row) => `${row.url} · ${row.checkItem}: ${row.passed ? 'đạt' : 'không đạt'}`).join('; ')
     : null;
   return finish('08', 'Chất lượng nội dung', [
     textItem('audit', 'Audit on-page', auditCount(snapshot) == null ? null : `${auditCount(snapshot)} trang`, content?.auditReason || 'chưa crawl audit nội dung', 'MH07', '/seo/content?tab=audit'),
-    textItem('quality', 'Điểm chất lượng nội dung', snapshot.contentQuality.score == null ? null : quality, snapshot.contentQuality.reason || 'chưa có điểm chất lượng', 'MH07', '/seo/content?tab=audit'),
-    textItem('health', 'Điểm sức khoẻ tổng', snapshot.health.score == null ? null : health, snapshot.health.note || 'thiếu điểm sức khoẻ', 'MH07', '/seo/content?tab=audit'),
+    textItem('quality', 'Điểm chất lượng nội dung', figureText(quality.score), quality.reason || 'chưa có điểm chất lượng', 'MH07', '/seo/content?tab=audit'),
+    textItem('health', 'Điểm sức khoẻ tổng', healthDisplay(health), health.note || 'thiếu điểm sức khoẻ', 'MH07', '/seo/content?tab=audit'),
     textItem('acceptance', 'Checklist nghiệm thu', checks, 'chưa có checklist đã duyệt', 'MH07', '/seo/content?tab=audit'),
-  ], [snapshot.health.note || '']);
+  ], [health.note || '']);
 }
 
 function chapter09(snapshot: FullReportSnapshot): ReportChapter {
-  const ai = sourcePayload(snapshot, 'ai') as {
-    aiOverview?: { checkedQueries?: number | null; reason?: string | null };
-    wf05?: { reason?: string | null };
-  } | null;
+  const ai = sourcePayload(snapshot, 'ai') as { wf05?: { reason?: string | null } } | null;
   const engines = wf05Engines(snapshot);
   const wf05Items = engines.length
-    ? engines.map((engine) => textItem(`wf05_${engine.engine}`, `WF05 ${engine.engine}`, wf05Display(engine), ai?.wf05?.reason || 'chưa có kết quả WF05', 'MH14', '/seo/aeo?tab=ai-visibility'))
+    ? engines.map((engine) => textItem(`wf05_${engine.engine}`, `WF05 ${engine.engine}`, engine.data ? wf05Display(engine.data) : null, engine.reason || 'chưa có kết quả WF05', 'MH14', '/seo/aeo?tab=ai-visibility'))
     : [textItem('wf05', 'WF05', null, ai?.wf05?.reason || sourceReason(snapshot, 'ai') || 'chưa có kết quả WF05', 'MH14', '/seo/aeo?tab=ai-visibility')];
   return finish('09', 'Hiện diện AI', [
     itemFrom(snapshot, 'ai_impressions'),
-    textItem('ai_overview_sep', 'AI Overview', ai?.aiOverview?.checkedQueries == null ? null : String(ai.aiOverview.checkedQueries), ai?.aiOverview?.reason || 'chưa kiểm AI Overview', 'MH14', '/seo/aeo?tab=ai-visibility'),
+    textItem('ai_overview_sep', 'AI Overview', figureText(aiOverviewCount(snapshot)), aiOverviewReason(snapshot), 'MH14', '/seo/aeo?tab=ai-visibility'),
     ...wf05Items,
   ], ['Ba nguồn AI được giữ tách riêng.']);
 }
@@ -257,6 +252,10 @@ function fromValue(value: ReportValue): ReportItem {
     reason: value.reason,
     ref: null,
   };
+}
+
+function figureText(value: number | null): string | null {
+  return value == null ? null : String(value);
 }
 
 function textItem(key: string, label: string, display: string | null, reason: string, screen: string, route: string): ReportItem {

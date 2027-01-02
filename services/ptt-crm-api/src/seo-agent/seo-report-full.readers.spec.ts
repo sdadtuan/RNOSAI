@@ -105,7 +105,7 @@ describe('full report built from the real readers', () => {
     expect(chapter.filter((row) => row.key.startsWith('wf05')).map((row) => [row.key, row.display])).toEqual([
       ['wf05_openai', 'openai: 3 kết quả, nhắc thương hiệu 2, trích domain 1'],
       ['wf05_gemini', 'gemini: 1 kết quả, nhắc thương hiệu 1, trích domain 1'],
-      ['wf05_perplexity', 'perplexity: 0 kết quả, nhắc thương hiệu 0, trích domain 0'],
+      ['wf05_perplexity', 'Chưa có dữ liệu. Lý do: chưa có kết quả WF05 của engine này trong kỳ.'],
     ]);
     expect(chapter.find((row) => row.key === 'ai_impressions')?.value).toBe(100);
     expect(chapter.find((row) => row.key === 'ai_overview_sep')?.display).toBe('4');
