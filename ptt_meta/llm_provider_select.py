@@ -11,7 +11,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from ptt_meta.llm_provider_catalog import CONTENT_TASKS, PROVIDERS
+from ptt_meta.llm_provider_catalog import CATALOG_MODELS, CONTENT_TASKS, PROVIDERS, SEED_PRICES, provider_for_model
 from ptt_meta.policy_params import policy_param
 
 CACHE_TTL_SEC = 30.0
@@ -121,6 +121,56 @@ def priced_models(conn: Any, tenant_id: str) -> list[dict[str, str]]:
         return _in_tenant_tx(conn, tenant_id, read)
     except Exception:
         return []
+
+
+def vendor_of(model: str) -> str | None:
+    """Vendor of a model, resolved the same way content_llm_transport routes it."""
+    provider = provider_for_model(model)
+    if provider:
+        return provider
+    selection = (call_context() or {}).get("selection")
+    if isinstance(selection, dict) and str(selection.get("model") or "") == model:
+        return str(selection.get("provider") or "") or None
+    return None
+
+
+def vendor_prices(conn: Any | None, tenant_id: str, provider: str) -> dict[str, dict[str, str]]:
+    """Latest prices of one vendor's catalog models, in catalog order.
+
+    Commits its own transaction, so call it outside any open transaction.
+    No connection, a missing table, or a read error uses the seed prices.
+    """
+    models = CATALOG_MODELS.get(provider, ())
+    if not models:
+        return {}
+
+    def read(cur: Any) -> dict[str, dict[str, str]] | None:
+        cur.execute("SELECT to_regclass('public.llm_model_prices')")
+        if cur.fetchone()[0] is None:
+            return None
+        cur.execute(
+            """
+            SELECT DISTINCT ON (model) model, input_usd_per_million, output_usd_per_million
+            FROM llm_model_prices
+            WHERE effective_on <= CURRENT_DATE AND provider = %s AND model = ANY(%s::text[])
+            ORDER BY model, effective_on DESC
+            """,
+            (provider, list(models)),
+        )
+        return {str(row[0]): {"input": str(row[1]), "output": str(row[2])} for row in cur.fetchall()}
+
+    found = None
+    if conn is not None:
+        try:
+            found = _in_tenant_tx(conn, tenant_id, read)
+        except Exception:
+            found = None
+    if found is None:
+        found = {
+            model: {"input": pair[0], "output": pair[1]}
+            for model, pair in SEED_PRICES.get(provider, {}).items()
+        }
+    return {model: found[model] for model in models if model in found}
 
 
 def _read_selection(conn: Any, tenant_id: str, task_name: str) -> dict[str, Any] | None:

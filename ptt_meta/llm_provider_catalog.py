@@ -31,6 +31,28 @@ CATALOG_MODELS = {
     "xai": ("grok-4.7", "grok-4.6", "grok-4.3"),
 }
 
+# Copy of the seed in docs/specs/2027-01-01-meta-llm-providers.sql, as (input, output) USD per million.
+# Used only to pick a cheaper model of the same vendor when llm_model_prices cannot be read.
+SEED_PRICES = {
+    "openai": {
+        "gpt-6.3-astra": ("8", "40"),
+        "gpt-6.2-sol": ("2", "10"),
+        "gpt-6.1-terra": ("1", "5"),
+        "gpt-6-luna": ("0.10", "0.50"),
+    },
+    "gemini": {
+        "gemini-4-carbon": ("4", "20"),
+        "gemini-4-neon": ("3", "15"),
+        "gemini-helium": ("1.50", "7.50"),
+        "gemini-4-hydrogen": ("1.50", "7.50"),
+    },
+    "xai": {
+        "grok-4.7": ("2", "6"),
+        "grok-4.6": ("2", "6"),
+        "grok-4.3": ("1.25", "2.50"),
+    },
+}
+
 RETRY_REASONS = frozenset(
     {
         "anthropic_rate_limited",

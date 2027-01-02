@@ -360,7 +360,8 @@ describe('LLM key prerequisite with a fake database', () => {
     'content-e10-insights-boost',
     'content-e11-ca1-auto',
   ];
-  const MANAGED_ENV = [...KEYS, ...ALL_META_FLAGS];
+  const ASSET_ENV = 'PTT_META_ASSET_PROVIDERS_FILE';
+  const MANAGED_ENV = [...KEYS, ASSET_ENV, ...ALL_META_FLAGS];
   const saved = new Map<string, string | undefined>();
   let restoreNetwork: () => void;
   let states: Map<string, boolean>;
@@ -480,21 +481,35 @@ describe('LLM key prerequisite with a fake database', () => {
     expect(states.get(name)).toBe(true);
   });
 
-  it('keeps the Anthropic-only check on every other matching flag', async () => {
+  it('checks the asset provider config instead of an LLM key for asset generation', async () => {
     const others = ALL_META_FLAGS.filter(
       (name) =>
         (name.includes('GENERATION') || name.includes('LLM_')) && !LLM_PROVIDER_KEYS[name] && !SHARED.includes(name),
     );
     expect(others).toEqual([ASSETS]);
-    const llmCheck = async () => {
+    const checks = async () => {
       const listed = (await service.list(staff)) as {
-        flags: Array<{ name: string; prerequisites: Array<{ id: string; ok: boolean }> }>;
+        flags: Array<{ name: string; prerequisites: Array<{ id: string; ok: boolean; blocking: boolean }> }>;
       };
-      return listed.flags.find((flag) => flag.name === ASSETS)?.prerequisites.find((item) => item.id === 'secret:llm');
+      return listed.flags.find((flag) => flag.name === ASSETS)?.prerequisites ?? [];
     };
-    for (const key of KEYS.slice(1)) process.env[key] = 'fake-test-key';
-    expect((await llmCheck())?.ok).toBe(false);
-    process.env.ANTHROPIC_API_KEY = 'fake-test-key';
-    expect((await llmCheck())?.ok).toBe(true);
+    const assetCheck = async () => (await checks()).find((item) => item.id === `config:${ASSET_ENV}`);
+
+    for (const key of KEYS) process.env[key] = 'fake-test-key';
+    expect((await checks()).map((item) => item.id)).not.toContain('secret:llm');
+    expect(await assetCheck()).toMatchObject({ ok: false, blocking: true });
+    process.env[ASSET_ENV] = '   ';
+    expect((await assetCheck())?.ok).toBe(false);
+    await expect(enable(ASSETS)).rejects.toMatchObject({
+      response: { checks: expect.arrayContaining([expect.objectContaining({ id: `config:${ASSET_ENV}` })]) },
+    });
+
+    for (const key of KEYS) delete process.env[key];
+    process.env[ASSET_ENV] = ' /fake/asset-providers.json ';
+    expect((await assetCheck())?.ok).toBe(true);
+    expect(JSON.stringify(await checks())).not.toContain('/fake/asset-providers.json');
+    expect((await checks()).map((item) => item.id)).toEqual(
+      expect.arrayContaining(['storage_dir', 'public_media_https']),
+    );
   });
 });

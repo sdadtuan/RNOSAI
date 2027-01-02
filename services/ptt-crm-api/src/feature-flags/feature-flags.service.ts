@@ -15,6 +15,8 @@ import type { StaffJwtPayload } from '../staff-auth/staff-jwt.util';
 import {
   ALL_META_FLAGS,
   ANY_LLM_KEY_FLAGS,
+  ASSET_GENERATION_FLAG,
+  ASSET_PROVIDERS_ENV,
   DANGEROUS_FLAGS,
   LLM_PROVIDER_KEYS,
   DEFAULT_TENANT_WRITE_FLAGS,
@@ -455,6 +457,13 @@ export class FeatureFlagsService implements OnModuleDestroy {
         ok: Boolean((process.env[providerKey] ?? '').trim()),
         blocking: true,
         hint: `${providerKey} chưa có`,
+      });
+    } else if (flagName === ASSET_GENERATION_FLAG) {
+      checks.push({
+        id: `config:${ASSET_PROVIDERS_ENV}`,
+        ok: Boolean((process.env[ASSET_PROVIDERS_ENV] ?? '').trim()),
+        blocking: true,
+        hint: `${ASSET_PROVIDERS_ENV} chưa có`,
       });
     } else if (flagName.includes('GENERATION') || flagName.includes('LLM_')) {
       const acceptedKeys = ANY_LLM_KEY_FLAGS.has(flagName) ? Object.values(LLM_PROVIDER_KEYS) : ['ANTHROPIC_API_KEY'];

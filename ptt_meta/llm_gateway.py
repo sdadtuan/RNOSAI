@@ -6,6 +6,7 @@ by the rule verifier. A model cross-check can only add a block.
 """
 from __future__ import annotations
 
+import functools
 import logging
 import threading
 from datetime import datetime
@@ -103,6 +104,9 @@ def _price_row(model: str) -> dict[str, Any]:
     override = getattr(_PRICE_OVERRIDE, "table", None) or {}
     if model in override:
         return override[model]
+    light = getattr(_PRICE_OVERRIDE, "light", None) or {}
+    if model in light:
+        return light[model]
     return policy_param("llm.prices").value["usd_per_million"][model]
 
 
@@ -250,6 +254,21 @@ def narrate(
     )
 
 
+def _scoped_light_price(fn: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    """The price of a same-vendor downgrade lives only for one call."""
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        _PRICE_OVERRIDE.light = None
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _PRICE_OVERRIDE.light = None
+
+    return wrapper
+
+
+@_scoped_light_price
 def complete(
     *,
     task: str,
@@ -359,6 +378,37 @@ def complete(
     )
 
 
+def _vendor_prices(model: str, route_reason: str, conn: Any | None = None, tenant_id: str = "") -> dict[str, dict[str, str]] | None:
+    """Same-vendor prices for a downgrade. None keeps the policy light model for Anthropic."""
+    if route_reason != "content_selection":
+        return None
+    from ptt_meta.llm_provider_select import vendor_of, vendor_prices
+
+    vendor = vendor_of(model)
+    if vendor == "anthropic":
+        return None
+    if vendor is None:
+        return {}
+    return vendor_prices(conn, tenant_id, vendor)
+
+
+def _cheapest_same_vendor(model: str, prices: dict[str, dict[str, str]], input_tokens: int, output_tokens: int) -> str:
+    """Cheapest candidate below the current cost with neither rate higher. Else the current model."""
+    current_in, current_out = _unit_prices(model, input_tokens)
+
+    def cost(pair: tuple[Decimal, Decimal]) -> Decimal:
+        return pair[0] * input_tokens + pair[1] * output_tokens
+
+    best, best_cost = model, cost((current_in, current_out))
+    for name, row in prices.items():
+        pair = (Decimal(row["input"]), Decimal(row["output"]))
+        if name == model or pair[0] > current_in or pair[1] > current_out:
+            continue
+        if cost(pair) < best_cost:
+            best, best_cost = name, cost(pair)
+    return best
+
+
 def _apply_light(decision: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
     if not decision.get("light_only"):
         return {"ok": True, "changed": False}
@@ -367,7 +417,16 @@ def _apply_light(decision: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         return {"ok": False, "reason": "cross_check_unfunded"}
     if kwargs["input_tokens"] > kwargs["limit"]:
         return {"ok": False, "reason": "light_context_exceeded", "downgraded": True}
-    model, route_reason = choose_model(kwargs["task"], kwargs["risk_tier"], light_only=True)
+    prices = kwargs.get("vendor_prices")
+    if prices is None:
+        model, route_reason = choose_model(kwargs["task"], kwargs["risk_tier"], light_only=True)
+    else:
+        model = _cheapest_same_vendor(
+            kwargs["model"], prices, kwargs["input_tokens"], int(kwargs["plan"]["primary_max"])
+        )
+        route_reason = "light_only"
+        if model != kwargs["model"]:
+            _PRICE_OVERRIDE.light = {model: prices[model]}
     plan = _budget_plan(
         model or "",
         kwargs["input_tokens"],
@@ -431,7 +490,8 @@ def _complete_memory(ledger: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
     decision = cap_decision(_decimals(ledger.get("spent") or {}), plan["reserve"], usage=usage)
     if decision["blocked"]:
         return _stopped("cb-06", alert=True, extra=decision)
-    adjusted = _apply_light(decision, **kwargs)
+    prices = _vendor_prices(model, route_reason) if decision.get("light_only") else None
+    adjusted = _apply_light(decision, vendor_prices=prices, **kwargs)
     if not adjusted["ok"]:
         return _stopped(str(adjusted["reason"]), extra={"downgraded": True} if adjusted.get("downgraded") else None)
     if adjusted.get("changed"):
@@ -539,6 +599,8 @@ def _complete_locked(conn: Any, **kwargs: Any) -> dict[str, Any]:
     model = kwargs["model"]
     route_reason = kwargs["route_reason"]
     row_id = str(uuid4())
+    # Read before the locked transaction: the price read commits and would drop the lock.
+    prices = _vendor_prices(model, route_reason, conn, tenant_id)
     previous = getattr(conn, "autocommit", True)
     conn.autocommit = False
     try:
@@ -551,7 +613,7 @@ def _complete_locked(conn: Any, **kwargs: Any) -> dict[str, Any]:
                 conn.rollback()
                 return _stopped("cb-06", alert=True, extra=decision)
             kwargs["limit"] = int(policy_param("llm.light_max_context_tokens").value)
-            adjusted = _apply_light(decision, **kwargs)
+            adjusted = _apply_light(decision, vendor_prices=prices, **kwargs)
             if not adjusted["ok"]:
                 conn.rollback()
                 extra = {"downgraded": True} if adjusted.get("downgraded") else None

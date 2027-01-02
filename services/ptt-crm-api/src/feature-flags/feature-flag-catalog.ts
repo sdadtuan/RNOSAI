@@ -46,13 +46,17 @@ export const LLM_PROVIDER_KEYS: Record<string, string> = {
 /**
  * Shared LLM flags. Any one provider key satisfies their key prerequisite.
  * Provider flags may stay off, because they depend on PTT_META_AGENT_LLM_ENABLED.
- * Other flags matching GENERATION or LLM_ keep the Anthropic-only check.
+ * Any future flag matching GENERATION or LLM_ outside this set keeps the Anthropic-only check.
  */
 export const ANY_LLM_KEY_FLAGS: ReadonlySet<string> = new Set([
   'PTT_META_AGENT_LLM_ENABLED',
   'PTT_META_AGENT_CONTENT_GENERATION_ENABLED',
   CONTENT_LLM_LIVE_FLAG,
 ]);
+
+/** Image generation needs its provider profiles file. It does not use an LLM key. */
+export const ASSET_GENERATION_FLAG = 'PTT_META_AGENT_ASSET_GENERATION_ENABLED';
+export const ASSET_PROVIDERS_ENV = 'PTT_META_ASSET_PROVIDERS_FILE';
 
 export const ALL_META_FLAGS: readonly string[] = [
   ...META_AGENT_FLAG_CATALOG.map((flag) => flag.name),
