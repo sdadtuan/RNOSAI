@@ -79,6 +79,7 @@ export class SeoCompetitorMetricsService {
     return {
       customerId,
       period,
+      clientDomain: clientDomain || null,
       gapReason: ranks.length === 0 ? 'chưa có lần kiểm thứ hạng trong kỳ' : (gaps.length ? null : 'không có keyword gap trong kỳ'),
       trafficReason: traffic.length ? null : (status?.status === 'vượt ngân sách' ? 'vượt ngân sách' : 'chưa có lưu lượng ước tính trong kỳ'),
       trafficLabel: TRAFFIC_LABEL,

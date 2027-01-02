@@ -147,3 +147,8 @@ export function seoAiOverviewEnabled(): boolean {
 export function seoAiVisibilityTabEnabled(): boolean {
   return seoGscAiEnabled() || seoAiOverviewEnabled();
 }
+
+/** GĐ4 MH02 full monthly report. Default off. Only 1 or true turns it on. */
+export function seoReportFullEnabled(): boolean {
+  return reportFlagOn(process.env.NEXT_PUBLIC_SEO_REPORT_FULL_ENABLED);
+}

@@ -7,7 +7,7 @@ import { SeoPageShell } from '@/components/seo';
 import { useAdminCrmAuth } from '@/lib/admin/use-admin-crm-auth';
 import { ApiError } from '@/lib/api';
 import { canConfigureSeoSettings, canViewSeoHub } from '@/lib/seo/caps';
-import { seoReportManualInputsEnabled } from '@/lib/seo/flags';
+import { seoReportFullEnabled, seoReportManualInputsEnabled } from '@/lib/seo/flags';
 import { ManualInputsTab } from '@/components/seo-report/ManualInputsTab';
 import {
   downloadMonthlyReport,
@@ -63,6 +63,7 @@ function MonthlyInner() {
   const [busy, setBusy] = useState('');
   const canConfigure = canConfigureSeoSettings(user);
   const inputsOn = seoReportManualInputsEnabled();
+  const previewOn = seoReportFullEnabled();
   const inputsTab = inputsOn && params.get('tab') === 'inputs';
 
   const setMonth = (value: string) => {
@@ -124,7 +125,10 @@ function MonthlyInner() {
             <h1 data-sa="title">Báo cáo SEO tháng</h1>
             <p className="sub" data-sa="subtitle">Excel nội bộ luôn xuất được. PDF cho khách chỉ xuất khi nhận xét đã được CEO / MKL / Account Manager duyệt và khớp số liệu hiện tại.</p>
           </div>
-          <div className="sa-actions"><Link className="btn btn-secondary sm" href={seoScopedHref('/seo/agent/reports', params.toString())}>Báo cáo tuần</Link></div>
+          <div className="sa-actions">
+            {previewOn ? <Link className="btn btn-secondary sm" href={`/seo/agent/reports/monthly/preview?${params.toString()}`}>Xem trước</Link> : null}
+            <Link className="btn btn-secondary sm" href={seoScopedHref('/seo/agent/reports', params.toString())}>Báo cáo tuần</Link>
+          </div>
         </div>
         {loading ? <SkeletonRows count={3} /> : null}
         {error ? <ErrorCard message={error} /> : null}

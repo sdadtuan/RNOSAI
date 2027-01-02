@@ -336,6 +336,9 @@ export interface IndexingReport {
   inspectedUrlCount: number | null;
   indexedUrlCount: number | null;
   indexRate: number | null;
+  reportIndexRate: number | null;
+  reportIndexRateDisplay: string;
+  reportIndexRateLabel: string | null;
   inspectionRatio: number | null;
   inspectionProgress: string | null;
   notIndexedByReason: Record<string, number>;

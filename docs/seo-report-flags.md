@@ -15,10 +15,11 @@ Mỗi cờ mặc định **TẮT**. Chỉ giá trị `1` hoặc `true` mới b�
 | `SEO_RANK_DEPTH_100_ENABLED` | `NEXT_PUBLIC_SEO_RANK_DEPTH_100_ENABLED` | TẮT | Có, từ GĐ2-F. WF15 gửi depth 100 cho tối đa 20 từ khoá và MH11 hiện Top 100. Khi tắt, depth đã lưu giữ nguyên và không ghi `depth_used` |
 | `SEO_GSC_AI_ENABLED` | `NEXT_PUBLIC_SEO_GSC_AI_ENABLED` | TẮT | Có, từ GĐ3-B/D. WF21, hàm đọc GSC AI và khối GSC AI trên MH14. Khi tắt, không gọi GSC generative AI và không ghi `seo_gsc_ai_daily`. Tab MH14 vẫn hiện nếu cờ AI Overview bật |
 | `SEO_AI_OVERVIEW_ENABLED` | `NEXT_PUBLIC_SEO_AI_OVERVIEW_ENABLED` | TẮT | Có, từ GĐ3-C/D. WF18, hàm đọc AI Overview, nhập ảnh chụp và khối AI Overview trên MH14. Khi tắt, không gọi SERP AI Overview và không ghi `seo_ai_overview_checks`. Tab MH14 vẫn hiện nếu cờ GSC AI bật |
+| `SEO_REPORT_FULL_ENABLED` | `NEXT_PUBLIC_SEO_REPORT_FULL_ENABLED` | TẮT | Có, từ GĐ4-A. Khi tắt: không có nút Xem trước, MH02 và API báo cáo đầy đủ trả trạng thái tắt, không ghi bảng GĐ4. Báo cáo tháng Excel/PDF tóm tắt giữ nguyên |
 
 Cờ SEO cũ trong `services/ops-web/src/lib/seo/flags.ts` mặc định BẬT (`?? '1'`). Các cờ báo cáo ở trên không dùng quy ước đó.
 
-Không bật cờ trên staging hoặc production trong các đợt GĐ0/GĐ1/GĐ2/GĐ3.
+Không bật cờ trên staging hoặc production trong các đợt GĐ0/GĐ1/GĐ2/GĐ3/GĐ4.
 
 GĐ1-F và GĐ2-G chưa bật cờ. Thứ tự bật đề xuất của GĐ2, chỉ sau khi owner duyệt: mapping, đối thủ/backlink, Trends, depth 100. Chi tiết nằm trong `docs/seo-report-deploy-gd2.md`.
 

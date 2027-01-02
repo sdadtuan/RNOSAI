@@ -92,3 +92,29 @@ Kế hoạch số bài là dữ liệu nhập tay. Chỉ số kế hoạch đi v
 | E15 | Kỳ mặc định là tháng trước theo Asia/Saigon |
 | E16 | Thứ tự bật đề xuất: `SEO_GSC_AI_ENABLED`, rồi `SEO_AI_OVERVIEW_ENABLED` |
 | E17 | GĐ3 thêm hàm đọc dùng chung với MH14. Không đổi Excel/PDF báo cáo tháng, báo cáo tuần, xuất Excel |
+
+## GĐ4
+
+| # | Quyết định |
+|---|---|
+| F1 | 7 đợt: A nền; B snapshot; C report model 01–09; D đối soát; E PDF; F MH02 + duyệt + phiên bản; G lịch nháp + kiểm thử + tài liệu |
+| F2 | Cờ `SEO_REPORT_FULL_ENABLED` và `NEXT_PUBLIC_SEO_REPORT_FULL_ENABLED`, mặc định TẮT, chỉ qua env |
+| F3 | Migration `seo-report-gd4a.sql` đến `seo-report-gd4d.sql`, mỗi file có rollback. Chu kỳ up → up lại → rollback ngược → up lại |
+| F4 | PDF dùng pdfkit, trang `[1280, 720]`, font Be Vietnam Pro. Không dùng Chromium |
+| F5 | Cùng snapshot cho ra cùng nội dung PDF. Ngày tạo metadata lấy từ thời điểm chốt snapshot |
+| F6 | Lịch nháp là endpoint nội bộ `POST api/v1/seo-agent/reports/full/schedule/drafts`, guard cron SEO hiện có. Không thêm node workflow. Không tạo timer |
+| F7 | GĐ4 chỉ hỗ trợ kỳ tháng `YYYY-MM`. `seo_report_periods.period_kind` mặc định `month` |
+| F8 | Kỳ mặc định là tháng trước theo Asia/Saigon, dùng `previousSeoReportPeriod()` |
+| F9 | Phiên bản và duyệt nằm trên `seo_report_period_snapshots`. Duyệt chỉ CEO/MKL qua `assertAutomationApprover` |
+| F10 | Bản `approved` không bị sửa. Chốt lại tạo phiên bản `draft` mới. Hash lệch thì MH02 báo dữ liệu đã thay đổi |
+| F11 | CEO/MKL rút bản đã duyệt: chuyển `superseded`, ghi người, thời điểm, lý do |
+| F12 | PDF chính thức chỉ khi bản `approved` và hash còn khớp. Bản chưa duyệt có dấu BẢN NHÁP |
+| F13 | GĐ4 không gọi LLM. Nhận xét tháng chỉ vào chương 01 khi đã duyệt và mọi số thuộc snapshot |
+| F14 | Chương 10–14 hiện chỗ với lý do phần tư vấn thuộc GĐ5 |
+| F15 | Phần định tính chương 07 để GĐ5. Phần số lấy từ reader GĐ2/GĐ3 |
+| F16 | Tỷ lệ index theo GĐ1-B2, dùng chung cho MH04 và báo cáo. KPI 12 không đổi |
+| F17 | Điểm chất lượng nội dung là trung bình `quality_score` trong kỳ. Điểm sức khoẻ tổng = 70% điểm PDF tóm tắt + 30% điểm chất lượng. Thiếu một phần thì hiện phần còn lại kèm ghi chú |
+| F18 | Checklist nghiệm thu trang mẫu lưu `seo_content_acceptance_checks`. Team SEO nhập trên MH07, CEO/MKL duyệt |
+| F19 | Cảnh báo đối soát không chặn duyệt nhưng hiện trên MH02 và PDF. Lỗi mức chặn thì không cho trình duyệt |
+| F20 | Báo cáo tháng Excel/PDF tóm tắt, báo cáo tuần PDF/PPTX, xuất Excel SEO Agent không đổi |
+

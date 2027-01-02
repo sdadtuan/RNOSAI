@@ -47,10 +47,17 @@ import { SeoAiOverviewController } from './seo-ai-overview.controller';
 import { SeoAiOverviewService } from './seo-ai-overview.service';
 import { SeoAiVisibilityController } from './seo-ai-visibility.controller';
 import { SeoAiVisibilityService } from './seo-ai-visibility.service';
+import { SeoReportFullController } from './seo-report-full.controller';
+import { SeoReportFullRepository } from './seo-report-full.repository';
+import { SeoReportFullService } from './seo-report-full.service';
+import { SeoReportFullScheduleController } from './seo-report-full.schedule.controller';
+import { SeoCronSecretGuard } from '../seo-cron/seo-cron-secret.guard';
 
 @Module({
   imports: [StaffAuthModule, StaffClientScopeModule, StaffNotificationsModule],
-  controllers: [SeoAgentController, SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController, SeoCompetitorProfilesController, SeoBacklinksController, SeoCompetitorMetricsController, SeoKeywordMappingController, SeoTrendsController, SeoRankDepthController, SeoGscAiController, SeoAiOverviewController, SeoAiVisibilityController],
+  // Static report routes must register before SeoAgentController `reports/:id`,
+  // otherwise Nest treats "indexing", "ga4", and the other source screens as a report id.
+  controllers: [SeoReportInputsController, SeoGscIndexController, SeoGa4ReportController, SeoContentAuditController, SeoCompetitorProfilesController, SeoBacklinksController, SeoCompetitorMetricsController, SeoKeywordMappingController, SeoTrendsController, SeoRankDepthController, SeoGscAiController, SeoAiOverviewController, SeoAiVisibilityController, SeoReportFullController, SeoReportFullScheduleController, SeoAgentController],
   providers: [
     SeoAgentRepository,
     SeoResultsRepository,
@@ -81,6 +88,9 @@ import { SeoAiVisibilityService } from './seo-ai-visibility.service';
     SeoGscAiService,
     SeoAiOverviewService,
     SeoAiVisibilityService,
+    SeoReportFullRepository,
+    SeoReportFullService,
+    SeoCronSecretGuard,
     StaffSeoViewGuard,
     StaffSeoWriteGuard,
     StaffSeoSettingsGuard,

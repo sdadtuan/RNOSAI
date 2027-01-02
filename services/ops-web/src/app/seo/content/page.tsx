@@ -239,7 +239,7 @@ function SeoContentPipelineContent() {
               </select>
             </label>
             {token ? (
-              <ContentAuditTab token={token} customerId={customerId} period={period} onPeriodChange={setPeriod} />
+              <ContentAuditTab token={token} customerId={customerId} period={period} onPeriodChange={setPeriod} canWrite={canWriteSeo(user)} canApprove={canApproveContentPlan(user)} />
             ) : null}
           </>
         ) : (

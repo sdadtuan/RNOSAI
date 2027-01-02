@@ -8,6 +8,7 @@ import {
   seoAiOverviewEnabled,
   seoGscAiEnabled,
   seoRankDepth100Enabled,
+  seoReportFullEnabled,
   seoTrendsEnabled,
 } from './seo-report-flags';
 
@@ -31,6 +32,14 @@ describe('SEO report flags', () => {
     expect(seoRankDepth100Enabled(env)).toBe(false);
     expect(seoGscAiEnabled(env)).toBe(false);
     expect(seoAiOverviewEnabled(env)).toBe(false);
+    expect(seoReportFullEnabled(env)).toBe(false);
+  });
+
+  it('turns the GĐ4 full-report flag on only for 1 or true', () => {
+    expect(seoReportFullEnabled({ SEO_REPORT_FULL_ENABLED: '1' })).toBe(true);
+    expect(seoReportFullEnabled({ SEO_REPORT_FULL_ENABLED: 'true' })).toBe(true);
+    expect(seoReportFullEnabled({ SEO_REPORT_FULL_ENABLED: 'yes' })).toBe(false);
+    expect(seoReportFullEnabled({ SEO_REPORT_FULL_ENABLED: '0' })).toBe(false);
   });
 
   it('turns GĐ2 flags on only for 1 or true', () => {

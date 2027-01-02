@@ -7,6 +7,7 @@ import { SeoGscIndexRepository } from './seo-gsc-index.repository';
 import { SeoHttp } from './seo-http';
 import { ictDate, parseMonth } from './seo-monthly-report.util';
 import { seoGscIndexEnabled } from './seo-report-flags';
+import { reportIndexRate } from './seo-report-index-rate';
 import { SeoReportInputsRepository } from './seo-report-inputs.repository';
 import { SeoEnv } from './seo-providers';
 
@@ -21,6 +22,9 @@ export interface IndexingScreen {
   inspectedUrlCount: number | null;
   indexedUrlCount: number | null;
   indexRate: number | null;
+  reportIndexRate: number | null;
+  reportIndexRateDisplay: string;
+  reportIndexRateLabel: string | null;
   inspectionRatio: number | null;
   inspectionProgress: string | null;
   notIndexedByReason: Record<string, number>;
@@ -75,6 +79,12 @@ export class SeoGscIndexService {
       .map((row) => ({ url: row.url, coverageState: row.coverageState, indexed: row.indexed, inspectedAt: row.inspectedAt }));
     const missing = summary.inspected === 0;
     const xmlCount = sitemapXml.urls.length;
+    const reportRate = reportIndexRate({
+      indexed: missing ? null : summary.indexed,
+      inspected: missing ? null : summary.inspected,
+      sitemapXmlCount: xmlCount > 0 ? xmlCount : null,
+      kpi11: submitted,
+    });
     return {
       customerId,
       period,
@@ -86,6 +96,9 @@ export class SeoGscIndexService {
       inspectedUrlCount: missing ? null : summary.inspected,
       indexedUrlCount: missing ? null : summary.indexed,
       indexRate: missing ? null : summary.indexRate,
+      reportIndexRate: reportRate.rate,
+      reportIndexRateDisplay: reportRate.display,
+      reportIndexRateLabel: reportRate.label,
       inspectionRatio: missing || xmlCount <= 0 ? null : summary.inspected / xmlCount,
       inspectionProgress: xmlCount > 0 ? `đã kiểm ${missing ? 0 : summary.inspected}/${xmlCount} URL sitemap` : null,
       notIndexedByReason: summary.byReason,
@@ -219,6 +232,9 @@ function emptyScreen(customerId: string, period: string, reason: string, status 
     inspectedUrlCount: null,
     indexedUrlCount: null,
     indexRate: null,
+    reportIndexRate: null,
+    reportIndexRateDisplay: 'Chưa có dữ liệu. Lý do: chưa có kết quả URL Inspection trong kỳ.',
+    reportIndexRateLabel: null,
     inspectionRatio: null,
     inspectionProgress: null,
     notIndexedByReason: {},
