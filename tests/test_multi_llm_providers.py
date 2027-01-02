@@ -47,6 +47,59 @@ class _Resp:
         return None
 
 
+_OK_REPLIES: dict[str, dict[str, Any]] = {
+    "api.anthropic.com": {"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn", "usage": {"input_tokens": 4, "output_tokens": 2}},
+    "api.openai.com": {"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}], "usage": {"prompt_tokens": 4, "completion_tokens": 2}},
+    "generativelanguage.googleapis.com": {
+        "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "ok"}]}}],
+        "usageMetadata": {"promptTokenCount": 4, "candidatesTokenCount": 2},
+    },
+    "api.grok.com": {
+        "status": "completed",
+        "output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}],
+        "usage": {"input_tokens": 4, "output_tokens": 2},
+    },
+}
+
+
+class _FakeConn:
+    """Records the price read. rows=None makes that read fail."""
+
+    def __init__(self, rows: list[tuple[str, str, str]] | None) -> None:
+        self.rows = rows
+        self.events: list[str] = []
+        self.autocommit = True
+
+    def cursor(self) -> "_FakeConn":
+        return self
+
+    def __enter__(self) -> "_FakeConn":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> None:
+        if "'app.tenant_id', %s, true" in sql:
+            self.events.append(f"tenant:{params[0]}")
+        elif "FROM llm_model_prices" in sql:
+            self.events.append(f"prices:{params[0]}")
+            if self.rows is None:
+                raise RuntimeError("price read failed")
+
+    def fetchone(self) -> tuple[str]:
+        return ("llm_model_prices",)
+
+    def fetchall(self) -> list[tuple[str, str, str]]:
+        return list(self.rows or [])
+
+    def commit(self) -> None:
+        self.events.append("commit")
+
+    def rollback(self) -> None:
+        self.events.append("rollback")
+
+
 def _request(model: str) -> dict[str, Any]:
     return {"model": model, "prompt": "xin chao", "purpose": "primary", "max_tokens": 32}
 
@@ -248,39 +301,31 @@ class TestVendorTransports(unittest.TestCase):
         self.assertEqual(opened.call_count, 1)
         set_call_context(None)
 
-    def test_light_downgrade_keeps_the_gateway_model(self) -> None:
+    def _light_call(self, provider: str, model: str, spent: str, *, prices: dict[str, Any] | None = None,
+                    conn: Any = None, output: int = 1000) -> tuple[dict[str, Any], list[tuple[str, str]]]:
         from decimal import Decimal
 
         from ptt_meta.content_llm_transport import content_llm_transport
         from ptt_meta.llm_gateway import complete, set_price_override
+        from ptt_meta.llm_provider_catalog import SEED_PRICES
         from ptt_meta.llm_provider_select import set_call_context
 
-        set_call_context(
-            {
-                "selection": {
-                    "provider": "openai",
-                    "model": "gpt-6-luna",
-                    "fallback_enabled": False,
-                    "fallback_providers": [],
-                }
-            }
-        )
-        seen: dict[str, Any] = {}
+        calls: list[tuple[str, str]] = []
 
         def fake(req: Any, timeout: int = 0) -> _Resp:
             del timeout
-            seen["url"] = req.full_url
-            seen["body"] = json.loads(req.data.decode("utf-8"))
-            return _Resp(
-                {
-                    "content": [{"type": "text", "text": "haiku"}],
-                    "stop_reason": "end_turn",
-                    "usage": {"input_tokens": 4, "output_tokens": 2},
-                }
-            )
+            host = urlparse(req.full_url).hostname or ""
+            body = json.loads(req.data.decode("utf-8"))
+            sent = body.get("model") or req.full_url.rsplit("/", 1)[-1].split(":")[0]
+            calls.append((host, sent))
+            return _Resp(_OK_REPLIES.get(host, _OK_REPLIES["api.anthropic.com"]))
 
-        ledger = {"spent": {"tenant_day": Decimal("2.70")}}
-        set_price_override({"gpt-6-luna": {"input": "0.10", "output": "0.50"}})
+        if prices is None:
+            pair = SEED_PRICES.get(provider, {}).get(model)
+            prices = {model: {"input": pair[0], "output": pair[1]}} if pair else {}
+        set_call_context({"selection": {"provider": provider, "model": model, "fallback_enabled": False, "fallback_providers": []}})
+        set_price_override(prices or None)
+        store = {"conn": conn} if conn is not None else {"_test_ledger": {"spent": {"tenant_day": Decimal(spent)}}}
         try:
             with mock.patch("urllib.request.urlopen", side_effect=fake):
                 answer = complete(
@@ -297,22 +342,121 @@ class TestVendorTransports(unittest.TestCase):
                     usage="background",
                     role_name="Creative",
                     transport=content_llm_transport,
-                    _test_ledger=ledger,
                     tenant_id="t",
                     client_id="c",
                     user_id="u",
-                    input_tokens=8,
-                    output_tokens_estimate=8,
+                    input_tokens=100,
+                    output_tokens_estimate=output,
                     cross_check=False,
-                    model_override="gpt-6-luna",
+                    model_override=model,
+                    **store,
                 )
         finally:
             set_price_override(None)
-        set_call_context(None)
+            set_call_context(None)
+        return answer, calls
+
+    def test_light_downgrade_keeps_the_gateway_model(self) -> None:
+        answer, calls = self._light_call("anthropic", "claude-sonnet-5-5", "2.70")
         self.assertTrue(answer["ok"], answer)
         self.assertEqual(answer["model"], "claude-haiku-5-5")
-        self.assertEqual(seen["body"]["model"], "claude-haiku-5-5")
-        self.assertIn("anthropic.com", seen["url"])
+        self.assertEqual(calls, [("api.anthropic.com", "claude-haiku-5-5")])
+
+    def _assert_vendor_downgrade(self, provider: str, host: str, model: str, cheapest: str) -> None:
+        from decimal import Decimal
+
+        from ptt_meta.llm_gateway import _price_row
+        from ptt_meta.llm_provider_catalog import SEED_PRICES
+
+        below, calls = self._light_call(provider, model, "0")
+        self.assertTrue(below["ok"], below)
+        self.assertEqual(calls, [(host, model)])
+
+        answer, calls = self._light_call(provider, model, "2.70")
+        self.assertTrue(answer["ok"], answer)
+        self.assertTrue(answer["light_only"])
+        self.assertEqual(answer["model"], cheapest)
+        self.assertEqual(answer["provider"], provider)
+        self.assertEqual(calls, [(host, cheapest)])
+        self.assertFalse(any("anthropic.com" in seen for seen, _model in calls))
+        with self.assertRaises(KeyError):
+            _price_row(cheapest)
+
+        kept, calls = self._light_call(provider, cheapest, "2.70")
+        self.assertTrue(kept["ok"], kept)
+        self.assertEqual(kept["model"], cheapest)
+        self.assertEqual(calls, [(host, cheapest)])
+
+        pair = SEED_PRICES[provider][cheapest]
+        cost = (Decimal(pair[0]) * 100 + Decimal(pair[1]) * 1000) / Decimal(1000000)
+        for spent in ("3", str(Decimal("3") - cost / 2)):
+            stopped, calls = self._light_call(provider, cheapest, spent)
+            self.assertFalse(stopped["ok"])
+            self.assertEqual(stopped["reason"], "cb-06")
+            self.assertEqual(calls, [])
+        stopped, calls = self._light_call(provider, model, "3")
+        self.assertEqual(stopped["reason"], "cb-06")
+        self.assertEqual(calls, [])
+
+    def test_light_downgrade_stays_on_openai(self) -> None:
+        self._assert_vendor_downgrade("openai", "api.openai.com", "gpt-6.2-sol", "gpt-6-luna")
+
+    def test_light_downgrade_stays_on_gemini(self) -> None:
+        self._assert_vendor_downgrade("gemini", "generativelanguage.googleapis.com", "gemini-4-carbon", "gemini-helium")
+        kept, calls = self._light_call("gemini", "gemini-4-hydrogen", "2.70")
+        self.assertEqual(kept["model"], "gemini-4-hydrogen")
+        self.assertEqual(calls, [("generativelanguage.googleapis.com", "gemini-4-hydrogen")])
+
+    def test_light_downgrade_stays_on_xai(self) -> None:
+        self._assert_vendor_downgrade("xai", "api.grok.com", "grok-4.7", "grok-4.3")
+
+    def _locked_call(self, conn: "_FakeConn", spent: str = "2.70") -> tuple[dict[str, Any], list[tuple[str, str]], list[str]]:
+        from decimal import Decimal
+
+        reserved: list[str] = []
+        with mock.patch("ptt_meta.llm_gateway._lock", side_effect=lambda c: c.events.append("lock")), \
+                mock.patch("ptt_meta.llm_gateway._spent", return_value={"tenant_day": Decimal(spent)}), \
+                mock.patch("ptt_meta.llm_gateway._insert_spend", side_effect=lambda c, **kw: reserved.append(kw["model"])), \
+                mock.patch("ptt_meta.llm_gateway._add_platform"), \
+                mock.patch("ptt_meta.llm_gateway._settle"):
+            answer, calls = self._light_call("openai", "gpt-6.2-sol", spent, conn=conn)
+        return answer, calls, reserved
+
+    def test_light_downgrade_reads_db_prices_with_tenant(self) -> None:
+        conn = _FakeConn([("gpt-6.2-sol", "2", "10"), ("gpt-6.1-terra", "0.5", "2"), ("gpt-6-luna", "0.1", "20")])
+        answer, calls, reserved = self._locked_call(conn)
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual(calls, [("api.openai.com", "gpt-6.1-terra")])
+        self.assertEqual(reserved, ["gpt-6.1-terra"])
+        self.assertEqual(conn.events[:4], ["tenant:t", "prices:openai", "commit", "lock"])
+
+    def test_light_downgrade_uses_seed_prices_when_db_read_fails(self) -> None:
+        conn = _FakeConn(None)
+        answer, calls, reserved = self._locked_call(conn)
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual(calls, [("api.openai.com", "gpt-6-luna")])
+        self.assertEqual(reserved, ["gpt-6-luna"])
+        self.assertEqual(conn.events[:4], ["tenant:t", "prices:openai", "rollback", "lock"])
+
+    def test_light_downgrade_over_cap_on_db_path_stops(self) -> None:
+        answer, calls, reserved = self._locked_call(_FakeConn([]), spent="3")
+        self.assertEqual(answer["reason"], "cb-06")
+        self.assertEqual((calls, reserved), ([], []))
+
+    def test_seed_prices_match_the_migration(self) -> None:
+        import re
+        from decimal import Decimal
+
+        from ptt_meta.llm_provider_catalog import CATALOG_MODELS, SEED_PRICES
+
+        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "docs/specs/2027-01-01-meta-llm-providers.sql")
+        with open(path, encoding="utf-8") as handle:
+            rows = re.findall(r"\('(\w+)', '([^']+)', ([\d.]+), ([\d.]+), DATE", handle.read())
+        seeded = {(p, m): (Decimal(i), Decimal(o)) for p, m, i, o in rows if p != "anthropic"}
+        code = {(p, m): (Decimal(i), Decimal(o)) for p, table in SEED_PRICES.items() for m, (i, o) in table.items()}
+        self.assertEqual(code, seeded)
+        for provider, table in SEED_PRICES.items():
+            self.assertEqual(set(table), set(CATALOG_MODELS[provider]))
 
     def test_fallback_does_not_exceed_the_reserved_price(self) -> None:
         from ptt_meta.content_llm_transport import content_llm_transport
@@ -580,6 +724,22 @@ class TestSelectionDb(unittest.TestCase):
             priced = price_for(self.conn, tenant_a, provider, model)
             self.assertIsNotNone(priced, provider)
             self.assertIn("input", priced or {})
+
+    def test_vendor_prices_under_rls(self) -> None:
+        from decimal import Decimal
+
+        from ptt_meta.llm_provider_catalog import SEED_PRICES
+        from ptt_meta.llm_provider_select import vendor_prices
+
+        tenant_a = "aaaaaaaa-0000-4000-8000-00000000000a"
+        for provider, table in SEED_PRICES.items():
+            found = vendor_prices(self.conn, tenant_a, provider)
+            self.assertEqual(
+                {m: (Decimal(r["input"]), Decimal(r["output"])) for m, r in found.items()},
+                {m: (Decimal(i), Decimal(o)) for m, (i, o) in table.items()},
+            )
+        # Without a tenant RLS hides every row, which also proves the rows above came from the table.
+        self.assertEqual(vendor_prices(self.conn, "", "xai"), {})
 
     def test_audit_log_is_append_only(self) -> None:
         tenant_a = "aaaaaaaa-0000-4000-8000-00000000000a"

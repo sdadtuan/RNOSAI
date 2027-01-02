@@ -121,7 +121,9 @@ Chọn nhà cung cấp và model cho caption, reels, biến thể nằm ở `/cr
 
 Ba cờ chung `PTT_META_AGENT_LLM_ENABLED`, `PTT_META_AGENT_CONTENT_GENERATION_ENABLED` và `PTT_META_AGENT_CONTENT_LLM_LIVE_ENABLED` qua được bước kiểm tra key `secret:llm` trên trang quản lý cờ khi ít nhất một trong bốn biến `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY` có giá trị khác rỗng sau khi bỏ khoảng trắng đầu cuối. Cả bốn thiếu hoặc rỗng thì vẫn bị chặn với `LLM key chưa có`. Không cần bật cờ hãng trước `PTT_META_AGENT_LLM_ENABLED`. Các điều kiện khác (cờ cha, migration) giữ nguyên.
 
-Mỗi cờ `PTT_META_AGENT_LLM_PROVIDER_*_ENABLED` vẫn cần đúng key của hãng đó và vẫn phụ thuộc `PTT_META_AGENT_LLM_ENABLED`. `PTT_META_AGENT_ASSET_GENERATION_ENABLED` là cờ còn lại có tên chứa `GENERATION` hoặc `LLM_` và vẫn chỉ chấp nhận `ANTHROPIC_API_KEY`. Mọi cờ vẫn mặc định OFF.
+Mỗi cờ `PTT_META_AGENT_LLM_PROVIDER_*_ENABLED` vẫn cần đúng key của hãng đó và vẫn phụ thuộc `PTT_META_AGENT_LLM_ENABLED`. `PTT_META_AGENT_ASSET_GENERATION_ENABLED` không cần key LLM. Trang quản lý cờ chỉ kiểm tra `PTT_META_ASSET_PROVIDERS_FILE` (biến mà `ptt_meta/asset_generation/providers.py` dùng) có giá trị khác rỗng sau khi bỏ khoảng trắng trong môi trường của `ptt-crm-api`. Nest không mở file và không trả giá trị biến. Điều kiện migration, `PTT_META_ASSET_STORAGE_DIR` và `public_media_base_url` giữ nguyên.
+
+Khi chi phí chạm 90% trần, Content E3 chỉ hạ xuống model rẻ hơn của cùng hãng đang chọn. Anthropic vẫn hạ về `claude-haiku-5-5`. Mọi cờ vẫn mặc định OFF.
 
 Nếu `rnosai_meta_app` không phải owner bảng, luồng E3 cần các quyền sau. Không chạy GRANT này trên production từ thay đổi này. Kiểm tra bằng `has_table_privilege`.
 
@@ -155,7 +157,7 @@ SELECT has_table_privilege('rnosai_meta_app', 'meta_llm_platform_spend', 'INSERT
 SELECT has_table_privilege('rnosai_meta_app', 'meta_llm_platform_spend', 'UPDATE');
 ```
 | `PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED` | OFF | TC.5 | Đã gắn ở E3: verifier claim bằng code (FR-17.22, FR-A.6b) và nối job hết hạn KB |
-| `PTT_META_AGENT_ASSET_GENERATION_ENABLED` | OFF | TC.3 | `AssetGenerator` sinh ảnh/video, provenance, trần chi phí |
+| `PTT_META_AGENT_ASSET_GENERATION_ENABLED` | OFF | TC.3 | `AssetGenerator` sinh ảnh/video, provenance, trần chi phí. Trang quản lý cờ cần `PTT_META_ASSET_PROVIDERS_FILE` |
 | `PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED` | OFF | TC.4 | Đã gắn ở E4: Compliance Checker bằng code. Không cần cờ LLM. Tắt thì route trả 404 và cổng lên lịch từ chối |
 | `PTT_META_AGENT_CONTENT_IMAGE_CHECK_REAL_ENABLED` | OFF | TC.4 / Đợt 2B | OCR Tesseract cục bộ và kiểm tra ảnh. Chỉ chạy khi `PTT_META_AGENT_CONTENT_COMPLIANCE_ENABLED` cũng bật. Đối chiếu claim trên ảnh cần thêm `PTT_META_AGENT_CONTENT_CLAIM_VERIFIER_ENABLED`. Tắt thì giữ luồng mock và cho test tiêm bộ đọc giả |
 | `PTT_META_AGENT_CONTENT_APPROVAL_ENABLED` | OFF | TC.6 | Đã gắn ở E6: duyệt CA1–CA3, uỷ quyền, SLA giờ làm việc, khủng hoảng, shadow CA1, xuất bài. Không tự duyệt |

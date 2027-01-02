@@ -23,11 +23,19 @@ Mỗi cờ chỉ có hiệu lực khi `PTT_META_AGENT_LLM_ENABLED` bật. Conten
 
 Ba cờ chung `PTT_META_AGENT_LLM_ENABLED`, `PTT_META_AGENT_CONTENT_GENERATION_ENABLED` và `PTT_META_AGENT_CONTENT_LLM_LIVE_ENABLED` qua được bước kiểm tra key `secret:llm` trên trang quản lý cờ khi ít nhất một trong bốn biến `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY` có giá trị khác rỗng sau khi bỏ khoảng trắng đầu cuối. Cả bốn thiếu hoặc rỗng thì vẫn bị chặn với `LLM key chưa có`. Không cần bật cờ hãng trước `PTT_META_AGENT_LLM_ENABLED`. Các điều kiện khác (cờ cha, migration) giữ nguyên.
 
-Mỗi cờ `PTT_META_AGENT_LLM_PROVIDER_*_ENABLED` vẫn cần đúng key của hãng đó và vẫn phụ thuộc `PTT_META_AGENT_LLM_ENABLED`. `PTT_META_AGENT_ASSET_GENERATION_ENABLED` là cờ còn lại có tên chứa `GENERATION` hoặc `LLM_` và vẫn chỉ chấp nhận `ANTHROPIC_API_KEY`. Mọi cờ vẫn mặc định OFF.
+Mỗi cờ `PTT_META_AGENT_LLM_PROVIDER_*_ENABLED` vẫn cần đúng key của hãng đó và vẫn phụ thuộc `PTT_META_AGENT_LLM_ENABLED`. `PTT_META_AGENT_ASSET_GENERATION_ENABLED` không cần key LLM. Trang quản lý cờ chỉ kiểm tra `PTT_META_ASSET_PROVIDERS_FILE` (biến mà `ptt_meta/asset_generation/providers.py` dùng) có giá trị khác rỗng sau khi bỏ khoảng trắng trong môi trường của `ptt-crm-api`. Nest không mở file và không trả giá trị biến. Điều kiện migration, `PTT_META_ASSET_STORAGE_DIR` và `public_media_base_url` giữ nguyên. Mọi cờ vẫn mặc định OFF.
 
 Có key của một hãng chỉ đủ để bật ba cờ chung. Để sinh nội dung bằng OpenAI, Gemini hoặc xAI, cần bật cờ của hãng đó và lưu lựa chọn cho từng tác vụ `content_caption`, `content_reels`, `content_variants` ở `/crm/ceo/feature-flags/llm`. Tác vụ chưa có lựa chọn, hoặc khi đọc lựa chọn bị lỗi, sẽ dùng policy `claude-sonnet-5-5` và cần cờ cùng key Anthropic.
 
-Giới hạn hiện tại: khi chi phí chạm `llm.cap_light_only_ratio` (90% trần), gateway hạ xuống model nhẹ của policy là `claude-haiku-5-5`, kể cả khi đang chọn hãng khác. Lúc đó lời gọi cần cờ và key Anthropic. Thiếu một trong hai thì sinh nội dung dừng với `provider_disabled` hoặc `anthropic_api_key_missing`.
+### Hạ model khi gần chạm trần
+
+Khi chi phí chạm `llm.cap_light_only_ratio` (90% trần), gateway không chuyển sang hãng khác.
+
+- Anthropic vẫn hạ về `claude-haiku-5-5` như trước.
+- OpenAI, Gemini và xAI: gateway chọn model rẻ nhất của cùng hãng trong `CATALOG_MODELS`. Model đó không được có giá input hoặc output cao hơn model hiện tại và phải rẻ hơn cho lời gọi này. Bằng giá thì lấy model đứng trước trong catalog. Không có model rẻ hơn thì giữ model hiện tại.
+- Giá lấy từ `llm_model_prices`, đọc trong transaction có `app.tenant_id` trước khi khóa sổ chi phí. Đọc lỗi hoặc thiếu bảng thì dùng `SEED_PRICES` trong `ptt_meta/llm_provider_catalog.py`. Bảng giá seed chỉ dùng cho bước hạ model; model được chọn ban đầu vẫn phải có giá trong DB.
+- Nếu chi phí ước tính của model ban đầu chạm 100% trần, gateway dừng với `cb-06` trước khi hạ model, giống Anthropic. Cách giữ và nhả chi phí không đổi.
+- Dự phòng sang hãng khác khi gặp 429, 5xx, timeout hoặc lỗi mạng là cơ chế riêng và vẫn mặc định tắt.
 
 Nếu dùng selection `scope = system`, process `ptt_meta.cr_api` cần `PTT_META_AGENT_DEFAULT_TENANT_ID`. Thiếu biến này thì bước mặc định hệ thống bị bỏ qua và chọn theo policy.
 
@@ -67,7 +75,7 @@ Phản hồi bị cắt: Anthropic `stop_reason=max_tokens`, OpenAI `finish_reas
 2. Thêm tên vào `ptt_meta/llm_provider_catalog.py` và constraint SQL.
 3. Thêm cờ mặc định OFF, phụ thuộc `PTT_META_AGENT_LLM_ENABLED`, vào Python, catalog TS, và `docs/meta-agent-flags.md`.
 4. Thêm key vào `LLM_PROVIDER_KEYS` để Nest kiểm tra đúng key của hãng đó khi bật cờ. Key trong bảng này cũng tự được tính cho ba cờ chung.
-5. Thêm giá model kèm `effective_on` và link trang giá chính thức. Không đoán tên model.
+5. Thêm giá model kèm `effective_on` và link trang giá chính thức. Không đoán tên model. Chép cùng giá vào `SEED_PRICES` trong `ptt_meta/llm_provider_catalog.py`.
 6. Thêm host vào `tests/meta_agent_net_guard.py`.
 7. Test mock: request, parse, cắt, 401, 429, 5xx, thiếu key.
 
