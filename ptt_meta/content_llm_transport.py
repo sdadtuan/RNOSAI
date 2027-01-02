@@ -4,7 +4,7 @@ llm_gateway.default_transport stays closed. This function is injected by the con
 A call runs only when PTT_META_AGENT_CONTENT_LLM_LIVE_ENABLED is on, the vendor flag is on, and that
 vendor key is set. The model on the gateway request is kept, including a light-model downgrade.
 Fallback is off unless the selection row enables it, and it switches only on
-429, 5xx, timeout, or a network error. A backup model is used only when its price fits the reservation.
+429, 5xx, timeout, or a network error. The whole chain shares llm_http.TOTAL_BUDGET_SECONDS. A backup model is used only when its price fits the reservation.
 Logs carry a status code, never the key, the prompt, or the model text.
 """
 from __future__ import annotations
@@ -15,6 +15,7 @@ from typing import Any
 
 from ptt_meta.agent_flags import content_llm_live_enabled, flag_enabled_effective
 from ptt_meta.llm_gateway import llm_enabled
+from ptt_meta.llm_http import MIN_ATTEMPT_SECONDS, budget_left, time_budget
 from ptt_meta.llm_provider_catalog import PROVIDER_FLAGS, PROVIDER_KEYS, RETRY_REASONS, provider_for_model
 from ptt_meta.llm_provider_select import call_context
 from ptt_meta.llm_providers.anthropic_transport import call_anthropic
@@ -34,6 +35,11 @@ def content_llm_transport(request: dict[str, Any]) -> dict[str, Any]:
     """Send the gateway request to the vendor of request['model']. Return ok, text, tokens, or a reason."""
     if not content_llm_live_enabled():
         return {"ok": False, "reason": "live_transport_disabled"}
+    with time_budget():
+        return _route(request)
+
+
+def _route(request: dict[str, Any]) -> dict[str, Any]:
     context = call_context() or {}
     selection = context.get("selection") if isinstance(context.get("selection"), dict) else None
     model = str(request.get("model") or "").strip()
@@ -55,6 +61,9 @@ def content_llm_transport(request: dict[str, Any]) -> dict[str, Any]:
         backup_model = _backup_model(str(backup), context, reserved)
         if not backup_model:
             continue
+        left = budget_left()
+        if left is not None and left < MIN_ATTEMPT_SECONDS:
+            break
         backup_request = dict(request)
         backup_request["model"] = backup_model
         attempt = _call_provider(str(backup), backup_request)

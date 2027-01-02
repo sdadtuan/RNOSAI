@@ -21,6 +21,7 @@ import ipaddress
 import json
 import os
 import re
+import threading
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -1261,10 +1262,14 @@ def _unbind_request_flags(conn: Any) -> None:
 
 
 def dispatch(deps: Deps, who: Identity, method: str, path: str, query: Mapping[str, str],
-             body: bytes) -> tuple[int, dict[str, Any]]:
+             body: bytes, *, model_slots_full: bool = False) -> tuple[int, dict[str, Any]]:
     """One request. Returns (HTTP status, JSON body). Never touches the database while a route flag is off."""
     bound = _bind_request_flags(deps, who)
     try:
+        if model_slots_full:
+            from ptt_meta.content_generation_api import dispatch_content
+
+            return dispatch_content(deps, who, method, path, query, body, model_slots_full=True)
         return _dispatch_routes(deps, who, method, path, query, body)
     finally:
         if bound is not None:
@@ -1372,10 +1377,36 @@ def _audit_write(route: Route, who: Identity, params: Mapping[str, str], out: Ma
 HOST_MESSAGE = "PTT_META_GD3_API_HOST must be a loopback or private address."
 DEFAULT_WINDOW_SECONDS = 60
 PREFIX = "/api/v1/meta-gd3"
+# Each running generation holds two connections and the app role is limited to 10 on production.
+MAX_PARALLEL_GENERATIONS = 2
 
 
-def test_mode() -> bool:
-    return os.environ.get("PTT_META_GD3_API_TEST_MODE") == "1"
+class _Lanes:
+    """Lets model calls run beside everything else in a threaded server.
+
+    Other routes still run one at a time, as under the single-threaded server. Model calls beyond the free slots
+    are refused at once, so waiting callers cannot take every server thread.
+    """
+
+    def __init__(self, slots: int = MAX_PARALLEL_GENERATIONS) -> None:
+        self._serial = threading.Lock()
+        self._slots = threading.BoundedSemaphore(slots)
+
+    def run(self, deps: Deps, who: Identity, method: str, path: str, query: Mapping[str, str],
+            body: bytes) -> tuple[int, dict[str, Any]]:
+        if path.startswith("/content-generation/items/"):
+            from ptt_meta.content_generation_api import calls_model
+
+            if calls_model(method, path):
+                if not self._slots.acquire(blocking=False):
+                    with self._serial:
+                        return dispatch(deps, who, method, path, query, body, model_slots_full=True)
+                try:
+                    return dispatch(deps, who, method, path, query, body)
+                finally:
+                    self._slots.release()
+        with self._serial:
+            return dispatch(deps, who, method, path, query, body)
 
 
 def database_url() -> str:
@@ -1436,11 +1467,14 @@ def create_app(deps_factory: Callable[[], Deps] | None = None) -> Any:
     app = Flask(__name__)
     replay = ReplayGuard()
     state: dict[str, Deps] = {}
+    build_lock = threading.Lock()
+    lanes = _Lanes()
 
     def deps() -> Deps:
-        if "deps" not in state:
-            state["deps"] = (deps_factory or build_deps)()
-        return state["deps"]
+        with build_lock:
+            if "deps" not in state:
+                state["deps"] = (deps_factory or build_deps)()
+            return state["deps"]
 
     @app.before_request
     def require_signature():
@@ -1462,7 +1496,7 @@ def create_app(deps_factory: Callable[[], Deps] | None = None) -> Any:
     def entry(rest: str):
         who = Identity.from_signed(g.gd3_identity)
         query = {k: v for k, v in request.args.items()}
-        status, body = dispatch(deps(), who, request.method, "/" + rest, query, request.get_data(cache=True))
+        status, body = lanes.run(deps(), who, request.method, "/" + rest, query, request.get_data(cache=True))
         response = jsonify(body)
         response.status_code = status
         response.headers["X-Request-Id"] = who.request_id
@@ -1481,6 +1515,12 @@ def listen_host() -> str:
     if address.is_unspecified or address.is_link_local or not (address.is_loopback or address.is_private):
         raise SystemExit(HOST_MESSAGE)
     return host
+
+
+def wsgi_app() -> Any:
+    """Entry point for gunicorn (deploy/ptt-meta-cr-api.service). One worker process: the replay guard is in memory."""
+    listen_host()
+    return create_app()
 
 
 def main() -> None:  # pragma: no cover - process entry
