@@ -1,0 +1,43 @@
+# PTT Meta GĐ3 / content internal API — python -m ptt_meta.cr_api
+# Called only by ptt-crm-api over HMAC-signed requests. Healthcheck: GET /health
+#
+# VPS:
+#   sudo install -m 644 deploy/ptt-meta-cr-api.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now ptt-meta-cr-api
+#
+# EnvironmentFile (mode 600, owner deploy:deploy), kept outside the checkout:
+#   PTT_META_GD3_API_SIGNING_KEY  same value as ptt-crm-api
+#   DATABASE_URL                  role rnosai_meta_app (NOSUPERUSER, NOBYPASSRLS); never ptt
+# Do not load /var/www/rnosai/.env here: it carries other secrets and flags.
+#
+# venv: /var/www/ptt/.venv has every dependency of the cr_api routes (Flask, psycopg2, Pillow).
+# `python -m` puts WorkingDirectory first on sys.path, so the code comes from /var/www/rnosai.
+
+[Unit]
+Description=PTT Meta — internal GĐ3 and content API (ptt_meta.cr_api)
+After=network.target docker.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=deploy
+Group=deploy
+WorkingDirectory=/var/www/rnosai
+Environment=PATH=/var/www/ptt/.venv/bin:/usr/bin:/bin
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=/home/deploy/secrets/ptt-meta-cr-api.env
+# Pinned on the command line because EnvironmentFile overrides Environment=.
+ExecStart=/usr/bin/env PTT_META_GD3_API_HOST=127.0.0.1 PTT_META_GD3_API_PORT=5056 PTT_META_GD3_API_TEST_MODE=0 /var/www/ptt/.venv/bin/python -m ptt_meta.cr_api
+Restart=on-failure
+RestartSec=5
+MemoryHigh=384M
+MemoryMax=512M
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
