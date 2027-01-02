@@ -16,6 +16,11 @@ import {
 
 type Body = Record<string, unknown>;
 
+/** Only an explicit true confirms a second, paid generation. */
+function confirmation(body: Body): { regenerate?: true } {
+  return body.regenerate === true ? { regenerate: true } : {};
+}
+
 /**
  * Content Agent E3. Nest does not generate copy and does not run the verifier. It checks the flag, the cap and the
  * client scope, then forwards a signed call to ptt_meta/cr_api.py. No content table is queried here.
@@ -87,13 +92,13 @@ export class ContentGenerationService {
   async generateCaption(staff: StaffJwtPayload | undefined, itemId: string, body: Body) {
     const principal = await this.gate(staff, 'generation', true);
     const clientId = this.clientOf(principal, body.client_id);
-    return this.forward(principal, 'POST', `/content-generation/items/${itemId}/caption`, {}, { client_id: clientId });
+    return this.forward(principal, 'POST', `/content-generation/items/${itemId}/caption`, {}, { client_id: clientId, ...confirmation(body) });
   }
 
   async generateReels(staff: StaffJwtPayload | undefined, itemId: string, body: Body) {
     const principal = await this.gate(staff, 'generation', true);
     const clientId = this.clientOf(principal, body.client_id);
-    return this.forward(principal, 'POST', `/content-generation/items/${itemId}/reels`, {}, { client_id: clientId });
+    return this.forward(principal, 'POST', `/content-generation/items/${itemId}/reels`, {}, { client_id: clientId, ...confirmation(body) });
   }
 
   async generateVariant(staff: StaffJwtPayload | undefined, itemId: string, body: Body) {
@@ -102,6 +107,7 @@ export class ContentGenerationService {
     return this.forward(principal, 'POST', `/content-generation/items/${itemId}/variants`, {}, {
       client_id: clientId,
       variant_variable: body.variant_variable,
+      ...confirmation(body),
     });
   }
 

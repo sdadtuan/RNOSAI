@@ -19,7 +19,11 @@ export class ContentGenerationController {
       if (error instanceof HttpException) {
         const body = error.getResponse();
         const code = typeof body === 'object' && body && 'error' in body ? (body as { error: string }).error : 'error';
-        throw new HttpException({ ok: false, error: code }, error.getStatus());
+        const generatedAt = code === 'already_generated' ? (body as { generated_at?: unknown }).generated_at : undefined;
+        throw new HttpException(
+          { ok: false, error: code, ...(typeof generatedAt === 'string' ? { generated_at: generatedAt } : {}) },
+          error.getStatus(),
+        );
       }
       throw error;
     }

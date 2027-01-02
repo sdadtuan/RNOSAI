@@ -14,6 +14,7 @@ export class ConsoleApiError extends Error {
     readonly kind: ConsoleFailureKind,
     readonly code: string,
     readonly status: number,
+    readonly body: Record<string, unknown> = {},
   ) {
     super(code);
     this.name = 'ConsoleApiError';
@@ -87,11 +88,11 @@ export async function consoleCall<T = Envelope>(token: string, path: string, ini
   }
   if (!res.ok) {
     const code = String(body.error ?? body.message ?? `http_${res.status}`);
-    throw new ConsoleApiError(classify(res.status, code), code, res.status);
+    throw new ConsoleApiError(classify(res.status, code), code, res.status, body);
   }
   if (body.ok === false) {
     const code = String(body.error ?? 'error');
-    throw new ConsoleApiError(classify(res.status, code), code, res.status);
+    throw new ConsoleApiError(classify(res.status, code), code, res.status, body);
   }
   return body as T;
 }
@@ -248,7 +249,7 @@ export async function fetchAuditPdf(token: string, filter: { severity?: string; 
       body = {};
     }
     const code = String(body.error ?? body.message ?? `http_${res.status}`);
-    throw new ConsoleApiError(classify(res.status, code), code, res.status);
+    throw new ConsoleApiError(classify(res.status, code), code, res.status, body);
   }
   return res.blob();
 }

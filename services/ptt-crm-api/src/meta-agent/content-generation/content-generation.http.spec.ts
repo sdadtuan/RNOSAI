@@ -103,6 +103,33 @@ describe('content generation HTTP', () => {
     expect(url).toContain('/api/v1/meta-gd3/content-generation/items');
   });
 
+  it.each(['caption', 'reels', 'variants'])('forwards regenerate on %s only when it is exactly true', async (action) => {
+    process.env[GEN] = '1';
+    process.env[LLM] = '1';
+    await boot(['content_calendar:manage']);
+    for (const regenerate of [undefined, 'true', 1, true]) {
+      await request(app.getHttpServer())
+        .post(`${BASE}/items/${ITEM}/${action}`)
+        .set('Authorization', 'Bearer good-a')
+        .send({ client_id: CLIENT_A1, variant_variable: 'hook', regenerate });
+    }
+    const sent = fetchMock.mock.calls.map((call) => JSON.parse(call[1].body).regenerate);
+    expect(sent).toEqual([undefined, undefined, undefined, true]);
+  });
+
+  it('keeps generated_at on an already_generated conflict', async () => {
+    process.env[GEN] = '1';
+    process.env[LLM] = '1';
+    const generated_at = '2027-01-02T10:00:00+00:00';
+    fetchMock.mockResolvedValue({ status: 409, text: async () => JSON.stringify({ error: 'already_generated', generated_at }) });
+    await boot(['content_calendar:manage']);
+    const res = await request(app.getHttpServer())
+      .post(`${BASE}/items/${ITEM}/caption`)
+      .set('Authorization', 'Bearer good-a')
+      .send({ client_id: CLIENT_A1 });
+    expect([res.status, res.body]).toEqual([409, { ok: false, error: 'already_generated', generated_at }]);
+  });
+
   it('module stays unloaded when both flags are off', () => {
     delete process.env[GEN];
     delete process.env[LLM];

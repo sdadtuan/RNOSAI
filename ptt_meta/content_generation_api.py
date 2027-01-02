@@ -10,10 +10,11 @@ import re
 from typing import Any, Mapping
 
 from ptt_meta.content_claim_verifier import VerifierError, load_claim_sets, require_verifier, verifier_enabled, verify_text
-from ptt_meta.content_generation import ContentGeneration, GenerationError, generation_enabled
+from ptt_meta.content_generation import AlreadyGenerated, ContentGeneration, GenerationError, generation_enabled
 from ptt_meta.content_llm_transport import content_llm_transport
 
 _ITEM = r"[0-9a-fA-F-]{36}"
+_MODEL_ROUTE = re.compile(rf"^/content-generation/items/{_ITEM}/(caption|reels|variants)$")
 ROUTES = (
     ("POST", re.compile(r"^/content-generation/briefs$"), "generation", "write"),
     ("POST", re.compile(rf"^/content-generation/items/(?P<item_id>{_ITEM})/caption$"), "generation", "write"),
@@ -26,7 +27,14 @@ ROUTES = (
 )
 
 
+def calls_model(method: str, path: str) -> bool:
+    """True for the routes that wait for a model. Keep in step with meta-gd3-forward.ts."""
+    return method.upper() == "POST" and _MODEL_ROUTE.fullmatch(path) is not None
+
+
 def _status(code: str) -> int:
+    if code == "generation_in_progress":
+        return 409
     if code.endswith("_disabled"):
         return 404
     if code in {"client_not_found", "slot_not_found", "item_not_found", "not_found"}:
@@ -45,7 +53,7 @@ def _scope_ok(who: Any, client_id: str) -> bool:
 
 
 def dispatch_content(deps: Any, who: Any, method: str, path: str, query: Mapping[str, str],
-                     body: bytes) -> tuple[int, dict[str, Any]]:
+                     body: bytes, *, model_slots_full: bool = False) -> tuple[int, dict[str, Any]]:
     matched = None
     params: dict[str, str] = {}
     known = False
@@ -83,24 +91,31 @@ def dispatch_content(deps: Any, who: Any, method: str, path: str, query: Mapping
         return 403, {"error": "client_scope_denied"}
     service = ContentGeneration(deps.connect, transport=content_llm_transport)
     try:
+        if model_slots_full:
+            # Flags and scope are already checked. A duplicate of a running item still gets 409.
+            with service._item_lock(who.tenant, client_id, params.get("item_id") or ""):
+                return 503, {"error": "generation_busy"}
         if path == "/content-generation/briefs":
             return 200, {"ok": True, "item": service.save_brief(who.tenant, client_id, payload, actor=who.actor)}
         if path == "/content-generation/items" and method.upper() == "GET":
             return 200, {"ok": True, "rows": service.list_items(who.tenant, client_id)}
         item_id = params.get("item_id") or ""
+        regenerate = payload.get("regenerate") is True
         if path.endswith("/caption"):
-            return 200, {"ok": True, "item": service.generate_caption(who.tenant, client_id, item_id, actor=who.actor)}
+            return 200, {"ok": True, "item": service.generate_caption(who.tenant, client_id, item_id, actor=who.actor, regenerate=regenerate)}
         if path.endswith("/reels"):
-            return 200, {"ok": True, "item": service.generate_reels(who.tenant, client_id, item_id, actor=who.actor)}
+            return 200, {"ok": True, "item": service.generate_reels(who.tenant, client_id, item_id, actor=who.actor, regenerate=regenerate)}
         if path.endswith("/variants"):
             return 200, {"ok": True, "item": service.generate_variant(
-                who.tenant, client_id, item_id, actor=who.actor, variable=str(payload.get("variant_variable") or ""))}
+                who.tenant, client_id, item_id, actor=who.actor, variable=str(payload.get("variant_variable") or ""), regenerate=regenerate)}
         if path.endswith("/draft"):
             return 200, {"ok": True, "item": service.update_draft(who.tenant, client_id, item_id, payload)}
         if path.endswith("/verify"):
             require_verifier()
             return 200, {"ok": True, "item": _verify_item(deps, who.tenant, client_id, item_id)}
         return 200, {"ok": True, "item": service.get_item(who.tenant, client_id, item_id)}
+    except AlreadyGenerated as exc:
+        return 409, {"error": exc.code, "generated_at": exc.generated_at}
     except (GenerationError, VerifierError) as exc:
         return _status(exc.code), {"error": exc.code, **({"detail": exc.detail} if exc.detail else {})}
 

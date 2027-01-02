@@ -3,6 +3,15 @@ import { GD3_KEY_ENV, signGd3Request, type Gd3Identity } from './meta-gd3-signat
 import { studioSigningKey } from './meta-studio-signature';
 
 export const DEFAULT_GD3_INTERNAL_URL = 'http://127.0.0.1:5056';
+export const GD3_TIMEOUT_MS = 15_000;
+// cr_api caps one generation, fallbacks included, at 90s (TOTAL_BUDGET_SECONDS in ptt_meta/llm_http.py).
+// 20s of margin covers the database work around it and stays under the 120s nginx read timeout.
+export const GD3_GENERATION_TIMEOUT_MS = 110_000;
+const GENERATION_ROUTE = /^\/content-generation\/items\/[0-9a-fA-F-]{36}\/(caption|reels|variants)$/;
+
+export function gd3TimeoutMs(method: 'GET' | 'POST', path: string): number {
+  return method === 'POST' && GENERATION_ROUTE.test(path) ? GD3_GENERATION_TIMEOUT_MS : GD3_TIMEOUT_MS;
+}
 
 export interface Gd3Reply {
   status: number;
@@ -39,7 +48,7 @@ export async function forwardGd3(
       headers,
       body: method === 'POST' ? payload : undefined,
       redirect: 'error',
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(gd3TimeoutMs(method, path)),
     });
     const text = await res.text();
     let parsed: unknown = {};

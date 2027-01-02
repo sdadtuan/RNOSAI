@@ -4,23 +4,77 @@ from __future__ import annotations
 import json
 import logging
 import socket
+import threading
+import time
 import urllib.request
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 TIMEOUT_SECONDS = 30
+# Hard limit for one generation, primary vendor and every fallback together.
+# services/ptt-crm-api/src/meta-agent/meta-gd3-forward.ts waits longer than this.
+TOTAL_BUDGET_SECONDS = 90
+MIN_ATTEMPT_SECONDS = 1.0
 logger = logging.getLogger("ptt_meta.llm_http")
+_BUDGET = threading.local()
+
+
+@contextmanager
+def time_budget(seconds: float | None = None) -> Iterator[None]:
+    """Every post_json on this thread inside the block shares one deadline."""
+    previous = getattr(_BUDGET, "deadline", None)
+    _BUDGET.deadline = time.monotonic() + (TOTAL_BUDGET_SECONDS if seconds is None else seconds)
+    try:
+        yield
+    finally:
+        _BUDGET.deadline = previous
+
+
+def budget_left() -> float | None:
+    deadline = getattr(_BUDGET, "deadline", None)
+    return None if deadline is None else deadline - time.monotonic()
+
+
+def _exchange(request: Request, timeout: float) -> tuple[int, bytes]:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        status = int(getattr(response, "status", None) or response.getcode() or 0)
+        return status, response.read()
+
+
+def _exchange_within(request: Request, timeout: float) -> tuple[int, bytes]:
+    """urlopen's timeout applies per socket operation, so the wall clock is enforced from outside."""
+    box: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            box["value"] = _exchange(request, timeout)
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the caller
+            box["error"] = exc
+
+    worker = threading.Thread(target=run, name="llm-http", daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        raise TimeoutError("llm deadline")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
 
 
 def post_json(url: str, headers: dict[str, str], payload: dict[str, Any], *, vendor: str) -> dict[str, Any]:
     """Return {ok, status, payload} or {ok: False, reason}. The vendor body is never returned."""
     body = json.dumps(payload).encode("utf-8")
     request = Request(url, data=body, method="POST", headers=headers)
+    left = budget_left()
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-            status = int(getattr(response, "status", None) or response.getcode() or 0)
-            raw = response.read()
+        if left is None:
+            status, raw = _exchange(request, TIMEOUT_SECONDS)
+        elif left <= 0:
+            raise TimeoutError("llm deadline")
+        else:
+            status, raw = _exchange_within(request, min(TIMEOUT_SECONDS, left))
     except HTTPError as exc:
         return _http_failure(vendor, int(exc.code))
     except URLError as exc:

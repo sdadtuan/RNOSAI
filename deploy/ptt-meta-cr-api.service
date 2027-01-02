@@ -1,4 +1,4 @@
-# PTT Meta GĐ3 / content internal API — python -m ptt_meta.cr_api
+# PTT Meta GĐ3 / content internal API — ptt_meta.cr_api served by gunicorn
 # Called only by ptt-crm-api over HMAC-signed requests. Healthcheck: GET /health
 #
 # VPS:
@@ -12,7 +12,12 @@
 # Do not load /var/www/rnosai/.env here: it carries other secrets and flags.
 #
 # venv: /var/www/ptt/.venv has every dependency of the cr_api routes (Flask, psycopg2, Pillow).
-# `python -m` puts WorkingDirectory first on sys.path, so the code comes from /var/www/rnosai.
+# `python -m gunicorn --chdir` puts WorkingDirectory first on sys.path, so the code comes from /var/www/rnosai.
+#
+# One worker process: the nonce replay guard and other in-memory state are per process.
+# Four threads: at most two run a generation (cr_api.MAX_PARALLEL_GENERATIONS), the rest serve other routes
+# one at a time. Each generation holds at most three DB connections; rnosai_meta_app allows 10.
+# Timeouts: model calls <= 90s, Nest waits 110s, gunicorn 150s.
 
 [Unit]
 Description=PTT Meta — internal GĐ3 and content API (ptt_meta.cr_api)
@@ -30,7 +35,15 @@ Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
 EnvironmentFile=/home/deploy/secrets/ptt-meta-cr-api.env
 # Pinned on the command line because EnvironmentFile overrides Environment=.
-ExecStart=/usr/bin/env PTT_META_GD3_API_HOST=127.0.0.1 PTT_META_GD3_API_PORT=5056 PTT_META_GD3_API_TEST_MODE=0 /var/www/ptt/.venv/bin/python -m ptt_meta.cr_api
+ExecStart=/usr/bin/env PTT_META_GD3_API_HOST=127.0.0.1 PTT_META_GD3_API_PORT=5056 PTT_META_GD3_API_TEST_MODE=0 \
+    /var/www/ptt/.venv/bin/python -m gunicorn --chdir /var/www/rnosai --bind 127.0.0.1:5056 \
+    --workers 1 --worker-class gthread --threads 4 \
+    --timeout 150 --graceful-timeout 120 --keep-alive 5 \
+    --no-control-socket --access-logfile - --error-logfile - \
+    "ptt_meta.cr_api:wsgi_app()"
+# Let a running generation finish and store its result on stop or restart.
+KillMode=mixed
+TimeoutStopSec=130
 Restart=on-failure
 RestartSec=5
 MemoryHigh=384M
